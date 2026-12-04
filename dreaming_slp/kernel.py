@@ -67,6 +67,35 @@ class Kernel:
             shown = [{"requestId":key,"goalPreview":requests[key]["goal"][:160]} for key in keys[:limit]]
             return {**base,"requests":shown,"nextAfter":keys[limit-1] if len(keys)>limit else None}
 
+    def supervisor_overview(self, principal, run_id, options):
+        """Project Kernel task status without attaching to the provider or exposing its transcript."""
+        stream = "run/" + identifier(run_id)
+        self.store._authorize(principal,"SupervisorOverview",stream)
+        if not isinstance(options,dict) or not set(options)<={"taskId"}:
+            raise Rejected("VALIDATION")
+        selected = identifier(options["taskId"]) if "taskId" in options else None
+        with self.store.transaction() as db:
+            row=db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            if not row:
+                raise Rejected("NOT_FOUND")
+            state=json.loads(row["state"])
+            if principal.subject!=state["supervisor"]:
+                raise Rejected("SCOPE_DENIED")
+            tasks=state.get("tasks",{})
+            if selected is not None and selected not in tasks:
+                raise Rejected("NOT_FOUND")
+            rows=[]
+            for task_id in sorted(tasks if selected is None else [selected]):
+                task=tasks[task_id]
+                rows.append({"taskId":task_id,"peer":task.get("peer"),"attempt":task["attempt"],
+                             "status":task["status"],"bindingRecorded":task.get("binding") is not None,
+                             "reviewPassed":None if task.get("review") is None else task["review"]["passed"]})
+            stop=state.get("stopReceipt")
+            return {"run":run_id,"sequence":row["version"],"generation":row["generation"],
+                    "lead":state["lead"],"tasks":rows,"completed":state["completed"],
+                    "stopStatus":None if stop is None else stop["status"],
+                    "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
+
     def command(self, principal, run_id, name, request, *, connection=None):
         stream = "run/" + identifier(run_id)
         actions = {
