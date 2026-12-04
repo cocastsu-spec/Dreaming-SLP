@@ -76,6 +76,8 @@ def build():
     for filename, ids in WORKER.items():
         status=_run(["node","--test","--test-reporter=tap",filename],False)
         records.extend({"id":case,"kind":"WORKER_CONTRACT","status":status} for case in ids)
+    status = _run(["node","--test","--test-reporter=tap","tests-js/packaged-worker.test.mjs"],False)
+    records.append({"id":"M02-T01","kind":"PACKAGE_STAGING","status":status})
     if _pinned_ledger(CHECKOUT)[0] != candidate:
         raise InvalidEvidence("Checkout changed during fixture collection.")
     return {"schemaVersion":1,"candidateCommit":candidate,"executionOS":platform.system(),

@@ -25,7 +25,7 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 ## Reproducible local checks
 
     python -m unittest discover -s tests -v
-    node --test tests-js/orca.test.mjs tests-js/activity.test.mjs
+    node --test tests-js/*.test.mjs
 
 For a trusted local test of the Orca component tree, use `orca-ide plugin validate orca` and the official CLI's `plugin check` on the checkout. The latter uses a stand-in host and must not be used with untrusted plugins. Capture only sanitized result summaries.
 
@@ -80,3 +80,5 @@ SQLite checkpoint capture and restore now verify embedded A2A handback artifacts
 The local schedule CLI now supports `preview` without a database, and `status`, `pause --generation N`, and `resume --generation N` for an existing local schedule. It rejects the wrong Bot before advancing a cursor or claiming work. A stale pause/resume cannot override a newer change; missed deliveries from a paused generation stay fenced after resume. These CLI operations are for the explicitly isolated local database, not a hosted timer or signed-in provider runner.
 
 The Orca Bot Factory reads up to 30 schedules owned by the same Bot owner, showing paused state or the next calendar time in the schedule's own timezone. It excludes webhooks, credential references and other owners' schedules. The worker contract test exercises the Python subprocess and real SQLite data; seeing a projected time does not mean a timer or provider is running, or that this UI has been tried in installed Orca.
+
+The packaged-worker smoke test imports the staged Node entry, starts only its copied Python runtime with a separate empty data directory, then creates and reopens an isolated Run. It is included in the Windows staging wrapper and Linux CI, and tests non-ASCII package and data paths. It uses a stand-in Orca API, so it does not prove native plugin registration, GUI, or provider behavior.

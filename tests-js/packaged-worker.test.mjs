@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+
+test('staged worker and bridge round-trip on a fresh Unicode package and reopen its Run', async t => {
+  const root = await mkdtemp(join(tmpdir(),'Dreaming SLP installed bytes-'));
+  t.after(()=>rm(root,{recursive:true,force:true,maxRetries:4}));
+  const packagePath=join(root,'Gói thử có dấu');
+  const storagePath=join(root,'Dữ liệu riêng');
+  await mkdir(storagePath);
+  const python=process.env.TEST_PYTHON ?? execFileSync('python',
+    ['-X','utf8','-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
+  const stageScript=fileURLToPath(new URL('../scripts/stage_orca.py',import.meta.url));
+  const stage=JSON.parse(execFileSync(python,['-X','utf8',stageScript,'--dest',packagePath,'--data',
+    storagePath,'--python',python],{cwd:root,encoding:'utf8',timeout:15000}));
+  assert.equal(stage.mode,'staged_not_installed');
+  // Load the entry from the actual package, not the source checkout. The
+  // Python subprocess has cwd at the copied runtime and no PYTHONPATH.
+  const {register}=await import(pathToFileURL(join(stage.plugin,'worker','main.mjs')).href);
+  const config={python:stage.environment.DREAMING_SLP_PYTHON,
+    source:stage.environment.DREAMING_SLP_SOURCE,data:stage.environment.DREAMING_SLP_DATA};
+  assert.equal(config.source,join(resolve(stage.plugin),'runtime'));
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const storage=new Map();
+  const boot=()=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+      storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},config);
+    return (name,request)=>routes.get('dreaming.'+name)(request,ctx);
+  };
+  const call=boot();
+  assert.equal((await call('health',{})).backend,'protocol-ready');
+  assert.deepEqual(await readdir(config.data),[]);
+  const objective='Kiểm thử gói độc lập';
+  const run=await call('create',{objective});
+  await call('ackCreate',{run});
+  const reopened=boot();
+  assert.deepEqual(await reopened('runs',{}),[run]);
+  assert.equal((await reopened('snapshot',{run})).state.objective,objective);
+  assert.deepEqual(await readdir(config.data),['dreaming-slp.sqlite']);
+  await assert.rejects(reopened('snapshot',{run:'not-this-run'}),/SCOPE_DENIED/);
+});

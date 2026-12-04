@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests-js/orca.test.mjs tests-js/activity.test.mjs tests-js/paseo-native.test.mjs
+      - run: node --test tests-js/orca.test.mjs tests-js/activity.test.mjs tests-js/paseo-native.test.mjs tests-js/packaged-worker.test.mjs
       - name: Verify Windows staging from clean source
         if: runner.os == 'Windows'
         shell: pwsh
