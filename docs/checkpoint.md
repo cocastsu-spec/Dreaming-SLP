@@ -66,3 +66,5 @@ The integrated portable E05 slice now traces a scheduled wake through one Run, s
 ### Runbox snapshot scope
 
 Pause writers before taking a private snapshot. It checks for index and HEAD drift and file changes during individual reads, but is not an atomic filesystem image. Version 1 does not preserve staged or sparse index state, links, reparse points, or special files. The snapshot rejects ambiguous portable path names; restore validates the pinned base and assumes a fresh allocation. Ignored untracked files and separate runtime data are not included. A worktree is not a security sandbox.
+
+The Paseo adapter can read activity through the pinned SDK after verifying the exact assigned native thread. Its redacted summary separates daemon status, reported turn, pending permissions, queue, background work, and reported capabilities. Unavailable data stays unknown. The queue and snapshot come from separate reads and cannot confirm cancellation or native quiescence. These checks use the injected SDK fixture; there is no installed Supervisor readback yet.

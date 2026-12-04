@@ -189,3 +189,49 @@ test('read-only probe refuses a wrong setting and a non-Codex profile', async ()
     /PASEO_SANDBOX_SETTING_UNVERIFIED/);
   assert.equal(f.sent.length,0);
 });
+
+test('activity reads the exact native session and never exports prompts, tool requests or provider identifiers', async () => {
+  const f = fixture();
+  const pin = {...f.binding,agentId:'P',nativeThread:'native-thread'};
+  const s = f.snapshot;
+  Object.assign(s,{status:'running',activeTurn:{turnId:'private-turn'},pendingPermissions:[{token:'private-token'}],
+    backgroundWork:{count:2,runningCount:1},capabilities:{supportsStreaming:true,supportsToolInvocations:false},
+    lastError:'private-error'});
+  f.handle.queue={list:async options=>{
+    assert.deepEqual(options,{timeout:3000});
+    return {held:true,items:[{text:'private-prompt'}]};
+  }};
+  assert.deepEqual(await f.api.observeActivity(pin),{
+    source:'paseo_daemon',nativeThread:'same',status:'running',activeTurn:'reported_active',
+    pendingPermissions:1,queue:{pending:1,held:true},backgroundWork:{total:2,running:1},
+    capabilities:{streaming:'reported_supported',persistence:'unknown',mcp:'unknown',tools:'reported_unsupported'},
+    stopProof:'not_tested',
+  });
+  assert.equal(f.sent.length,0);
+});
+
+test('a missing queue, capability, or turn report never becomes a false idle or Stop proof', async () => {
+  const f = fixture();
+  f.snapshot.status='idle';
+  f.handle.queue={list:async()=>{throw new Error('private diagnostics');}};
+  const observed=await f.api.observeActivity({...f.binding,agentId:'P',nativeThread:'native-thread'});
+  assert.equal(observed.status,'idle');
+  assert.equal(observed.activeTurn,'unknown');
+  assert.equal(observed.pendingPermissions,null);
+  assert.equal(observed.queue,null);
+  assert.equal(observed.backgroundWork,null);
+  assert.equal(observed.stopProof,'not_tested');
+});
+
+test('activity denies stale authorization or swapped native thread after queue read', async () => {
+  for (const change of ['revoke','rebind','thread']) {
+    const f=fixture();
+    const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+    f.handle.queue={list:async()=>{
+      if (change==='thread') f.snapshot.persistence={provider:'codex',sessionId:'other',nativeHandle:'other'};
+      else f[change]();
+      return {held:false,items:[]};
+    }};
+    await assert.rejects(f.api.observeActivity(pin),/SCOPE_DENIED|DAEMON_MISMATCH|NATIVE_THREAD_MISMATCH/);
+  }
+});

@@ -176,6 +176,47 @@ export class PaseoNative {
     return {nativeThread:status,accountTransition:'not_tested',nativeTurn:'not_tested'};
   }
 
+  /** Daemon observation, not an idle/Stop receipt or proof of provider auth. */
+  async observeActivity(binding) {
+    const first = await this.freshAgent(binding,'observe-activity');
+    if (first.status !== 'same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    let queue;
+    try {
+      if (typeof first.handle.queue?.list === 'function') {
+        const value = await first.handle.queue.list({timeout:3000});
+        if (value && Array.isArray(value.items) && typeof value.held === 'boolean') {
+          queue = {pending:value.items.length,held:value.held};
+        }
+      }
+    } catch {
+      // A capability gap or transient RPC failure is not an empty queue.
+    }
+    const latest = await this.freshAgent(binding,'observe-activity');
+    if (latest.status !== 'same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    const {snapshot} = latest;
+    const flag = name => snapshot.capabilities?.[name] === true ? 'reported_supported'
+      : snapshot.capabilities?.[name] === false ? 'reported_unsupported' : 'unknown';
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const background = snapshot.backgroundWork;
+    const running = count(background?.runningCount), total = count(background?.count);
+    return {
+      source:'paseo_daemon', nativeThread:'same',
+      status:['idle','running','closed','initializing','error'].includes(snapshot.status) ? snapshot.status : 'unknown',
+      activeTurn:validNativeId(snapshot.activeTurn?.turnId) ? 'reported_active'
+        : snapshot.activeTurn === null ? 'reported_none' : 'unknown',
+      pendingPermissions:Array.isArray(snapshot.pendingPermissions) ? snapshot.pendingPermissions.length : null,
+      queue:queue ?? null,
+      backgroundWork:total !== null && (running === null || running <= total) ? {total,running} : null,
+      capabilities:{
+        streaming:flag('supportsStreaming'),
+        persistence:flag('supportsSessionPersistence'),
+        mcp:flag('supportsMcpServers'),
+        tools:flag('supportsToolInvocations'),
+      },
+      stopProof:'not_tested',
+    };
+  }
+
   async send(binding, prompt) {
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt,'utf8') > 32768) {
       throw new Error('PASEO_VALIDATION');
