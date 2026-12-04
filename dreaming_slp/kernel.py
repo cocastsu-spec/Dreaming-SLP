@@ -29,6 +29,8 @@ class Kernel:
         actions = {
             "CreateRun": self._create,
             "AddTask": self._add,
+            "RequestTask": self._request_task,
+            "ApproveTaskRequest": self._approve_task_request,
             "Assign": self._assign,
             "ConfirmNativeBinding": self._bind,
             "Handback": self._handback,
@@ -76,7 +78,47 @@ class Kernel:
         if lead == supervisor or not isinstance(p.get("objective"), str) or not p["objective"].strip():
             raise Rejected("VALIDATION")
         return {"lead": lead, "supervisor": supervisor, "createdBy": actor, "objective": p["objective"],
-                "stopped": False, "tasks": {}}, {"lead": lead, "supervisor": supervisor}, None, False
+                "stopped": False, "tasks": {}, "taskRequests": {}}, {"lead": lead, "supervisor": supervisor}, None, False
+
+    def _request_task(self, actor, state, p):
+        if actor != state["createdBy"]:
+            raise Rejected("SCOPE_DENIED")
+        if set(p) != {"requestId", "goal", "scope", "output", "criteria", "paths"}:
+            raise Rejected("VALIDATION")
+        rid = identifier(p["requestId"])
+        fields = [p[k] for k in ("goal", "scope", "output")]
+        if any(not isinstance(x, str) or not x.strip() or len(x) > 4096 for x in fields):
+            raise Rejected("VALIDATION")
+        criteria, paths = p["criteria"], p["paths"]
+        if (not isinstance(criteria,list) or not 0 < len(criteria) <= 100 or
+            not all(isinstance(x,str) and x.strip() and len(x)<=512 for x in criteria) or len(set(criteria)) != len(criteria) or
+            not isinstance(paths,list) or len(paths)>16 or not all(isinstance(x,str) and x.strip() and len(x)<=1024
+                and not any(ord(c)<32 for c in x) for x in paths)):
+            raise Rejected("VALIDATION")
+        requests = state.setdefault("taskRequests", {})
+        if rid in requests:
+            raise Rejected("ALREADY_EXISTS")
+        if len(requests) >= 500:
+            raise Rejected("CAPACITY")
+        # Paths are opaque user-supplied references, never resolved or read by the control plane.
+        requests[rid] = {"status":"PENDING_LEAD","requestedBy":actor,"goal":p["goal"],"scope":p["scope"],
+                         "output":p["output"],"criteria":criteria,"paths":paths}
+        return state, {"requestId":rid,"status":"PENDING_LEAD","lead":state["lead"]}, None, False
+
+    def _approve_task_request(self, actor, state, p):
+        self._lead(actor, state)
+        rid = identifier(p.get("requestId"))
+        request = state.get("taskRequests", {}).get(rid)
+        if request is None:
+            raise Rejected("NOT_FOUND")
+        if request["status"] != "PENDING_LEAD":
+            raise Rejected("INVALID_TRANSITION")
+        task_id = identifier(p.get("taskId"))
+        goal = {k: request[k] for k in ("goal","scope","output","paths")}
+        state, public, effect, fence = self._add(actor, state, {"taskId":task_id,"criteria":request["criteria"],
+                     "contract":goal,"dependencies":p.get("dependencies",[])})
+        request.update(status="ACCEPTED_BY_LEAD",taskId=task_id)
+        return state, {"requestId":rid, **public}, effect, fence
 
     def _add(self, actor, state, p):
         self._lead(actor, state)

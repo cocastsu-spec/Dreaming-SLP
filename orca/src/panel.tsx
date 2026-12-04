@@ -9,6 +9,14 @@ const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consum
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
+const selectedRun = atom<string | null>(null)
+const requests = atom<{requestId: string, status: string, goal: string}[]>([])
+const taskGoal = atom('')
+const taskScope = atom('')
+const taskOutput = atom('')
+const taskCriteria = atom('')
+const taskPath = atom('')
+const pendingTaskId = atom<string | null>(null)
 const activity = atom<ReturnType<typeof activityRows>>([])
 
 async function act(action: () => Promise<void>) {
@@ -17,6 +25,16 @@ async function act(action: () => Promise<void>) {
   try { await action() }
   catch { set(status, 'Yêu cầu chưa xác nhận. Tải lại trước khi thao tác lại.') }
   finally { set(busy, false) }
+}
+async function selectRun(run: string) {
+  const snapshot = await plugin.request('dreaming.snapshot', {run})
+  set(selectedRun, run)
+  set(requests, Object.entries(snapshot.state.taskRequests ?? {}).map(([requestId, row]) => {
+    const item = row as {status: string, goal: string}
+    return {requestId, status: item.status, goal: item.goal}
+  }))
+  set(activity, activityRows(fromKernelSnapshot(snapshot), Date.now(), {reducedMotion: true}))
+  set(status, snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
 }
 async function refresh() {
   const result = await plugin.request('dreaming.health', {})
@@ -44,9 +62,7 @@ export default function Panel() {
     </Row>
     {read(runs).map(run => <Row key={run} gap="sm">
       <Button disabled={read(busy)} onPress={() => void act(async () => {
-        const snapshot = await plugin.request('dreaming.snapshot', {run})
-        set(activity, activityRows(fromKernelSnapshot(snapshot), Date.now(), {reducedMotion: true}))
-        set(status, snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
+        await selectRun(run)
       })}>{run}</Button>
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         await plugin.request('dreaming.stop', {run})
@@ -54,6 +70,7 @@ export default function Panel() {
         set(status, 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
+    {renderTaskRequest()}
     <Heading>Bot Factory</Heading>
     <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => set(botGoal, v)} />
     <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => set(botBudget, v)} />
@@ -81,5 +98,32 @@ function renderBot() {
       await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
+  </Stack>
+}
+
+
+function renderTaskRequest() {
+  const run = read(selectedRun)
+  if (!run) return null
+  return <Stack gap="sm">
+    <Heading>Gửi yêu cầu Task cho Lead</Heading>
+    <Input label="Mục tiêu Task" value={read(taskGoal)} onChange={v => set(taskGoal, v)} />
+    <Input label="Phạm vi" value={read(taskScope)} onChange={v => set(taskScope, v)} />
+    <Input label="Đầu ra" value={read(taskOutput)} onChange={v => set(taskOutput, v)} />
+    <Input label="Tiêu chí" value={read(taskCriteria)} onChange={v => set(taskCriteria, v)} />
+    <Input label="Đường dẫn tài liệu (tùy chọn)" value={read(taskPath)} onChange={v => set(taskPath, v)} />
+    <Button disabled={read(busy) || [taskGoal,taskScope,taskOutput,taskCriteria].some(field => !read(field).trim())}
+      onPress={() => void act(async () => {
+        const requestId = read(pendingTaskId) ?? await plugin.request('dreaming.requestTaskId', {})
+        set(pendingTaskId, requestId)
+        await plugin.request('dreaming.requestTask', {run, requestId, goal: read(taskGoal), scope: read(taskScope),
+          output: read(taskOutput), criteria: [read(taskCriteria)], paths: read(taskPath).trim() ? [read(taskPath)] : []})
+        set(pendingTaskId, null)
+        set(taskGoal, '')
+        set(taskPath, '')
+        await selectRun(run)
+        set(status, 'Đã gửi yêu cầu. Chờ Lead duyệt; chưa giao Peer.')
+      })}>Gửi cho Lead</Button>
+    {read(requests).map(row => <Text key={row.requestId}>{row.goal} · {row.status}</Text>)}
   </Stack>
 }

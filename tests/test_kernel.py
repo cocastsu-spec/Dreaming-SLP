@@ -14,7 +14,7 @@ class KernelTests(unittest.TestCase):
         self.kernel = Kernel(self.store)
         self.version = 0
         self.actions = {
-            "user": {"CreateRun", "StopRun"}, "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask"},
+            "user": {"CreateRun", "StopRun", "RequestTask"}, "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask", "ApproveTaskRequest"},
             "worker": {"ConfirmNativeBinding"}, "engineer": {"Handback"}, "reviewer": {"Review"},
         }
         self.send("user", "CreateRun", lead="lead", supervisor="supervisor", objective="isolated test")
@@ -74,3 +74,18 @@ class KernelTests(unittest.TestCase):
             effects = [tuple(x) for x in db.execute("SELECT generation,state FROM effects ORDER BY generation")]
         self.assertEqual(effects, [(1, "fenced"), (2, "pending")])
         self.assertEqual(stopped["data"]["status"], "STOPPING")
+
+
+    def test_human_task_request_stays_pending_until_lead_accepts(self):
+        paths = [r"D:\Dự án thử\đầu vào.md"]
+        request = self.send("user", "RequestTask", requestId="req", goal="literal", scope="local",
+                            output="reviewed doc", criteria=["visible"], paths=paths)
+        self.assertEqual(request["data"]["status"], "PENDING_LEAD")
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.send("user", "ApproveTaskRequest", requestId="req", taskId="new-task")
+        receipt = self.send("lead", "ApproveTaskRequest", requestId="req", taskId="new-task")
+        self.assertEqual(receipt["data"]["status"], "READY")
+        reader = Principal("reader", frozenset({"read@run/R"}))
+        state = self.store.snapshot(reader, "run/R")["state"]
+        self.assertEqual(state["tasks"]["new-task"]["contract"]["paths"], paths)
+        self.assertEqual(state["taskRequests"]["req"]["status"], "ACCEPTED_BY_LEAD")

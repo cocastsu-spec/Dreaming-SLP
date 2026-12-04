@@ -22,7 +22,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   const bot = ['BotCreate', 'BotHistory', 'BotPause'].includes(operation);
   const stream = (bot ? 'bot/' : 'run/') + run;
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'StopRun': 'StopRun',
-    'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotPause': 'bot.manage'};
+    'RequestTask': 'RequestTask', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotPause': 'bot.manage'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
@@ -99,6 +99,19 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
     }),
+    orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
+    orca.panels.handle('dreaming.requestTask', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
+          typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+      const id = input.requestId;
+      return (await bridge(cfg, input.run, 'RequestTask',
+        {key: id, version: snapshot.sequence, generation: snapshot.generation,
+         payload: {requestId: id, goal: input.goal, scope: input.scope,
+                   output: input.output, criteria: input.criteria, paths: input.paths}}, ctx.signal)).data;
+    })),
     orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
     orca.panels.handle('dreaming.botCreate', (input, ctx) => serialize(async () => {
       checkContext(ctx);
