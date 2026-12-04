@@ -10,6 +10,7 @@ from .effects import Effects
 from .evaluation import TraceBuffer
 from .mcp import ToolFabric
 from .memory import Memory
+from .migration import Migrations
 from .plugins import Plugins
 from .providers import Leases
 from .remote import Remote
@@ -31,6 +32,7 @@ class LocalRuntime:
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.remote = Remote(self.store)
         self.mcp = ToolFabric(self.store)
+        self.migrations = Migrations(self.store)
         self.provider_leases = Leases(self.store)
         self.telemetry = TraceBuffer()
 
