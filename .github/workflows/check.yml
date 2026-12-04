@@ -32,5 +32,11 @@ jobs:
         run: |
           $scratch = Join-Path $env:RUNNER_TEMP 'Dreaming SLP tiếng Việt'
           New-Item -ItemType Directory -Path $scratch | Out-Null
-          & ./scripts/stage_orca_windows.ps1 -ScratchRoot $scratch
+          $raw = & ./scripts/stage_orca_windows.ps1 -ScratchRoot $scratch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipt = ($raw -join "`n") | ConvertFrom-Json
+          if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
+              @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
+              throw 'Explicit Unicode scratch root or cleanup was not verified.'
+          }
+          $raw

@@ -1,6 +1,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,21 @@ import unittest
 
 
 class StageTests(unittest.TestCase):
+    def test_windows_ci_scratch_option_is_declared(self):
+        # Portable contract check only. The Windows job executes the real script.
+        root = Path(__file__).resolve().parents[1]
+        script = (root / "scripts/stage_orca_windows.ps1").read_text(encoding="utf-8")
+        workflow = (root / ".github/workflows/check.yml").read_text(encoding="utf-8")
+        bound = re.findall(r"\$PSBoundParameters\.ContainsKey\('([A-Za-z]+)'\)", script)
+        params = re.search(r"(?ms)^param\(\n(.*?)^\)$", script)
+        self.assertIsNotNone(params)
+        declared = set(re.findall(r"\[[a-z]+\]\s*\$(\w+)", params.group(1)))
+        self.assertIn("ScratchRoot", declared)
+        self.assertIn("ScratchRoot", bound)
+        self.assertLessEqual(set(bound), declared)
+        self.assertIn("-ScratchRoot $scratch", workflow)
+        self.assertIn("$receipt.scratchRootMode -cne 'EXPLICIT'", workflow)
+
     def test_stage_allowlist_and_real_bridge_from_packaged_copy(self):
         with tempfile.TemporaryDirectory(prefix="Dreaming-Gói-") as folder:
             root = Path(folder)

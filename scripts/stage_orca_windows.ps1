@@ -4,6 +4,7 @@ param(
     [string]$Python = 'python',
     [string]$Node = 'node',
     [string]$Git = 'git',
+    [string]$ScratchRoot,
     [switch]$KeepStage
 )
 
@@ -147,6 +148,7 @@ $receipt = [ordered]@{
     nativeGui = 'NOT_RUN'
     provider = 'NOT_RUN'
     cleanOrcaInstall = 'NOT_RUN'
+    scratchRootMode = 'NOT_RUN'
     stageCleanup = 'NOT_APPLICABLE'
     outcome = 'FAIL'
 }
@@ -198,6 +200,7 @@ try {
     for ($ancestor = [IO.DirectoryInfo]::new($tempRoot); $null -ne $ancestor; $ancestor = $ancestor.Parent) {
         Assert-PlainDirectory $ancestor.FullName
     }
+    $receipt.scratchRootMode = $(if ($PSBoundParameters.ContainsKey('ScratchRoot')) { 'EXPLICIT' } else { 'DEFAULT' })
     $leaf = Join-Path $tempRoot ('dslp-' + [Guid]::NewGuid().ToString('N'))
     if (Test-Path -LiteralPath $leaf) { throw 'Scratch location already exists.' }
     New-Item -ItemType Directory -Path $leaf | Out-Null
