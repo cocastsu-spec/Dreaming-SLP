@@ -1,5 +1,6 @@
 """Git worktree backend: file/worktree separation, never an OS sandbox."""
 import os
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -48,16 +49,44 @@ class Runbox:
         if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
             raise RunboxError("PINNED_COMMIT_REQUIRED")
         commit = _git(self.repo, "rev-parse", "--verify", commit + "^{commit}")
-        location = self._dir(key, create=True)
+        location = self._dir(key)
         work = location / "work"
+        manifest = location / "allocation.json"
+        try:
+            location.mkdir(mode=0o700)
+        except FileExistsError:
+            if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size>8192:
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            try:
+                prior=json.loads(manifest.read_text(encoding="utf-8"))
+            except (ValueError,OSError) as exc:
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED") from exc
+            if prior!={"version":1,"key":key,"base":commit,"tier":tier,"repo":str(self.repo)}:
+                raise RunboxError("ALLOCATION_CONFLICT")
+            if not work.is_dir() or work.resolve()!=work:
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            common=_git(work,"rev-parse","--path-format=absolute","--git-common-dir")
+            expected=_git(self.repo,"rev-parse","--path-format=absolute","--git-common-dir")
+            if Path(common).resolve()!=Path(expected).resolve():
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            entries = _git(self.repo,"worktree","list","--porcelain","-z").split("\0")
+            if not any(item.startswith("worktree ") and Path(item[9:]).resolve()==work for item in entries):
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            return work
         try:
             for name in ("data", "tmp"):
-                (location / name).mkdir(mode=0o700)
-            _git(self.repo, "worktree", "add", "--detach", str(work), commit)
+                (location/name).mkdir(mode=0o700)
+            _git(self.repo,"worktree","add","--detach",str(work),commit)
+            # Publish the allocation receipt only after the Git registration succeeds.
+            pending=location/"allocation.pending"
+            with pending.open("x",encoding="utf-8") as f:
+                json.dump({"version":1,"key":key,"base":commit,"tier":tier,"repo":str(self.repo)},f,sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            pending.replace(manifest)
         except BaseException:
-            # Do not delete a Git checkout or files after an uncertain add.
-            # Empty folders can be removed; a partial worktree is retained for recovery.
-            for path in (location / "tmp", location / "data", location):
+            # Never dispose a recorded worktree after an uncertain Git operation.
+            for path in (location/"tmp",location/"data",location):
                 try:
                     path.rmdir()
                 except OSError:

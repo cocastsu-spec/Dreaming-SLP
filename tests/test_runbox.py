@@ -71,3 +71,16 @@ class RunboxTests(unittest.TestCase):
         with self.assertRaisesRegex(RunboxError, "CHECKSUM_MISMATCH"):
             self.box.restore("target", manifest)
         self.assertFalse((self.box.root / "target").exists())
+
+
+    def test_retry_returns_same_registered_worktree_and_preserves_dirty_edits(self):
+        first=self.box.allocate("repeat",self.commit)
+        (first/"seed").write_text("uncommitted",encoding="utf-8")
+        self.assertEqual(self.box.allocate("repeat",self.commit),first)
+        self.assertEqual((first/"seed").read_text(encoding="utf-8"),"uncommitted")
+        entries=[line for line in self.git("worktree","list","--porcelain").splitlines() if line.startswith("worktree ")]
+        self.assertEqual(len(entries),2)
+        folder=self.box.root/"partial"
+        folder.mkdir()
+        with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
+            self.box.allocate("partial",self.commit)

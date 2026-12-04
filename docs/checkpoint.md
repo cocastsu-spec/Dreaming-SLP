@@ -44,3 +44,6 @@ For an installed host preflight, run `python scripts/native_preflight.py` (passi
 - Windows has a staging-only validator in `scripts/stage_orca_windows.ps1`; run on the isolated Windows checkout and retain its JSON receipt separately from native desktop acceptance.
 
 The integrated portable E05 slice now traces a scheduled wake through one Run, source ACL filtering, an evaluated pinned skill, namespaced MCP selection, and digest-based local review. It deliberately uses a fixture provider and no real browser. The product E05 remains NOT_RUN.
+
+- A read-only preflight inspects isolated copies of the legacy `.slp/tasks.json` and `run-state.json` formats, checks graph and artifact presence, and emits redacted counts and digests. It neither migrates production data nor certifies reopening 1.3.0 on Windows.
+- Repeating a Git worktree allocation with the same owner key and base now returns the same registered checkout without discarding uncommitted edits. An incomplete allocation or conflicting key fails closed for reconciliation.
