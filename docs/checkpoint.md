@@ -1,0 +1,30 @@
+# Implementation evidence and remaining gates
+
+This is a Linux development checkpoint, not an installed release. Do not infer that the 89 acceptance IDs passed from the count of the development tests.
+
+| Spec area | Implementation currently checked | Not yet verified |
+|---|---|---|
+| M01–M02 | SQLite task ownership, dependency gating, digests, same-engineer rework, Stop fences; Orca Run/Bot worker fixtures and activity projection | Native GUI task dispatch and reviewer turn, active provider motion, multi-lead load and keyboard acceptance |
+| M03–M04 | Local Codex App Server initialize; typed native identity/account continuity + negative controls; quota and lease fixtures | Ephemeral native turn, Paseo native provider bindings, Cockpit observations and live GUI failover/failback |
+| M05 | Real Git worktrees isolated by directory/data/temp, full-SHA pin and dirty preservation | Container/VM/remote native backends, complete snapshot/restore |
+| M06, M12 | Transactional schedule → Bot → one Kernel Run; budgets, pause, local signed-hook and DST/missed tick tests; Bot Factory worker fixture | Hosted ingress, configured provider turn or installed end-to-end |
+| M07 | Durable namespace/grant/call records; two real local stdio MCP processes and lost-ACK negative control | External transports and OAuth, host/provider UI path, verified remote cancellation |
+| M08–M09 | Browser scope/takeover/download policy; remote pair grants, route model, stable target and input fence fixtures | Persistent live Chromium contexts; live T3 routes, desktop screen/input, host Stop readback |
+| M10–M11 | Scoped/versioned memory and tombstones; pinned skills, reviewed promotion, runtime/resource integrity | Installed Bot/provider lifecycle and native skill load conformance |
+| M13–M14 | Durable claim and uncertainty discipline; bounded telemetry and negative oracles | Cross-process crash cutovers with live effects and packaged soak tests |
+| Plugin, ACP, A2A | Local registry prepare/cutover/disable/rollback transaction fixtures | Live plugin worker migrations, ACP/A2A endpoints, connector/OAuth |
+
+## Host checks
+
+- Verified the official Linux Orca 1.4.290 distribution SHA-256 and extracted it into an isolated test directory. Its CLI accepted the Dreaming-SLP manifest and rendered the Orca component tree with no reported renderer issues in the CLI stand-in host. This is not installed Desktop evidence.
+- A loopback-only headless startup did not return a ready runtime from the CLI status path. The isolated Xorg test could not establish a listening socket. Neither was counted as a GUI pass. No change was made to OS sandbox settings.
+- The Chromium launcher in the Linux environment did not resolve an installed Chromium binary. Browser policy tests still ran; live cookie isolation remains unverified.
+- GitHub CLI authentication is absent on the Linux host. The public repo is not initialized here; the first push should target only the dedicated branch. Never put credentials or raw local receipts in the Git history.
+- Windows build and clean-profile acceptance remain required. UTC scheduling is built in; install IANA timezone data for DST/local-zone tests on Windows where not already available.
+
+## Reproducible local checks
+
+    python -m unittest discover -s tests -v
+    node --test tests-js/orca.test.mjs tests-js/activity.test.mjs
+
+For a trusted local test of the Orca component tree, use `orca-ide plugin validate orca` and the official CLI's `plugin check` on the checkout. The latter uses a stand-in host and must not be used with untrusted plugins. Capture only sanitized result summaries.
