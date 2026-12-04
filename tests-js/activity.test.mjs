@@ -35,3 +35,23 @@ test('a kernel task in progress is not provider heartbeat evidence', () => {
   assert.deepEqual(activityRows(projected, 100).map(r => [r.execution, r.connectivity, r.pulse]),
     [['UNKNOWN', 'UNVERIFIED', false]]);
 });
+
+test('panel freezes the exact task draft for each Run across navigation and lost acknowledgments', async () => {
+  const {ackDraft,draftFor,editDraft,freezeDraft}=await import('../orca/src/task-draft.mjs');
+  let drafts=new Map();
+  for(const [field,value] of Object.entries({goal:'For A',scope:'local',output:'report',criterion:'correct',path:'C:\\Dữ liệu\\Báo cáo.md'})) {
+    drafts=editDraft(drafts,'A',field,value);
+  }
+  const id='12345678-1234-1234-1234-123456789abc';
+  drafts=freezeDraft(drafts,'A',id);
+  const payload=draftFor(drafts,'A').pending;
+  drafts=editDraft(drafts,'A','goal','Never overwrite frozen payload');
+  drafts=editDraft(drafts,'B','goal','For B only');
+  assert.equal(draftFor(drafts,'B').pending,null);
+  assert.equal(draftFor(drafts,'A').pending,payload);
+  assert.deepEqual(payload.paths,['C:\\Dữ liệu\\Báo cáo.md']);
+  assert.equal(ackDraft(drafts,'B',id),drafts);
+  const after=ackDraft(drafts,'A',id);
+  assert.equal(draftFor(after,'A').goal,'');
+  assert.equal(draftFor(after,'B').goal,'For B only');
+});

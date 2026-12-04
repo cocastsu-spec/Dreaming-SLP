@@ -1,3 +1,4 @@
+import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
 import { activityRows, fromKernelSnapshot } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
@@ -11,14 +12,9 @@ const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
 const selectedRun = atom<string | null>(null)
 const requests = atom<{requestId: string, status: string, goal: string}[]>([])
-const taskGoal = atom('')
-const taskScope = atom('')
-const taskOutput = atom('')
-const taskCriteria = atom('')
-const taskPath = atom('')
+const taskDrafts = atom(new Map())
 const timelineRows = atom<{type: string, sequence: number, generation: number}[]>([])
 const timelineCursor = atom(0)
-const pendingTaskId = atom<string | null>(null)
 const activity = atom<ReturnType<typeof activityRows>>([])
 
 async function act(action: () => Promise<void>) {
@@ -35,6 +31,10 @@ async function selectRun(run: string) {
     set(timelineCursor, 0)
   }
   set(selectedRun, run)
+  const pending = draftFor(read(taskDrafts), run).pending
+  if (pending && Object.hasOwn(snapshot.state.taskRequests ?? {}, pending.requestId)) {
+    set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
+  }
   set(requests, Object.entries(snapshot.state.taskRequests ?? {}).map(([requestId, row]) => {
     const item = row as {status: string, goal: string}
     return {requestId, status: item.status, goal: item.goal}
@@ -81,7 +81,7 @@ export default function Panel() {
       })}>{run}</Button>
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         const reply = await plugin.request('dreaming.stop', {run})
-        set(activity, [])
+        if (read(selectedRun) === run) await selectRun(run)
         set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
@@ -127,25 +127,30 @@ function renderBot() {
 function renderTaskRequest() {
   const run = read(selectedRun)
   if (!run) return null
+  const draft = draftFor(read(taskDrafts), run)
+  const edit = (field: string, value: string) => set(taskDrafts, editDraft(read(taskDrafts), run, field, value))
   return <Stack gap="sm">
     <Heading>Gửi yêu cầu Task cho Lead</Heading>
-    <Input label="Mục tiêu Task" value={read(taskGoal)} onChange={v => set(taskGoal, v)} />
-    <Input label="Phạm vi" value={read(taskScope)} onChange={v => set(taskScope, v)} />
-    <Input label="Đầu ra" value={read(taskOutput)} onChange={v => set(taskOutput, v)} />
-    <Input label="Tiêu chí" value={read(taskCriteria)} onChange={v => set(taskCriteria, v)} />
-    <Input label="Đường dẫn tài liệu (tùy chọn)" value={read(taskPath)} onChange={v => set(taskPath, v)} />
-    <Button disabled={read(busy) || [taskGoal,taskScope,taskOutput,taskCriteria].some(field => !read(field).trim())}
+    <Input label="Mục tiêu Task" value={draft.goal} onChange={v => edit('goal', v)} />
+    <Input label="Phạm vi" value={draft.scope} onChange={v => edit('scope', v)} />
+    <Input label="Đầu ra" value={draft.output} onChange={v => edit('output', v)} />
+    <Input label="Tiêu chí" value={draft.criterion} onChange={v => edit('criterion', v)} />
+    <Input label="Đường dẫn tài liệu (tùy chọn)" value={draft.path} onChange={v => edit('path', v)} />
+    {draft.pending ? <Text>Đang chờ xác nhận. Gửi lại sẽ dùng đúng yêu cầu đã lưu của Run này.</Text> : null}
+    <Button disabled={read(busy) || (!draft.pending && !draftReady(draft))}
       onPress={() => void act(async () => {
-        const requestId = read(pendingTaskId) ?? await plugin.request('dreaming.requestTaskId', {})
-        set(pendingTaskId, requestId)
-        await plugin.request('dreaming.requestTask', {run, requestId, goal: read(taskGoal), scope: read(taskScope),
-          output: read(taskOutput), criteria: [read(taskCriteria)], paths: read(taskPath).trim() ? [read(taskPath)] : []})
-        set(pendingTaskId, null)
-        set(taskGoal, '')
-        set(taskPath, '')
+        if (!draftFor(read(taskDrafts), run).pending) {
+          const requestId = await plugin.request('dreaming.requestTaskId', {})
+          set(taskDrafts, freezeDraft(read(taskDrafts), run, requestId))
+        }
+        const pending = draftFor(read(taskDrafts), run).pending
+        if (!pending || pending.run !== run) return
+        const reply = await plugin.request('dreaming.requestTask', pending)
+        if (reply.requestId !== pending.requestId) throw new Error('UNVERIFIED_REQUEST')
+        set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
         await selectRun(run)
         set(status, 'Đã gửi yêu cầu. Chờ Lead duyệt; chưa giao Peer.')
-      })}>Gửi cho Lead</Button>
+      })}>{draft.pending ? 'Gửi lại đúng yêu cầu' : 'Gửi cho Lead'}</Button>
     {read(requests).map(row => <Text key={row.requestId}>{row.goal} · {row.status}</Text>)}
   </Stack>
 }
