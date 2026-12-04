@@ -1,8 +1,9 @@
 """Durable migration intents and Stop fencing; an adapter must supply native readback."""
 from dataclasses import asdict
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from .kernel import identifier
 from .providers import Binding, continuity
 from .store import Rejected, canonical
 
@@ -34,6 +35,45 @@ class Migrations:
             raise Rejected("STOPPED")
         return row["generation"], state
 
+    @staticmethod
+    def _matches(row, generation, state):
+        original = Binding(**json.loads(row["original"]))
+        task = state.get("tasks",{}).get(row["task"],{})
+        identity = {key:getattr(original,key) for key in ("provider","thread","worktree","peer")}
+        return (generation==row["run_epoch"] and task.get("attempt")==row["attempt"] and
+                task.get("binding")==identity and task.get("status") in {"IN_PROGRESS","REVIEWING"})
+
+    @staticmethod
+    def _view(row):
+        return {"migrationId":row["id"],"state":row["state"],"verdict":row["verdict"]}
+
+    def reconcile(self, actor, run, migration_id):
+        """Inspect a known request and persist the fence, without contacting the provider."""
+        identifier(run)
+        try:
+            valid_id = isinstance(migration_id,str) and str(UUID(migration_id)) == migration_id
+        except ValueError:
+            valid_id = False
+        if not valid_id:
+            raise Rejected("VALIDATION")
+        self.store._authorize(actor,"migration.manage","run/"+run)
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM provider_moves WHERE id=? AND run=?",(migration_id,run)).fetchone()
+            if row is None:
+                raise Rejected("NOT_FOUND")
+            if row["state"] != "pending":
+                return self._view(row)
+            try:
+                generation, state = self._state(db,run)
+            except Rejected as err:
+                if str(err) not in {"STOPPED","NOT_FOUND"}:
+                    raise
+                generation, state = None,{}
+            if self._matches(row,generation,state):
+                return self._view(row)
+            db.execute("UPDATE provider_moves SET state='fenced' WHERE id=? AND state='pending'",(migration_id,))
+            return {"migrationId":migration_id,"state":"fenced","verdict":None}
+
     def begin(self, actor, current, *, target_account, session_epoch, operation_key):
         if (not isinstance(current, Binding) or not isinstance(target_account, str) or target_account == current.account or
             type(session_epoch) is not int or session_epoch <= current.generation or not isinstance(operation_key,str) or
@@ -54,11 +94,19 @@ class Migrations:
             if existing:
                 if (existing["original"],existing["account"],existing["session_epoch"],existing["attempt"]) != (original,target_account,session_epoch,task["attempt"]):
                     raise Rejected("IDEMPOTENCY_CONFLICT")
-                return {"migrationId":existing["id"],"state":existing["state"],"verdict":existing["verdict"]}
+                return self._view(existing)
             live = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='pending'",
                               (current.run,current.task,current.peer)).fetchone()
             if live:
                 raise Rejected("MIGRATION_BUSY")
+            # Fencing proves that this request cannot update the Kernel; it
+            # does not prove whether the native side changed accounts already.
+            doubtful = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='fenced' "
+                                  "AND json_extract(original,'$.provider')=? AND json_extract(original,'$.thread')=? "
+                                  "AND json_extract(original,'$.worktree')=? LIMIT 1",
+                                  (current.run,current.task,current.peer,current.provider,current.thread,current.worktree)).fetchone()
+            if doubtful:
+                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
             recent = db.execute("SELECT observed,verdict FROM provider_moves WHERE run=? AND task=? AND peer=? "
                                 "AND run_epoch=? AND json_extract(original,'$.provider')=? AND json_extract(original,'$.thread')=? "
                                 "AND json_extract(original,'$.worktree')=? AND state='completed' "
@@ -91,14 +139,11 @@ class Migrations:
                 if str(err) != "STOPPED":
                     raise
                 version, state = None, {}
-            original = Binding(**json.loads(row["original"]))
-            task = state.get("tasks", {}).get(row["task"], {})
-            identity = {key: getattr(original, key) for key in ("provider", "thread", "worktree", "peer")}
-            if (version != row["run_epoch"] or task.get("attempt") != row["attempt"] or
-                task.get("binding") != identity or task.get("status") not in {"IN_PROGRESS", "REVIEWING"}):
+            if not self._matches(row,version,state):
                 if row["state"] == "pending":
                     db.execute("UPDATE provider_moves SET state='fenced' WHERE id=?", (migration_id,))
                 return {"state":"fenced","verdict":None}
+            original = Binding(**json.loads(row["original"]))
             verdict = continuity(original, observed, expected_account=row["account"], expected_generation=row["session_epoch"],
                                  challenge_match=marker_equal,native_readback=native_readback)
             readback = canonical(asdict(observed))

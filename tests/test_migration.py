@@ -63,6 +63,30 @@ class MigrationTests(unittest.TestCase):
             self.api.begin(self.actor,self.target,target_account="third",session_epoch=4,operation_key="old-target")
 
     def test_stop_before_late_provider_callback_fences_migration(self):
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"pending")
         Kernel(self.store).command(self.actor,"R","StopRun",{"version":4,"generation":1,"key":"stop","payload":{}})
         self.api = Migrations(Store(self.path))
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.api.reconcile(self.actor,"foreign",self.mid)
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid),
+                         {"migrationId":self.mid,"state":"fenced","verdict":None})
         self.assertEqual(self.check(self.target), {"state":"fenced","verdict":None})
+        self.assertEqual(Migrations(Store(self.path)).reconcile(self.actor,"R",self.mid)["state"],"fenced")
+
+    def test_attempt_change_fences_late_readback_but_does_not_retry_uncertain_native_move(self):
+        kernel=Kernel(self.store)
+
+        def send(subject, action, version, **payload):
+            principal=Principal(subject,frozenset({f"{action}@run/R"}))
+            return kernel.command(principal,"R",action,{
+                "version":version,"generation":1,"key":str(version),"payload":payload})
+
+        proof="a"*64
+        send("E","Handback",4,taskId="T",attempt=1,digest=proof,evidence=["candidate"])
+        send("reviewer","Review",5,taskId="T",attempt=1,digest=proof,checks={"fixture":False},findings=["fix"])
+        send("L","RequestRevision",6,taskId="T",attempt=1,digest=proof)
+        send("worker","ConfirmNativeBinding",7,taskId="T",attempt=2,peer="E",worktree="W",provider="codex",thread="native-thread")
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
+        self.assertEqual(self.check(self.target),{"state":"fenced","verdict":None})
+        with self.assertRaisesRegex(Rejected,"MIGRATION_RECONCILIATION_REQUIRED"):
+            self.api.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="replay-new")
