@@ -21,7 +21,7 @@ from .store import Store
 
 
 class LocalRuntime:
-    def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None):
+    def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None, retain_mcp_artifacts=False):
         self.store = Store(db_path)
         self.a2a = A2AGateway(self.store)
         self.automation = Automation(self.store, secret_resolver=resolve_webhook_secret)
@@ -36,7 +36,7 @@ class LocalRuntime:
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
         self.remote = Remote(self.store)
-        self.mcp = ToolFabric(self.store)
+        self.mcp = ToolFabric(self.store, retain_large_results=retain_mcp_artifacts)
         self.migrations = Migrations(self.store)
         self.provider_leases = Leases(self.store)
         self.telemetry = TraceBuffer()

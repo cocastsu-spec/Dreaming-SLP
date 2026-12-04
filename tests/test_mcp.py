@@ -181,7 +181,7 @@ for line in sys.stdin:
             sys.exit(0)
         if behavior == "sleep":
             time.sleep(4)
-        result = {"content":[{"type":"text","text":marker}]}
+        result = {"content":[{"type":"text","text":marker * 71680 if behavior == "large" else marker}]}
     else:
         continue
     print(json.dumps({"jsonrpc":"2.0", "id":message["id"], "result":result}), flush=True)
@@ -266,3 +266,61 @@ for line in sys.stdin:
                 self.fabric.dispatch_local(self.peer,self.worker,self.scope,queued["callId"],self.args,connection)
             self.assertEqual(self.fabric.status(self.peer,self.scope,queued["callId"])["status"],"queued")
         self.assertFalse(log.exists())
+
+    def test_opt_in_stdio_oversize_ref_is_scoped_across_restart_and_revocation(self):
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time,retain_large_results=True)
+        permitted = self.principal("peer","invoke","artifact")
+        outsider = self.principal("other","invoke","artifact")
+        log, connection = self.connect("B",behavior="large")
+        with connection:
+            self.ref_b, = self.fabric.refresh_local(self.lead,self.scope,connection,expected_version="1")
+            self.grant(self.ref_b)
+            self.grant(self.ref_b,actor=outsider)
+            call = self.enqueue()["callId"]
+            dispatched = self.fabric.dispatch_local(self.peer,self.worker,self.scope,call,self.args,connection)
+            self.assertEqual(dispatched["status"],"result_stored")
+            self.assertNotIn("artifact",dispatched)
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+        fetched=self.fabric.result(permitted,self.scope,call)
+        self.assertIsNone(fetched["output"])
+        self.assertGreater(fetched["artifact"]["size"],64*1024)
+        self.assertNotIn("artifact",self.fabric.result(self.peer,self.scope,call))
+        result=self.fabric.read_result_artifact(permitted,self.scope,call)
+        self.assertEqual(result["sha256"],fetched["artifact"]["sha256"])
+        self.assertEqual(result["output"]["content"][0]["text"],"B"*71680)
+        with self.assertRaisesRegex(Rejected,"NOT_FOUND"):
+            self.fabric.read_result_artifact(outsider,self.scope,call)
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.fabric.read_result_artifact(self.peer,self.scope,call)
+        self.fabric.revoke(self.lead,self.scope,"peer","B","read")
+        self.grant(self.ref_b)
+        with self.assertRaisesRegex(Rejected,"STALE_POLICY"):
+            self.fabric.read_result_artifact(permitted,self.scope,call)
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(),["B"])
+
+    def test_opt_in_artifact_expires_and_validates_integrity(self):
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time,retain_large_results=True)
+        self.ref_b, = self.fabric.register(self.lead,self.scope,"B",[self.tool(result_limit=32)],version="1")
+        self.grant(self.ref_b)
+        reader = self.principal("peer","invoke","artifact")
+        call = self.enqueue()["callId"]
+        _,token = self.fabric.claim(self.peer,self.scope,call,self.args)
+        self.assertEqual(self.fabric.finish(self.worker,self.scope,call,token,
+                         outcome="completed",result="fixture"*60)["status"],"result_stored")
+        with self.fabric.store.transaction() as db:
+            db.execute("UPDATE mcp_result_artifacts SET content=zeroblob(size) WHERE call=?",(call,))
+        with self.assertRaisesRegex(Rejected,"MCP_ARTIFACT_INTEGRITY"):
+            self.fabric.read_result_artifact(reader,self.scope,call)
+        self.policy_time += 24*60*60
+        self.assertNotIn("artifact",self.fabric.result(reader,self.scope,call))
+        with self.assertRaisesRegex(Rejected,"MCP_ARTIFACT_UNAVAILABLE"):
+            self.fabric.read_result_artifact(reader,self.scope,call)
+
+    def test_result_beyond_artifact_ceiling_is_omitted_without_retry(self):
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time,retain_large_results=True)
+        self.grant(self.ref_b)
+        call = self.enqueue()["callId"]
+        _,token = self.fabric.claim(self.peer,self.scope,call,self.args)
+        done=self.fabric.finish(self.worker,self.scope,call,token,outcome="completed",result="x"*(81*1024))
+        self.assertEqual(done["status"],"result_omitted")
+        self.assertIsNone(self.fabric.claim(self.peer,self.scope,call,self.args)[1])

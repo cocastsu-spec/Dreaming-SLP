@@ -22,6 +22,10 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _ARGUMENT_LIMIT = 16 * 1024
 _RESULT_LIMIT = 64 * 1024
+_ARTIFACT_LIMIT = 80 * 1024
+_ARTIFACT_SCOPE_BYTES = 1024 * 1024
+_ARTIFACT_SCOPE_COUNT = 64
+_ARTIFACT_TTL = 24 * 60 * 60
 _JSON_TYPES = {"object", "array", "string", "boolean", "integer", "number", "null"}
 
 
@@ -175,8 +179,11 @@ class Tool:
 
 
 class ToolFabric:
-    def __init__(self, store, *, now=time.time):
+    def __init__(self, store, *, now=time.time, retain_large_results=False):
+        if type(retain_large_results) is not bool:
+            raise Rejected("VALIDATION")
         self.store, self.now = store, now
+        self.retain_large_results = retain_large_results
         with store.transaction() as db:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS mcp_servers (scope TEXT, server TEXT, revision INTEGER NOT NULL,"
@@ -191,6 +198,9 @@ class ToolFabric:
                 " grant_revision INTEGER NOT NULL, server_revision INTEGER NOT NULL, effect TEXT NOT NULL,"
                 " result_limit INTEGER NOT NULL, status TEXT NOT NULL, claim TEXT, result TEXT, receipt TEXT,"
                 " UNIQUE(scope,actor,opkey))",
+                "CREATE TABLE IF NOT EXISTS mcp_result_artifacts (call TEXT PRIMARY KEY, scope TEXT NOT NULL,"
+                " size INTEGER NOT NULL, digest TEXT NOT NULL, expires REAL NOT NULL, content BLOB NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS mcp_result_artifacts_scope ON mcp_result_artifacts(scope,expires)",
                 "CREATE TABLE IF NOT EXISTS mcp_audit (seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, subject TEXT NOT NULL,"
                 " operation TEXT NOT NULL, resource TEXT NOT NULL, revision INTEGER, observed REAL NOT NULL)",
             ):
@@ -480,10 +490,36 @@ class ToolFabric:
                     # Completion of the operation remains durable, never re-run it
                     # just because the result cannot be stored.
                     status = "result_omitted"
+                    if self.retain_large_results and row["status"] == "in_flight" and self._retain_result(db,row,result):
+                        status = "result_stored"
             db.execute("UPDATE mcp_calls SET status=?,result=?,receipt=? WHERE id=?",
                        (status, data, effect_receipt, call_id))
             self._audit(db, scope, worker, status, call_id, row["grant_revision"])
             return self._receipt(self._call(db, scope, call_id))
+
+    def _retain_result(self, db, row, result):
+        try:
+            data = _blob(result,_ARTIFACT_LIMIT)
+        except Rejected:
+            return False
+        now = self.now()
+        live = db.execute("""SELECT 1 FROM mcp_grants g JOIN mcp_servers s ON s.scope=g.scope AND s.server=g.server
+                             WHERE g.scope=? AND g.subject=? AND g.server=? AND g.name=? AND g.schema=?
+                             AND g.revision=? AND s.revision=? AND g.enabled=1 AND g.invokable=1 AND s.enabled=1
+                             AND (g.expires IS NULL OR g.expires>?)""",
+                          (row["scope"],row["actor"],row["server"],row["name"],row["schema"],
+                           row["grant_revision"],row["server_revision"],now)).fetchone()
+        if live is None:
+            return False
+        db.execute("DELETE FROM mcp_result_artifacts WHERE scope=? AND expires<=?",(row["scope"],now))
+        stored, total = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(size),0) FROM mcp_result_artifacts WHERE scope=?",(row["scope"],)
+        ).fetchone()
+        if stored >= _ARTIFACT_SCOPE_COUNT or total + len(data) > _ARTIFACT_SCOPE_BYTES:
+            return False
+        db.execute("INSERT INTO mcp_result_artifacts VALUES(?,?,?,?,?,?)",
+                   (row["id"],row["scope"],len(data),sha256(data).hexdigest(),now+_ARTIFACT_TTL,data))
+        return True
 
     def reconcile(self, worker, scope, call_id, *, applied, effect_receipt):
         self._scope(worker, "worker", scope)
@@ -499,16 +535,45 @@ class ToolFabric:
             self._audit(db, scope, worker, status, call_id, row["grant_revision"])
             return self._receipt(self._call(db, scope, call_id))
 
+    def _authorize_result(self, db, actor, scope, call_id):
+        row = self._call(db, scope, call_id, actor)
+        ref = ToolRef(row["server"],row["name"],row["schema"])
+        tool = self._tool(db,scope,ref)
+        grant = self._grant(db,actor,scope,ref,invoke=True)
+        if tool["server_revision"] != row["server_revision"] or grant["revision"] != row["grant_revision"]:
+            raise Rejected("STALE_POLICY")
+        return row
+
     def result(self, actor, scope, call_id):
         self._scope(actor, "invoke", scope)
         with self.store.transaction() as db:
-            row = self._call(db, scope, call_id, actor)
-            ref = ToolRef(row["server"], row["name"], row["schema"])
-            tool = self._tool(db, scope, ref)
-            grant = self._grant(db, actor, scope, ref, invoke=True)
-            if tool["server_revision"] != row["server_revision"] or grant["revision"] != row["grant_revision"]:
-                raise Rejected("STALE_POLICY")
-            return {**self._receipt(row), "output": json.loads(row["result"]) if row["result"] is not None else None}
+            row = self._authorize_result(db,actor,scope,call_id)
+            result = {**self._receipt(row), "output":json.loads(row["result"]) if row["result"] is not None else None}
+            if row["status"] == "result_stored" and f"mcp.artifact@{scope}" in actor.grants:
+                artifact = db.execute("SELECT size,digest FROM mcp_result_artifacts WHERE call=? AND scope=? AND expires>?",
+                                      (call_id,scope,self.now())).fetchone()
+                if artifact:
+                    result["artifact"] = {"callId":call_id,"size":artifact["size"],"sha256":artifact["digest"]}
+            return result
+
+    def read_result_artifact(self, actor, scope, call_id):
+        self._scope(actor, "invoke", scope)
+        self._scope(actor, "artifact", scope)
+        with self.store.transaction() as db:
+            row = self._authorize_result(db,actor,scope,call_id)
+            artifact = db.execute("""SELECT size,digest,CASE WHEN length(content)<=? THEN content END AS content
+                                     FROM mcp_result_artifacts WHERE call=? AND scope=? AND expires>?""",
+                                  (_ARTIFACT_LIMIT,call_id,scope,self.now())).fetchone()
+            if row["status"] != "result_stored" or artifact is None:
+                raise Rejected("MCP_ARTIFACT_UNAVAILABLE")
+            raw = artifact["content"]
+            if (not isinstance(raw,bytes) or len(raw) != artifact["size"] or
+                    sha256(raw).hexdigest() != artifact["digest"]):
+                raise Rejected("MCP_ARTIFACT_INTEGRITY")
+            try:
+                return {"callId":call_id,"sha256":artifact["digest"],"output":json.loads(raw)}
+            except (ValueError,RecursionError):
+                raise Rejected("MCP_ARTIFACT_INTEGRITY") from None
 
     def audit(self, actor, scope):
         self._scope(actor, "manage", scope)
