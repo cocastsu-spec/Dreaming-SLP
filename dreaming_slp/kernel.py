@@ -1,4 +1,5 @@
 """SLP task lifecycle. Only trusted adapters construct principals."""
+import json
 import re
 from hashlib import sha256
 
@@ -24,6 +25,47 @@ def digest(value):
 class Kernel:
     def __init__(self, store):
         self.store = store
+
+    def lead_requests(self, principal, run_id, options):
+        """Read a Run's review inbox through the authenticated Lead host only."""
+        stream = "run/" + identifier(run_id)
+        self.store._authorize(principal, "LeadRequests", stream)
+        if not isinstance(options, dict):
+            raise Rejected("VALIDATION")
+        detail = "requestId" in options
+        if detail and set(options) != {"requestId"}:
+            raise Rejected("VALIDATION")
+        if not detail and not set(options) <= {"after", "limit", "sequence"}:
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            if not row:
+                raise Rejected("NOT_FOUND")
+            state = json.loads(row["state"])
+            self._lead(principal.subject, state)
+            requests = state.get("taskRequests", {})
+            base = {"run":run_id,"sequence":row["version"],"generation":row["generation"]}
+            if detail:
+                request_id = identifier(options["requestId"])
+                item = requests.get(request_id)
+                if item is None:
+                    raise Rejected("NOT_FOUND")
+                safe = {key:item[key] for key in ("status","goal","scope","output","criteria","paths")}
+                return {**base,"request":{"requestId":request_id,**safe}}
+            limit, after = options.get("limit",20), options.get("after")
+            if type(limit) is not int or not 1<=limit<=40:
+                raise Rejected("VALIDATION")
+            if after is not None:
+                identifier(after)
+            if "sequence" in options:
+                if type(options["sequence"]) is not int or options["sequence"]!=row["version"]:
+                    raise Rejected("STALE_INBOX")
+            elif after is not None:
+                raise Rejected("VALIDATION")
+            keys = sorted(key for key,item in requests.items() if item["status"]=="PENDING_LEAD"
+                          and (after is None or key>after))
+            shown = [{"requestId":key,"goalPreview":requests[key]["goal"][:160]} for key in keys[:limit]]
+            return {**base,"requests":shown,"nextAfter":keys[limit-1] if len(keys)>limit else None}
 
     def command(self, principal, run_id, name, request, *, connection=None):
         stream = "run/" + identifier(run_id)

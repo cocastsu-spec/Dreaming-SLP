@@ -32,3 +32,14 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("Snapshot", {}, principal={"subject": "lead"})["error"], "VALIDATION")
         self.assertEqual(self.request("Snapshot", {}, stream="run/other")["error"], "SCOPE_DENIED")
         self.assertEqual(self.request("Shell", {"argv": ["echo", "hello"]})["error"], "UNSUPPORTED")
+
+    def test_lead_inbox_is_not_exposed_to_the_human_worker_grants(self):
+        create = {"key":"create","version":0,"generation":1,
+                  "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}}
+        self.assertTrue(self.request("CreateRun",create)["ok"])
+        self.assertEqual(self.request("LeadRequests",{})["error"],"SCOPE_DENIED")
+        self.command = self.command[:self.command.index("--subject")] + [
+            "--subject","lead","--grant","LeadRequests@run/R",
+        ]
+        self.assertEqual(self.request("LeadRequests",{})["result"]["requests"],[])
+        self.assertEqual(self.request("Snapshot",{})["error"],"SCOPE_DENIED")

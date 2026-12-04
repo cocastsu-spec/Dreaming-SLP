@@ -14,7 +14,7 @@ from .store import Principal, Rejected, Store, canonical
 
 MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
-OPERATIONS = {"read", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
+OPERATIONS = {"read", "LeadRequests", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer", "ConfirmPeerStop"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage"}
 
@@ -43,6 +43,8 @@ def dispatch(store, principal, request):
     if not stream.startswith("run/"):
         raise Rejected("VALIDATION")
     run_id = identifier(stream.removeprefix("run/"))
+    if action == "LeadRequests":
+        return Kernel(store).lead_requests(principal,run_id,body)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
     if action == "Events" and set(body) <= {"after", "limit"}:
