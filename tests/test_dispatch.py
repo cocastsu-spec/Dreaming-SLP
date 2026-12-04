@@ -225,6 +225,47 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(reply["status"],"uncertain")
         self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
 
+    def test_peer_stop_skips_provider_only_when_launch_was_never_claimed(self):
+        dispatcher=Dispatcher(self.store)
+        scoped=Principal(self.host.subject,self.host.grants | {"native.stop@run/R"})
+        self.send("human","StopPeer",3,taskId="job",peer="peer",attempt=1)
+        result=dispatcher.stop_registered_peer_once(scoped,"R",lambda *_: self.fail("unexpected native stop"))
+        self.assertEqual(result["status"],"applied")
+        state=self.store.snapshot(scoped,"run/R")["state"]
+        self.assertEqual(state["tasks"]["job"]["status"],"STOPPED")
+        self.assertFalse(state["stopped"])
+
+    def test_peer_stop_never_assumes_claimed_launch_was_unsent(self):
+        dispatcher=Dispatcher(self.store)
+        scoped=Principal(self.host.subject,self.host.grants | {"native.stop@run/R"})
+        self.assertIsNotNone(dispatcher.effects.claim(scoped,"run/R",kinds=("launch",)))
+        self.send("human","StopPeer",3,taskId="job",peer="peer",attempt=1)
+        invoked=[]
+        result=dispatcher.stop_registered_peer_once(scoped,"R",lambda *args: invoked.append(args))
+        self.assertEqual(result["status"],"uncertain")
+        self.assertEqual(invoked,[])
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]["status"],"STOPPING")
+
+    def test_registered_peer_stop_uses_exact_prior_native_target_for_unsent_revision(self):
+        dispatcher,scoped,_=self.prepare_revision()
+        scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
+        self.send("human","StopPeer",7,taskId="job",peer="peer",attempt=2)
+        def stop(target,effect,generation):
+            self.assertEqual((target.agent,target.thread,target.attempt),("agent-1","native",1))
+            return NativeTargetStop(effect,generation,target,True)
+        self.assertEqual(dispatcher.stop_registered_peer_once(scoped,"R",stop)["status"],"applied")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]["status"],"STOPPED")
+
+    def test_registered_peer_stop_rejects_receipt_after_run_fence(self):
+        dispatcher,scoped,_=self.prepare_revision()
+        scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
+        self.send("human","StopPeer",7,taskId="job",peer="peer",attempt=2)
+        def stop(target,effect,generation):
+            self.send("human","StopRun",8)
+            return NativeTargetStop(effect,generation,target,True)
+        self.assertEqual(dispatcher.stop_registered_peer_once(scoped,"R",stop)["status"],"uncertain")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+
     def prepare_required_skill_task(self):
         self.assertEqual(Dispatcher(self.store).launch_once(self.host,"R",self.launch)["status"],"applied")
         self.send("lead","AddTask",4,taskId="with-skill",criteria=["fixture"],

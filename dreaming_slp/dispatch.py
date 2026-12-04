@@ -221,6 +221,24 @@ class Dispatcher:
             return {"status":"uncertain","effectId":claim.effect_id}
 
 
+    def stop_registered_peer_once(self, host, run, stop_target):
+        """Acknowledge only an exact quiesced target or an atomically fenced unsent launch."""
+        self.store._authorize(host,"native.stop","run/"+identifier(run))
+
+        def stop(request):
+            effect, generation = request["effectId"], request["generation"]
+            target = self.native.target_for_peer_stop(host,run,request["taskId"],generation)
+            if target is not None:
+                receipt = stop_target(target,effect,generation)
+                if (type(receipt) is not NativeTargetStop or receipt.target!=target or
+                    receipt.effect_id!=effect or type(receipt.generation) is not int or
+                    receipt.generation!=generation or receipt.quiesced is not True):
+                    raise Rejected("STOP_READBACK_UNVERIFIED")
+            return NativePeerStop(effect,request["peer"],request["worktree"],request["attempt"],
+                                  request["binding"],True)
+
+        return self.stop_peer_once(host,run,stop)
+
     def stop_peer_once(self, host, run, stop_adapter):
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmPeerStop",stream)

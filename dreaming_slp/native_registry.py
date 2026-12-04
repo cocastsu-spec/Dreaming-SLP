@@ -199,6 +199,36 @@ class NativeRegistry:
             # assignment does not prove a sibling assignment never launched.
             return tuple(targets), tuple(sorted(unresolved))
 
+    def target_for_peer_stop(self, actor, run, task_id, generation):
+        """Return the pinned target, or None only for a proven unsent launch."""
+        self.store._authorize(actor,"native.stop","run/"+run)
+        with self.store.transaction() as db:
+            row=db.execute("SELECT state,generation FROM aggregates WHERE stream=?",("run/"+run,)).fetchone()
+            if not row or type(generation) is not int or generation!=row["generation"]:
+                raise Rejected("STALE_GENERATION")
+            state=json.loads(row["state"])
+            task=state.get("tasks",{}).get(task_id,{})
+            if state.get("stopped") or task.get("status")!="STOPPING":
+                raise Rejected("STOP_NOT_PENDING")
+            native=db.execute("SELECT record FROM native_targets WHERE run=? AND task=? AND state='active'",
+                              (run,task_id)).fetchone()
+            if native:
+                target=NativeTarget(**json.loads(native["record"]))
+                self.store._authorize(actor,"native.host","host/"+target.host)
+                if not self._matches_stop_target(db,target,task,generation):
+                    raise Rejected("STOP_TARGET_UNVERIFIED")
+                return target
+            if task.get("binding") is None and task.get("stateBeforeStop")=="ASSIGNED":
+                rows=db.execute(
+                    "SELECT state,claim FROM effects WHERE stream=? AND generation=?"
+                    " AND json_extract(body,'$.kind')='launch' AND json_extract(body,'$.taskId')=?"
+                    " AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.peer')=?"
+                    " AND json_extract(body,'$.worktree')=?",
+                    ("run/"+run,generation,task_id,task["attempt"],task["peer"],task["worktree"])).fetchall()
+                if len(rows)==1 and tuple(rows[0])==("fenced",None):
+                    return None
+            raise Rejected("STOP_TARGET_UNVERIFIED")
+
     @staticmethod
     def _matches_stop_target(db,target,task,run_epoch):
         binding={"provider":target.provider,"thread":target.thread,"peer":target.peer,"worktree":target.worktree}
