@@ -43,7 +43,32 @@ class Runbox:
             path.mkdir(mode=0o700)
         return path
 
-    def allocate(self, key, commit, *, tier="worktree"):
+    def _registered_allocation(self, location, key):
+        manifest = location / "allocation.json"
+        work = location / "work"
+        if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 8192:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        try:
+            prior = json.loads(manifest.read_text(encoding="utf-8"))
+        except (ValueError,OSError) as exc:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED") from exc
+        if (not isinstance(prior,dict) or set(prior)!={"version","key","base","tier","repo"} or
+            type(prior["version"]) is not int or prior["version"]!=1 or prior["key"]!=key or
+            prior["repo"]!=str(self.repo) or prior["tier"]!="worktree" or
+            not isinstance(prior["base"],str) or not _COMMIT.fullmatch(prior["base"])):
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        if not work.is_dir() or work.resolve()!=work:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        common = _git(work,"rev-parse","--path-format=absolute","--git-common-dir")
+        expected = _git(self.repo,"rev-parse","--path-format=absolute","--git-common-dir")
+        entries = _git(self.repo,"worktree","list","--porcelain","-z").split("\0")
+        if Path(common).resolve()!=Path(expected).resolve() or not any(
+            item.startswith("worktree ") and Path(item[9:]).resolve()==work for item in entries
+        ):
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        return prior
+
+    def allocate(self, key, commit, *, tier="worktree", reuse=True):
         if tier not in self.tiers:
             raise RunboxError("UNSUPPORTED_ISOLATION_TIER")
         if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
@@ -55,23 +80,10 @@ class Runbox:
         try:
             location.mkdir(mode=0o700)
         except FileExistsError:
-            if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size>8192:
-                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
-            try:
-                prior=json.loads(manifest.read_text(encoding="utf-8"))
-            except (ValueError,OSError) as exc:
-                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED") from exc
-            if prior!={"version":1,"key":key,"base":commit,"tier":tier,"repo":str(self.repo)}:
+            if not reuse:
+                raise RunboxError("FRESH_ALLOCATION_REQUIRED")
+            if self._registered_allocation(location,key)["base"]!=commit:
                 raise RunboxError("ALLOCATION_CONFLICT")
-            if not work.is_dir() or work.resolve()!=work:
-                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
-            common=_git(work,"rev-parse","--path-format=absolute","--git-common-dir")
-            expected=_git(self.repo,"rev-parse","--path-format=absolute","--git-common-dir")
-            if Path(common).resolve()!=Path(expected).resolve():
-                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
-            entries = _git(self.repo,"worktree","list","--porcelain","-z").split("\0")
-            if not any(item.startswith("worktree ") and Path(item[9:]).resolve()==work for item in entries):
-                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
             return work
         try:
             for name in ("data", "tmp"):
@@ -110,6 +122,9 @@ class Runbox:
         work = location / "work"
         if not work.is_dir() or work.resolve() != work:
             raise RunboxError("NOT_READY")
+        allocation = self._registered_allocation(location,key)
+        if _git(work,"rev-parse","HEAD")!=allocation["base"]:
+            return {"status":"retained","reason":"worktree_head_changed"}
         if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignored"):
             return {"status": "retained", "reason": "worktree_files_present"}
         _git(self.repo, "worktree", "remove", str(work))
@@ -203,7 +218,11 @@ class Runbox:
             if sha256(data).hexdigest() != entry["sha256"]:
                 raise RunboxError("CHECKSUM_MISMATCH")
             prepared.append((name, data, entry["executable"]))
-        work = self.allocate(key, manifest["base"])
+        for path in seen:
+            parents = path.split("/")[:-1]
+            if any("/".join(parents[:depth]) in seen for depth in range(1,len(parents)+1)):
+                raise RunboxError("PATH_PREFIX_CONFLICT")
+        work = self.allocate(key, manifest["base"], reuse=False)
         # Check actual base paths again: a real checkout can introduce a symlink/submodule.
         changes = [(_contained(work, name), data, mode) for name, data, mode in prepared]
         if any(target.is_symlink() or (target.exists() and not target.is_file()) for target, _, _ in changes):

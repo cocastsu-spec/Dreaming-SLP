@@ -72,6 +72,35 @@ class RunboxTests(unittest.TestCase):
             self.box.restore("target", manifest)
         self.assertFalse((self.box.root / "target").exists())
 
+    def test_restore_never_overwrites_an_existing_allocation(self):
+        source = self.box.allocate("source", self.commit)
+        target = self.box.allocate("target", self.commit)
+        (source / "seed").write_text("snapshot",encoding="utf-8")
+        (target / "seed").write_text("keep existing edits",encoding="utf-8")
+        with self.assertRaisesRegex(RunboxError,"FRESH_ALLOCATION_REQUIRED"):
+            self.box.restore("target",self.box.snapshot("source"))
+        self.assertEqual((target/"seed").read_text(encoding="utf-8"),"keep existing edits")
+
+    def test_restore_rejects_file_directory_collision_before_allocating(self):
+        self.box.allocate("source",self.commit)
+        manifest=self.box.snapshot("source")
+        manifest["entries"].append({**manifest["entries"][0],"path":"SEED/subfile"})
+        with self.assertRaisesRegex(RunboxError,"PATH_PREFIX_CONFLICT"):
+            self.box.restore("target",manifest)
+        self.assertFalse((self.box.root/"target").exists())
+
+    def test_release_retains_clean_detached_commit_and_checks_allocation_receipt(self):
+        work = self.box.allocate("committed",self.commit)
+        subprocess.run(["git","-C",str(work),"-c","user.name=fixture","-c","user.email=fixture@example.invalid",
+                        "commit","--allow-empty","-qm","candidate"],check=True)
+        self.assertEqual(self.box.release_worktree("committed"),{"status":"retained","reason":"worktree_head_changed"})
+        self.assertTrue(work.is_dir())
+        clean = self.box.allocate("unverified",self.commit)
+        (clean.parent/"allocation.json").write_text("{}",encoding="utf-8")
+        with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
+            self.box.release_worktree("unverified")
+        self.assertTrue(clean.is_dir())
+
 
     def test_retry_returns_same_registered_worktree_and_preserves_dirty_edits(self):
         first=self.box.allocate("repeat",self.commit)
