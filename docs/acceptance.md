@@ -97,3 +97,11 @@ Release: NOT READY. Linux domain tests are not Windows/Orca installation evidenc
 ## Foundation checks
 
 Six Linux tests cover serialized mutation, receipt replay, scoped reads, rollback and Stop fencing. No acceptance row is promoted on that evidence alone.
+
+## Kernel and Runbox checks
+
+Linux domain/fixture tests exercise dependency gating, rejection of a foreign or stale review, same-Peer revision with a new-thread negative control, and fenced launch after Stop. The Git backend creates detached worktrees pinned to a full SHA, with distinct data and temporary folders. It refuses an OS-isolation request rather than treating a worktree as a sandbox. Release preserves runtime evidence and refuses to discard dirty files.
+
+## 1.3.0 interoperability
+
+The Windows reference archive was verified against the documented SHA-256 and used as a read-only behavioral reference. Its worker explicitly requires drive-letter paths and executables ending in `.exe`, and the adapter contains Windows-specific profile and process code. The portable domain does not yet replace or wire into that worker. Neither native Orca integration nor the legacy data opening/rollback gate is verified.
