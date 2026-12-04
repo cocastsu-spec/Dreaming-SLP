@@ -105,3 +105,5 @@ Linux domain/fixture tests exercise dependency gating, rejection of a foreign or
 ## 1.3.0 interoperability
 
 The Windows reference archive was verified against the documented SHA-256 and used as a read-only behavioral reference. Its worker explicitly requires drive-letter paths and executables ending in `.exe`, and the adapter contains Windows-specific profile and process code. The portable domain does not yet replace or wire into that worker. Neither native Orca integration nor the legacy data opening/rollback gate is verified.
+
+The new worker registration was exercised from Node using an Orca API fixture and a real Python process. It does not require a child shell. The fixture checks Unicode data, panel scoping, foreign Run denial, and persisted Stop. The host manifest and TSX panel have not been loaded by a real Orca Desktop profile. Native provider dispatch, account migration, installer, motion, and integrated journeys remain unchecked.

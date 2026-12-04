@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 2,
+  "id": "slp-control",
+  "name": "Dreaming-SLP",
+  "version": "0.1.0",
+  "description": "Dreaming-SLP Command Center",
+  "engines": {"orca": ">=1.4.274"},
+  "execution": "trusted-worker",
+  "main": "worker/main.mjs",
+  "pluginApi": 1,
+  "contributes": {"panels": [{"id": "slp-control", "title": "Dreaming-SLP", "icon": "layers", "entry": "src/panel.tsx", "ui": "components"}]},
+  "capabilities": [{"kind": "workspace:read"}, {"kind": "storage:own"}]
+}

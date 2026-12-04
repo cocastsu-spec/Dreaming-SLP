@@ -1,0 +1,117 @@
+import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const ID = /^[a-z0-9_-]{1,80}$/i;
+const PANEL = 'slp-control';
+const KEY = 'portable.runs.v1';
+const LIMIT = 1024 * 1024;
+
+function checkContext(context) {
+  if (context?.signal?.aborted ||
+      context?.panel?.surface !== 'panel' ||
+      context.panel.contributionId !== PANEL) throw new Error('SCOPE_DENIED');
+}
+
+export async function bridge(cfg, run, operation, body, signal) {
+  if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
+    throw new Error('INVALID_RUNTIME_CONFIG');
+  }
+  const stream = 'run/' + run;
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'StopRun': 'StopRun'};
+  if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
+  if (signal?.aborted) throw new Error('CANCELLED');
+  const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
+  if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
+  const args = ['-B', '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
+                '--grant', grants[operation] + '@' + stream];
+  return new Promise((done, fail) => {
+    const child = spawn(cfg.python, args, {cwd: cfg.source, shell: false, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'], signal, env: Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => ['PATH', 'SYSTEMROOT', 'WINDIR', 'LANG', 'TEMP', 'TMP'].includes(key.toUpperCase()))
+      )});
+    let received = 0;
+    const chunks = [];
+    const timer = setTimeout(() => {child.kill(); fail(new Error('OUTCOME_UNCERTAIN'));}, 15000);
+    child.stdin.on('error', () => {clearTimeout(timer); fail(new Error('OUTCOME_UNCERTAIN'));});
+    child.on('error', () => {clearTimeout(timer); fail(new Error('BRIDGE_UNAVAILABLE'));});
+    child.stdout.on('data', chunk => {
+      received += chunk.length;
+      if (received > LIMIT) {child.kill(); clearTimeout(timer); fail(new Error('TOO_LARGE'));}
+      else chunks.push(chunk);
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) return fail(new Error('OUTCOME_UNCERTAIN'));
+      try {
+        const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (message.ok === true) done(message.result);
+        else fail(new Error(typeof message.error === 'string' && /^[A-Z_]{1,40}$/.test(message.error)
+          ? message.error : 'INVALID_BRIDGE_RESPONSE'));
+      } catch {fail(new Error('INVALID_BRIDGE_RESPONSE'));}
+    });
+    child.stdin.end(input);
+  });
+}
+
+export function register(orca, cfg) {
+  let queue = Promise.resolve();
+  const serialize = operation => {
+    const outcome = queue.then(operation);
+    queue = outcome.catch(() => undefined);
+    return outcome;
+  };
+  async function list() {
+    const data = await orca.storage.get(KEY);
+    return Array.isArray(data) ? data.filter(run => typeof run === 'string' && ID.test(run)) : [];
+  }
+  async function health(context) {
+    checkContext(context);
+    const configured = [cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p));
+    if (!configured) return {registered: true, backend: 'unconfigured'};
+    try {
+      const [python, source, data] = await Promise.all([stat(cfg.python), stat(resolve(cfg.source, 'dreaming_slp', 'bridge.py')), stat(cfg.data)]);
+      return {registered: true, backend: python.isFile() && source.isFile() && data.isDirectory() ? 'paths-present' : 'unavailable'};
+    } catch {return {registered: true, backend: 'unavailable'};}
+  }
+  return [
+    orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
+    orca.panels.handle('dreaming.runs', (_, ctx) => {checkContext(ctx); return list();}),
+    orca.panels.handle('dreaming.create', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'objective' || typeof input.objective !== 'string' ||
+          input.objective.trim().length === 0 || input.objective.length > 4096) throw new Error('VALIDATION');
+      const current = await list();
+      if (current.length >= 500) throw new Error('CAPACITY');
+      const run = randomUUID();
+      // Preserve the run key before sending so an uncertain result stays discoverable.
+      await orca.storage.set(KEY, [...current, run]);
+      await bridge(cfg, run, 'CreateRun', {key: run, version: 0, generation: 1,
+        payload: {lead: 'lead-' + run, supervisor: 'supervisor-' + run, objective: input.objective}}, ctx.signal);
+      return run;
+    })),
+    orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+      if (snapshot.state.stopped) return {status: 'STOPPING'};
+      return (await bridge(cfg, input.run, 'StopRun', {key: 'stop-' + snapshot.generation,
+        version: snapshot.sequence, generation: snapshot.generation, payload: {}}, ctx.signal)).data;
+    })),
+  ];
+}
+
+let handles = [];
+export default function activate(orca) {
+  handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
+    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA});
+}
+export function deactivate() {
+  for (const handle of handles.splice(0)) handle.dispose();
+}
