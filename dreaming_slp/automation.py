@@ -424,6 +424,29 @@ class Automation:
 
     def set_enabled(self, actor, trigger_id, enabled, *, now, expected_generation=None):
         self._authorize(actor, "manage", trigger_id)
+        return self._set_enabled(actor, trigger_id, enabled, now=now, expected_generation=expected_generation)
+
+    def set_bot_schedule_enabled(self, actor, bot, trigger_id, enabled, *, now, expected_generation):
+        from .bots import Bots
+
+        self.store._authorize(actor, "bot.manage", "bot/" + _token(bot))
+        _token(trigger_id)
+        _integer(expected_generation, 1, 2**63-1)
+
+        def check_scope(db, trigger):
+            if (trigger["kind"] != "schedule" or trigger["target_bot"] != bot or
+                Bots._profile(db, bot)["owner"] != actor.subject):
+                raise Rejected("SCOPE_DENIED")
+
+        try:
+            return self._set_enabled(actor, trigger_id, enabled, now=now, expected_generation=expected_generation,
+                                     check_scope=check_scope)
+        except Rejected as exc:
+            if str(exc) == "NOT_FOUND":
+                raise Rejected("SCOPE_DENIED") from None
+            raise
+
+    def _set_enabled(self, actor, trigger_id, enabled, *, now, expected_generation, check_scope=None):
         now = _timestamp(now)
         if type(enabled) is not bool:
             raise Rejected("VALIDATION")
@@ -433,6 +456,8 @@ class Automation:
             trigger = self._trigger(db, trigger_id)
             if trigger["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
+            if check_scope is not None:
+                check_scope(db, trigger)
             generation = trigger["generation"]
             if expected_generation is not None and generation != expected_generation:
                 raise Rejected("STALE_GENERATION")

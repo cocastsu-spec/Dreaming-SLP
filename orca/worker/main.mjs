@@ -22,10 +22,11 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const bot = ['BotCreate', 'BotHistory', 'BotPause'].includes(operation);
+  const bot = ['BotCreate', 'BotHistory', 'BotPause', 'BotScheduleSetEnabled'].includes(operation);
   const stream = (bot ? 'bot/' : 'run/') + run;
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'Events': 'read', 'StopRun': 'StopRun',
-    'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotPause': 'bot.manage'};
+    'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
+    'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
@@ -253,6 +254,15 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.bot, 'BotPause', {epoch: input.epoch, enabled: input.enabled}, ctx.signal);
+    })),
+    orca.panels.handle('dreaming.botScheduleSetEnabled', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,generation,triggerId' ||
+          typeof input.triggerId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.triggerId) ||
+          typeof input.enabled !== 'boolean' || !Number.isSafeInteger(input.generation) || input.generation < 1 ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      const {bot, ...body} = input;
+      return bridge(cfg, bot, 'BotScheduleSetEnabled', body, ctx.signal);
     })),
     orca.panels.handle('dreaming.stopPeer', (input, ctx) => serialize(async () => {
       checkContext(ctx);

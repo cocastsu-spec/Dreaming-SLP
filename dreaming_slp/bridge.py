@@ -18,7 +18,8 @@ MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
-BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage"}
+BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage",
+                  "BotScheduleSetEnabled": "bot.manage"}
 
 
 def dispatch(store, principal, request, *, native_activity_host=None):
@@ -42,6 +43,10 @@ def dispatch(store, principal, request, *, native_activity_host=None):
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
+        if action == "BotScheduleSetEnabled" and set(body) == {"triggerId", "enabled", "generation"}:
+            return Automation(store).set_bot_schedule_enabled(
+                principal, bot_id, body["triggerId"], body["enabled"], now=int(time.time()),
+                expected_generation=body["generation"])
         raise Rejected("VALIDATION")
     if not stream.startswith("run/"):
         raise Rejected("VALIDATION")

@@ -169,6 +169,26 @@ class AutomationTests(unittest.TestCase):
         self.assertIsNone(self.automation.claim(self.worker, "schedule", now=now + 4))
         self.assertIsNotNone(self.automation.claim(self.worker, "schedule", now=now + 5))
 
+    def test_bot_scoped_schedule_control_fences_claimed_occurrence(self):
+        from dreaming_slp.bots import Bots
+        actor=Principal("owner",frozenset({"bot.manage@bot/B"}))
+        Bots(self.store).create(actor,"B","Schedule fixture")
+        first,later,*_=self.schedule()
+        self.automation.collect_due(self.scheduler,"schedule",now=first.instant)
+        stale=self.automation.claim(self.worker,"schedule",now=first.instant)
+        pause=self.automation.set_bot_schedule_enabled(actor,"B","schedule",False,now=first.instant,
+                                                       expected_generation=1)
+        self.assertEqual(pause["generation"],2)
+        reopened=Automation(Store(self.path))
+        resumed=reopened.set_bot_schedule_enabled(actor,"B","schedule",True,now=first.instant+1,
+                                                   expected_generation=2)
+        self.assertEqual(resumed["generation"],3)
+        with self.assertRaisesRegex(Rejected,"STALE_GENERATION"):
+            reopened.wake(self.worker,stale,now=first.instant+2,create_run=self.local_run)
+        self.assertEqual(reopened.occurrence(self.worker,"schedule",stale.event_key)["status"],"suppressed")
+        self.assertEqual(self.count_runs(),0)
+        self.assertEqual(len(reopened.collect_due(self.scheduler,"schedule",now=later.instant)["occurrences"]),1)
+
     def test_owner_and_runtime_target_grants(self):
         unauthorized = Principal("blocked", frozenset({"manage@trigger/schedule"}))
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):

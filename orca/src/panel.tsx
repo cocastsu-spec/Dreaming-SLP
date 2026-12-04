@@ -8,7 +8,7 @@ const botGoal = atom('')
 const botBudget = atom('1')
 const pendingBot = atom<{bot: string, objective: string, budget: number} | null>(null)
 const bots = atom<string[]>([])
-type ScheduleSummary = {triggerId: string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
+type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   runs: {run: string}[], schedules: ScheduleSummary[]} | null>(null)
@@ -176,10 +176,23 @@ function renderBot() {
   return <Stack gap="sm">
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'} · {bot.consumed} Run</Text>
     {bot.runs.map(r => <Text key={r.run}>{r.run}</Text>)}
-    {(bot.schedules ?? []).map(schedule => <Text key={schedule.triggerId}>
-      {schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
-        schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}
-    </Text>)}
+    {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
+      <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
+        schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        const enabled = schedule.status === 'PAUSED'
+        try {
+          const reply = await plugin.request('dreaming.botScheduleSetEnabled', {
+            bot: bot.botId, triggerId: schedule.triggerId, generation: schedule.generation, enabled,
+          })
+          if (reply.triggerId !== schedule.triggerId || reply.enabled !== enabled) throw new Error('UNVERIFIED_SCHEDULE')
+        } finally {
+          set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
+        }
+        set(status, enabled ? 'Đã bật lịch. Không chạy bù thời gian đã tạm dừng.' :
+          'Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.')
+      })}>{schedule.status === 'PAUSED' ? 'Bật lịch ' + schedule.triggerId : 'Tạm dừng lịch ' + schedule.triggerId}</Button>
+    </Stack>)}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
