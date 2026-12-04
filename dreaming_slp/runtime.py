@@ -1,8 +1,16 @@
 """Local composition root for deterministic SLP workflows."""
+from pathlib import Path
+
 from .automation import Automation
 from .bots import Bots
+from .browser import Browser
+from .effects import Effects
+from .evaluation import TraceBuffer
+from .mcp import ToolFabric
 from .memory import Memory
 from .plugins import Plugins
+from .providers import Leases
+from .remote import Remote
 from .skills import SkillRegistry
 from .store import Store
 
@@ -15,6 +23,12 @@ class LocalRuntime:
         self.memory = Memory(self.store)
         self.skills = SkillRegistry(self.store)
         self.plugins = Plugins(self.store)
+        self.effects = Effects(self.store)
+        self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
+        self.remote = Remote(self.store)
+        self.mcp = ToolFabric(self.store)
+        self.provider_leases = Leases(self.store)
+        self.telemetry = TraceBuffer()
 
     def deliver_wake(self, actor, claim, *, now):
         """Claim, Bot budget, and Kernel Run reference commit in the same SQLite transaction."""

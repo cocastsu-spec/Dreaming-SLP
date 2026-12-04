@@ -1,0 +1,154 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+import unittest
+
+from dreaming_slp.remote import Remote, Target
+from dreaming_slp.store import Principal, Rejected, Store
+
+
+HOST_RIGHTS = {"remote.admin@host/H", "remote.publish@host/H", "remote.dispatch@host/H",
+               "remote.input-admin@host/H"}
+VIEW = {"session.view", "screen.view"}
+CONTROL = VIEW | {"session.stop", "screen.input"}
+IDENTITY = "a" * 64
+
+
+class RemoteTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "remote.sqlite"
+        self.remote = Remote(Store(self.path))
+        self.owner = Principal("owner", frozenset(HOST_RIGHTS))
+        self.mobile = Principal("mobile", frozenset({"remote.connect@host/H"}))
+        self.desktop = Principal("secondClient", frozenset({"remote.connect@host/H"}))
+        self.target = Target("R", "P", "launch1", 1, "nativeThread1")
+        self.remote.register_host(self.owner, "H", IDENTITY)
+        self.route("lan", healthy=True)
+        self.route("relay", healthy=True)
+        self.remote.pair(self.owner, "H", self.mobile.subject, CONTROL)
+        self.remote.pair(self.owner, "H", self.desktop.subject, VIEW)
+        self.remote.publish(self.owner, "H", self.target, cursor=20)
+
+    def route(self, route, *, healthy):
+        self.remote.configure_route(self.owner, "H", route, transport=route,
+                                    priority=1 if route == "lan" else 3, healthy=healthy)
+
+    def attach(self, who=None, route="lan", *, cursor=5, fingerprint=IDENTITY):
+        return self.remote.attach(who or self.mobile, "H", route, self.target,
+                                  authenticated_host=fingerprint, cursor=cursor)
+
+    def test_m09_t01_scoped_route_change_stable_binding_and_cursor(self):
+        current = self.attach()
+        self.assertEqual([r["id"] for r in self.remote.routes(self.mobile, "H")], ["lan", "relay"])
+        self.route("lan", healthy=False)
+        with self.assertRaisesRegex(Rejected, "ROUTE_OFFLINE"):
+            self.attach()
+        with self.assertRaisesRegex(Rejected, "HOST_IDENTITY_MISMATCH"):
+            self.attach(route="relay", fingerprint="b" * 64)
+        with self.assertRaisesRegex(Rejected, "INVALID_CURSOR"):
+            self.attach(route="relay", cursor=21)
+        self.remote.publish(self.owner, "H", self.target, cursor=21)
+        changed = self.attach(route="relay", cursor=20)
+        self.assertEqual(changed["target"], current["target"])
+        self.assertEqual((changed["host"], changed["resumeAfter"], changed["latest"]), ("H", 20, 21))
+        with self.assertRaisesRegex(Rejected, "CONNECTION_STALE"):
+            self.remote.request_stop(self.mobile, "H", current["connection"], "stop1")
+
+    def test_m09_t02_dedup_receipt_and_crash_uncertainty(self):
+        lan = self.attach()["connection"]
+        self.route("lan", healthy=False)
+        first = self.remote.request_stop(self.mobile, "H", lan, "op")
+        self.assertEqual(first["state"], "pending")
+        relay = self.attach(route="relay")["connection"]
+        self.assertEqual(self.remote.request_stop(self.mobile, "H", relay, "op"), first)
+        with ThreadPoolExecutor(2) as threads:
+            receipts = list(threads.map(lambda _: self.remote.claim_stop(self.owner, "H", "op"), range(2)))
+        receipt, = [r for r in receipts if r]
+        self.assertEqual(receipt["target"]["peer"], "P")
+        self.remote = Remote(Store(self.path))
+        self.assertIsNone(self.remote.claim_stop(self.owner, "H", "op"))
+        self.assertEqual(self.remote.stop_status(self.mobile, "H", "op")["state"], "uncertain")
+        with self.assertRaisesRegex(Rejected, "RECEIPT_MISMATCH"):
+            self.remote.complete_stop(self.owner, "H", "op", receipt["claim"], replace(self.target, peer="different"), confirmed=True)
+        self.assertEqual(self.remote.complete_stop(self.owner, "H", "op", receipt["claim"], self.target, confirmed=True),
+                         "acknowledged")
+        self.assertEqual(self.remote.request_stop(self.mobile, "H", relay, "op")["state"], "acknowledged")
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.remote.stop_status(self.desktop, "H", "op")
+
+    def test_stop_for_relaunched_target_is_not_claimed(self):
+        conn = self.attach()["connection"]
+        self.remote.request_stop(self.mobile, "H", conn, "op")
+        new = replace(self.target, launch="launch2", generation=2, thread="thread2")
+        self.remote.publish(self.owner, "H", new, cursor=21)
+        self.assertIsNone(self.remote.claim_stop(self.owner, "H", "op"))
+        self.assertEqual(self.remote.stop_status(self.mobile, "H", "op")["state"], "stale")
+        with self.assertRaisesRegex(Rejected, "STALE_TARGET"):
+            self.remote.request_stop(self.mobile, "H", conn, "later")
+
+    def test_m09_t03_view_input_takeover_and_no_replay(self):
+        viewer = self.attach(self.desktop)["connection"]
+        control = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        self.assertEqual(self.remote.view_screen(self.desktop, "H", viewer)["surface"], "fixtureEditor")
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.remote.grant_input(self.owner, self.desktop, "H", viewer,
+                                    surface="fixtureEditor", now=100, ttl_ms=100)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.remote.grant_input(self.mobile, self.mobile, "H", control,
+                                    surface="fixtureEditor", now=100, ttl_ms=100)
+        lease = self.remote.grant_input(self.owner, self.mobile, "H", control,
+                                        surface="fixtureEditor", now=100, ttl_ms=100)
+        def permit(step):
+            return self.remote.input_permit(self.mobile, "H", control, lease, surface="fixtureEditor", step=step, now=101)
+        self.assertEqual(permit(1)["state"], "permitted_not_executed")
+        with self.assertRaisesRegex(Rejected, "STEP_OUT_OF_ORDER"):
+            permit(1)
+        self.remote.take_over(self.owner, "H")
+        with self.assertRaisesRegex(Rejected, "LEASE_INACTIVE"):
+            permit(2)
+
+    def test_m09_t04_focus_change_and_device_revocation(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        lease = self.remote.grant_input(self.owner, self.mobile, "H", conn,
+                                       surface="fixtureEditor", now=100, ttl_ms=100)
+        self.remote.observe_focus(self.owner, "H", "otherWindow")
+        with self.assertRaisesRegex(Rejected, "LEASE_INACTIVE"):
+            self.remote.input_permit(self.mobile, "H", conn, lease, surface="fixtureEditor", step=1, now=101)
+        self.remote.revoke(self.owner, "H", self.mobile.subject)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.attach(route="relay")
+        self.remote.pair(self.owner, "H", self.mobile.subject, CONTROL)
+        with self.assertRaisesRegex(Rejected, "CONNECTION_STALE"):
+            self.remote.input_permit(self.mobile, "H", conn, lease, surface="fixtureEditor", step=1, now=102)
+
+    def test_m09_t05_disconnect_preserves_host_timeline_not_input_identity(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        lease = self.remote.grant_input(self.owner, self.mobile, "H", conn,
+                                       surface="fixtureEditor", now=100, ttl_ms=100)
+        self.remote.disconnect(self.mobile, "H", conn)
+        self.remote.publish(self.owner, "H", self.target, cursor=40)
+        other = self.attach(self.desktop, route="relay", cursor=20)
+        self.assertEqual((other["resumeAfter"], other["latest"], other["target"]["thread"]),
+                         (20, 40, "nativeThread1"))
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.remote.input_permit(self.desktop, "H", other["connection"], lease,
+                                     surface="fixtureEditor", step=1, now=101)
+
+    def test_timeout_and_recovered_route_require_new_authorization(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        lease = self.remote.grant_input(self.owner, self.mobile, "H", conn,
+                                       surface="fixtureEditor", now=100, ttl_ms=2)
+        with self.assertRaisesRegex(Rejected, "LEASE_INACTIVE"):
+            self.remote.input_permit(self.mobile, "H", conn, lease, surface="fixtureEditor", step=1, now=102)
+        self.route("lan", healthy=False)
+        self.route("lan", healthy=True)
+        with self.assertRaisesRegex(Rejected, "ROUTE_OFFLINE"):
+            self.remote.view_screen(self.mobile, "H", conn)
+        self.assertEqual(self.remote.view_screen(self.mobile, "H", self.attach()["connection"])["surface"], "fixtureEditor")
