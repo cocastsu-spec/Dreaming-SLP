@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { register } from '../orca/worker/main.mjs';
+import { summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
@@ -150,6 +151,17 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   const snapshot=await human('snapshot',{run:first});
   assert.equal(snapshot.state.taskRequests[requestId].status,'ACCEPTED_BY_LEAD');
   assert.deepEqual(snapshot.state.tasks['reviewed-task'].contract.paths,[path]);
+  const dependent=role('lead-'+first,first,['AddTask'],'AddTask',{
+    key:'dependent',version:snapshot.sequence,generation:snapshot.generation,
+    payload:{taskId:'dependent',dependencies:['reviewed-task'],criteria:['Verify ordering'],
+      contract:{goal:'Dependent Task',scope:'fixture',output:'receipt'}},
+  });
+  assert.equal(dependent.ok,true);
+  const overview=summarizeRun(await human('snapshot',{run:first}),first);
+  assert.equal(overview.lead,'lead-'+first);
+  assert.equal(overview.supervisor,'supervisor-'+first);
+  assert.equal(overview.taskRows.find(row=>row.taskId==='dependent').status,'WAITING_FOR_DEPENDENCIES');
+  assert.deepEqual(summarizeRun(await human('snapshot',{run:second}),second).taskRows,[]);
   assert.equal((await human('stop',{run:first})).status,'STOPPING');
   assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');
   assert.equal(inspect('supervisor-'+second,second).result.stopStatus,null);

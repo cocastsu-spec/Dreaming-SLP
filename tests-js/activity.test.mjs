@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, fromKernelSnapshot,
-  observeTimelineHead, start, useSnapshot } from '../orca/src/activity.mjs';
+  observeTimelineHead, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -35,6 +35,28 @@ test('a kernel task in progress is not provider heartbeat evidence', () => {
   }});
   assert.deepEqual(activityRows(projected, 100).map(r => [r.execution, r.connectivity, r.pulse]),
     [['UNKNOWN', 'UNVERIFIED', false]]);
+});
+
+test('Run overview rejects another Run and separates assignment, review, and acceptance', () => {
+  const form={stream:'run/A',sequence:3,state:{lead:'L',supervisor:'S',tasks:{
+    first:{dependencies:[],status:'REVIEWING',attempt:1,
+      history:[{attempt:1,review:{passed:true,findings:['local details']}}],binding:{thread:'opaque'}},
+    next:{dependencies:['first'],status:'READY'},
+  }}};
+  const view=summarizeRun(form,'A');
+  assert.equal(view.lead,'L');
+  assert.equal(view.supervisor,'S');
+  assert.equal(view.taskRows[0].review,'PASSED');
+  assert.deepEqual(view.taskRows[1].waitingOn,['first']);
+  assert.equal(view.taskRows[1].status,'WAITING_FOR_DEPENDENCIES');
+  assert.doesNotMatch(JSON.stringify(view),/local details|opaque/);
+  form.state.tasks.first.attempt=2;
+  assert.equal(summarizeRun(form,'A').taskRows[0].review,'NOT_RECORDED');
+  form.state.tasks.first.status='ACCEPTED';
+  assert.equal(summarizeRun(form,'A').taskRows[1].status,'READY');
+  assert.throws(()=>summarizeRun(form,'B'),/RUN_SCOPE_MISMATCH/);
+  form.state.tasks.next.dependencies=['missing'];
+  assert.throws(()=>summarizeRun(form,'A'),/INVALID_TASK_GRAPH/);
 });
 
 test('timeline refuses cross-Run, stale, missing, and out-of-order pages; resync uses a fresh Run snapshot', () => {

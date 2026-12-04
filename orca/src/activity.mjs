@@ -63,6 +63,33 @@ export function fromKernelSnapshot(snapshot) {
   return useSnapshot(start(runId), {runId, sequence: snapshot.sequence, agents: projected});
 }
 
+export function summarizeRun(snapshot, runId) {
+  if (!snapshot || snapshot.stream !== 'run/' + runId || !validSequence(snapshot.sequence) ||
+      !snapshot.state?.tasks || typeof snapshot.state.tasks !== 'object' || Array.isArray(snapshot.state.tasks)) {
+    throw new Error('RUN_SCOPE_MISMATCH');
+  }
+  const {tasks, lead, supervisor, stopped, completed} = snapshot.state;
+  if (![lead, supervisor].every(id => typeof id === 'string' && id.length > 0) || lead === supervisor) {
+    throw new Error('INVALID_RUN_TEAM');
+  }
+  const taskRows = Object.entries(tasks).map(([taskId, task]) => {
+    if (!task || !Array.isArray(task.dependencies) ||
+        new Set(task.dependencies).size !== task.dependencies.length ||
+        task.dependencies.some(dep => typeof dep !== 'string' || dep === taskId || !Object.hasOwn(tasks, dep))) {
+      throw new Error('INVALID_TASK_GRAPH');
+    }
+    const waitingOn = task.dependencies.filter(dep => tasks[dep]?.status !== 'ACCEPTED');
+    const status = task.status === 'READY' && waitingOn.length ? 'WAITING_FOR_DEPENDENCIES' :
+      (VALID.has(task.status) || ['READY', 'IN_PROGRESS'].includes(task.status) ? task.status : 'UNKNOWN');
+    const latest = Array.isArray(task.history) ? task.history.at(-1) : null;
+    const review = latest?.attempt === task.attempt ? latest?.review : null;
+    return {taskId, status, dependencies: [...task.dependencies], waitingOn,
+      review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
+  });
+  return {runId, sequence: snapshot.sequence, lead, supervisor, taskRows,
+    status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
+}
+
 export function emptyTimeline(runId, knownHead = 0) {
   return {runId, cursor: 0, knownHead, gap: false, rows: []};
 }

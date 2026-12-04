@@ -1,5 +1,5 @@
 import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -16,6 +16,7 @@ const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
 const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
+const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 
 async function act(action: () => Promise<void>) {
   if (read(busy)) return
@@ -26,8 +27,10 @@ async function act(action: () => Promise<void>) {
 }
 async function selectRun(run: string) {
   const snapshot = await plugin.request('dreaming.snapshot', {run})
+  const overview = summarizeRun(snapshot, run)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
+  set(runOverview, overview)
   const pending = draftFor(read(taskDrafts), run).pending
   if (pending && Object.hasOwn(snapshot.state.taskRequests ?? {}, pending.requestId)) {
     set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
@@ -99,6 +102,7 @@ export default function Panel() {
         set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
+    {renderRunOverview()}
     {renderTaskRequest()}
     {renderTimeline()}
     <Heading>Provider Diagnostics</Heading>
@@ -121,6 +125,24 @@ export default function Panel() {
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot}))
     })}>{bot}</Button>)}
     {renderBot()}
+  </Stack>
+}
+
+function renderRunOverview() {
+  const view = read(runOverview)
+  if (!view || view.runId !== read(selectedRun)) return null
+  return <Stack gap="sm">
+    <Heading>Đội ngũ Run</Heading>
+    <Text>Lead: {view.lead} · Supervisor: {view.supervisor}</Text>
+    <Text>Phân vai đã ghi nhận. Chưa có xác nhận cửa sổ hoặc phiên provider.</Text>
+    <Heading>Đồ thị Task</Heading>
+    <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
+    {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
+    {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
+      <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
+      {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
+      {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
+    </Stack>)}
   </Stack>
 }
 
