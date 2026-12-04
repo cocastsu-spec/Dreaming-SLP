@@ -7,7 +7,9 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import time
 
+from .automation import Automation
 from .bots import Bots
 from .kernel import Kernel, identifier
 from .store import Principal, Rejected, Store, canonical
@@ -36,7 +38,8 @@ def dispatch(store, principal, request, *, native_activity_host=None):
         if action == "BotCreate" and set(body) == {"objective", "budget"}:
             return bots.create(principal, bot_id, body["objective"], budget=body["budget"])
         if action == "BotHistory" and not body:
-            return bots.history(principal, bot_id)
+            history = bots.history(principal, bot_id)
+            return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
         raise Rejected("VALIDATION")

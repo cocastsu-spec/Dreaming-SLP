@@ -172,6 +172,8 @@ class Automation:
                 PRIMARY KEY(trigger_id,event_key))""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_due
                 ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS automation_bot_schedules
+                ON automation_triggers(target_bot,owner,kind,id)""")
             db.execute("""CREATE TABLE IF NOT EXISTS automation_sweeps (
                 trigger_id TEXT NOT NULL, old_cursor INTEGER NOT NULL, new_cursor INTEGER NOT NULL,
                 policy TEXT NOT NULL, skipped TEXT NOT NULL,
@@ -384,6 +386,34 @@ class Automation:
                            ("suppressed" if exhausted else "pending", now + min(60, 2 ** row["attempt"]),
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
+
+    def bot_schedules(self, actor, bot, *, now):
+        """Owner-only schedule summary; do not expose webhooks or secret references."""
+        from .bots import Bots
+
+        self.store._authorize(actor, "bot.read", "bot/" + _token(bot))
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            profile = Bots._profile(db, bot)
+            if profile["owner"] != actor.subject:
+                return []
+            rows = db.execute("""SELECT id,rule,generation,enabled,cursor FROM automation_triggers
+                                 WHERE target_bot=? AND owner=? AND kind='schedule'
+                                 ORDER BY id LIMIT 30""", (bot,actor.subject)).fetchall()
+        result = []
+        for row in rows:
+            rule = Daily(**json.loads(row["rule"]))
+            future = None
+            status = "PAUSED" if not row["enabled"] else "SCHEDULED"
+            if row["enabled"]:
+                try:
+                    tick = preview_schedule(rule,max(now,row["cursor"]),count=1)[0]
+                    future = {"instant":tick.instant,"local":tick.local}
+                except Rejected:
+                    status = "PREVIEW_UNAVAILABLE"
+            result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
+                           "timezone":rule.timezone,"missed":rule.missed,"next":future})
+        return result
 
     def trigger_status(self, actor, trigger_id):
         self._authorize(actor, "read", trigger_id)

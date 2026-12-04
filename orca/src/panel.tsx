@@ -7,7 +7,10 @@ const pendingCreate = atom<{run: string, objective: string} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
 const bots = atom<string[]>([])
-const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number, runs: {run: string}[]} | null>(null)
+type ScheduleSummary = {triggerId: string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
+  timezone: string, next: {instant: number, local: string} | null}
+const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
+  runs: {run: string}[], schedules: ScheduleSummary[]} | null>(null)
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
@@ -152,6 +155,10 @@ function renderBot() {
   return <Stack gap="sm">
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'} · {bot.consumed} Run</Text>
     {bot.runs.map(r => <Text key={r.run}>{r.run}</Text>)}
+    {(bot.schedules ?? []).map(schedule => <Text key={schedule.triggerId}>
+      {schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
+        schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}
+    </Text>)}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))

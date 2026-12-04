@@ -47,6 +47,42 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
   assert.deepEqual(await call('bots', {}), [bot.botId]);
   assert.equal((await call('botHistory', {bot: bot.botId})).consumed, 0);
+  assert.deepEqual((await call('botHistory', {bot: bot.botId})).schedules, []);
+  const python = process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim();
+  const seed = `
+from pathlib import Path
+import sys
+from dreaming_slp.automation import Automation, Daily
+from dreaming_slp.store import Principal, Store
+root, bot = sys.argv[1:]
+automation = Automation(Store(Path(root)/"dreaming-slp.sqlite"))
+def actor(subject, trigger):
+    return Principal(subject,frozenset({"manage@trigger/"+trigger,"wake@bot/"+bot}))
+local=actor("human","local-schedule")
+automation.save_schedule(local,"local-schedule",bot,Daily("UTC",12,30),now=1767225600)
+automation.save_schedule(actor("someone-else","foreign-schedule"),"foreign-schedule",bot,Daily("UTC",12,30),now=1767225600)
+automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","private-reference",now=1767225600)
+`;
+  execFileSync(python,['-B','-c',seed,data,bot.botId]);
+  const visible = (await call('botHistory', {bot:bot.botId})).schedules;
+  assert.equal(visible.length,1);
+  assert.equal(visible[0].triggerId,'local-schedule');
+  assert.equal(visible[0].status,'SCHEDULED');
+  assert.match(visible[0].next.local,/T12:30:00\+00:00$/);
+  execFileSync(python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.automation import Automation
+from dreaming_slp.store import Store, Principal
+db=Store(Path(sys.argv[1])/"dreaming-slp.sqlite")
+Automation(db).set_enabled(Principal("human",frozenset({"manage@trigger/local-schedule"})),
+    "local-schedule",False,now=1767225601,expected_generation=1)
+`,data]);
+  const paused = (await call('botHistory',{bot:bot.botId})).schedules[0];
+  assert.equal(paused.status,'PAUSED');
+  assert.equal(paused.generation,2);
+  assert.equal(paused.next,null);
   await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
