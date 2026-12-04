@@ -61,3 +61,34 @@ class NativeRegistryTests(unittest.TestCase):
             self.registry.targets_for_run_stop(self.host,"R",2)
         stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
         self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),()))
+
+    def test_run_stop_with_two_assignments_to_one_peer_does_not_hide_missing_target(self):
+        self.registry.bind(self.host,self.target)
+        self.send("lead","AddTask",taskId="T2",criteria=["check"],contract={"goal":"do","scope":"local","output":"fixture"})
+        self.send("lead","Assign",taskId="T2",peer="peer",reviewer="reviewer",worktree="other")
+        self.send("lead","StopRun")
+        stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
+        self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),("peer",)))
+
+    def prepare_revision(self, *, claim=False):
+        from dreaming_slp.effects import Effects
+        self.registry.bind(self.host,self.target)
+        digest="b"*64
+        self.send("peer","Handback",taskId="T",attempt=1,digest=digest,evidence=["receipt"])
+        self.send("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"check":False},findings=["issue"])
+        self.send("lead","RequestRevision",taskId="T",attempt=1,digest=digest)
+        if claim:
+            actor=Principal("worker",frozenset({"dispatch@run/R"}))
+            self.assertIsNotNone(Effects(self.store).claim(actor,"run/R",kinds=("revise",)))
+
+    def test_run_stop_resolves_original_target_for_fenced_unsent_revision(self):
+        self.prepare_revision()
+        self.send("lead","StopRun")
+        stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
+        self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),()))
+
+    def test_run_stop_cannot_assume_claimed_revision_never_sent(self):
+        self.prepare_revision(claim=True)
+        self.send("lead","StopRun")
+        stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
+        self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((),("peer",)))

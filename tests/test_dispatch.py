@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Store
 
@@ -174,3 +174,34 @@ class DispatcherTests(unittest.TestCase):
         result=Dispatcher(self.store).launch_once(self.host,"R",mutate)
         self.assertEqual(result["status"],"uncertain")
         self.assertIsNone(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["binding"])
+
+    def test_registered_run_stop_checks_every_target_readback(self):
+        dispatcher,scoped,_=self.prepare_revision()
+        scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
+        self.send("human","StopRun",7)
+        calls=[]
+        def stop(target,effect,generation):
+            calls.append((target.agent,target.attempt,generation))
+            return NativeTargetStop(effect,generation,target,True)
+        self.assertEqual(dispatcher.stop_registered_run_once(scoped,"R",stop)["status"],"applied")
+        self.assertEqual(calls,[("agent-1",1,2)])
+
+    def test_registered_run_stop_waits_when_revision_write_was_in_flight(self):
+        dispatcher,scoped,_=self.prepare_revision()
+        scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
+        self.assertIsNotNone(dispatcher.effects.claim(scoped,"run/R",kinds=("revise",)))
+        self.send("human","StopRun",7)
+        calls=[]
+        self.assertEqual(dispatcher.stop_registered_run_once(scoped,"R",lambda *args:calls.append(args))["status"],
+                         "uncertain")
+        self.assertEqual(calls,[])
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+
+    def test_registered_run_stop_rejects_a_previous_fence_receipt(self):
+        dispatcher,scoped,_=self.prepare_revision()
+        scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
+        self.send("human","StopRun",7)
+        reply=dispatcher.stop_registered_run_once(scoped,"R",lambda target,effect,generation:
+            NativeTargetStop(effect,generation-1,target,True))
+        self.assertEqual(reply["status"],"uncertain")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")

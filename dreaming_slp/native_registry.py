@@ -121,21 +121,37 @@ class NativeRegistry:
             receipt=state.get("stopReceipt")
             if not state.get("stopped") or not receipt or receipt["status"]!="STOPPING":
                 raise Rejected("STOP_NOT_PENDING")
-            expected=receipt["peers"]
+            expected=set(receipt["peers"])
             targets=[]
-            unresolved=set(expected)
-            known=db.execute("SELECT record FROM native_targets WHERE run=? AND state='active' ORDER BY task",(run,))
-            for result in known:
-                binding=NativeTarget(**json.loads(result["record"]))
-                if binding.peer not in expected:
+            unresolved=set()
+            known={row["task"]: NativeTarget(**json.loads(row["record"]))
+                   for row in db.execute("SELECT task,record FROM native_targets WHERE run=? AND state='active'",(run,))}
+            for task_id, task in sorted(state["tasks"].items()):
+                peer=task.get("peer")
+                if peer not in expected or task["status"]=="ACCEPTED":
                     continue
-                task=state.get("tasks",{}).get(binding.task,{})
-                native={"provider":binding.provider,"thread":binding.thread,"peer":binding.peer,"worktree":binding.worktree}
-                if task.get("binding")!=native or task.get("attempt")!=binding.attempt or binding.run_epoch+1!=generation:
+                target=known.get(task_id)
+                if not target or not self._matches_stop_target(db,target,task,generation-1):
+                    unresolved.add(peer)
                     continue
-                self.store._authorize(actor,"native.host","host/"+binding.host)
-                targets.append(binding)
-                unresolved.discard(binding.peer)
-            # A peer with an uncertain launch can be missing here; the host must reconcile
-            # unresolved and cannot declare those peers stopped from a database record.
+                self.store._authorize(actor,"native.host","host/"+target.host)
+                targets.append(target)
+            # Every task for a Peer needs to be accounted for. A valid handle for one
+            # assignment does not prove a sibling assignment never launched.
             return tuple(targets), tuple(sorted(unresolved))
+
+    @staticmethod
+    def _matches_stop_target(db,target,task,run_epoch):
+        binding={"provider":target.provider,"thread":target.thread,"peer":target.peer,"worktree":target.worktree}
+        if target.run_epoch!=run_epoch or task.get("binding")!=binding:
+            return False
+        if task["attempt"]==target.attempt:
+            return True
+        if task["attempt"]!=target.attempt+1 or task.get("stateBeforeStop",task["status"])!="ASSIGNED":
+            return False
+        # Only an unsent revision may use an older handle without reconciliation.
+        row=db.execute(
+            "SELECT state FROM effects WHERE stream=? AND generation=? AND json_extract(body,'$.kind')='revise'"
+            " AND json_extract(body,'$.taskId')=? AND json_extract(body,'$.attempt')=?",
+            ("run/"+target.run,run_epoch,target.task,task["attempt"])).fetchone()
+        return row is not None and row["state"]=="fenced"

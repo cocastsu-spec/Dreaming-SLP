@@ -43,6 +43,14 @@ class NativeStop:
     stopped: bool
 
 
+@dataclass(frozen=True)
+class NativeTargetStop:
+    effect_id: str
+    generation: int
+    target: NativeTarget
+    quiesced: bool
+
+
 class Dispatcher:
     def __init__(self, store):
         self.store = store
@@ -117,6 +125,29 @@ class Dispatcher:
                 pass
             return {"status":"uncertain","effectId":claim.effect_id}
 
+
+    def stop_registered_run_once(self, host, run, stop_target):
+        """Stop only fully resolved, previously verified native handles.
+
+        A provider cancellation acknowledgment is not enough: the trusted host
+        must verify the exact target is quiesced before returning a receipt.
+        """
+        self.store._authorize(host,"native.stop","run/"+identifier(run))
+
+        def stop(request):
+            effect_id, generation=request["effectId"], request["generation"]
+            targets, unresolved=self.native.targets_for_run_stop(host,run,generation)
+            if unresolved or {target.peer for target in targets}!=set(request["peers"]):
+                raise Rejected("STOP_TARGET_UNVERIFIED")
+            for target in targets:
+                receipt=stop_target(target,effect_id,generation)
+                if (type(receipt) is not NativeTargetStop or receipt.target!=target or
+                    receipt.effect_id!=effect_id or type(receipt.generation) is not int or
+                    receipt.generation!=generation or receipt.quiesced is not True):
+                    raise Rejected("STOP_READBACK_UNVERIFIED")
+            return NativeStop(effect_id,request["peers"],True)
+
+        return self.stop_once(host,run,stop)
 
     def stop_once(self, host, run, stop_adapter):
         stream = "run/" + identifier(run)
