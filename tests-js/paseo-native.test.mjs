@@ -12,9 +12,11 @@ function fixture() {
   const workspace = {id:'W',directory:binding.cwd,refresh:async()=>true,
     agents:{async create(config){created.push(config);return handle;}}};
   let current = true;
-  const api = new PaseoNative({workspaces:{ref:()=>workspace},agents:{ref:()=>handle}},
+  let daemon = 'H';
+  const api = new PaseoNative({workspaces:{ref:()=>workspace},agents:{ref:()=>handle},
+    getConnectionState:()=>({status:'connected'}),getServerId:()=>daemon},
     {authorize:async()=>current,allowedModes:new Map([['codex/model',new Set(['approved'])]])});
-  return {api,binding,handle,workspace,sent,created,revoke:()=>{current=false;}};
+  return {api,binding,handle,workspace,sent,created,revoke:()=>{current=false;},rebind:()=>{daemon='other';}};
 }
 
 test('create uses one existing workspace and sends prompt only after native identity readback', async () => {
@@ -69,4 +71,33 @@ test('preflight bounds failures and never reads dependencies for a non-local URL
   assert.equal(loads,0);
   assert.deepEqual(await probeLocalPaseo({endpoint:'ws://127.0.0.1:6767/ws',loadClient}),
     {transport:'sdk_unavailable',providerAuth:'not_tested',nativeTurn:'not_tested'});
+});
+
+test('wrong daemon is denied before SDK calls that could touch an unrelated workspace', async () => {
+  const f=fixture();
+  let lookups=0;
+  f.api.client.workspaces.ref=()=>{lookups++;};
+  f.rebind();
+  await assert.rejects(f.api.inspectWorkspace(f.binding),/DAEMON_MISMATCH/);
+  await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),
+    /DAEMON_MISMATCH/);
+  assert.equal(lookups,0);
+  assert.equal(f.created.length,0);
+});
+
+test('workspace inspection proves only authorized exact workspace and plain transport state', async () => {
+  const f=fixture();
+  assert.deepEqual(await f.api.inspectWorkspace(f.binding),
+    {workspace:'verified',providerAuth:'not_tested',nativeTurn:'not_tested'});
+  f.workspace.directory=process.cwd()+'/foreign';
+  await assert.rejects(f.api.inspectWorkspace(f.binding),/WORKSPACE_MISMATCH/);
+  assert.equal(f.created.length,0);
+});
+
+test('host change while workspace refresh is pending never creates an agent', async () => {
+  const f=fixture();
+  f.workspace.refresh=async()=>{f.rebind();return true;};
+  await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),
+    /DAEMON_MISMATCH/);
+  assert.equal(f.created.length,0);
 });

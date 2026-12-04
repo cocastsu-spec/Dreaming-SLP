@@ -39,15 +39,38 @@ export class PaseoNative {
         await this.authorize(binding, action) !== true) throw new Error('PASEO_SCOPE_DENIED');
   }
 
+  checkHost(binding) {
+    if (this.client.getConnectionState?.()?.status !== 'connected' ||
+        this.client.getServerId?.() !== binding.serverId) {
+      throw new Error('PASEO_DAEMON_MISMATCH');
+    }
+  }
+
+  async workspace(binding) {
+    this.checkHost(binding);
+    const workspace = this.client.workspaces.ref(binding.workspaceId);
+    if (!await workspace.refresh() || workspace.id !== binding.workspaceId ||
+        pathKey(workspace.directory) !== pathKey(binding.cwd)) throw new Error('PASEO_WORKSPACE_MISMATCH');
+    this.checkHost(binding);
+    return workspace;
+  }
+
+  async inspectWorkspace(binding) {
+    await this.check(binding,'inspect');
+    await this.workspace(binding);
+    await this.check(binding,'inspect');
+    this.checkHost(binding);
+    return {workspace:'verified',providerAuth:'not_tested',nativeTurn:'not_tested'};
+  }
+
   async create(binding, {providerModel, approvalMode, thinking, operationId}) {
     await this.check(binding,'create');
     const allowed = this.allowedModes.get(providerModel);
     if (!MODEL.test(providerModel) || !allowed?.has(approvalMode) || !oid(operationId) ||
         (thinking !== undefined && !oid(thinking))) throw new Error('PASEO_PROFILE_NOT_APPROVED');
-    const workspace = this.client.workspaces.ref(binding.workspaceId);
-    if (!await workspace.refresh() || workspace.id !== binding.workspaceId ||
-        pathKey(workspace.directory) !== pathKey(binding.cwd)) throw new Error('PASEO_WORKSPACE_MISMATCH');
+    const workspace = await this.workspace(binding);
     await this.check(binding,'create');
+    this.checkHost(binding);
     const handle = await workspace.agents.create({
       config: {provider: providerModel, modeId: approvalMode, ...(thinking === undefined ? {} : {thinkingOptionId: thinking})},
       idempotencyKey: operationId,
@@ -61,12 +84,14 @@ export class PaseoNative {
     await this.check(binding,'send');
     if (!oid(binding.agentId) || typeof binding.nativeThread !== 'string' ||
         typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt,'utf8') > 32768) throw new Error('PASEO_VALIDATION');
+    this.checkHost(binding);
     const handle = this.client.agents.ref(binding.agentId);
     if (!await handle.refresh()) throw new Error('PASEO_AGENT_MISSING');
     ensureBinding(handle,binding);
     if (nativeId(handle) !== binding.nativeThread) throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
     if (handle.activeTurn || handle.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
     await this.check(binding,'send');
+    this.checkHost(binding);
     await handle.send(prompt);
     return {status:'accepted_by_daemon',nativeThreadVerified:false};
   }
@@ -80,6 +105,7 @@ async function loadNodePaseo() {
     const client = createHostClient(url,{...config,clientType:'cli',clientId:randomUUID()});
     const api = createPaseoApi(client);
     return {...api, connect:()=>client.connect(), getConnectionState:()=>client.getConnectionState(),
+      getServerId:()=>client.getLastServerInfoMessage()?.serverId,
       async close(){try {await api.dispose();} finally {await client.close();}}};
   };
 }
