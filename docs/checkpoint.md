@@ -38,3 +38,7 @@ Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b3156
 - The Linux sandbox rejected AF_UNIX socket creation with EPERM while TCP loopback bind succeeded. Native Orca Desktop and Codex ephemeral gates still require a compatible authorized test host. No security controls were disabled to obtain passing results.
 
 For an installed host preflight, run `python scripts/native_preflight.py` (passing `--orca` with an absolute executable path if not on PATH). The report distinguishes absent programs, loopback/Unix socket availability, a validated manifest, and an unverified release. Program presence alone is not proof that the executable can start.
+
+- The local Playwright transport now supports bounded, policy-checked actions in a persistent profile, with Chromium's sandbox required. The executable must be configured by the host and the transport defaults to off. Injected driver tests do not prove real cookie isolation or actual Chromium launch; POST, WebSockets and native downloads remain outside this transport.
+- The worker now submits a durable human Task request with its literal source path and a stable retry key. Only the assigned Lead may turn it into a schedulable Task; the worker fixture proves a request is not itself a dispatch.
+- Windows has a staging-only validator in `scripts/stage_orca_windows.ps1`; run on the isolated Windows checkout and retain its JSON receipt separately from native desktop acceptance.

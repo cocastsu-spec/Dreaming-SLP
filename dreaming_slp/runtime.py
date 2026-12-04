@@ -12,6 +12,7 @@ from .mcp import ToolFabric
 from .memory import Memory
 from .migration import Migrations
 from .plugins import Plugins
+from .playwright_adapter import PlaywrightBrowser
 from .providers import Leases
 from .remote import Remote
 from .skills import SkillRegistry
@@ -19,7 +20,7 @@ from .store import Store
 
 
 class LocalRuntime:
-    def __init__(self, db_path, *, resolve_webhook_secret=None):
+    def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None):
         self.store = Store(db_path)
         self.a2a = A2AGateway(self.store)
         self.automation = Automation(self.store, secret_resolver=resolve_webhook_secret)
@@ -30,6 +31,7 @@ class LocalRuntime:
         self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
+        self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
         self.remote = Remote(self.store)
         self.mcp = ToolFabric(self.store)
         self.migrations = Migrations(self.store)

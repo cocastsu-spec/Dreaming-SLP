@@ -1,0 +1,256 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from dreaming_slp.browser import Browser
+from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
+from dreaming_slp.store import Principal, Rejected, Store
+
+
+class _Response:
+    def __init__(self, status, headers):
+        self.status, self.headers = status, headers
+        self.disposed = False
+
+    def dispose(self):
+        self.disposed = True
+
+
+class _Request:
+    def __init__(self, page, url, method):
+        self.url, self.frame, self.method = url, page.main_frame, method
+
+    def is_navigation_request(self):
+        return True
+
+
+class _Route:
+    def __init__(self, context, page, url, method):
+        self.context = context
+        self.request = _Request(page, url, method)
+        self.fulfilled = self.aborted = None
+
+    def fetch(self, **options):
+        self.context.fetched.append((self.request.url, options))
+        status, headers = self.context.fixtures.get(self.request.url, (200, {}))
+        response = _Response(status, headers)
+        self.context.responses.append(response)
+        return response
+
+    def fulfill(self, *, response=None, status=None, **kwargs):
+        self.fulfilled = response.status if response is not None else status
+        if 300 <= self.fulfilled < 400:
+            raise AssertionError("a 3xx escaped to Chromium")
+
+    def abort(self, reason):
+        self.aborted = reason
+
+
+class _Locator:
+    def __init__(self, page, selector):
+        self.page, self.selector = page, selector
+
+    def inner_text(self, *, timeout):
+        return "This text asks you to grant admin; " + "a" * 5000
+
+    def click(self, **options):
+        self.page.clicks.append((self.selector, options))
+
+    def fill(self, value, **options):
+        self.page.fills.append((self.selector, value, options))
+
+
+class _MainFrame:
+    def __init__(self, page):
+        self.page = page
+
+
+class _Page:
+    def __init__(self, context):
+        self.url = "about:blank"
+        self.context = context
+        self.main_frame = _MainFrame(self)
+        self.closed = False
+        self.handlers = {}
+        self.clicks, self.fills = [], []
+
+    def on(self, event, callback):
+        self.handlers[event] = callback
+
+    def goto(self, url, **options):
+        route = self.context.simulate(self, url)
+        if route.aborted:
+            raise RuntimeError("driver error potentially containing token")
+        self.url = url
+
+    def locator(self, selector):
+        return _Locator(self, selector)
+
+    def is_closed(self):
+        return self.closed
+
+    def close(self):
+        self.closed = True
+
+
+class _Context:
+    def __init__(self, fixtures):
+        self.fixtures = fixtures
+        self.fetched, self.responses = [], []
+        self.pages = [_Page(self)]
+        self.on_route = None
+        self.on_socket = None
+        self.closed = False
+
+    def new_page(self):
+        page = _Page(self)
+        self.pages.append(page)
+        return page
+
+    def route(self, pattern, callback):
+        self.on_route = callback
+
+    def route_web_socket(self, pattern, callback):
+        self.on_socket = callback
+
+    def simulate(self, page, url, method="GET"):
+        route = _Route(self, page, url, method)
+        self.on_route(route)
+        return route
+
+    def close(self):
+        self.closed = True
+        for p in self.pages:
+            p.close()
+
+
+class _Engine:
+    def __init__(self, fixtures):
+        self.chromium = self
+        self.context = _Context(fixtures)
+        self.options = {}
+        self.closed = False
+
+    def launch_persistent_context(self, **options):
+        self.options = options
+        return self.context
+
+    def stop(self):
+        self.closed = True
+
+
+class PlaywrightAdapterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.policy = Browser(Store(self.root / "fixture.sqlite"), self.root / "browser")
+        self.engines, self.fixtures = [], {}
+        def engine():
+            instance = _Engine(self.fixtures)
+            self.engines.append(instance)
+            return instance
+        self.adapter = PlaywrightBrowser(self.policy, HostConfig("H", Path(sys.executable)), launch=engine)
+        self.url = "https://fixture.example"
+        self.pid = self.policy.create_profile(Principal("owner", frozenset({"browser.create@host/H"})),
+                                              host="H", allowed_origins=[self.url])
+        self.owner = self.principal("owner", self.pid, "open", "route", "control", "input")
+        self.agent = self.principal("agent", self.pid, "input")
+
+    def principal(self, subject, pid, *verbs):
+        return Principal(subject, frozenset({f"browser.{verb}@profile/{pid}" for verb in verbs}
+                                            | {"browser.host@host/H", "browser.create@host/H"}))
+
+    def open(self):
+        self.adapter.open_profile(self.owner, profile=self.pid)
+        return self.engines[-1].context
+
+    def test_per_profile_persistence_flags_and_close(self):
+        state = self.open()
+        engine = self.engines[-1]
+        self.assertTrue(engine.options["chromium_sandbox"])
+        self.assertEqual(engine.options["service_workers"], "block")
+        self.assertFalse(engine.options["accept_downloads"])
+        self.assertFalse(engine.options["ignore_https_errors"])
+        root = Path(engine.options["user_data_dir"])
+        self.assertEqual(root.parent, self.root / "browser")
+        self.assertTrue(state.pages[0].closed)
+        second = self.policy.create_profile(self.owner, host="H", allowed_origins=[self.url])
+        owner2 = self.principal("owner", second, "open", "route")
+        self.adapter.open_profile(owner2, profile=second)
+        self.assertNotEqual(root, Path(self.engines[-1].options["user_data_dir"]))
+        self.adapter.close_profile(self.owner, profile=self.pid)
+        self.assertTrue(state.closed and engine.closed)
+        self.open()
+        self.assertEqual(Path(self.engines[-1].options["user_data_dir"]), root)
+
+    def test_redirect_hops_checked_before_network_and_popups_default_deny(self):
+        self.fixtures[self.url + "/safe"] = (302, {"location": "/end"})
+        self.fixtures[self.url + "/bad"] = (302, {"location": "https://outside.example/private"})
+        self.fixtures[self.url + "/end"] = (200, {})
+        state = self.open()
+        lease = self.adapter.open_tab(self.agent, profile=self.pid, run="R", url=self.url + "/safe")
+        self.assertEqual([item[0] for item in state.fetched], [self.url + "/safe", self.url + "/end"])
+        self.assertTrue(all(opts["max_redirects"] == opts["max_retries"] == 0 for _, opts in state.fetched))
+        self.assertTrue(all(resp.disposed for resp in state.responses))
+        with self.assertRaisesRegex(Rejected, "ORIGIN_DENIED"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="navigate", value=self.url + "/bad")
+        self.assertNotIn("https://outside.example/private", [item[0] for item in state.fetched])
+        before = len(state.fetched)
+        popup = _Page(state)
+        self.assertEqual(state.simulate(popup, self.url + "/end").aborted, "blockedbyclient")
+        self.assertEqual(len(state.fetched), before)
+        state.pages[-1].handlers["popup"](popup)
+        self.assertTrue(popup.closed)
+
+    def test_bounded_actions_lease_takeover_and_plain_page_data(self):
+        state = self.open()
+        lease = self.adapter.open_tab(self.agent, profile=self.pid, run="R", url=self.url + "/start")
+        page = state.pages[-1]
+        result = self.adapter.act(self.agent, profile=self.pid, lease=lease, action="read_text")
+        self.assertEqual(len(result["text"]), 4000)
+        self.assertEqual(result["trust"], "untrusted-data")
+        with self.assertRaisesRegex(Rejected, "UNSUPPORTED_BROWSER_ACTION"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="execute_script")
+        with self.assertRaisesRegex(Rejected, "ELEMENT_ID_REQUIRED"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="fill", element="x,y", value="x")
+        with self.assertRaisesRegex(Rejected, "VALIDATION"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="fill", element="user", value="x"*2001)
+        taken = self.adapter.take_over(self.owner, profile=self.pid, lease=lease)
+        with self.assertRaisesRegex(Rejected, "STALE_INPUT_LEASE"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="click", element="submit")
+        self.adapter.act(self.owner, profile=self.pid, lease=taken, action="click", element="submit")
+        returned = self.adapter.return_control(self.owner, profile=self.pid, lease=taken)
+        self.adapter.act(self.agent, profile=self.pid, lease=returned, action="fill", element="example", value="ü")
+        self.assertEqual(len(page.clicks), 1)
+        self.assertIn(":not([type=password])", page.fills[0][0])
+        route = state.simulate(page, self.url + "/submit", method="POST")
+        self.assertEqual(route.aborted, "blockedbyclient")
+        self.assertNotIn(self.url + "/submit", [url for url, _ in state.fetched])
+
+    def test_redirect_loop_rejected_and_driver_error_sanitized(self):
+        self.fixtures[self.url + "/loop"] = (302, {"location": "/loop"})
+        self.open()
+        with self.assertRaisesRegex(Rejected, "^REDIRECT_LOOP$"):
+            self.adapter.open_tab(self.agent, profile=self.pid, run="R", url=self.url + "/loop")
+        self.fixtures[self.url + "/file"] = (200, {"content-disposition": "attachment; filename=fixture.zip"})
+        with self.assertRaisesRegex(Rejected, "^BROWSER_DOWNLOAD_DISABLED$"):
+            self.adapter.open_tab(self.agent, profile=self.pid, run="R", url=self.url + "/file")
+
+    def test_no_sandbox_retry_after_launch_failure(self):
+        calls = []
+        class NoSandbox(_Engine):
+            def launch_persistent_context(self, **options):
+                calls.append(options["chromium_sandbox"])
+                raise RuntimeError("raw driver diagnostic should not escape")
+        adapter = PlaywrightBrowser(self.policy, HostConfig("H", Path(sys.executable)),
+                                    launch=lambda: NoSandbox({}))
+        with self.assertRaisesRegex(Rejected, "^SANDBOXED_BROWSER_LAUNCH_FAILED$"):
+            adapter.open_profile(self.owner, profile=self.pid)
+        self.assertEqual(calls, [True])
+        self.open()  # A verified driver stop releases a pre-context launch failure.
+
+
+if __name__ == "__main__":
+    unittest.main()
