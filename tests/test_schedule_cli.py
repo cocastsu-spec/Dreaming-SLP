@@ -31,3 +31,43 @@ class ScheduleCLITest(unittest.TestCase):
         self.assertEqual(second["receipts"],[])
         run_id = first["receipts"][0]["runId"]
         self.assertEqual(Bots(store).history(owner,"fixture")["runs"][0]["run"],run_id)
+
+    def test_preview_does_not_touch_data_and_matches_saved_tick(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder).absolute()
+            start=int(datetime(2026,1,1,tzinfo=timezone.utc).timestamp())
+            entry=[sys.executable,"scripts/run_local_schedule.py","--data",str(data),"--at",str(start)]
+            preview=subprocess.run([*entry,"preview","--hour","12","--count","1"],check=True,capture_output=True,timeout=10)
+            self.assertEqual(list(data.iterdir()),[])
+            owner=Principal("human",frozenset({"bot.manage@bot/fixture"}))
+            Bots(Store(data/"dreaming-slp.sqlite")).create(owner,"fixture","objective",budget=1)
+            save=subprocess.run([*entry,"--trigger","schedule","--bot","fixture","daily","--hour","12"],
+                                check=True,capture_output=True,timeout=10)
+            self.assertEqual(json.loads(preview.stdout)["result"]["next"][0],
+                             json.loads(save.stdout)["result"]["next"][0])
+
+    def test_wrong_bot_does_not_advance_cursor_and_stale_toggle_cannot_resume(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder).absolute()
+            owner=Principal("human",frozenset({"bot.manage@bot/fixture","bot.read@bot/fixture"}))
+            store=Store(data/"dreaming-slp.sqlite")
+            Bots(store).create(owner,"fixture","objective",budget=1)
+            start=int(datetime(2026,1,1,tzinfo=timezone.utc).timestamp())
+
+            def cli(at,*args,bot="fixture",code=0):
+                run=subprocess.run([sys.executable,"scripts/run_local_schedule.py","--data",str(data),
+                                    "--trigger","schedule","--bot",bot,"--at",str(at),*args],
+                                    capture_output=True,timeout=10)
+                self.assertEqual(run.returncode,code,run.stderr)
+                return json.loads(run.stdout)
+
+            first=cli(start,"daily","--hour","12")["result"]["next"][0]["instant"]
+            self.assertEqual(cli(first,"tick",bot="wrong",code=2)["error"],"SCHEDULE_TARGET_MISMATCH")
+            self.assertEqual(cli(first,"status")["result"]["cursor"],start)
+            self.assertEqual(cli(start+1,"pause","--generation","1")["result"]["generation"],2)
+            self.assertEqual(cli(first,"resume","--generation","1",code=2)["error"],"STALE_GENERATION")
+            self.assertEqual(cli(first,"tick")["result"]["receipts"],[])
+            self.assertEqual(cli(first,"resume","--generation","2")["result"]["generation"],3)
+            self.assertEqual(cli(first,"tick")["result"]["receipts"],[])
+            self.assertEqual(len(cli(first+86400,"tick")["result"]["receipts"]),1)
+            self.assertEqual(len(Bots(store).history(owner,"fixture")["runs"]),1)

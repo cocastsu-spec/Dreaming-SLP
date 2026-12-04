@@ -385,16 +385,27 @@ class Automation:
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def set_enabled(self, actor, trigger_id, enabled, *, now):
+    def trigger_status(self, actor, trigger_id):
+        self._authorize(actor, "read", trigger_id)
+        with self.store.transaction() as db:
+            row = self._trigger(db, trigger_id)
+            return {"triggerId":trigger_id,"targetBot":row["target_bot"],"kind":row["kind"],
+                    "generation":row["generation"],"enabled":bool(row["enabled"]),"cursor":row["cursor"]}
+
+    def set_enabled(self, actor, trigger_id, enabled, *, now, expected_generation=None):
         self._authorize(actor, "manage", trigger_id)
         now = _timestamp(now)
         if type(enabled) is not bool:
             raise Rejected("VALIDATION")
+        if expected_generation is not None:
+            _integer(expected_generation, 1, 2**63-1)
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
             if trigger["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
             generation = trigger["generation"]
+            if expected_generation is not None and generation != expected_generation:
+                raise Rejected("STALE_GENERATION")
             if bool(trigger["enabled"]) != enabled:
                 generation += 1
                 db.execute("UPDATE automation_triggers SET enabled=?,generation=?,cursor=? WHERE id=?",
