@@ -19,9 +19,18 @@ function ensureBinding(handle, pin) {
       (pin.agentId !== undefined && handle.id !== pin.agentId)) throw new Error('PASEO_BINDING_MISMATCH');
 }
 
-function nativeId(handle) {
-  const value = handle.runtimeInfo?.sessionId;
-  return typeof value === 'string' && value.length <= 256 && value && !/[\x00-\x1f]/.test(value) ? value : null;
+const validNativeId = value => typeof value === 'string' && value.length > 0 &&
+  value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
+
+function nativeId(snapshot, provider) {
+  if (!snapshot || snapshot.provider !== provider) return null;
+  if (provider === 'codex') {
+    const persistence = snapshot.persistence;
+    const id = persistence?.nativeHandle;
+    return persistence?.provider === 'codex' && validNativeId(id) && persistence.sessionId === id ? id : null;
+  }
+  const runtime = snapshot.runtimeInfo;
+  return runtime?.provider === provider && validNativeId(runtime.sessionId) ? runtime.sessionId : null;
 }
 
 export class PaseoNative {
@@ -103,22 +112,45 @@ export class PaseoNative {
       idempotencyKey: operationId,
     });
     ensureBinding(handle, binding);
-    return {agentId:handle.id,nativeThread:nativeId(handle),run:binding.run,task:binding.task,peer:binding.peer,
+    const provider = providerModel.slice(0,providerModel.indexOf('/'));
+    return {agentId:handle.id,nativeThread:nativeId(handle.current?.(),provider),run:binding.run,task:binding.task,peer:binding.peer,
       generation:binding.generation,providerModel, status:'workspace_bound'};
   }
 
-  async send(binding, prompt) {
-    await this.check(binding,'send');
-    if (!oid(binding.agentId) || typeof binding.nativeThread !== 'string' ||
-        typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt,'utf8') > 32768) throw new Error('PASEO_VALIDATION');
+  async freshAgent(binding, action) {
+    await this.check(binding,action);
+    if (!oid(binding.agentId) || typeof binding.providerModel !== 'string' ||
+        !MODEL.test(binding.providerModel) || !validNativeId(binding.nativeThread)) throw new Error('PASEO_VALIDATION');
     this.checkHost(binding);
     const handle = this.client.agents.ref(binding.agentId);
-    if (!await handle.refresh()) throw new Error('PASEO_AGENT_MISSING');
+    const snapshot = (await handle.refresh())?.agent;
+    if (!snapshot) throw new Error('PASEO_AGENT_MISSING');
     ensureBinding(handle,binding);
-    if (nativeId(handle) !== binding.nativeThread) throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
-    if (handle.activeTurn || handle.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
-    await this.check(binding,'send');
+    if (snapshot.id!==binding.agentId || snapshot.workspaceId!==binding.workspaceId ||
+        pathKey(snapshot.cwd)!==pathKey(binding.cwd)) throw new Error('PASEO_BINDING_MISMATCH');
+    const provider = binding.providerModel.slice(0,binding.providerModel.indexOf('/'));
+    if (snapshot.provider!==provider) throw new Error('PASEO_PROVIDER_MISMATCH');
+    await this.check(binding,action);
     this.checkHost(binding);
+    const id=nativeId(snapshot,provider);
+    return {handle,snapshot,status:id===null ? 'unverified' : id===binding.nativeThread ? 'same' : 'changed'};
+  }
+
+  async inspectCodexThread(binding) {
+    if (typeof binding?.providerModel !== 'string' || !binding.providerModel.startsWith('codex/')) {
+      throw new Error('PASEO_PROVIDER_MISMATCH');
+    }
+    const {status} = await this.freshAgent(binding,'inspect-thread');
+    return {nativeThread:status,accountTransition:'not_tested',nativeTurn:'not_tested'};
+  }
+
+  async send(binding, prompt) {
+    if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt,'utf8') > 32768) {
+      throw new Error('PASEO_VALIDATION');
+    }
+    const {handle,snapshot,status}=await this.freshAgent(binding,'send');
+    if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
     await handle.send(prompt);
     return {status:'accepted_by_daemon',nativeThreadVerified:false};
   }

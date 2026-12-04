@@ -3,11 +3,14 @@ import { test } from 'node:test';
 import { PaseoNative, localPaseo, probeLocalPaseo } from '../orca/worker/paseo-native.mjs';
 
 function fixture() {
-  const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H'};
+  const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H',providerModel:'codex/model'};
   const sent = [];
   const created = [];
+  const snapshot={id:'P',workspaceId:'W',cwd:binding.cwd,provider:'codex',
+    persistence:{provider:'codex',sessionId:'native-thread',nativeHandle:'native-thread'},
+    runtimeInfo:{provider:'codex',sessionId:'native-thread'}};
   const handle = {id:'P',workspaceId:'W',cwd:binding.cwd,address:{serverId:'H',agentId:'P'},
-    runtimeInfo:{sessionId:'native-thread'}, refresh:async()=>handle,
+    current:()=>snapshot, refresh:async()=>({agent:snapshot}),
     async send(prompt){sent.push(prompt);}};
   const workspace = {id:'W',directory:binding.cwd,refresh:async()=>true,
     agents:{async create(config){created.push(config);return handle;}}};
@@ -16,7 +19,7 @@ function fixture() {
   const api = new PaseoNative({workspaces:{ref:()=>workspace},agents:{ref:()=>handle},
     getConnectionState:()=>({status:'connected'}),getServerId:()=>daemon},
     {authorize:async()=>current,allowedModes:new Map([['codex/model',new Set(['approved'])]])});
-  return {api,binding,handle,workspace,sent,created,revoke:()=>{current=false;},rebind:()=>{daemon='other';}};
+  return {api,binding,handle,snapshot,workspace,sent,created,revoke:()=>{current=false;},rebind:()=>{daemon='other';}};
 }
 
 test('create uses one existing workspace and sends prompt only after native identity readback', async () => {
@@ -32,7 +35,7 @@ test('create uses one existing workspace and sends prompt only after native iden
 test('mismatch and revoked generation cannot send or fall back to a new workspace', async () => {
   const f=fixture();
   const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
-  f.handle.runtimeInfo.sessionId='new-thread';
+  f.snapshot.persistence={provider:'codex',sessionId:'new-thread',nativeHandle:'new-thread'};
   await assert.rejects(f.api.send(pin,'Stop if context differs'),/NATIVE_THREAD_MISMATCH/);
   f.workspace.directory=process.cwd()+'/different';
   await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),/WORKSPACE_MISMATCH/);
@@ -121,4 +124,27 @@ test('discovery never returns raw diagnostics or a stale host result', async () 
   await assert.rejects(f.api.inspectProvider(f.binding,'codex/model'),/PASEO_PROVIDER_DISCOVERY_UNAVAILABLE/);
   f.api.client.providers.waitForReady=async()=>{f.rebind();return {entries:[]};};
   await assert.rejects(f.api.inspectProvider(f.binding,'codex/model'),/PASEO_DAEMON_MISMATCH/);
+});
+
+test('Codex readback ignores cached runtime hints and redacts native identifiers', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  const observed=await f.api.inspectCodexThread(pin);
+  assert.deepEqual(observed,{nativeThread:'same',accountTransition:'not_tested',nativeTurn:'not_tested'});
+  f.snapshot.persistence={provider:'codex',sessionId:'replacement',nativeHandle:'replacement'};
+  assert.equal((await f.api.inspectCodexThread(pin)).nativeThread,'changed');
+  f.snapshot.persistence={provider:'codex',sessionId:'native-thread'};
+  assert.equal((await f.api.inspectCodexThread(pin)).nativeThread,'unverified');
+  await assert.rejects(f.api.send(pin,'Do not send without exact native ID'),/NATIVE_THREAD_MISMATCH/);
+  assert.equal(f.sent.length,0);
+});
+
+test('fresh snapshot with wrong provider or workspace cannot stand in for Codex', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  f.snapshot.provider='claude';
+  await assert.rejects(f.api.inspectCodexThread(pin),/PROVIDER_MISMATCH/);
+  f.snapshot.provider='codex';
+  f.snapshot.workspaceId='foreign';
+  await assert.rejects(f.api.inspectCodexThread(pin),/BINDING_MISMATCH/);
 });
