@@ -234,3 +234,35 @@ for line in sys.stdin:
             result = self.fabric.dispatch_local(self.peer, self.worker, self.scope, held["callId"], self.args, connection)
             self.assertEqual(result["status"], "unavailable")
             self.assertTrue(log.exists())
+
+    def test_refresh_reads_pinned_live_catalog_and_fences_stale_admin_revision(self):
+        log, connection = self.connect("B")
+        with connection:
+            self.ref_b, = self.fabric.refresh_local(self.lead,self.scope,connection,expected_version="1")
+            self.grant(self.ref_b)
+            queued = self.enqueue()
+            prior = connection.catalog
+
+            def concurrent_change():
+                self.fabric.set_enabled(self.lead,self.scope,"B",False)
+                return prior()
+
+            with self.assertRaisesRegex(Rejected,"SERVER_VERSION_MISMATCH"):
+                self.fabric.refresh_local(self.lead,self.scope,connection,expected_version="2")
+            connection.catalog = concurrent_change
+            with self.assertRaisesRegex(Rejected,"STALE_CATALOG_REVISION"):
+                self.fabric.refresh_local(self.lead,self.scope,connection,expected_version="1")
+            self.assertEqual(self.fabric.discover(self.peer,self.scope),[])
+            self.assertEqual(self.fabric.claim(self.peer,self.scope,queued["callId"],self.args)[0]["status"],"denied")
+        self.assertFalse(log.exists())
+
+    def test_live_version_mismatch_never_claims_or_calls_registered_tool(self):
+        log, connection = self.connect("B")
+        with connection:
+            ref, = self.fabric.register(self.lead,self.scope,"B",connection.catalog(),version="2")
+            self.grant(ref)
+            queued = self.enqueue(ref)
+            with self.assertRaisesRegex(Rejected,"SERVER_VERSION_MISMATCH"):
+                self.fabric.dispatch_local(self.peer,self.worker,self.scope,queued["callId"],self.args,connection)
+            self.assertEqual(self.fabric.status(self.peer,self.scope,queued["callId"])["status"],"queued")
+        self.assertFalse(log.exists())

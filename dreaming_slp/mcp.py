@@ -205,10 +205,12 @@ class ToolFabric:
         db.execute("INSERT INTO mcp_audit(scope,subject,operation,resource,revision,observed) VALUES(?,?,?,?,?,?)",
                    (scope, actor.subject, operation, resource, revision, self.now()))
 
-    def register(self, actor, scope, server, tools, *, version, transport="stdio"):
+    def register(self, actor, scope, server, tools, *, version, transport="stdio", expected_revision=None):
         self._scope(actor, "manage", scope)
         _name(server)
         _name(version)
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise Rejected("VALIDATION")
         if transport != "stdio" or len(tools) > 128:
             raise Rejected("UNSUPPORTED_TRANSPORT")
         ads = {}
@@ -219,6 +221,8 @@ class ToolFabric:
             ads[tool.name] = (_digest({k: ad[k] for k in ("input", "effect", "resultLimit")}), canonical(ad))
         with self.store.transaction() as db:
             row = db.execute("SELECT * FROM mcp_servers WHERE scope=? AND server=?", (scope, server)).fetchone()
+            if expected_revision is not None and (row["revision"] if row else 0) != expected_revision:
+                raise Rejected("STALE_CATALOG_REVISION")
             original = {x["name"]: (x["schema"], x["advertisement"]) for x in
                         db.execute("SELECT * FROM mcp_tools WHERE scope=? AND server=?", (scope, server))}
             if row and (row["version"], row["transport"], original) == (version, transport, ads):
@@ -236,6 +240,22 @@ class ToolFabric:
                        (scope, server))
             self._audit(db, scope, actor, "catalog", server, revision)
         return tuple(ToolRef(server, n, ad[0]) for n, ad in sorted(ads.items()))
+
+    def refresh_local(self, actor, scope, connection, *, expected_version):
+        """Read a pinned stdio catalog without overwriting a newer admin decision."""
+        self._scope(actor, "manage", scope)
+        _name(expected_version)
+        if not isinstance(connection, LocalMcp):
+            raise Rejected("UNSUPPORTED_TRANSPORT")
+        if connection.server_version != expected_version:
+            raise Rejected("SERVER_VERSION_MISMATCH")
+        with self.store.transaction() as db:
+            row = db.execute("SELECT revision FROM mcp_servers WHERE scope=? AND server=?",
+                             (scope,connection.server)).fetchone()
+            revision = row["revision"] if row else 0
+        observed = connection.catalog()
+        return self.register(actor, scope, connection.server, observed, version=expected_version,
+                             expected_revision=revision)
 
     def set_enabled(self, actor, scope, server, enabled):
         self._scope(actor, "manage", scope)
@@ -350,6 +370,11 @@ class ToolFabric:
             return self.claim(actor, scope, call_id, args)[0]
         # Authenticate local connection identity and schema before claiming the
         # effect, so rejected setup/health checks never become write uncertainty.
+        with self.store.transaction() as db:
+            server = db.execute("SELECT version FROM mcp_servers WHERE scope=? AND server=?",
+                                (scope,ref.server)).fetchone()
+            if not server or connection.server_version != server["version"]:
+                raise Rejected("SERVER_VERSION_MISMATCH")
         observed = connection.catalog()
         if not any(_bound_ref(connection.server, tool) == ref for tool in observed):
             raise Rejected("STALE_TOOL_REF")
@@ -534,6 +559,7 @@ class LocalMcp:
         self.broken = Event()
         self.lock = Lock()
         self.used = False
+        self.server_version = None
 
     def __enter__(self):
         if self.used:
@@ -550,7 +576,15 @@ class LocalMcp:
             caps = reply.get("capabilities") if isinstance(reply, dict) else None
             if not isinstance(caps, dict) or "tools" not in caps or reply.get("protocolVersion") != self.PROTOCOL:
                 raise McpRemoteError("unsupported_protocol")
+            info = reply.get("serverInfo")
+            if not isinstance(info, dict):
+                raise McpRemoteError("invalid_server_info")
+            try:
+                version = _name(info.get("version"))
+            except Rejected:
+                raise McpRemoteError("invalid_server_info") from None
             self._send({"jsonrpc": "2.0", "method": "notifications/initialized"}, time.monotonic() + self.timeout)
+            self.server_version = version
             return self
         except BaseException:
             self.close()
@@ -560,6 +594,7 @@ class LocalMcp:
         self.close()
 
     def close(self):
+        self.server_version = None
         p = self.process
         if p is None:
             return
