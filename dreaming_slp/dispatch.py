@@ -173,14 +173,19 @@ class Dispatcher:
         def stop(request):
             effect_id, generation=request["effectId"], request["generation"]
             targets, unresolved=self.native.targets_for_run_stop(host,run,generation)
-            if unresolved or {target.peer for target in targets}!=set(request["peers"]):
-                raise Rejected("STOP_TARGET_UNVERIFIED")
+            incomplete = bool(unresolved)
             for target in targets:
-                receipt=stop_target(target,effect_id,generation)
+                try:
+                    receipt=stop_target(target,effect_id,generation)
+                except Exception:
+                    incomplete = True
+                    continue
                 if (type(receipt) is not NativeTargetStop or receipt.target!=target or
                     receipt.effect_id!=effect_id or type(receipt.generation) is not int or
                     receipt.generation!=generation or receipt.quiesced is not True):
-                    raise Rejected("STOP_READBACK_UNVERIFIED")
+                    incomplete = True
+            if incomplete:
+                raise Rejected("STOP_READBACK_UNVERIFIED")
             return NativeStop(effect_id,request["peers"],True)
 
         return self.stop_once(host,run,stop)

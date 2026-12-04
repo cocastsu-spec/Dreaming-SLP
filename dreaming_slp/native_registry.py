@@ -183,21 +183,28 @@ class NativeRegistry:
             expected=set(receipt["peers"])
             targets=[]
             unresolved=set()
+            seen=set()
             known={row["task"]: NativeTarget(**json.loads(row["record"]))
                    for row in db.execute("SELECT task,record FROM native_targets WHERE run=? AND state='active'",(run,))}
             for task_id, task in sorted(state["tasks"].items()):
                 peer=task.get("peer")
                 if peer not in expected or task["status"]=="ACCEPTED":
                     continue
+                seen.add(peer)
                 target=known.get(task_id)
                 if not target or not self._matches_stop_target(db,target,task,generation-1):
+                    if target is not None or not self._proven_unsent(db,run,task_id,task,generation-1):
+                        unresolved.add(peer)
+                    continue
+                try:
+                    self.store._authorize(actor,"native.host","host/"+target.host)
+                except Rejected:
                     unresolved.add(peer)
                     continue
-                self.store._authorize(actor,"native.host","host/"+target.host)
                 targets.append(target)
             # Every task for a Peer needs to be accounted for. A valid handle for one
             # assignment does not prove a sibling assignment never launched.
-            return tuple(targets), tuple(sorted(unresolved))
+            return tuple(targets), tuple(sorted(unresolved | (expected - seen)))
 
     def target_for_peer_stop(self, actor, run, task_id, generation):
         """Return the pinned target, or None only for a proven unsent launch."""
@@ -218,16 +225,21 @@ class NativeRegistry:
                 if not self._matches_stop_target(db,target,task,generation):
                     raise Rejected("STOP_TARGET_UNVERIFIED")
                 return target
-            if task.get("binding") is None and task.get("stateBeforeStop")=="ASSIGNED":
-                rows=db.execute(
-                    "SELECT state,claim FROM effects WHERE stream=? AND generation=?"
-                    " AND json_extract(body,'$.kind')='launch' AND json_extract(body,'$.taskId')=?"
-                    " AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.peer')=?"
-                    " AND json_extract(body,'$.worktree')=?",
-                    ("run/"+run,generation,task_id,task["attempt"],task["peer"],task["worktree"])).fetchall()
-                if len(rows)==1 and tuple(rows[0])==("fenced",None):
-                    return None
+            if self._proven_unsent(db,run,task_id,task,generation):
+                return None
             raise Rejected("STOP_TARGET_UNVERIFIED")
+
+    @staticmethod
+    def _proven_unsent(db,run,task_id,task,generation):
+        if task.get("binding") is not None or task.get("stateBeforeStop",task.get("status"))!="ASSIGNED":
+            return False
+        rows=db.execute(
+            "SELECT state,claim FROM effects WHERE stream=? AND generation=?"
+            " AND json_extract(body,'$.kind')='launch' AND json_extract(body,'$.taskId')=?"
+            " AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.peer')=?"
+            " AND json_extract(body,'$.worktree')=? LIMIT 2",
+            ("run/"+run,generation,task_id,task["attempt"],task["peer"],task["worktree"])).fetchall()
+        return len(rows)==1 and tuple(rows[0])==("fenced",None)
 
     @staticmethod
     def _matches_stop_target(db,target,task,run_epoch):

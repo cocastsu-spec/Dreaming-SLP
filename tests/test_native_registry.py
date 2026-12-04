@@ -63,9 +63,13 @@ class NativeRegistryTests(unittest.TestCase):
         self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),()))
 
     def test_run_stop_with_two_assignments_to_one_peer_does_not_hide_missing_target(self):
+        from dreaming_slp.effects import Effects
         self.registry.bind(self.host,self.target)
         self.send("lead","AddTask",taskId="T2",criteria=["check"],contract={"goal":"do","scope":"local","output":"fixture"})
         self.send("lead","Assign",taskId="T2",peer="peer",reviewer="reviewer",worktree="other")
+        actor=Principal("worker",frozenset({"dispatch@run/R"}))
+        self.assertIsNotNone(Effects(self.store).claim(actor,"run/R",kinds=("launch",),
+                                                     eligible=lambda _, payload:payload["taskId"]=="T2"))
         self.send("lead","StopRun")
         stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
         self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),("peer",)))

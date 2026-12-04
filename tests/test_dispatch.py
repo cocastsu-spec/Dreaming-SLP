@@ -235,6 +235,35 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(state["tasks"]["job"]["status"],"STOPPED")
         self.assertFalse(state["stopped"])
 
+    def test_registered_run_stop_counts_exact_unsent_assignments_as_fenced(self):
+        dispatcher=Dispatcher(self.store)
+        scoped=Principal(self.host.subject,self.host.grants | {"native.stop@run/R"})
+        self.send("human","StopRun",3)
+        result=dispatcher.stop_registered_run_once(scoped,"R",lambda *_: self.fail("unexpected native stop"))
+        self.assertEqual(result["status"],"applied")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPED")
+
+    def test_registered_run_stop_stops_known_target_without_acknowledging_unknown_sibling(self):
+        dispatcher=Dispatcher(self.store)
+        scoped=Principal(self.host.subject,self.host.grants |
+                         {"native.stop@run/R","native.bind@run/R","native.host@host/local"})
+        result=dispatcher.launch_once(scoped,"R",lambda req:NativeLaunch(
+            req["effectId"],"peer","box","codex","native",True,"local","paseo","agent-1"))
+        self.assertEqual(result["status"],"applied")
+        self.send("lead","AddTask",4,taskId="sibling",criteria=["fixture"],
+                  contract={"goal":"run","scope":"local","output":"receipt"})
+        self.send("lead","Assign",5,taskId="sibling",peer="peer",reviewer="review",worktree="box2")
+        self.assertIsNotNone(dispatcher.effects.claim(scoped,"run/R",kinds=("launch",)))
+        self.send("human","StopRun",6)
+        invoked=[]
+        def stop(target,effect,generation):
+            invoked.append((target.task,target.agent))
+            return NativeTargetStop(effect,generation,target,True)
+        result=dispatcher.stop_registered_run_once(scoped,"R",stop)
+        self.assertEqual(invoked,[("job","agent-1")])
+        self.assertEqual(result["status"],"uncertain")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+
     def test_peer_stop_never_assumes_claimed_launch_was_unsent(self):
         dispatcher=Dispatcher(self.store)
         scoped=Principal(self.host.subject,self.host.grants | {"native.stop@run/R"})
