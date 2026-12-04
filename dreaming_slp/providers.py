@@ -80,16 +80,40 @@ class Leases:
     def _tuple(binding):
         return (binding.provider, binding.account, binding.run, binding.task, binding.peer, binding.generation)
 
-    def acquire(self, actor, binding, *, now, expires):
+    @staticmethod
+    def _check_window(binding, now, expires):
         if not isinstance(binding, Binding) or type(now) is not int or type(expires) is not int or not 0 <= now < expires <= now + 3600:
             raise Rejected("VALIDATION")
+
+    @staticmethod
+    def _check_receipt(binding, receipt):
+        if (not isinstance(binding, Binding) or type(receipt) is not LeaseReceipt or
+            not isinstance(receipt.lease_id, str) or not re.fullmatch(r"[0-9a-f]{32}",receipt.lease_id) or
+            type(receipt.expires) is not int or receipt.expires <= 0):
+            raise Rejected("VALIDATION")
+
+    @staticmethod
+    def _check_run(db, binding):
+        aggregate = db.execute("SELECT generation,state FROM aggregates WHERE stream=?", ("run/" + binding.run,)).fetchone()
+        if aggregate is None or aggregate["generation"] != binding.generation:
+            raise Rejected("STALE_GENERATION")
+        state = json.loads(aggregate["state"])
+        if state.get("stopped"):
+            raise Rejected("STOPPED")
+        if state.get("completed"):
+            raise Rejected("RUN_COMPLETED")
+
+    _MATCH = ("provider=? AND account=? AND run=? AND task=? AND peer=? AND generation=? "
+              "AND lease_id=? AND expires=? AND holder=? AND worktree=? AND thread=?")
+
+    def _claim_args(self, actor, binding, receipt):
+        return (*self._tuple(binding), receipt.lease_id, receipt.expires, actor.subject, binding.worktree, binding.thread)
+
+    def acquire(self, actor, binding, *, now, expires):
+        self._check_window(binding, now, expires)
         self.store._authorize(actor, "account.lease", "run/" + binding.run)
         with self.store.transaction() as db:
-            aggregate = db.execute("SELECT generation,state FROM aggregates WHERE stream=?", ("run/" + binding.run,)).fetchone()
-            if aggregate is None or aggregate["generation"] != binding.generation:
-                raise Rejected("STALE_GENERATION")
-            if json.loads(aggregate["state"]).get("stopped"):
-                raise Rejected("STOPPED")
+            self._check_run(db, binding)
             current = db.execute("SELECT * FROM provider_leases WHERE provider=? AND account=?",
                                  (binding.provider, binding.account)).fetchone()
             if current and current["expires"] > now:
@@ -107,11 +131,24 @@ class Leases:
                        (*self._tuple(binding), expires, receipt.lease_id, actor.subject, binding.worktree, binding.thread))
             return receipt
 
+    def renew(self, actor, binding, receipt, *, now, expires):
+        self._check_window(binding, now, expires)
+        self._check_receipt(binding, receipt)
+        self.store._authorize(actor, "account.lease", "run/" + binding.run)
+        if not now < receipt.expires < expires:
+            raise Rejected("LEASE_RENEWAL_WINDOW")
+        with self.store.transaction() as db:
+            self._check_run(db, binding)
+            updated = LeaseReceipt(uuid4().hex, expires)
+            changed = db.execute("UPDATE provider_leases SET lease_id=?,expires=? WHERE " + self._MATCH,
+                                 (updated.lease_id, updated.expires, *self._claim_args(actor, binding, receipt)))
+            if changed.rowcount != 1:
+                raise Rejected("STALE_LEASE_RECEIPT")
+            return updated
+
     def release(self, actor, binding, receipt):
-        if not isinstance(binding, Binding) or type(receipt) is not LeaseReceipt or not isinstance(receipt.lease_id, str) or not re.fullmatch(r"[0-9a-f]{32}",receipt.lease_id):
-            raise Rejected("VALIDATION")
+        self._check_receipt(binding, receipt)
         self.store._authorize(actor, "account.lease", "run/" + binding.run)
         with self.store.transaction() as db:
-            return bool(db.execute("DELETE FROM provider_leases WHERE provider=? AND account=? AND run=? AND task=? "
-                                   "AND peer=? AND generation=? AND lease_id=? AND holder=? AND worktree=? AND thread=?",
-                                   (*self._tuple(binding), receipt.lease_id, actor.subject, binding.worktree, binding.thread)).rowcount)
+            return bool(db.execute("DELETE FROM provider_leases WHERE " + self._MATCH,
+                                   self._claim_args(actor, binding, receipt)).rowcount)

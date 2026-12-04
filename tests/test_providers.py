@@ -91,3 +91,34 @@ class ProviderTests(unittest.TestCase):
                 leases.acquire(actor,self.initial,now=2,expires=10)
             current=leases.acquire(actor,self.initial,now=3,expires=10)
             self.assertTrue(leases.release(actor,self.initial,current))
+
+    def test_renewal_is_single_winner_and_terminal_run_cannot_extend_a_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"db.sqlite"
+            store=Store(path)
+            actor=Principal("holder",frozenset({"create@run/R","stop@run/R","account.lease@run/R"}))
+            store.execute(actor,stream="run/R",action="create",key="a",expected_version=0,generation=1,payload={},
+                          apply=lambda db,s,p: ({},{},None,False))
+            leases=Leases(store)
+            old=leases.acquire(actor,self.initial,now=1,expires=8)
+            with self.assertRaisesRegex(Rejected,"LEASE_RENEWAL_WINDOW"):
+                leases.renew(actor,self.initial,old,now=8,expires=20)
+
+            def renew(expires):
+                try:
+                    return Leases(Store(path)).renew(actor,self.initial,old,now=2,expires=expires)
+                except Rejected as exc:
+                    return str(exc)
+
+            with ThreadPoolExecutor(2) as pool:
+                results=list(pool.map(renew,(10,12)))
+            latest,=[item for item in results if type(item) is LeaseReceipt]
+            self.assertIn("STALE_LEASE_RECEIPT",results)
+            self.assertFalse(leases.release(actor,self.initial,old))
+            self.assertEqual(leases.acquire(actor,self.initial,now=3,expires=99),latest)
+            store.execute(actor,stream="run/R",action="stop",key="b",expected_version=1,generation=1,payload={},
+                          apply=lambda db,s,p: ({"stopped":True},{},None,True))
+            with self.assertRaisesRegex(Rejected,"STALE_GENERATION"):
+                leases.renew(actor,self.initial,latest,now=3,expires=20)
+            # Release is allowed after stop only for cleanup of the exact old slot.
+            self.assertTrue(leases.release(actor,self.initial,latest))
