@@ -1,10 +1,10 @@
 """Durable migration intents and Stop fencing; an adapter must supply native readback."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 from uuid import UUID, uuid4
 
 from .kernel import identifier
-from .providers import Binding, continuity
+from .providers import Binding, LeaseReceipt, Leases, continuity
 from .store import Rejected, canonical
 
 
@@ -19,17 +19,23 @@ class NativeUnchangedMove:
 class Migrations:
     def __init__(self, store):
         self.store = store
+        self.leases = Leases(store)
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS provider_moves(
                 id TEXT PRIMARY KEY,run TEXT NOT NULL,task TEXT NOT NULL,peer TEXT NOT NULL,
                 account TEXT NOT NULL,run_epoch INTEGER NOT NULL,session_epoch INTEGER NOT NULL,
                 original TEXT NOT NULL,state TEXT NOT NULL,verdict TEXT,
-                operation_key TEXT NOT NULL,attempt INTEGER,observed TEXT,UNIQUE(run,task,peer,operation_key))""")
+                operation_key TEXT NOT NULL,attempt INTEGER,observed TEXT,lease_id TEXT,lease_expiry INTEGER,
+                UNIQUE(run,task,peer,operation_key))""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_moves)")}
             if "attempt" not in columns:
                 db.execute("ALTER TABLE provider_moves ADD COLUMN attempt INTEGER")
             if "observed" not in columns:
                 db.execute("ALTER TABLE provider_moves ADD COLUMN observed TEXT")
+            if "lease_id" not in columns:
+                db.execute("ALTER TABLE provider_moves ADD COLUMN lease_id TEXT")
+            if "lease_expiry" not in columns:
+                db.execute("ALTER TABLE provider_moves ADD COLUMN lease_expiry INTEGER")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS provider_move_active
                 ON provider_moves(run,task,peer) WHERE state='pending'""")
 
@@ -131,10 +137,12 @@ class Migrations:
                        (migration_id,))
             return {"migrationId":migration_id,"state":"reconciled","verdict":"native_unchanged"}
 
-    def begin(self, actor, current, *, target_account, session_epoch, operation_key):
+    def begin(self, actor, current, *, target_account, session_epoch, operation_key, reservation=None, now=None):
         if (not isinstance(current, Binding) or not isinstance(target_account, str) or target_account == current.account or
             type(session_epoch) is not int or session_epoch <= current.generation or not isinstance(operation_key,str) or
             not 0 < len(operation_key) <= 128 or any(ord(c)<32 for c in operation_key)):
+            raise Rejected("VALIDATION")
+        if ((reservation is None) != (now is None)) or (reservation is not None and type(reservation) is not LeaseReceipt):
             raise Rejected("VALIDATION")
         # Use the same strict identity validation as readback.
         Binding(current.run,current.task,current.peer,current.worktree,current.provider,current.thread,target_account,session_epoch)
@@ -148,9 +156,16 @@ class Migrations:
                 raise Rejected("BINDING_MISMATCH")
             existing = db.execute("SELECT * FROM provider_moves WHERE run=? AND task=? AND peer=? AND operation_key=?",
                                   (current.run,current.task,current.peer,operation_key)).fetchone()
+            ticket_id = reservation.lease_id if reservation is not None else None
+            ticket_expiry = reservation.expires if reservation is not None else None
             if existing:
-                if (existing["original"],existing["account"],existing["session_epoch"],existing["attempt"]) != (original,target_account,session_epoch,task["attempt"]):
+                if (existing["original"],existing["account"],existing["session_epoch"],existing["attempt"],
+                    existing["lease_id"],existing["lease_expiry"]) != (original,target_account,session_epoch,task["attempt"],
+                                                                       ticket_id,ticket_expiry):
                     raise Rejected("IDEMPOTENCY_CONFLICT")
+                if reservation is not None and existing["state"] == "pending":
+                    lease_binding = replace(current,account=target_account,generation=run_epoch)
+                    self.leases.assert_active(actor,lease_binding,reservation,now=now,connection=db)
                 return self._view(existing)
             live = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='pending'",
                               (current.run,current.task,current.peer)).fetchone()
@@ -174,13 +189,17 @@ class Migrations:
                     raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
                 if recent["observed"] != original:
                     raise Rejected("STALE_MIGRATION_SOURCE")
+            if reservation is not None:
+                lease_binding = replace(current,account=target_account,generation=run_epoch)
+                self.leases.assert_active(actor,lease_binding,reservation,now=now,connection=db)
             mid = str(uuid4())
-            db.execute("INSERT INTO provider_moves(id,run,task,peer,account,run_epoch,session_epoch,original,state,verdict,operation_key,attempt) "
-                       "VALUES(?,?,?,?,?,?,?,?,'pending',NULL,?,?)",
-                       (mid,current.run,current.task,current.peer,target_account,run_epoch,session_epoch,original,operation_key,task["attempt"]))
+            db.execute("INSERT INTO provider_moves(id,run,task,peer,account,run_epoch,session_epoch,original,state,verdict,"
+                       "operation_key,attempt,lease_id,lease_expiry) VALUES(?,?,?,?,?,?,?,?,'pending',NULL,?,?,?,?)",
+                       (mid,current.run,current.task,current.peer,target_account,run_epoch,session_epoch,original,
+                        operation_key,task["attempt"],ticket_id,ticket_expiry))
             return {"migrationId":mid,"state":"pending","verdict":None}
 
-    def commit(self, actor, migration_id, observed, *, marker_equal, native_readback):
+    def commit(self, actor, migration_id, observed, *, marker_equal, native_readback, now=None):
         if not isinstance(observed, Binding):
             raise Rejected("VALIDATION")
         self.store._authorize(actor, "migration.attest", "run/" + observed.run)
@@ -208,6 +227,10 @@ class Migrations:
                 if row["verdict"] != verdict or (row["observed"] is not None and row["observed"] != readback):
                     raise Rejected("READBACK_CONFLICT")
                 return {"state":"completed","verdict":verdict}
+            if row["lease_id"] is not None:
+                lease_binding = replace(original,account=row["account"],generation=row["run_epoch"])
+                self.leases.assert_active(actor,lease_binding,LeaseReceipt(row["lease_id"],row["lease_expiry"]),
+                                          now=now,connection=db)
             if verdict == "unverified":
                 return {"state":"pending","verdict":verdict}
             db.execute("UPDATE provider_moves SET state='completed',verdict=?,observed=? WHERE id=?", (verdict,readback,migration_id))

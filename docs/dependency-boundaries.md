@@ -14,3 +14,5 @@ The product checkout does not vendor stores, account credentials, browser profil
 
 A maintainer should record exact upstream release, declared license, immutable artifact digest, and the verified fixture/live boundary for any vendor binary later added to a distribution. No license change for this checkout is implied by using a documented external protocol.
 Provider account reservations are local SQLite leases, not proof of login or quota. Release requires the receipt for that particular acquisition and the same holder, Run and native binding. An older receipt cannot release a replacement lease even when it is reacquired by the same holder. Legacy rows without receipts remain exclusive until their original expiration.
+
+Use the reserved migration path when integrating a provider: begin with the exact target receipt and recheck it when attesting completion. The lease uses the Kernel Run generation, which is distinct from the provider session epoch. A lease that expired or was replaced after beginning cannot authorize the old move. The unreserved path still supports existing simulations and is not live-provider acceptance.

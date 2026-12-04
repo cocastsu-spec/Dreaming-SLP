@@ -109,6 +109,18 @@ class Leases:
     def _claim_args(self, actor, binding, receipt):
         return (*self._tuple(binding), receipt.lease_id, receipt.expires, actor.subject, binding.worktree, binding.thread)
 
+    def assert_active(self, actor, binding, receipt, *, now, connection):
+        """Check an exact reservation in the caller's current SQLite transaction."""
+        self._check_receipt(binding, receipt)
+        if type(now) is not int or now < 0:
+            raise Rejected("VALIDATION")
+        self.store._authorize(actor, "account.lease", "run/" + binding.run)
+        self._check_run(connection, binding)
+        if now >= receipt.expires or not connection.execute(
+            "SELECT 1 FROM provider_leases WHERE " + self._MATCH,self._claim_args(actor,binding,receipt)
+        ).fetchone():
+            raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
+
     def acquire(self, actor, binding, *, now, expires):
         self._check_window(binding, now, expires)
         self.store._authorize(actor, "account.lease", "run/" + binding.run)

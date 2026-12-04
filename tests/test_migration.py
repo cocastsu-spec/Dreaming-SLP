@@ -16,7 +16,8 @@ class MigrationTests(unittest.TestCase):
         self.path = Path(t.name) / "db.sqlite"
         self.store = Store(self.path)
         self.api = Migrations(self.store)
-        self.actor = Principal("user",frozenset(f"{x}@run/R" for x in ("CreateRun","StopRun","migration.manage","migration.attest")))
+        self.actor = Principal("user",frozenset(f"{x}@run/R" for x in (
+            "CreateRun","StopRun","migration.manage","migration.attest","account.lease")))
         Kernel(self.store).command(self.actor,"R","CreateRun",{"version":0,"generation":1,"key":"create",
             "payload":{"lead":"L","supervisor":"S","objective":"Local migration fixture"}})
         kernel = Kernel(self.store)
@@ -129,3 +130,38 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"STOPPED"):
             self.api.reconcile_unchanged(self.actor,"R",self.mid,stop_during_readback)
         self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
+
+    def test_reserved_move_checks_same_active_target_receipt_inside_commit(self):
+        self.check(self.target)
+        lease=self.api.leases.acquire(self.actor,self.current,now=1,expires=5)
+        move=self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                            operation_key="reserved",reservation=lease,now=2)
+        observed=replace(self.current,generation=3)
+        with self.assertRaisesRegex(Rejected,"VALIDATION"):
+            self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True)
+        with self.assertRaisesRegex(Rejected,"MIGRATION_LEASE_UNAVAILABLE"):
+            self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=5)
+        self.assertEqual(self.api.reconcile(self.actor,"R",move["migrationId"])["state"],"pending")
+
+    def test_active_reserved_move_can_commit_after_restart(self):
+        self.check(self.target)
+        lease=self.api.leases.acquire(self.actor,self.current,now=1,expires=8)
+        move=self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                            operation_key="reserved",reservation=lease,now=2)
+        self.api=Migrations(Store(self.path))
+        self.assertEqual(self.api.commit(self.actor,move["migrationId"],replace(self.current,generation=3),
+                                        marker_equal=True,native_readback=True,now=4),
+                         {"state":"completed","verdict":"native_verified"})
+
+    def test_replacement_lease_cannot_authorize_a_move_that_used_an_older_receipt(self):
+        self.check(self.target)
+        lease=self.api.leases.acquire(self.actor,self.current,now=1,expires=5)
+        move=self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                            operation_key="reserved",reservation=lease,now=2)
+        updated=self.api.leases.renew(self.actor,self.current,lease,now=3,expires=7)
+        observed=replace(self.current,generation=3)
+        with self.assertRaisesRegex(Rejected,"MIGRATION_LEASE_UNAVAILABLE"):
+            self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=4)
+        with self.assertRaisesRegex(Rejected,"IDEMPOTENCY_CONFLICT"):
+            self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                           operation_key="reserved",reservation=updated,now=4)
