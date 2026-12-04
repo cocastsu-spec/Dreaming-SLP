@@ -1,4 +1,5 @@
 """Persistent scoped Bot profiles and transactional wakes through the one SLP kernel."""
+from contextlib import nullcontext
 import hashlib
 import json
 
@@ -80,7 +81,7 @@ class Bots:
                 raise Rejected("SCOPE_DENIED")
             db.execute("INSERT OR IGNORE INTO bot_links VALUES(?,?)", (sender, recipient))
 
-    def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=(), requested_tools=()):
+    def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=(), requested_tools=(), connection=None):
         bot, event = identifier(bot), _key(event)
         _require(actor, "wake", bot)
         if type(epoch) is not int or type(now) is not int or type(expires) is not int or not 0 <= now < expires:
@@ -101,7 +102,7 @@ class Bots:
         packet = {"epoch": epoch, "sender": sender, "chain": chain, "tools": needs, "expires": expires}
         input_hash = hashlib.sha256(canonical(packet).encode()).hexdigest()
         run = "bot-" + hashlib.sha256(canonical([bot, event]).encode()).hexdigest()[:40]
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             profile = self._profile(db, bot)
             if sender is not None:
                 if not self._profile(db, sender)["enabled"] or not db.execute(

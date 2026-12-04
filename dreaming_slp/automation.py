@@ -334,7 +334,7 @@ class Automation:
         if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
             or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
             raise Rejected("STALE_CLAIM")
-        if row["state"] == "woken":
+        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in {"bot_paused", "budget_exhausted"}):
             return trigger, row
         if not trigger["enabled"] or trigger["generation"] != claim.generation:
             raise Rejected("STALE_GENERATION")
@@ -355,10 +355,17 @@ class Automation:
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
             self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
-            if row["state"] == "woken":
+            if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in {"bot_paused", "budget_exhausted"}):
                 return self._receipt(row)
             intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
-            run_id = None if create_run is None else _token(create_run(db, intent))
+            try:
+                run_id = None if create_run is None else _token(create_run(db, intent))
+            except Rejected as exc:
+                if str(exc) not in {"BOT_PAUSED", "BUDGET_EXHAUSTED"}:
+                    raise
+                db.execute("UPDATE automation_occurrences SET state='suppressed',suppress_reason=? "
+                           "WHERE trigger_id=? AND event_key=?", (str(exc).lower(), claim.trigger_id, claim.event_key))
+                return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
             db.execute("""UPDATE automation_occurrences SET state='woken',run_id=?
                 WHERE trigger_id=? AND event_key=?""", (run_id, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
@@ -370,7 +377,7 @@ class Automation:
         now = _timestamp(now)
         with self.store.transaction() as db:
             _, row = self._active_claim(actor, db, claim, now)
-            if row["state"] != "woken":
+            if row["state"] not in {"woken", "suppressed"}:
                 exhausted = row["attempt"] >= _MAX_ATTEMPTS
                 db.execute("""UPDATE automation_occurrences SET state=?,next_attempt=?,suppress_reason=?,
                     lease_token=NULL,lease_actor=NULL,lease_until=NULL WHERE trigger_id=? AND event_key=?""",
