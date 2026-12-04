@@ -4,7 +4,7 @@ Transport and fixture readback are separate; missing or uncertain readback is
 never retried/marked applied. The host adapter must enforce its own generation
 fence at the native write and may not treat task text as executable authority.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 
 from .effects import Effects
@@ -75,27 +75,37 @@ class Dispatcher:
         try:
             with self.store.transaction() as db:
                 _, task = self._intent(db,claim)
+                operation=claim.payload["kind"]
+                previous = None
+                if operation == "revise":
+                    previous = self.native.revision_target(host,db,run=run,task_id=claim.payload["taskId"],
+                                                           task=task,generation=claim.generation)
                 request = {
+                    "operation":operation,"previousTarget":asdict(previous) if previous else None,
+                    "findings":claim.payload.get("findings",[]),
                     "effectId":claim.effect_id,"run":run,"generation":claim.generation,
                     "taskId":claim.payload["taskId"],"peer":task["peer"],"worktree":task["worktree"],
                     "attempt":task["attempt"],"contract":task["contract"],"binding":task["binding"],
                 }
             native = adapter(request)
             if (type(native) is not NativeLaunch or native.started is not True or native.effect_id!=claim.effect_id or
-                native.peer!=request["peer"] or native.worktree!=request["worktree"]):
+                native.peer!=claim.payload["peer"] or native.worktree!=claim.payload["worktree"]):
+                raise Rejected("NATIVE_READBACK_UNVERIFIED")
+            if previous and (native.host,native.adapter,native.agent,native.provider,native.thread)!=(
+                    previous.host,previous.adapter,previous.agent,previous.provider,previous.thread):
                 raise Rejected("NATIVE_READBACK_UNVERIFIED")
             with self.store.transaction() as db:
                 aggregate, _ = self._intent(db,claim)
                 receipt=self.kernel.command(host,run,"ConfirmNativeBinding",{
                     "key":"native-"+claim.effect_id,"version":aggregate["version"],"generation":claim.generation,
-                    "payload":{"taskId":request["taskId"],"peer":native.peer,"worktree":native.worktree,
-                               "provider":native.provider,"thread":native.thread,"attempt":request["attempt"]},
+                    "payload":{"taskId":claim.payload["taskId"],"peer":native.peer,"worktree":native.worktree,
+                               "provider":native.provider,"thread":native.thread,"attempt":claim.payload["attempt"]},
                 },connection=db)
                 if any(field is not None for field in (native.host,native.adapter,native.agent)):
                     self.native.bind(host,NativeTarget(
-                        run=run,task=request["taskId"],peer=native.peer,worktree=native.worktree,
+                        run=run,task=claim.payload["taskId"],peer=native.peer,worktree=native.worktree,
                         host=native.host,adapter=native.adapter,provider=native.provider,agent=native.agent,
-                        thread=native.thread,attempt=request["attempt"],run_epoch=claim.generation,
+                        thread=native.thread,attempt=claim.payload["attempt"],run_epoch=claim.generation,
                     ),connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
             return {"status":"applied","effectId":claim.effect_id,"sequence":receipt["sequence"]}

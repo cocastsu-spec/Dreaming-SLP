@@ -47,3 +47,5 @@ The integrated portable E05 slice now traces a scheduled wake through one Run, s
 
 - A read-only preflight inspects isolated copies of the legacy `.slp/tasks.json` and `run-state.json` formats, checks graph and artifact presence, and emits redacted counts and digests. It neither migrates production data nor certifies reopening 1.3.0 on Windows.
 - Repeating a Git worktree allocation with the same owner key and base now returns the same registered checkout without discarding uncommitted edits. An incomplete allocation or conflicting key fails closed for reconciliation.
+
+- A revision claimed by the native dispatcher is now pinned to the previous registered host, adapter, agent, provider thread and worktree. The adapter receives the reviewer finding IDs and the previous/next attempt numbers; a foreign or missing binding never advances the Kernel. This is a portable dispatcher test, not a live Paseo or Codex turn.

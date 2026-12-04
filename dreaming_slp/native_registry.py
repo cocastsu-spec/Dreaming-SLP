@@ -89,6 +89,25 @@ class NativeRegistry:
             self._assert_current(db,target,allow_stopping=allow_stopping)
             return target
 
+    def revision_target(self, actor, db, *, run, task_id, task, generation):
+        """Resolve the previous native handle for a currently claimed revision.
+
+        The dispatcher must validate the live effect claim in the same transaction.
+        This is identity lookup, not permission to send a turn after a stop fence.
+        """
+        self.store._authorize(actor, "native.resolve", "run/"+run)
+        row=db.execute("SELECT record FROM native_targets WHERE run=? AND task=? AND state='active'",
+                       (run,task_id)).fetchone()
+        if not row:
+            raise Rejected("NOT_FOUND")
+        target=NativeTarget(**json.loads(row["record"]))
+        self.store._authorize(actor,"native.host","host/"+target.host)
+        if (target.run_epoch!=generation or target.attempt+1!=task["attempt"] or
+            target.peer!=task["peer"] or target.worktree!=task["worktree"] or task["binding"]!=
+            {"provider":target.provider,"thread":target.thread,"peer":target.peer,"worktree":target.worktree}):
+            raise Rejected("NATIVE_BINDING_MISMATCH")
+        return target
+
     def targets_for_run_stop(self, actor, run, generation):
         """Resolve original handles only for a currently fenced Run's pending Stop."""
         self.store._authorize(actor, "native.stop", "run/"+run)

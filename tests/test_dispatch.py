@@ -124,3 +124,53 @@ class DispatcherTests(unittest.TestCase):
         task=self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]
         self.assertEqual(task["status"],"ASSIGNED")
         self.assertIsNone(task["binding"])
+
+    def prepare_revision(self):
+        scoped = Principal("adapter",self.host.grants | {"native.bind@run/R","native.resolve@run/R","native.host@host/local"})
+        dispatcher = Dispatcher(self.store)
+        def receipt(r, *, agent="agent-1"):
+            return NativeLaunch(r["effectId"],"peer","box","codex","native",True,"local","paseo",agent)
+        self.assertEqual(dispatcher.launch_once(scoped,"R",receipt)["status"],"applied")
+        digest="a"*64
+        self.send("peer","Handback",4,taskId="job",attempt=1,digest=digest,evidence=["file"])
+        self.send("review","Review",5,taskId="job",attempt=1,digest=digest,checks={"fixture":False},findings=["fix-one"])
+        self.send("lead","RequestRevision",6,taskId="job",attempt=1,digest=digest)
+        return dispatcher,scoped,receipt
+
+    def test_revision_receives_pinned_prior_target_and_findings(self):
+        dispatcher,scoped,receipt=self.prepare_revision()
+        observed=[]
+        def revise(req):
+            observed.append(req)
+            return receipt(req)
+        self.assertEqual(dispatcher.launch_once(scoped,"R",revise)["status"],"applied")
+        self.assertEqual(observed[0]["operation"],"revise")
+        self.assertEqual(observed[0]["findings"],["fix-one"])
+        self.assertEqual(observed[0]["previousTarget"]["agent"],"agent-1")
+        self.assertEqual(observed[0]["previousTarget"]["attempt"],1)
+        self.assertEqual(observed[0]["attempt"],2)
+        self.assertEqual(dispatcher.native.target(scoped,"R","job").attempt,2)
+
+    def test_revision_receipt_cannot_swap_agent_with_same_thread(self):
+        dispatcher,scoped,receipt=self.prepare_revision()
+        result=dispatcher.launch_once(scoped,"R",lambda req:receipt(req,agent="different"))
+        self.assertEqual(result["status"],"uncertain")
+        self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]["status"],"ASSIGNED")
+        self.assertEqual(dispatcher.launch_once(scoped,"R",receipt)["status"],"idle")
+
+    def test_revision_does_not_disclose_target_without_resolve_grant(self):
+        dispatcher,scoped,receipt=self.prepare_revision()
+        unscoped=Principal(scoped.subject,scoped.grants-{"native.resolve@run/R"})
+        calls=[]
+        result=dispatcher.launch_once(unscoped,"R",lambda req:calls.append(req))
+        self.assertEqual(result["status"],"uncertain")
+        self.assertEqual(calls,[])
+
+    def test_adapter_cannot_redirect_assignment_by_mutating_the_request(self):
+        def mutate(req):
+            req["peer"]="foreign"
+            req["worktree"]="foreign"
+            return NativeLaunch(req["effectId"],req["peer"],req["worktree"],"codex","thread",True)
+        result=Dispatcher(self.store).launch_once(self.host,"R",mutate)
+        self.assertEqual(result["status"],"uncertain")
+        self.assertIsNone(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["binding"])
