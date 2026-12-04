@@ -19,7 +19,8 @@ class Effects:
     def __init__(self, store):
         self.store = store
 
-    def claim(self, actor, stream, *, kinds=None, before_claim=None):
+    def claim(self, actor, stream, *, kinds=None, eligible=None):
+        """Claim the oldest eligible current-generation effect under the write lock."""
         self.store._authorize(actor, "dispatch", stream)
         params = [stream]
         where = "WHERE e.stream=? AND e.state='pending'"
@@ -32,16 +33,22 @@ class Effects:
             where += f" AND json_extract(e.body,'$.kind') IN ({marks})"
             params.extend(kinds)
         with self.store.transaction() as db:
-            row = db.execute(
-                "SELECT e.* FROM effects e JOIN aggregates a ON a.stream=e.stream AND a.generation=e.generation "
-                + where + " ORDER BY e.rowid LIMIT 1", params).fetchone()
-            if row is None:
-                return None
-            payload = json.loads(row["body"])
-            if before_claim is not None:
-                # A trusted in-process guard may check domain state atomically;
-                # it must never start a provider or perform external I/O.
-                before_claim(db,payload)
+            query = ("SELECT e.* FROM effects e JOIN aggregates a ON a.stream=e.stream AND a.generation=e.generation "
+                     + where + " ORDER BY e.rowid")
+            if eligible is None:
+                query += " LIMIT 1"
+            with_payload = db.execute(query, params)
+            try:
+                for row in with_payload:
+                    payload = json.loads(row["body"])
+                    # The in-process eligibility check only reads domain state.
+                    # It must not perform external I/O or mutate this cursor's rows.
+                    if eligible is None or eligible(db, payload):
+                        break
+                else:
+                    return None
+            finally:
+                with_payload.close()
             token = str(uuid4())
             db.execute("UPDATE effects SET state='claimed',claim=? WHERE id=?", (token, row["id"]))
             return Claim(row["id"], stream, row["generation"], token, payload)

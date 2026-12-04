@@ -88,22 +88,27 @@ class Dispatcher:
                 raise Rejected("SKILL_HOST_UNCONFIGURED")
             return self.skills.dispatch_bindings(host,skill_scope,run,required,runtime=skill_runtime,connection=db)
 
-        def guard(db,payload):
-            state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
-            task = json.loads(state["state"]).get("tasks",{}).get(payload.get("taskId"),{})
+        tasks = None
+        blocked_reason = None
+        def eligible(db,payload):
+            nonlocal tasks, blocked_reason
+            if tasks is None:
+                state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+                tasks = json.loads(state["state"]).get("tasks",{})
+            task = tasks.get(payload.get("taskId"),{})
             try:
                 skills_for(db,task)
             except Rejected as exc:
-                raise Rejected("REQUIRED_SKILL_BLOCKED") from exc
+                if blocked_reason is None:
+                    cause = str(exc)
+                    blocked_reason = cause if cause.startswith("SKILL_") else "SKILL_POLICY_DENIED"
+                return False
+            return True
 
-        try:
-            claim = self.effects.claim(host,stream,kinds=("launch","revise"),before_claim=guard)
-        except Rejected as exc:
-            if str(exc) != "REQUIRED_SKILL_BLOCKED":
-                raise
-            cause = str(exc.__cause__)
-            return {"status":"skill_blocked","reason":cause if cause.startswith("SKILL_") else "SKILL_POLICY_DENIED"}
+        claim = self.effects.claim(host,stream,kinds=("launch","revise"),eligible=eligible)
         if claim is None:
+            if blocked_reason is not None:
+                return {"status":"skill_blocked","reason":blocked_reason}
             return {"status":"idle"}
         try:
             with self.store.transaction() as db:

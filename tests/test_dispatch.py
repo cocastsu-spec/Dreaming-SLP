@@ -287,3 +287,31 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(result["status"],"uncertain")
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["with-skill"]
         self.assertIsNone(task["binding"])
+
+    def test_blocked_skill_does_not_starve_independent_assignments(self):
+        from dataclasses import replace
+        blocked=self.prepare_required_skill_task()
+        ready=[]
+        for index in range(2):
+            task=f"ordinary-{index}"
+            version=6+2*index
+            self.send("lead","AddTask",version,taskId=task,criteria=["fixture"],
+                      contract={"goal":"check","scope":"local","output":"receipt"})
+            ready.append(self.send("lead","Assign",version+1,taskId=task,peer=f"worker-{index}",
+                                   reviewer="review",worktree=f"fixture-{index}")["effectId"])
+        dispatcher=Dispatcher(self.store)
+        for effect in ready:
+            result=dispatcher.launch_once(self.host,"R",self.launch)
+            self.assertEqual((result["status"],result["effectId"]),("applied",effect))
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch),
+                         {"status":"skill_blocked","reason":"SKILL_HOST_UNCONFIGURED"})
+        with self.store.transaction() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",
+                                              (blocked["effectId"],)).fetchone()),("pending",None))
+        digest,_=self.install_required_fixture_pin(dispatcher)
+        def launch(req):
+            self.assertEqual(req["requiredSkills"],(("docs-guide",digest),))
+            return replace(self.launch(req),loaded_skills=req["requiredSkills"])
+        result=dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
+        self.assertEqual((result["status"],result["effectId"]),("applied",blocked["effectId"]))
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch),{"status":"idle"})
