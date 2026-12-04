@@ -9,8 +9,8 @@ from dreaming_slp.cockpit import CockpitQuota, parse_quota
 from dreaming_slp.store import Rejected
 
 
-def payload(status="available", hourly=10, weekly=50):
-    return json.dumps({"accountId":"private-account","quota":{"status":status,"data":{
+def payload(status="available", hourly=10, weekly=50, account="private-account"):
+    return json.dumps({"accountId":account,"quota":{"status":status,"data":{
         "hourly_percentage":hourly,"weekly_percentage":weekly,"hourly_reset_time":110,
         "raw_data":{"credential":"must-not-escape"}
     }}}).encode()
@@ -37,8 +37,39 @@ class CockpitTests(unittest.TestCase):
     def test_cli_scope_is_read_only_and_raw_payload_is_not_returned(self):
         with tempfile.TemporaryDirectory() as path:
             fixture = ("import sys; assert sys.argv[1:]==['account','quota','codex','local-reference','--json'];"
-                       f"sys.stdout.buffer.write({payload()!r})")
+                       f"sys.stdout.buffer.write({payload(account='local-reference')!r})")
             probe = CockpitQuota((sys.executable, "-c", fixture),directory=Path(path),home=Path(path))
             self.assertEqual(probe.read("local-reference",alias="fixture",observed_at=1).allowance,10)
             with self.assertRaisesRegex(Rejected,"VALIDATION"):
                 probe.read("--refresh",alias="fixture",observed_at=1)
+
+    def test_cli_rejects_output_for_other_account_even_if_quota_is_positive(self):
+        with tempfile.TemporaryDirectory() as path:
+            fixture=f"import sys; sys.stdout.buffer.write({payload()!r})"
+            probe=CockpitQuota((sys.executable,"-c",fixture),directory=Path(path),home=Path(path))
+            receipt=probe.read("exact-local-account",alias="work",observed_at=100)
+            self.assertEqual(receipt.state,"account_mismatch")
+            self.assertIsNone(receipt.allowance)
+            self.assertEqual(receipt.windows,())
+            self.assertNotIn("private-account",repr(receipt))
+
+    def test_summary_preserves_each_window_and_ages_without_resetting_observation(self):
+        receipt=parse_quota(payload(hourly=0),alias="work",observed_at=100,expected_account_id="private-account")
+        first=receipt.summary(now=105,maximum_age=15)
+        self.assertEqual(first["observedAt"],100)
+        self.assertEqual(first["ageSeconds"],5)
+        self.assertEqual(first["windows"],[
+            {"name":"hourly","remainingPercent":0,"resetAt":110},
+            {"name":"weekly","remainingPercent":50,"resetAt":None},
+        ])
+        self.assertFalse(first["needsRefresh"])
+        self.assertTrue(receipt.summary(now=111,maximum_age=15)["needsRefresh"])
+        later=receipt.summary(now=116,maximum_age=15)
+        self.assertEqual((later["state"],later["ageSeconds"],later["windows"]),("stale",16,first["windows"]))
+        self.assertEqual(receipt.summary(now=99)["state"],"freshness_unknown")
+        self.assertNotIn("private-account",repr(later))
+
+    def test_ambiguous_json_cannot_override_account_id(self):
+        raw=payload().replace(b'"accountId":',b'"accountId": "other", "accountId":',1)
+        self.assertEqual(parse_quota(raw,alias="fixture",observed_at=1,
+                                     expected_account_id="private-account").state,"invalid_response")

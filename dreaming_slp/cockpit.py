@@ -17,32 +17,68 @@ _ACCOUNT = re.compile(r"[a-zA-Z0-9_.@:-]{1,180}\Z")
 
 
 @dataclass(frozen=True)
+class QuotaWindow:
+    name: str
+    remaining_percent: int
+    reset_at: int | None
+
+
+@dataclass(frozen=True)
 class QuotaReceipt:
     alias: str
     state: str
     allowance: int | None = None
     observed_at: int | None = None
     reset_at: int | None = None
+    windows: tuple[QuotaWindow, ...] = ()
 
     def observation(self, *, models, priority, excluded=False):
         return Observation(self.alias, "codex", frozenset(models), priority,
                            self.allowance if self.state == "available" else None,
                            self.observed_at, excluded=excluded)
 
+    def summary(self, *, now, maximum_age=120):
+        """Read only. A reset becomes a refresh hint, never new quota."""
+        if type(now) is not int or now < 0 or type(maximum_age) is not int or not 0 <= maximum_age <= 86400:
+            raise Rejected("VALIDATION")
+        age = None if self.observed_at is None or self.observed_at > now else now - self.observed_at
+        state = self.state
+        if state == "available":
+            state = "freshness_unknown" if age is None else "stale" if age > maximum_age else "available"
+        return {"alias":self.alias,"source":"cockpit","state":state,"observedAt":self.observed_at,
+                "ageSeconds":age,"windows":[{"name":w.name,"remainingPercent":w.remaining_percent,"resetAt":w.reset_at}
+                                           for w in self.windows],
+                "needsRefresh":state != "available" or any(w.reset_at is not None and now >= w.reset_at
+                                                           for w in self.windows)}
 
-def parse_quota(raw, *, alias, observed_at):
+
+def _unique_pairs(pairs):
+    result = {}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def parse_quota(raw, *, alias, observed_at, expected_account_id=None):
     """Caller gives provider-observed time, never the time of a cached CLI read."""
     if not isinstance(alias, str) or not _LABEL.fullmatch(alias):
+        raise Rejected("VALIDATION")
+    if expected_account_id is not None and (not isinstance(expected_account_id,str) or
+                                             not _ACCOUNT.fullmatch(expected_account_id) or expected_account_id.startswith("-")):
         raise Rejected("VALIDATION")
     if not isinstance(raw, bytes) or len(raw) > _MAX:
         return QuotaReceipt(alias, "invalid_response")
     try:
-        message = json.loads(raw)
+        message = json.loads(raw,object_pairs_hook=_unique_pairs)
     except (ValueError, RecursionError):
         return QuotaReceipt(alias, "invalid_response")
     quota = message.get("quota") if isinstance(message, dict) else None
     if not isinstance(quota, dict):
         return QuotaReceipt(alias, "invalid_response")
+    if expected_account_id is not None and message.get("accountId") != expected_account_id:
+        return QuotaReceipt(alias,"account_mismatch")
     status = quota.get("status")
     if status in ("stale", "failed", "unavailable"):
         return QuotaReceipt(alias, status)
@@ -51,7 +87,7 @@ def parse_quota(raw, *, alias, observed_at):
     data = quota.get("data")
     if not isinstance(data, dict):
         return QuotaReceipt(alias, "invalid_response")
-    effective = []
+    windows = []
     resets = []
     for window in ("hourly", "weekly"):
         if data.get(window + "_window_present") is False:
@@ -60,13 +96,15 @@ def parse_quota(raw, *, alias, observed_at):
         reset_at = data.get(window + "_reset_time")
         if type(pct) is not int or not 0 <= pct <= 100:
             return QuotaReceipt(alias, "quota_unknown")
-        effective.append(pct)
-        if type(reset_at) is int and reset_at >= observed_at and pct == 0:
+        reset_at = reset_at if type(reset_at) is int and observed_at <= reset_at <= 253402300799 else None
+        windows.append(QuotaWindow(window,pct,reset_at))
+        if reset_at is not None and pct == 0:
             resets.append(reset_at)
-    if not effective:
+    if not windows:
         return QuotaReceipt(alias, "quota_unknown")
     # Reset is a wake hint only; the next observation must confirm positive quota.
-    return QuotaReceipt(alias, "available", min(effective), observed_at, max(resets) if resets else None)
+    return QuotaReceipt(alias, "available", min(w.remaining_percent for w in windows), observed_at,
+                        max(resets) if resets else None,tuple(windows))
 
 
 class CockpitQuota:
@@ -104,7 +142,7 @@ class CockpitQuota:
                 return QuotaReceipt(alias,"invalid_response")
             if process.wait(timeout=self.timeout):
                 return QuotaReceipt(alias,"cli_unavailable")
-            return parse_quota(raw,alias=alias,observed_at=observed_at)
+            return parse_quota(raw,alias=alias,observed_at=observed_at,expected_account_id=account_ref)
         except (Empty,subprocess.TimeoutExpired):
             return QuotaReceipt(alias,"timeout")
         finally:
