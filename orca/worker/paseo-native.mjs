@@ -111,10 +111,15 @@ export class PaseoNative {
       config: {provider: providerModel, modeId: approvalMode, ...(thinking === undefined ? {} : {thinkingOptionId: thinking})},
       idempotencyKey: operationId,
     });
-    ensureBinding(handle, binding);
+    await this.check(binding,'create');
+    this.checkHost(binding);
+    ensureBinding(handle,binding);
     const provider = providerModel.slice(0,providerModel.indexOf('/'));
-    return {agentId:handle.id,nativeThread:nativeId(handle.current?.(),provider),run:binding.run,task:binding.task,peer:binding.peer,
-      generation:binding.generation,providerModel, status:'workspace_bound'};
+    const snapshot = handle.current?.();
+    if (snapshot?.provider !== provider) throw new Error('PASEO_PROVIDER_MISMATCH');
+    if (snapshot.currentModeId !== approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
+    return {agentId:handle.id,nativeThread:nativeId(snapshot,provider),run:binding.run,task:binding.task,peer:binding.peer,
+      generation:binding.generation,providerModel,approvalMode,status:'workspace_bound'};
   }
 
   async freshAgent(binding, action) {
@@ -149,6 +154,8 @@ export class PaseoNative {
       throw new Error('PASEO_VALIDATION');
     }
     const {handle,snapshot,status}=await this.freshAgent(binding,'send');
+    if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
+        snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
     if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
     if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
     await handle.send(prompt);

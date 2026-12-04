@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { PaseoNative, localPaseo, probeLocalPaseo } from '../orca/worker/paseo-native.mjs';
 
 function fixture() {
-  const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H',providerModel:'codex/model'};
+  const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H',providerModel:'codex/model',approvalMode:'approved'};
   const sent = [];
   const created = [];
-  const snapshot={id:'P',workspaceId:'W',cwd:binding.cwd,provider:'codex',
+  const snapshot={id:'P',workspaceId:'W',cwd:binding.cwd,provider:'codex',currentModeId:'approved',
     persistence:{provider:'codex',sessionId:'native-thread',nativeHandle:'native-thread'},
     runtimeInfo:{provider:'codex',sessionId:'native-thread'}};
   const handle = {id:'P',workspaceId:'W',cwd:binding.cwd,address:{serverId:'H',agentId:'P'},
@@ -147,4 +147,23 @@ test('fresh snapshot with wrong provider or workspace cannot stand in for Codex'
   f.snapshot.provider='codex';
   f.snapshot.workspaceId='foreign';
   await assert.rejects(f.api.inspectCodexThread(pin),/BINDING_MISMATCH/);
+});
+
+test('a changed or missing provider mode never permits sending a prompt', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  for (const mode of ['foreign',null]) {
+    f.snapshot.currentModeId=mode;
+    await assert.rejects(f.api.send(pin,'Benign fixture'),/PASEO_MODE_UNVERIFIED/);
+  }
+  assert.equal(f.sent.length,0);
+});
+
+test('creation refuses unexpected provider mode readback without reporting a bound handle', async () => {
+  const f=fixture();
+  f.snapshot.currentModeId='foreign';
+  await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),
+    /PASEO_MODE_UNVERIFIED/);
+  assert.equal(f.created.length,1);
+  assert.equal(f.sent.length,0);
 });
