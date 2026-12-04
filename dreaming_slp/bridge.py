@@ -1,0 +1,73 @@
+"""Bounded stdio transport for a trusted host adapter, not a network listener.
+
+The embedding host chooses the principal from its authenticated context. The
+panel cannot select a principal, grants, process executable, or state path.
+"""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from .kernel import Kernel, identifier
+from .store import Principal, Rejected, Store, canonical
+
+MAX_LINE = 64 * 1024
+MAX_RESPONSE = 1024 * 1024
+OPERATIONS = {"read", "CreateRun", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
+              "Review", "RequestRevision", "AcceptTask", "StopRun"}
+
+
+def dispatch(store, principal, request):
+    if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
+        raise Rejected("VALIDATION")
+    if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
+        raise Rejected("UNSUPPORTED_SCHEMA")
+    stream, action, body = request["stream"], request["operation"], request["body"]
+    if not isinstance(stream, str) or not stream.startswith("run/") or not isinstance(body, dict) or not isinstance(action, str):
+        raise Rejected("VALIDATION")
+    run_id = identifier(stream.removeprefix("run/"))
+    if action == "Snapshot" and not body:
+        return store.snapshot(principal, stream)
+    if action == "Events" and set(body) <= {"after", "limit"}:
+        return store.events(principal, stream, **body)
+    if action not in OPERATIONS or action == "read":
+        raise Rejected("UNSUPPORTED")
+    return Kernel(store).command(principal, run_id, action, body)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--subject", required=True)
+    parser.add_argument("--grant", action="append", default=[])
+    args = parser.parse_args()
+    subject = identifier(args.subject)
+    for grant in args.grant:
+        action, mark, stream = grant.partition("@run/")
+        if not mark or action not in OPERATIONS:
+            parser.error("invalid host grant")
+        identifier(stream)
+    if not args.data.is_absolute() or not args.data.is_dir():
+        parser.error("an existing absolute data directory is required")
+    actor = Principal(subject, frozenset(args.grant))
+    raw = sys.stdin.buffer.readline(MAX_LINE + 1)
+    def bad_constant(_):
+        raise ValueError("non-finite JSON")
+    try:
+        if not raw or len(raw) > MAX_LINE:
+            raise Rejected("TOO_LARGE" if raw else "VALIDATION")
+        request = json.loads(raw, parse_constant=bad_constant)
+        response = {"ok": True, "result": dispatch(Store(args.data / "dreaming-slp.sqlite"), actor, request)}
+    except Rejected as err:
+        response = {"ok": False, "error": str(err)}
+    except (ValueError, RecursionError):
+        response = {"ok": False, "error": "VALIDATION"}
+    blob = (canonical(response) + "\n").encode("utf-8")
+    if len(blob) > MAX_RESPONSE:
+        blob = b'{"ok":false,"error":"TOO_LARGE"}\n'
+    sys.stdout.buffer.write(blob)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
