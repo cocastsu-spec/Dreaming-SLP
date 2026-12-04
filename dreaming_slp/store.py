@@ -1,5 +1,5 @@
 """Transactional command receipts, events, and effect intents."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
 import sqlite3
@@ -57,12 +57,12 @@ class Store:
         if not isinstance(actor, Principal) or f"{action}@{stream}" not in actor.grants:
             raise Rejected("SCOPE_DENIED")
 
-    def execute(self, actor, *, stream, action, key, expected_version, generation, payload, apply):
+    def execute(self, actor, *, stream, action, key, expected_version, generation, payload, apply, connection=None):
         self._authorize(actor, action, stream)
         if not isinstance(key, str) or not key or type(expected_version) is not int or type(generation) is not int:
             raise Rejected("VALIDATION")
         fingerprint = sha256(canonical({"targetGeneration": generation, "payload": payload}).encode()).hexdigest()
-        with self.transaction() as db:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             receipt = db.execute("SELECT * FROM receipts WHERE actor=? AND stream=? AND action=? AND key=?",
                                  (actor.subject, stream, action, key)).fetchone()
             if receipt:

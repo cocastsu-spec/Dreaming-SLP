@@ -24,7 +24,7 @@ class Kernel:
     def __init__(self, store):
         self.store = store
 
-    def command(self, principal, run_id, name, request):
+    def command(self, principal, run_id, name, request, *, connection=None):
         stream = "run/" + identifier(run_id)
         actions = {
             "CreateRun": self._create,
@@ -51,7 +51,7 @@ class Kernel:
 
         return self.store.execute(principal, stream=stream, action=name, key=request["key"],
                                   expected_version=request["version"], generation=request["generation"],
-                                  payload=request["payload"], apply=handler)
+                                  payload=request["payload"], apply=handler, connection=connection)
 
     @staticmethod
     def _task(state, p, allowed):
