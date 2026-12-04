@@ -52,7 +52,7 @@ class Memory:
 
     The host supplies trusted Principals. A source needs its own read grant in
     addition to the grant for the record's scope. Restore clients must pass the
-    latest independently retained tombstones before exposing a restored copy.
+    latest independently retained tombstones and source policy before exposing a restored copy.
     """
 
     def __init__(self, store, *, clock=time.time, restored_tombstones=None):
@@ -278,6 +278,34 @@ class Memory:
                 raise Rejected("RESTORE_CONFLICT")
             db.execute("INSERT OR IGNORE INTO memory_tombstones VALUES(?,?,?,?)", (rid, scope, _date(row["deleted_at"]), key))
             db.execute("UPDATE memory_records SET content='' WHERE ingest_key=? AND scope=?", (key, scope))
+
+    def apply_recovery_authority(self, actor, active):
+        """Overlay current source policy and tombstones on a private restore.
+
+        The caller holds the active Store's transaction until publishing the
+        restored database. No active source content or records are imported.
+        """
+        _authorize(actor, "backup", "system")
+        available = {row[0] for row in active.execute("""SELECT name FROM sqlite_master
+            WHERE type='table' AND name IN ('memory_sources','memory_tombstones')""")}
+        with self.store.transaction() as restored:
+            if "memory_tombstones" in available:
+                self._apply_tombstones(restored, (dict(row) for row in active.execute(
+                    "SELECT * FROM memory_tombstones ORDER BY record_id")))
+            stored = restored.execute("SELECT * FROM memory_sources ORDER BY source_id").fetchall()
+            for prior in stored:
+                sid = prior["source_id"]
+                current = (active.execute("SELECT * FROM memory_sources WHERE source_id=?",(sid,)).fetchone()
+                           if "memory_sources" in available else None)
+                if current is None:
+                    # No current authority for this historic source; do not grant access.
+                    restored.execute("UPDATE memory_sources SET enabled=0 WHERE source_id=?",(sid,))
+                    continue
+                if current["scope"] != prior["scope"] or current["revision"] < prior["revision"]:
+                    raise Rejected("MEMORY_RECOVERY_AUTHORITY_CONFLICT")
+                restored.execute("""UPDATE memory_sources SET enabled=?,revision=?,reference=?,digest=?,trust=?
+                                    WHERE source_id=?""",
+                                 (current["enabled"],current["revision"],current["reference"],current["digest"],current["trust"],sid))
 
     def reindex(self, actor):
         """SQLite-only search: rebuild physical indexes, with no stale external read model."""

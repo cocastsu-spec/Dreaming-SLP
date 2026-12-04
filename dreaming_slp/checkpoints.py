@@ -84,7 +84,7 @@ class Checkpoints:
     def restore(self, actor, name, *, destination):
         self.store._authorize(actor,"checkpoint.restore","system")
         self.store._authorize(actor,"memory.backup","system")
-        # Read current tombstones from the active store, never from the backup or the caller.
+        # Read current source policy and tombstones from the active store, not the backup.
         directory = _safe(self.root,name)
         manifest_path, source = directory/"manifest.json",directory/"state.sqlite"
         if any(p.resolve()!=p or not p.is_file() for p in (manifest_path,source)):
@@ -120,12 +120,13 @@ class Checkpoints:
                     raise Rejected("CHECKPOINT_INVALID")
             with closing(sqlite3.connect(staged)) as audit:
                 audited = _audit(audit)
-            restored = Store(staged)
-            Memory(restored,restored_tombstones=Memory(self.store).tombstones(actor))
-            try:
-                os.link(staged,dest)
-            except FileExistsError as exc:
-                raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
-            except OSError as exc:
-                raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
+            restored = Memory(Store(staged))
+            with self.store.transaction() as active:
+                restored.apply_recovery_authority(actor,active)
+                try:
+                    os.link(staged,dest)
+                except FileExistsError as exc:
+                    raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
+                except OSError as exc:
+                    raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited}
