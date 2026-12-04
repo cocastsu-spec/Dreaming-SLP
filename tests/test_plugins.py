@@ -65,3 +65,13 @@ class PluginTests(unittest.TestCase):
             self.start_artifact(self.manifest("other", owns="worktree.references"))
         with self.assertRaisesRegex(Rejected, "RESERVED_NAMESPACE"):
             self.plugins.prepare(self.manager, self.manifest("other", owns="kernel.runs"), "c" * 64)
+
+
+    def test_transitive_dependency_revocation_fences_the_top_level_worker(self):
+        self.start_artifact(self.manifest("runbox"))
+        self.start_artifact(self.manifest("browser", depends=["runbox"]))
+        self.start_artifact(self.manifest("other", depends=["browser"]))
+        self.assertEqual(self.plugins.authorize(self.manager, "other", "other.read", epoch=1), "a"*64)
+        self.plugins.disable(self.manager, "runbox", epoch=1)
+        with self.assertRaisesRegex(Rejected, "DEPENDENCY_UNAVAILABLE"):
+            self.plugins.authorize(self.manager, "other", "other.read", epoch=1)

@@ -100,6 +100,25 @@ class Plugins:
                        " ON CONFLICT(plugin) DO UPDATE SET candidate=excluded.candidate", (plugin, digest))
             return {"candidate": digest, "epoch": self._route(db, plugin)["epoch"]}
 
+    def _verify_dependencies(self, db, plugin, manifest):
+        # Availability is transitive. A disabled leaf fences every dependent
+        # even if intermediate registrations have not yet been refreshed.
+        pending = list(manifest["depends"])
+        visited = set()
+        while pending:
+            dep = pending.pop()
+            if dep == plugin:
+                raise Rejected("DEPENDENCY_CYCLE")
+            if dep in visited:
+                continue
+            visited.add(dep)
+            if len(visited) > 1000:
+                raise Rejected("DEPENDENCY_GRAPH_LIMIT")
+            binding = db.execute("SELECT active FROM plugin_routes WHERE plugin=?", (dep,)).fetchone()
+            if not binding or not binding[0]:
+                raise Rejected("DEPENDENCY_UNAVAILABLE")
+            pending.extend(self._version(db, dep, binding[0])["depends"])
+
     def activate(self, actor, plugin, digest, *, epoch, proven_digest, granted=(), migrated_from=None):
         self._authorize(actor, "manage", plugin)
         self._authorize(actor, "attest", plugin)
@@ -112,24 +131,7 @@ class Plugins:
             manifest = self._version(db, plugin, digest)
             if not set(manifest["grants"]) <= set(granted):
                 raise Rejected("GRANT_REQUIRED")
-            for dep in manifest["depends"]:
-                found = db.execute("SELECT active FROM plugin_routes WHERE plugin=?", (dep,)).fetchone()
-                if found is None or found[0] is None:
-                    raise Rejected("DEPENDENCY_UNAVAILABLE")
-            active_graph = {
-                item["plugin"]: self._version(db, item["plugin"], item["active"])["depends"]
-                for item in db.execute("SELECT plugin,active FROM plugin_routes WHERE active IS NOT NULL")
-            }
-            active_graph[plugin] = manifest["depends"]
-            pending = list(manifest["depends"])
-            traversed = set()
-            while pending:
-                dep = pending.pop()
-                if dep == plugin:
-                    raise Rejected("DEPENDENCY_CYCLE")
-                if dep not in traversed:
-                    traversed.add(dep)
-                    pending.extend(active_graph.get(dep, []))
+            self._verify_dependencies(db, plugin, manifest)
             if route["active"]:
                 old = self._version(db, plugin, route["active"])
                 if old["schema"] != manifest["schema"] and migrated_from != route["active"]:
@@ -172,10 +174,7 @@ class Plugins:
             manifest = self._version(db, plugin, route["active"]) if route["active"] else None
             if manifest is None or not db.execute("SELECT 1 FROM plugin_permissions WHERE plugin=? AND cap=?", (plugin, cap)).fetchone():
                 raise Rejected("GRANT_REQUIRED")
-            for dep in manifest["depends"]:
-                binding = db.execute("SELECT active FROM plugin_routes WHERE plugin=?", (dep,)).fetchone()
-                if not binding or not binding[0]:
-                    raise Rejected("DEPENDENCY_UNAVAILABLE")
+            self._verify_dependencies(db, plugin, manifest)
             if mutates:
                 db.execute("UPDATE plugin_routes SET dirty=1 WHERE plugin=?", (plugin,))
             return route["active"]
@@ -191,10 +190,7 @@ class Plugins:
             previous = self._version(db, plugin, route["previous"])
             if (route["dirty"] or active["schema"] != previous["schema"]) and not data_compatible:
                 raise Rejected("ROLLBACK_DATA_UNVERIFIED")
-            for dep in previous["depends"]:
-                binding = db.execute("SELECT active FROM plugin_routes WHERE plugin=?", (dep,)).fetchone()
-                if not binding or not binding[0]:
-                    raise Rejected("DEPENDENCY_UNAVAILABLE")
+            self._verify_dependencies(db, plugin, previous)
             # Rollback cannot silently restore a revoked permission.
             active_grants = {row[0] for row in db.execute("SELECT cap FROM plugin_permissions WHERE plugin=?", (plugin,))}
             if not set(previous["grants"]) <= active_grants:
