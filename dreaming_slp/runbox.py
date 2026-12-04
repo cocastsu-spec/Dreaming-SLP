@@ -3,6 +3,7 @@ import os
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -21,6 +22,51 @@ def _git(cwd, *args):
     if done.returncode:
         raise RunboxError(f"git {args[0]} failed (exit {done.returncode})")
     return done.stdout.strip()
+
+
+def _listed_paths(work, *args):
+    result = subprocess.run(["git", "-C", str(work), *args],
+                            capture_output=True, check=False, timeout=15)
+    if result.returncode:
+        raise RunboxError("LIST_FAILED")
+    try:
+        return set(result.stdout.decode("utf-8").rstrip("\0").split("\0")) - {""}
+    except UnicodeError as exc:
+        raise RunboxError("UNSUPPORTED_PATH_ENCODING") from exc
+
+
+def _check_index(work):
+    result = subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet", "--"],
+                            capture_output=True, timeout=15, check=False)
+    if result.returncode:
+        raise RunboxError("STAGED_STATE_UNSUPPORTED" if result.returncode == 1 else "INDEX_CHECK_FAILED")
+    if any(not name.startswith("H ") for name in _listed_paths(work, "ls-files", "-z", "-v", "--cached")):
+        raise RunboxError("SPECIAL_INDEX_STATE_UNSUPPORTED")
+
+
+def _portable_casing(paths):
+    spellings = {}
+    for path in paths:
+        prefix = []
+        for part in path.split("/"):
+            prefix.append(part)
+            name = "/".join(prefix)
+            if spellings.setdefault(name.casefold(), name) != name:
+                raise RunboxError("CASE_ALIAS")
+
+
+def _plain_file(file_stat):
+    return (stat.S_ISREG(file_stat.st_mode) and file_stat.st_nlink == 1 and
+            not getattr(file_stat, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _optional_lstat(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+    except NotADirectoryError as exc:
+        raise RunboxError("PATH_PREFIX_CONFLICT") from exc
 
 
 class Runbox:
@@ -138,46 +184,45 @@ class Runbox:
 
         if type(max_total) is not int or not 1 <= max_total <= 32 * 1024 * 1024:
             raise RunboxError("SNAPSHOT_LIMIT")
-        work = self._dir(key) / "work"
-        if not work.is_dir() or work.resolve() != work:
-            raise RunboxError("NOT_READY")
+        location = self._dir(key)
+        self._registered_allocation(location, key)
+        work = location / "work"
         base = _git(work, "rev-parse", "HEAD")
+        _check_index(work)
 
-        def paths(*flags):
-            result = subprocess.run(["git", "-C", str(work), "ls-files", "-z", *flags],
-                                    capture_output=True, check=False, timeout=15)
-            if result.returncode:
-                raise RunboxError("LIST_FAILED")
-            try:
-                return set(result.stdout.decode("utf-8").rstrip("\0").split("\0")) - {""}
-            except UnicodeError as exc:
-                raise RunboxError("UNSUPPORTED_PATH_ENCODING") from exc
-
-        tracked = paths("--cached")
-        owned = sorted(tracked | paths("--others", "--exclude-standard"))
+        tracked = _listed_paths(work, "ls-files", "-z", "--cached")
+        owned = sorted(tracked | _listed_paths(work, "ls-files", "-z", "--others", "--exclude-standard"))
+        _portable_casing(owned)
         if len(owned) > 10000:
             raise RunboxError("SNAPSHOT_LIMIT")
         entries = []
         remaining = max_total
         for name in owned:
             target = _contained(work, name)
-            if target.is_symlink():
-                raise RunboxError("UNSUPPORTED_LINK")
-            if not target.exists() and name in tracked:
+            info = _optional_lstat(target)
+            if info is None and name in tracked:
                 entries.append({"path": name, "deleted": True})
                 continue
-            if not target.is_file():
+            if info is None or not _plain_file(info):
                 raise RunboxError("UNSUPPORTED_ENTRY")
             with target.open("rb") as handle:
+                opened = os.fstat(handle.fileno())
+                if not _plain_file(opened) or not os.path.samestat(info, opened):
+                    raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
                 data = handle.read(remaining + 1)
+                after = os.fstat(handle.fileno())
+                if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns
+                ):
+                    raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
             remaining -= len(data)
             if remaining < 0:
                 raise RunboxError("SNAPSHOT_LIMIT")
-            entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": bool(target.stat().st_mode & 0o100),
+            entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": bool(info.st_mode & 0o100),
                             "data": b64encode(data).decode("ascii")})
-        index_diff = _git(work, "diff", "--cached", "--name-only")
-        if index_diff:
-            raise RunboxError("STAGED_STATE_UNSUPPORTED")
+        _check_index(work)
+        if _git(work, "rev-parse", "HEAD") != base:
+            raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
         return {"schema": 1, "base": base, "entries": entries}
 
     def restore(self, key, manifest):
@@ -185,7 +230,7 @@ class Runbox:
         from base64 import b64decode
         from hashlib import sha256
 
-        if not isinstance(manifest, dict) or set(manifest) != {"schema", "base", "entries"} or manifest["schema"] != 1:
+        if not isinstance(manifest, dict) or set(manifest) != {"schema", "base", "entries"} or (type(manifest["schema"]) is not int or manifest["schema"] != 1):
             raise RunboxError("INVALID_MANIFEST")
         if not isinstance(manifest["entries"], list) or len(manifest["entries"]) > 10000:
             raise RunboxError("SNAPSHOT_LIMIT")
@@ -197,7 +242,7 @@ class Runbox:
             if not isinstance(entry, dict):
                 raise RunboxError("INVALID_MANIFEST")
             name = entry.get("path")
-            target = _contained(location, name)
+            _contained(location, name)
             if name.casefold() in seen:
                 raise RunboxError("DUPLICATE_PATH")
             seen.add(name.casefold())
@@ -222,11 +267,21 @@ class Runbox:
             parents = path.split("/")[:-1]
             if any("/".join(parents[:depth]) in seen for depth in range(1,len(parents)+1)):
                 raise RunboxError("PATH_PREFIX_CONFLICT")
-        work = self.allocate(key, manifest["base"], reuse=False)
+        names = [name for name, _, _ in prepared]
+        _portable_casing(names)
+        base = manifest["base"]
+        if not isinstance(base, str) or not _COMMIT.fullmatch(base):
+            raise RunboxError("PINNED_COMMIT_REQUIRED")
+        base = _git(self.repo, "rev-parse", "--verify", base + "^{commit}")
+        tracked = _listed_paths(self.repo, "ls-tree", "-r", "--name-only", "-z", base)
+        _portable_casing([*names, *tracked])
+        work = self.allocate(key, base, reuse=False)
         # Check actual base paths again: a real checkout can introduce a symlink/submodule.
         changes = [(_contained(work, name), data, mode) for name, data, mode in prepared]
-        if any(target.is_symlink() or (target.exists() and not target.is_file()) for target, _, _ in changes):
-            raise RunboxError("UNSUPPORTED_ENTRY")
+        for target, _, _ in changes:
+            info = _optional_lstat(target)
+            if info is not None and not _plain_file(info):
+                raise RunboxError("UNSUPPORTED_ENTRY")
         for target, data, executable in changes:
             if data is None:
                 target.unlink(missing_ok=True)
@@ -239,16 +294,22 @@ class Runbox:
 
 
 def _contained(root, name):
-    if not isinstance(name, str) or not name or "\\" in name or any(ord(c) < 32 for c in name):
+    if not isinstance(name, str) or not name or "\\" in name or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name):
         raise RunboxError("UNSAFE_PATH")
     parts = name.split("/")
     if any(not p or p in {".", ".."} or p.casefold() == ".git" or p.endswith((".", " ")) or
-           any(c in ':*?"<>|' for c in p) or p.split(".", 1)[0].casefold() in {
-              "con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
-              *(f"lpt{i}" for i in range(1, 10))}
+           re.search(r"~[0-9]+(?:\.|$)", p) or
+           any(c in ':*?"<>|' for c in p) or p.split(".", 1)[0].rstrip(" ").casefold() in {
+              "con", "prn", "aux", "nul", "conin$", "conout$",
+              *(f"{port}{n}" for port in ("com", "lpt") for n in "123456789¹²³")}
            for p in parts):
         raise RunboxError("UNSAFE_PATH")
     target = root.joinpath(*parts)
-    if target.resolve() != target:
-        raise RunboxError("UNSAFE_PATH")
+    current = root
+    for part in parts:
+        current /= part
+        info = _optional_lstat(current)
+        if info is not None and (stat.S_ISLNK(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise RunboxError("UNSUPPORTED_LINK")
     return target

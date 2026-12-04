@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -113,3 +114,55 @@ class RunboxTests(unittest.TestCase):
         folder.mkdir()
         with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
             self.box.allocate("partial",self.commit)
+
+    def test_snapshot_rejects_staged_and_skip_worktree_state(self):
+        work = self.box.allocate("index", self.commit)
+        git = ["git", "-C", str(work)]
+        (work / "seed").write_text("staged", encoding="utf-8")
+        subprocess.run([*git, "add", "seed"], check=True)
+        with self.assertRaisesRegex(RunboxError, "STAGED_STATE_UNSUPPORTED"):
+            self.box.snapshot("index")
+        subprocess.run([*git, "reset", "-q", "HEAD", "--", "seed"], check=True)
+        subprocess.run([*git, "update-index", "--skip-worktree", "seed"], check=True)
+        with self.assertRaisesRegex(RunboxError, "SPECIAL_INDEX_STATE_UNSUPPORTED"):
+            self.box.snapshot("index")
+
+    def test_snapshot_does_not_read_hardlinked_runtime_data(self):
+        work = self.box.allocate("links", self.commit)
+        private = work.parent / "data" / "private"
+        private.write_text("never exported", encoding="utf-8")
+        try:
+            os.link(private, work / "linked")
+        except OSError as exc:
+            self.skipTest(f"Hardlink unavailable: {exc}")
+        with self.assertRaisesRegex(RunboxError, "UNSUPPORTED_ENTRY"):
+            self.box.snapshot("links")
+
+    def test_snapshot_does_not_follow_link_to_file_outside_checkout(self):
+        work = self.box.allocate("link", self.commit)
+        (work / "seed").unlink()
+        try:
+            (work / "seed").symlink_to(self.repo / "seed")
+        except OSError as exc:
+            self.skipTest(f"Symlink unavailable: {exc}")
+        with self.assertRaisesRegex(RunboxError, "UNSUPPORTED_LINK"):
+            self.box.snapshot("link")
+
+    def test_restore_rejects_nonportable_names_and_mixed_directory_case(self):
+        for i, names in enumerate([
+            ("CONIN$.txt",), ("LPT².txt",), ("AUX .txt",), ("folder/GIT~1/config",),
+            ("a", "Folder/config", "folder/data"),
+        ]):
+            with self.subTest(names=names):
+                manifest = {"schema": 1, "base": self.commit,
+                            "entries": [{"path": name, "deleted": True} for name in names]}
+                with self.assertRaisesRegex(RunboxError, "CASE_ALIAS|UNSAFE_PATH"):
+                    self.box.restore(f"invalid{i}", manifest)
+                self.assertFalse((self.box.root / f"invalid{i}").exists())
+
+    def test_restore_rejects_case_alias_of_tracked_base_path(self):
+        manifest = {"schema": 1, "base": self.commit,
+                    "entries": [{"path": "Seed", "deleted": True}]}
+        with self.assertRaisesRegex(RunboxError, "CASE_ALIAS"):
+            self.box.restore("alias", manifest)
+        self.assertFalse((self.box.root / "alias").exists())
