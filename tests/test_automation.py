@@ -1,0 +1,185 @@
+from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dreaming_slp.automation import Automation, Daily, preview_schedule
+from dreaming_slp.store import Principal, Rejected, Store
+
+
+def stamp(value):
+    return int(dt.datetime.fromisoformat(value + "+00:00").timestamp())
+
+
+def has_zone(name):
+    try:
+        ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return False
+    return True
+
+
+class AutomationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "automation.sqlite"
+        self.store = Store(self.path)
+        self.secret = bytes(range(32))
+        self.automation = Automation(self.store, secret_resolver=lambda key: self.secret if key == "vault:test" else None)
+        self.owner = Principal("owner", frozenset({"manage@trigger/schedule", "manage@trigger/hook", "wake@bot/B"}))
+        self.scheduler = Principal("scheduler", frozenset({"collect@trigger/schedule", "ingress@trigger/hook"}))
+        self.worker = Principal("worker", frozenset({"wake@bot/B"} | {
+            f"{action}@trigger/{trigger}" for action in ("claim", "dispatch", "read")
+            for trigger in ("schedule", "hook")
+        }))
+        self.base = stamp("2026-11-01T00:00:00")
+        with self.store.transaction() as db:
+            db.execute("CREATE TABLE fixture_runs (id TEXT PRIMARY KEY, wake_id TEXT NOT NULL UNIQUE)")
+
+    def schedule(self, mode="coalesce", **kwargs):
+        return self.automation.save_schedule(self.owner, "schedule", "B", Daily("UTC", 12, 0, mode, **kwargs), now=self.base)
+
+    def local_run(self, db, wake):
+        self.assertEqual(wake.target_bot, "B")
+        run_id = "R-" + wake.wake_id[:16]
+        db.execute("INSERT INTO fixture_runs VALUES (?,?)", (run_id, wake.wake_id))
+        return run_id
+
+    def count_runs(self):
+        with self.store.transaction() as db:
+            return db.execute("SELECT count(*) FROM fixture_runs").fetchone()[0]
+
+    def signed(self, event, now, trigger_id="hook"):
+        body = json.dumps(event).encode()
+        message = f"dreaming-slp-webhook-v1\n{trigger_id}\n{now}\n".encode() + body
+        return body, "v1=" + hmac.new(self.secret, message, hashlib.sha256).hexdigest()
+
+    def test_concurrent_tick_idempotence_and_transactional_wake(self):
+        now = self.schedule()[0].instant
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.automation.collect_due(self.scheduler, "schedule", now=now), range(2)))
+        self.assertEqual(sum(len(item["occurrences"]) for item in results), 1)
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(lambda _: self.automation.claim(self.worker, "schedule", now=now), range(2)))
+        claim, = [item for item in claims if item]
+        def crash(db, wake):
+            self.local_run(db, wake)
+            raise RuntimeError("crash after internal Wake write")
+        with self.assertRaises(RuntimeError):
+            self.automation.wake(self.worker, claim, now=now, create_run=crash)
+        self.assertEqual(self.count_runs(), 0)
+        reopened = Automation(Store(self.path))
+        result = reopened.wake(self.worker, claim, now=now + 1, create_run=self.local_run)
+        self.assertEqual(reopened.wake(self.worker, claim, now=now + 60, create_run=self.local_run), result)
+        self.assertEqual(self.count_runs(), 1)
+
+    def test_missed_rules_and_monotonic_cursor(self):
+        for mode, expected in (("skip", (0, 3)), ("coalesce", (1, 2)), ("catch-up", (2, 1))):
+            with self.subTest(mode=mode):
+                trigger = mode
+                owner = Principal("owner", frozenset({f"manage@trigger/{trigger}", "wake@bot/B"}))
+                scheduler = Principal("scheduler", frozenset({f"collect@trigger/{trigger}"}))
+                self.automation.save_schedule(owner, trigger, "B", Daily("UTC", 12, 0, mode, 2), now=self.base)
+                future = stamp("2026-11-03T20:00:00")
+                results = self.automation.collect_due(scheduler, trigger, now=future)
+                self.assertEqual((len(results["occurrences"]), len(results["skipped"])), expected)
+                self.assertEqual(self.automation.collect_due(scheduler, trigger, now=self.base)["cursor"], future)
+                self.assertEqual(self.automation.collect_due(scheduler, trigger, now=future)["occurrences"], [])
+                reader = Principal("auditor", frozenset({f"read@trigger/{trigger}"}))
+                reopened = Automation(Store(self.path))
+                self.assertEqual(reopened.skipped_batches(reader, trigger)[0]["skipped"], results["skipped"])
+
+    @unittest.skipUnless(has_zone("America/New_York") and has_zone("Asia/Ho_Chi_Minh"), "IANA data unavailable")
+    def test_dst_calendar_rule_and_vietnam_preview(self):
+        spring = stamp("2026-03-07T00:00:00")
+        self.assertEqual([tick.local[:10] for tick in preview_schedule(Daily("America/New_York", 2, 30), spring, 2)],
+                         ["2026-03-07", "2026-03-09"])
+        fall = stamp("2026-10-31T00:00:00")
+        trigger = Daily("America/New_York", 1, 30, "catch-up")
+        preview = self.automation.save_schedule(self.owner, "schedule", "B", trigger, now=fall)
+        self.assertEqual(preview[1].instant, stamp("2026-11-01T05:30:00"))
+        actual = self.automation.collect_due(self.scheduler, "schedule", now=stamp("2026-11-01T07:00:00"))
+        self.assertEqual([row["instant"] for row in actual["occurrences"]], [tick.instant for tick in preview[:2]])
+        vietnam = preview_schedule(Daily("Asia/Ho_Chi_Minh", 7, 0), self.base - 1, 1)[0]
+        self.assertEqual((vietnam.instant, vietnam.local), (self.base, "2026-11-01T07:00:00+07:00"))
+
+    def test_signature_endpoint_and_time_and_idempotency(self):
+        self.automation.save_webhook(self.owner, "hook", "B", "note.created", "vault:test", now=self.base)
+        event = {"id": "event-1", "type": "note.created", "version": 1}
+        body, signature = self.signed(event, self.base)
+        with self.assertRaisesRegex(Rejected, "AUTH_DENIED"):
+            self.automation.receive_webhook(self.scheduler, "hook", body, signed_at=self.base,
+                                            signature="v1=" + "0" * 64, now=self.base)
+        with self.assertRaisesRegex(Rejected, "AUTH_DENIED"):
+            self.automation.receive_webhook(self.scheduler, "hook", body, signed_at=self.base,
+                                            signature=signature, now=self.base + 301)
+        wrong_body, wrong = self.signed(event, self.base, trigger_id="hook-2")
+        with self.assertRaisesRegex(Rejected, "AUTH_DENIED"):
+            self.automation.receive_webhook(self.scheduler, "hook", wrong_body, signed_at=self.base,
+                                            signature=wrong, now=self.base)
+        self.assertIsNone(self.automation.claim(self.worker, "hook", now=self.base))
+        received = self.automation.receive_webhook(self.scheduler, "hook", body, signed_at=self.base,
+                                                    signature=signature, now=self.base)
+        claim = self.automation.claim(self.worker, "hook", now=self.base)
+        result = self.automation.wake(self.worker, claim, now=self.base, create_run=self.local_run)
+        replay_body, replay_signature = self.signed(dict(reversed(list(event.items()))), self.base + 10)
+        replay = self.automation.receive_webhook(self.scheduler, "hook", replay_body, signed_at=self.base + 10,
+                                                  signature=replay_signature, now=self.base + 10)
+        self.assertEqual(replay, result)
+        self.assertEqual(replay["wakeId"], received["wakeId"])
+        self.assertEqual(self.count_runs(), 1)
+        with self.store.transaction() as db:
+            saved = db.execute("SELECT * FROM automation_occurrences").fetchone()
+            self.assertNotIn(signature, str(dict(saved)))
+            self.assertNotIn(body.decode(), str(dict(saved)))
+
+    def test_pause_fences_claim_across_restart_and_reenable(self):
+        first, later, *_ = self.schedule()
+        self.automation.collect_due(self.scheduler, "schedule", now=first.instant)
+        claim = self.automation.claim(self.worker, "schedule", now=first.instant)
+        self.automation.set_enabled(self.owner, "schedule", False, now=first.instant)
+        reopened = Automation(Store(self.path))
+        self.assertFalse(reopened.collect_due(self.scheduler, "schedule", now=first.instant + 3)["occurrences"])
+        reopened.set_enabled(self.owner, "schedule", True, now=first.instant + 3)
+        with self.assertRaisesRegex(Rejected, "STALE_GENERATION"):
+            reopened.wake(self.worker, claim, now=first.instant + 4, create_run=self.local_run)
+        self.assertEqual(reopened.occurrence(self.worker, "schedule", claim.event_key)["status"], "suppressed")
+        self.assertEqual(self.count_runs(), 0)
+        self.assertEqual(len(reopened.collect_due(self.scheduler, "schedule", now=later.instant)["occurrences"]), 1)
+        new = reopened.claim(self.worker, "schedule", now=later.instant)
+        self.assertEqual(new.generation, 3)
+        reopened.wake(self.worker, new, now=later.instant, create_run=self.local_run)
+        self.assertEqual(self.count_runs(), 1)
+
+    def test_retry_and_expired_token_are_fenced(self):
+        now = self.schedule()[0].instant
+        self.automation.collect_due(self.scheduler, "schedule", now=now)
+        first = self.automation.claim(self.worker, "schedule", now=now, lease_seconds=1)
+        with self.assertRaisesRegex(Rejected, "STALE_CLAIM"):
+            self.automation.wake(self.worker, first, now=now + 1, create_run=self.local_run)
+        second = self.automation.claim(self.worker, "schedule", now=now + 1)
+        self.assertNotEqual(first.token, second.token)
+        self.automation.retry(self.worker, second, now=now + 1)
+        self.assertIsNone(self.automation.claim(self.worker, "schedule", now=now + 4))
+        self.assertIsNotNone(self.automation.claim(self.worker, "schedule", now=now + 5))
+
+    def test_owner_and_runtime_target_grants(self):
+        unauthorized = Principal("blocked", frozenset({"manage@trigger/schedule"}))
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.automation.save_schedule(unauthorized, "schedule", "B", Daily("UTC", 12, 0), now=self.base)
+        now = self.schedule()[0].instant
+        other_owner = Principal("other", self.owner.grants)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.automation.set_enabled(other_owner, "schedule", False, now=now)
+        self.automation.collect_due(self.scheduler, "schedule", now=now)
+        claim = self.automation.claim(self.worker, "schedule", now=now)
+        no_target = Principal(self.worker.subject, frozenset({"dispatch@trigger/schedule"}))
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.automation.wake(no_target, claim, now=now, create_run=self.local_run)
+        self.assertEqual(self.count_runs(), 0)

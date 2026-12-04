@@ -1,0 +1,417 @@
+"""Durable, local M12 trigger scheduling. No network listener or shell execution."""
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+from hashlib import sha256
+import hmac
+import json
+import re
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .store import Rejected, canonical
+
+UTC = dt.timezone.utc
+_MAX_DAYS = 3660
+_MAX_BODY = 65536
+_MAX_ATTEMPTS = 5
+_MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_SIGNATURE = re.compile(r"v1=[0-9a-f]{64}\Z")
+
+
+def _token(value):
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+        raise Rejected("VALIDATION")
+    return value
+
+
+def _timestamp(value):
+    if type(value) is not int or not 0 <= value <= _MAX_TIMESTAMP:
+        raise Rejected("VALIDATION")
+    return value
+
+
+def _integer(value, minimum, maximum):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise Rejected("VALIDATION")
+    return value
+
+
+def _datetime(value, zone=UTC):
+    # datetime arithmetic works before 1970 too (needed for local offsets),
+    # without platform-specific C timestamp range limitations.
+    return (dt.datetime(1970, 1, 1, tzinfo=UTC) + dt.timedelta(seconds=value)).astimezone(zone)
+
+
+@dataclass(frozen=True)
+class Daily:
+    timezone: str
+    hour: int
+    minute: int
+    missed: str = "coalesce"
+    catch_up_limit: int = 3
+    grace_seconds: int = 60
+
+    def validate(self):
+        if not isinstance(self.timezone, str) or not self.timezone or len(self.timezone) > 128:
+            raise Rejected("VALIDATION")
+        try:
+            zone = UTC if self.timezone == "UTC" else ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise Rejected("TIMEZONE_UNAVAILABLE") from None
+        _integer(self.hour, 0, 23)
+        _integer(self.minute, 0, 59)
+        _integer(self.catch_up_limit, 1, 30)
+        _integer(self.grace_seconds, 0, 3600)
+        if self.missed not in ("skip", "coalesce", "catch-up"):
+            raise Rejected("VALIDATION")
+        return zone
+
+
+@dataclass(frozen=True)
+class Tick:
+    instant: int
+    local: str
+
+
+@dataclass(frozen=True)
+class Claim:
+    trigger_id: str
+    event_key: str
+    token: str
+    generation: int
+    wake_id: str
+
+
+@dataclass(frozen=True)
+class WakeIntent:
+    wake_id: str
+    trigger_id: str
+    target_bot: str
+    event_key: str
+
+
+def _daily_tick(date, schedule, zone):
+    """DST rule: skip nonexistent wall time; run only the earlier repeated instant."""
+    wall = dt.datetime.combine(date, dt.time(schedule.hour, schedule.minute))
+    candidates = []
+    for fold in (0, 1):
+        local = wall.replace(tzinfo=zone, fold=fold)
+        instant = local.astimezone(UTC)
+        if instant.astimezone(zone).replace(tzinfo=None) == wall:
+            candidates.append((instant, local))
+    if not candidates:
+        return None
+    instant, local = min(candidates)
+    return Tick(int((instant - dt.datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()), local.isoformat())
+
+
+def preview_schedule(schedule, after, count=5):
+    """Strictly after a UTC instant; same evaluator as collection."""
+    if not isinstance(schedule, Daily):
+        raise Rejected("VALIDATION")
+    after = _timestamp(after)
+    count = _integer(count, 1, 30)
+    zone = schedule.validate()
+    start = _datetime(after, zone).date()
+    result = []
+    for n in range(90):
+        tick = _daily_tick(start + dt.timedelta(days=n), schedule, zone)
+        if tick and after < tick.instant <= _MAX_TIMESTAMP:
+            result.append(tick)
+            if len(result) == count:
+                return result
+    raise Rejected("NO_SCHEDULE_OCCURRENCE")
+
+
+def _due(schedule, after, now):
+    if after >= now:
+        return []
+    zone = schedule.validate()
+    start = _datetime(after, zone).date()
+    finish = _datetime(now, zone).date()
+    days = (finish - start).days
+    if days > _MAX_DAYS:
+        raise Rejected("BACKLOG_LIMIT")
+    result = []
+    for n in range(days + 1):
+        tick = _daily_tick(start + dt.timedelta(days=n), schedule, zone)
+        if tick and after < tick.instant <= now:
+            result.append(tick)
+    return result
+
+
+def _unduplicated_pairs(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate")
+        result[key] = value
+    return result
+
+
+class Automation:
+    """Automation ledger; only trusted adapters construct callers and resolve secrets."""
+
+    def __init__(self, store, *, secret_resolver=None):
+        self.store = store
+        self._secret_resolver = secret_resolver
+        with store.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS automation_triggers (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, rule TEXT NOT NULL,
+                target_bot TEXT NOT NULL, auth_ref TEXT, generation INTEGER NOT NULL,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), cursor INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automation_occurrences (
+                trigger_id TEXT NOT NULL, event_key TEXT NOT NULL, generation INTEGER NOT NULL,
+                instant INTEGER NOT NULL, intended_local TEXT, fingerprint TEXT NOT NULL, auth_verdict TEXT NOT NULL,
+                state TEXT NOT NULL, wake_id TEXT NOT NULL UNIQUE, run_id TEXT, lease_token TEXT,
+                lease_actor TEXT, lease_until INTEGER, attempt INTEGER NOT NULL DEFAULT 0,
+                next_attempt INTEGER NOT NULL, suppress_reason TEXT,
+                PRIMARY KEY(trigger_id,event_key))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS automation_due
+                ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automation_sweeps (
+                trigger_id TEXT NOT NULL, old_cursor INTEGER NOT NULL, new_cursor INTEGER NOT NULL,
+                policy TEXT NOT NULL, skipped TEXT NOT NULL,
+                PRIMARY KEY(trigger_id,old_cursor,new_cursor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automation_state_changes (
+                trigger_id TEXT NOT NULL, generation INTEGER NOT NULL, actor TEXT NOT NULL,
+                enabled INTEGER NOT NULL, occurred_at INTEGER NOT NULL,
+                PRIMARY KEY(trigger_id,generation))""")
+
+    def _authorize(self, actor, action, trigger_id):
+        self.store._authorize(actor, action, "trigger/" + _token(trigger_id))
+
+    @staticmethod
+    def _trigger(db, trigger_id):
+        result = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone()
+        if result is None:
+            raise Rejected("NOT_FOUND")
+        return result
+
+    def _create(self, actor, trigger_id, kind, rule, target_bot, now, auth_ref=None):
+        self._authorize(actor, "manage", trigger_id)
+        self.store._authorize(actor, "wake", "bot/" + _token(target_bot))
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            if db.execute("SELECT 1 FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone():
+                raise Rejected("ALREADY_EXISTS")
+            db.execute("INSERT INTO automation_triggers VALUES (?,?,?,?,?,?,1,1,?)",
+                       (trigger_id, actor.subject, kind, canonical(rule), target_bot, auth_ref, now))
+            db.execute("INSERT INTO automation_state_changes VALUES (?,1,?,1,?)",
+                       (trigger_id, actor.subject, now))
+
+    def save_schedule(self, actor, trigger_id, target_bot, schedule, *, now):
+        preview = preview_schedule(schedule, now)
+        self._create(actor, trigger_id, "schedule", vars(schedule), target_bot, now)
+        return preview
+
+    def save_webhook(self, actor, trigger_id, target_bot, event_type, auth_ref, *, now):
+        self._create(actor, trigger_id, "webhook", {"eventType": _token(event_type)}, target_bot, now, _token(auth_ref))
+
+    @staticmethod
+    def _select_occurrence(db, trigger_id, event_key):
+        return db.execute("SELECT * FROM automation_occurrences WHERE trigger_id=? AND event_key=?",
+                          (trigger_id, event_key)).fetchone()
+
+    @staticmethod
+    def _receipt(row):
+        return {
+            "triggerId": row["trigger_id"], "eventKey": row["event_key"],
+            "generation": row["generation"], "instant": row["instant"],
+            "intendedLocal": row["intended_local"], "status": row["state"],
+            "wakeId": row["wake_id"], "runId": row["run_id"], "authVerdict": row["auth_verdict"],
+            "attempts": row["attempt"], "suppressReason": row["suppress_reason"],
+        }
+
+    def _accept(self, db, trigger, event_key, instant, local, digest, verdict, now):
+        old = self._select_occurrence(db, trigger["id"], event_key)
+        if old:
+            if old["fingerprint"] != digest:
+                raise Rejected("IDEMPOTENCY_CONFLICT")
+            return self._receipt(old)
+        if not trigger["enabled"]:
+            raise Rejected("TRIGGER_PAUSED")
+        wake_id = sha256(canonical([trigger["id"], event_key]).encode()).hexdigest()
+        db.execute("""INSERT INTO automation_occurrences
+            (trigger_id,event_key,generation,instant,intended_local,fingerprint,auth_verdict,state,wake_id,next_attempt)
+            VALUES (?,?,?,?,?,?,?,'pending',?,?)""",
+                   (trigger["id"], event_key, trigger["generation"], instant, local, digest, verdict, wake_id, now))
+        return self._receipt(self._select_occurrence(db, trigger["id"], event_key))
+
+    def collect_due(self, actor, trigger_id, *, now):
+        self._authorize(actor, "collect", trigger_id)
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            trigger = self._trigger(db, trigger_id)
+            if trigger["kind"] != "schedule":
+                raise Rejected("WRONG_TRIGGER_KIND")
+            if not trigger["enabled"] or now <= trigger["cursor"]:
+                return {"occurrences": [], "skipped": [], "cursor": trigger["cursor"]}
+            schedule = Daily(**json.loads(trigger["rule"]))
+            due = _due(schedule, trigger["cursor"], now)
+            if schedule.missed == "skip":
+                chosen = [tick for tick in due if now - tick.instant <= schedule.grace_seconds]
+            elif schedule.missed == "coalesce":
+                chosen = due[-1:]
+            else:
+                chosen = due[-schedule.catch_up_limit:]
+            remaining = {tick.instant for tick in chosen}
+            skipped = [tick.instant for tick in due if tick.instant not in remaining]
+            receipts = [self._accept(db, trigger, f"tick:{tick.instant}", tick.instant, tick.local,
+                                     str(tick.instant), "internal", now) for tick in chosen]
+            if skipped:
+                db.execute("INSERT INTO automation_sweeps VALUES (?,?,?,?,?)",
+                           (trigger_id, trigger["cursor"], now, schedule.missed, canonical(skipped)))
+            db.execute("UPDATE automation_triggers SET cursor=? WHERE id=?", (now, trigger_id))
+            return {"occurrences": receipts, "skipped": skipped, "cursor": now}
+
+    @staticmethod
+    def _signature_input(trigger_id, signed_at, body):
+        return b"dreaming-slp-webhook-v1\n" + trigger_id.encode("ascii") + b"\n" + str(signed_at).encode() + b"\n" + body
+
+    def receive_webhook(self, actor, trigger_id, body, *, signed_at, signature, now):
+        """Verify scoped HMAC, replay window, and event before persisting a redacted receipt."""
+        self._authorize(actor, "ingress", trigger_id)
+        signed_at, now = _timestamp(signed_at), _timestamp(now)
+        if not isinstance(body, bytes) or len(body) > _MAX_BODY:
+            raise Rejected("INVALID_DELIVERY")
+        if not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not -30 <= now - signed_at <= 300:
+            raise Rejected("AUTH_DENIED")
+        with self.store.transaction() as db:
+            trigger = self._trigger(db, trigger_id)
+            if trigger["kind"] != "webhook":
+                raise Rejected("WRONG_TRIGGER_KIND")
+            secret = self._secret_resolver(trigger["auth_ref"]) if self._secret_resolver is not None else None
+            if not isinstance(secret, bytes) or len(secret) < 32:
+                raise Rejected("AUTH_UNAVAILABLE")
+            expected = "v1=" + hmac.new(secret, self._signature_input(trigger_id, signed_at, body), sha256).hexdigest()
+            if not hmac.compare_digest(signature, expected):
+                raise Rejected("AUTH_DENIED")
+            try:
+                event = json.loads(body.decode("utf-8"), object_pairs_hook=_unduplicated_pairs)
+            except (ValueError, RecursionError):
+                raise Rejected("INVALID_DELIVERY") from None
+            if (not isinstance(event, dict) or set(event) != {"id", "type", "version"}
+                or type(event["version"]) is not int or event["version"] != 1
+                or event["type"] != json.loads(trigger["rule"])["eventType"]):
+                raise Rejected("INVALID_DELIVERY")
+            # Equivalent signed JSON encodings represent the same event. Do not
+            # retain the request body, secrets, source signature or headers.
+            digest = sha256(canonical(event).encode()).hexdigest()
+            return self._accept(db, trigger, "event:" + _token(event["id"]), signed_at,
+                                None, digest, "verified", now)
+
+    def claim(self, actor, trigger_id, *, now, lease_seconds=30):
+        self._authorize(actor, "claim", trigger_id)
+        now, lease_seconds = _timestamp(now), _integer(lease_seconds, 1, 300)
+        with self.store.transaction() as db:
+            trigger = self._trigger(db, trigger_id)
+            if not trigger["enabled"]:
+                return None
+            db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='retry-limit'
+                WHERE trigger_id=? AND state='claimed' AND lease_until<=? AND attempt>=?""",
+                       (trigger_id, now, _MAX_ATTEMPTS))
+            row = db.execute("""SELECT * FROM automation_occurrences
+                WHERE trigger_id=? AND generation=? AND attempt<? AND next_attempt<=?
+                AND (state='pending' OR (state='claimed' AND lease_until<=?))
+                ORDER BY instant,event_key LIMIT 1""",
+                             (trigger_id, trigger["generation"], _MAX_ATTEMPTS, now, now)).fetchone()
+            if row is None:
+                return None
+            token = uuid4().hex
+            db.execute("""UPDATE automation_occurrences SET state='claimed',lease_token=?,lease_actor=?,
+                lease_until=?,attempt=attempt+1 WHERE trigger_id=? AND event_key=?""",
+                       (token, actor.subject, now + lease_seconds, trigger_id, row["event_key"]))
+            return Claim(trigger_id, row["event_key"], token, row["generation"], row["wake_id"])
+
+    @staticmethod
+    def _active_claim(actor, db, claim, now):
+        trigger = Automation._trigger(db, claim.trigger_id)
+        row = Automation._select_occurrence(db, claim.trigger_id, claim.event_key)
+        if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
+            or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
+            raise Rejected("STALE_CLAIM")
+        if row["state"] == "woken":
+            return trigger, row
+        if not trigger["enabled"] or trigger["generation"] != claim.generation:
+            raise Rejected("STALE_GENERATION")
+        if row["state"] != "claimed" or row["lease_until"] <= now:
+            raise Rejected("STALE_CLAIM")
+        return trigger, row
+
+    def wake(self, actor, claim, *, now, create_run=None):
+        """Create a wake exactly once. Adapter callback may only use the passed SQLite transaction.
+
+        A downstream asynchronous consumer must deduplicate with wake_id; this
+        method never invokes an external runtime, shell, or HTTP endpoint.
+        """
+        if not isinstance(claim, Claim):
+            raise Rejected("VALIDATION")
+        self._authorize(actor, "dispatch", claim.trigger_id)
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            trigger, row = self._active_claim(actor, db, claim, now)
+            self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
+            if row["state"] == "woken":
+                return self._receipt(row)
+            intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
+            run_id = None if create_run is None else _token(create_run(db, intent))
+            db.execute("""UPDATE automation_occurrences SET state='woken',run_id=?
+                WHERE trigger_id=? AND event_key=?""", (run_id, claim.trigger_id, claim.event_key))
+            return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
+
+    def retry(self, actor, claim, *, now):
+        if not isinstance(claim, Claim):
+            raise Rejected("VALIDATION")
+        self._authorize(actor, "dispatch", claim.trigger_id)
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            _, row = self._active_claim(actor, db, claim, now)
+            if row["state"] != "woken":
+                exhausted = row["attempt"] >= _MAX_ATTEMPTS
+                db.execute("""UPDATE automation_occurrences SET state=?,next_attempt=?,suppress_reason=?,
+                    lease_token=NULL,lease_actor=NULL,lease_until=NULL WHERE trigger_id=? AND event_key=?""",
+                           ("suppressed" if exhausted else "pending", now + min(60, 2 ** row["attempt"]),
+                            "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
+            return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
+
+    def set_enabled(self, actor, trigger_id, enabled, *, now):
+        self._authorize(actor, "manage", trigger_id)
+        now = _timestamp(now)
+        if type(enabled) is not bool:
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            trigger = self._trigger(db, trigger_id)
+            if trigger["owner"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            generation = trigger["generation"]
+            if bool(trigger["enabled"]) != enabled:
+                generation += 1
+                db.execute("UPDATE automation_triggers SET enabled=?,generation=?,cursor=? WHERE id=?",
+                           (enabled, generation, max(now, trigger["cursor"]), trigger_id))
+                db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='generation-fenced'
+                    WHERE trigger_id=? AND state IN ('pending','claimed')""", (trigger_id,))
+                db.execute("INSERT INTO automation_state_changes VALUES (?,?,?,?,?)",
+                           (trigger_id, generation, actor.subject, enabled, now))
+            return {"triggerId": trigger_id, "generation": generation, "enabled": enabled}
+
+    def skipped_batches(self, actor, trigger_id, *, limit=10):
+        self._authorize(actor, "read", trigger_id)
+        _integer(limit, 1, 100)
+        with self.store.transaction() as db:
+            self._trigger(db, trigger_id)
+            rows = db.execute("""SELECT old_cursor,new_cursor,policy,skipped FROM automation_sweeps
+                WHERE trigger_id=? ORDER BY new_cursor DESC LIMIT ?""", (trigger_id, limit))
+            return [{"oldCursor": row["old_cursor"], "newCursor": row["new_cursor"],
+                     "policy": row["policy"], "skipped": json.loads(row["skipped"])} for row in rows]
+
+    def occurrence(self, actor, trigger_id, event_key):
+        self._authorize(actor, "read", trigger_id)
+        with self.store.transaction() as db:
+            result = self._select_occurrence(db, trigger_id, event_key)
+            if result is None:
+                raise Rejected("NOT_FOUND")
+            return self._receipt(result)

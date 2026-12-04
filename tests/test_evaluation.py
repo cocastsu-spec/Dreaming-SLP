@@ -1,0 +1,113 @@
+from dataclasses import replace
+from threading import Event, Thread
+import unittest
+
+from dreaming_slp.evaluation import Observation, OracleInput, Trace, TraceBuffer, evaluate
+from dreaming_slp.store import Principal, Rejected, canonical
+
+
+class TelemetryTests(unittest.TestCase):
+    def setUp(self):
+        self.buffer = TraceBuffer(capacity=30)
+        self.viewer = Principal("viewer", frozenset({"trace.read@run/R", "trace.export@run/R"}))
+        self.operator = Principal("operator", frozenset({"trace.health@telemetry"}))
+        self.trace = Trace("R", "T", 1, 1, "trace_123", "call_456", "effect", "confirmed", 40,
+                           artifact="PRIVATE_ARTIFACT_ABC")
+
+    def test_m14_t01_lookup_exact_attempt_and_acl(self):
+        for record in (self.trace, replace(self.trace, run="another"),
+                       replace(self.trace, attempt=2), replace(self.trace, correlation="other")):
+            self.assertTrue(self.buffer.emit(record))
+        query = self.buffer.query(self.viewer, "R", task="T", attempt=1, correlation="trace_123")
+        self.assertEqual(len(query), 1)
+        self.assertEqual(query[0]["operation"], "call_456")
+        self.assertNotIn("artifact", query[0])
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.buffer.query(self.viewer, "another")
+        can_read = replace(self.viewer, grants=self.viewer.grants | {"artifact.read@run/R"})
+        self.assertEqual(self.buffer.query(can_read, "R", attempt=2)[0]["artifact"], "PRIVATE_ARTIFACT_ABC")
+
+    def test_m14_t03_metrics_keep_unknown_separate(self):
+        for row in (
+            replace(self.trace, operation="t", kind="turn", artifact=None),
+            replace(self.trace, operation="t2", kind="turn", usage_tokens=0, artifact=None),
+            replace(self.trace, operation="m1", kind="migration", mode="native"),
+            replace(self.trace, operation="m2", kind="migration", mode="logical"),
+            replace(self.trace, operation="m2", kind="migration", mode="logical"),
+            replace(self.trace, operation="m3", kind="migration", outcome="unknown", mode="native"),
+        ):
+            self.assertTrue(self.buffer.emit(row))
+        data = self.buffer.metrics(self.viewer, "R")
+        self.assertEqual(data["cost"]["unknown"], 2)
+        self.assertIsNone(data["cost"]["total"])
+        self.assertEqual((data["usage"]["total"], data["usage"]["unknown"]), (0, 1))
+        self.assertEqual(data["continuity"], dict(native=1, logical=1, unknown=0, observations=2))
+
+    def test_m14_t04_blocked_exporter_does_not_block_writer(self):
+        started = Event()
+        release = Event()
+        wrote = Event()
+        failed = []
+        self.buffer.emit(self.trace)
+        def exporter(_):
+            started.set()
+            release.wait(2)
+            raise OSError("offline")
+        def export():
+            try:
+                self.buffer.export(self.viewer, "R", candidate="a" * 40, sink=exporter)
+            except OSError:
+                failed.append(True)
+
+        def writes():
+            for i in range(100):
+                self.buffer.emit(replace(self.trace, task="p" + str(i % 20), operation="event" + str(i)))
+            self.buffer.emit(replace(self.trace, operation="stop", kind="stop", latency_ms=3))
+            wrote.set()
+
+        thread = Thread(target=export, daemon=True)
+        writer = Thread(target=writes, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(started.wait(1))
+            writer.start()
+            self.assertTrue(wrote.wait(1))
+            self.assertEqual(self.buffer.health(self.operator), {"size": 30, "capacity": 30, "dropped": 72})
+            self.assertEqual(self.buffer.metrics(self.viewer, "R")["stopLatency"]["p50"], 3)
+        finally:
+            release.set()
+            thread.join(3)
+        self.assertEqual(failed, [True])
+
+    def test_m14_t05_strict_export_never_includes_private_plaintext(self):
+        token = "ghp_PLACEHOLDER_CREDENTIAL"
+        self.assertFalse(self.buffer.emit({"error": "Authorization: Bearer " + token}))
+        self.assertFalse(self.buffer.emit(replace(self.trace, operation="https://sample.invalid/login")))
+        self.assertTrue(self.buffer.emit(replace(self.trace, operation=token, account="PRIVATE_ACCOUNT")))
+        evidence = self.buffer.export(self.viewer, "R", candidate="b" * 40)
+        raw = canonical(evidence)
+        for private in (token, "PRIVATE_ACCOUNT", "PRIVATE_ARTIFACT_ABC", "trace_123"):
+            self.assertNotIn(private, raw)
+        self.assertNotIn("artifact", evidence["report"]["records"][0])
+        self.assertEqual(len(evidence["sha256"]), 64)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.buffer.export(replace(self.viewer, grants=frozenset({"trace.read@run/R"})), "R",
+                               candidate="b" * 40)
+
+    def test_m14_t02_independent_fixture_mutations(self):
+        expected = OracleInput("scope", "a" * 40, "account", 100, 50, 150)
+        observed = Observation(False, 1, "a" * 40, "account", frozenset({"scope"}))
+        kwargs = {"candidate": "b" * 40, "suite_digest": "c" * 64}
+        self.assertEqual(evaluate(expected, observed, **kwargs)["verdict"], "PASS")
+        mutations = (
+            ("stale_active", replace(observed, rendering_running=True)),
+            ("exactly_one_effect", replace(observed, actual_effect_count=2)),
+            ("review_bound_to_digest", replace(observed, reviewed_digest="d" * 40)),
+            ("account_bound_to_receipt", replace(observed, actual_account="unauthorized")),
+            ("scope_containment", replace(observed, visible_scopes=frozenset({"scope", "elsewhere"}))),
+        )
+        for key, mutation in mutations:
+            with self.subTest(key=key):
+                result = evaluate(expected, mutation, **kwargs)
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual([name for name, valid in result["cases"].items() if not valid], [key])

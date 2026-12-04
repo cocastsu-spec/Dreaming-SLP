@@ -1,0 +1,287 @@
+"""Scoped local memory. Content and provenance are data, never instructions."""
+from datetime import datetime, timezone
+from hashlib import sha256
+from uuid import uuid4
+import re
+import time
+
+from .store import Principal, Rejected, Store, canonical
+
+
+_KINDS = frozenset({"identity", "semantic", "episodic", "procedural"})
+_SCOPE = re.compile(r"(?:bot|project|user)/[a-zA-Z0-9_-]{1,80}\Z")
+_ID = re.compile(r"[a-zA-Z0-9_-]{1,100}\Z")
+_HASH = re.compile(r"[a-f0-9]{64}\Z")
+_TRUST = {"unverified": 0, "observed": 1, "verified": 2}
+_FIELDS = ("record_id", "scope", "kind", "subject", "source_id", "source_revision", "created_at",
+           "effective_at", "expires_at", "supersedes", "digest")
+
+
+def _checked(value, pattern):
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        raise Rejected("VALIDATION")
+    return value
+
+
+def _text(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
+        raise Rejected("VALIDATION")
+    try:
+        if len(value.encode("utf-8")) > limit:
+            raise Rejected("VALIDATION")
+    except UnicodeError as exc:
+        raise Rejected("VALIDATION") from exc
+    return value
+
+
+def _date(value):
+    # Normalize to UTC integer seconds; reject ambiguous floating-point values.
+    if isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None:
+        value = int(value.astimezone(timezone.utc).timestamp())
+    if type(value) is not int or not 0 <= value <= 253402300799:
+        raise Rejected("VALIDATION")
+    return value
+
+
+def _authorize(actor, verb, resource):
+    Store._authorize(actor, "memory." + verb, resource)
+
+
+class Memory:
+    """SQLite memory domain with current ACL filtering on every read.
+
+    The host supplies trusted Principals. A source needs its own read grant in
+    addition to the grant for the record's scope. Restore clients must pass the
+    latest independently retained tombstones before exposing a restored copy.
+    """
+
+    def __init__(self, store, *, clock=time.time, restored_tombstones=None):
+        self.store = store
+        self.clock = clock
+        with store.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_sources(
+                source_id TEXT PRIMARY KEY, scope TEXT NOT NULL, enabled INTEGER NOT NULL,
+                revision INTEGER NOT NULL, reference TEXT NOT NULL, digest TEXT NOT NULL, trust TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_records(
+                record_id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
+                source_id TEXT NOT NULL, source_revision INTEGER NOT NULL, source_ref TEXT NOT NULL,
+                source_digest TEXT NOT NULL, trust TEXT NOT NULL, content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,effective_at INTEGER NOT NULL,expires_at INTEGER,
+                supersedes TEXT,digest TEXT NOT NULL,ingest_key TEXT UNIQUE NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_tombstones(
+                record_id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted_at INTEGER NOT NULL,
+                ingest_key TEXT UNIQUE NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS memory_scope_time ON memory_records(scope,effective_at)")
+            db.execute("CREATE INDEX IF NOT EXISTS memory_lineage ON memory_records(supersedes)")
+            if restored_tombstones is not None:
+                self._apply_tombstones(db, restored_tombstones)
+
+    def _now(self):
+        return _date(int(self.clock()))
+
+    def source(self, actor, *, source_id, scope, reference, digest, trust="unverified", enabled=True):
+        """Register a verified source identity or update its revision/readability."""
+        _checked(source_id, _ID)
+        _checked(scope, _SCOPE)
+        _authorize(actor, "manage", scope)
+        _authorize(actor, "source.manage", "source/" + source_id)
+        _text(reference, 1024)
+        _checked(digest, _HASH)
+        if not isinstance(trust, str) or trust not in _TRUST or type(enabled) is not bool:
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM memory_sources WHERE source_id=?", (source_id,)).fetchone()
+            if row and row["scope"] != scope:
+                raise Rejected("SCOPE_DENIED")
+            if row and (row["reference"], row["digest"], row["trust"], row["enabled"]) == (
+                reference, digest, trust, enabled
+            ):
+                return row["revision"]
+            revision = row["revision"] + 1 if row else 1
+            db.execute("""INSERT INTO memory_sources VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision,
+                reference=excluded.reference,digest=excluded.digest,trust=excluded.trust""",
+                       (source_id, scope, enabled, revision, reference, digest, trust))
+            return revision
+
+    @staticmethod
+    def _source_for(db, actor, source_id):
+        source = db.execute("SELECT * FROM memory_sources WHERE source_id=? AND enabled=1", (source_id,)).fetchone()
+        if source is None:
+            raise Rejected("NOT_FOUND")
+        try:
+            _authorize(actor, "source.read", "source/" + source_id)
+            _authorize(actor, "read", source["scope"])
+        except Rejected as exc:
+            raise Rejected("NOT_FOUND") from exc
+        return source
+
+    def ingest(self, actor, *, scope, kind, subject, source_id, content, effective_at=None,
+               expires_at=None, supersedes=None):
+        """Write once per immutable source version/content in this record scope."""
+        _checked(scope, _SCOPE)
+        _checked(source_id, _ID)
+        _authorize(actor, "write", scope)
+        _text(subject, 512)
+        _text(content, 64 * 1024)
+        if not isinstance(kind, str) or kind not in _KINDS:
+            raise Rejected("VALIDATION")
+        now = self._now()
+        effective = now if effective_at is None else _date(effective_at)
+        expires = None if expires_at is None else _date(expires_at)
+        if expires is not None and expires <= max(effective, now):
+            raise Rejected("VALIDATION")
+        if supersedes is not None:
+            _checked(supersedes, _ID)
+            _authorize(actor, "manage", scope)
+        digest = sha256(content.encode("utf-8")).hexdigest()
+        with self.store.transaction() as db:
+            src = self._source_for(db, actor, source_id)
+            ingest_key = sha256(canonical({
+                "scope": scope, "kind": kind, "subject": subject, "source": source_id,
+                "source_digest": src["digest"], "digest": digest, "effective": None if effective_at is None else effective,
+                "expires": expires, "supersedes": supersedes,
+            }).encode()).hexdigest()
+            if db.execute("SELECT 1 FROM memory_tombstones WHERE ingest_key=?", (ingest_key,)).fetchone():
+                raise Rejected("TOMBSTONED")
+            old = db.execute("SELECT * FROM memory_records WHERE ingest_key=?", (ingest_key,)).fetchone()
+            if old:
+                if old["expires_at"] is not None and old["expires_at"] <= now:
+                    raise Rejected("EXPIRED")
+                return {"record_id": old["record_id"], "digest": digest, "created": False, "index": "sqlite"}
+            if supersedes:
+                parent = db.execute("""SELECT * FROM memory_records r WHERE record_id=? AND NOT EXISTS(
+                    SELECT 1 FROM memory_tombstones t WHERE t.record_id=r.record_id OR t.ingest_key=r.ingest_key)""", (supersedes,)).fetchone()
+                if parent is None or tuple(parent[key] for key in ("scope", "kind", "subject")) != (scope, kind, subject):
+                    raise Rejected("NOT_FOUND")
+                self._source_for(db, actor, parent["source_id"])
+                if parent["effective_at"] > effective:
+                    raise Rejected("VALIDATION")
+            record_id = str(uuid4())
+            db.execute("INSERT INTO memory_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (record_id, scope, kind, subject, source_id, src["revision"], src["reference"],
+                        src["digest"], src["trust"], content, now, effective, expires, supersedes,
+                        digest, ingest_key))
+            return {"record_id": record_id, "digest": digest, "created": True, "index": "sqlite"}
+
+    def _scopes(self, actor, scopes):
+        if not isinstance(actor, Principal):
+            raise Rejected("SCOPE_DENIED")
+        if not isinstance(scopes, (list, tuple, set, frozenset)) or len(scopes) > 100:
+            raise Rejected("VALIDATION")
+        return sorted({s for s in (_checked(scope, _SCOPE) for scope in scopes)
+                       if "memory.read@" + s in actor.grants})
+
+    def _visible(self, db, actor, scopes, as_of, now, *, record_id=None):
+        if not scopes:
+            return []
+        source_ids = sorted({grant.split("@source/", 1)[1] for grant in actor.grants
+                             if grant.startswith("memory.source.read@source/")
+                             and _ID.fullmatch(grant.split("@source/", 1)[1])})
+        source_scopes = sorted({grant.split("@", 1)[1] for grant in actor.grants
+                                if grant.startswith("memory.read@")
+                                and _SCOPE.fullmatch(grant.split("@", 1)[1])})
+        if not source_ids or not source_scopes:
+            return []
+        # The relational filter runs before any count, rank, content or provenance is returned.
+        marks = ",".join("?" for _ in scopes)
+        source_marks = ",".join("?" for _ in source_scopes)
+        source_clause = " OR ".join(
+            "s.source_id IN (" + ",".join("?" for _ in source_ids[ix:ix + 400]) + ")"
+            for ix in range(0, len(source_ids), 400)
+        )
+        sql = f"""SELECT r.* FROM memory_records r
+            JOIN memory_sources s ON s.source_id=r.source_id AND s.enabled=1
+            WHERE r.scope IN ({marks}) AND s.scope IN ({source_marks}) AND ({source_clause})
+            AND r.effective_at<=? AND (r.expires_at IS NULL OR r.expires_at>?)
+            AND NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.record_id=r.record_id OR t.ingest_key=r.ingest_key)"""
+        args = [*scopes, *source_scopes, *source_ids, as_of, max(now, as_of)]
+        if record_id is not None:
+            sql += " AND r.record_id=?"
+            args.append(record_id)
+        return db.execute(sql, args).fetchall()
+
+    @staticmethod
+    def _item(row, *, include_content):
+        out = {field: row[field] for field in _FIELDS}
+        out.update(source_ref=row["source_ref"], source_digest=row["source_digest"], trust=row["trust"],
+                   content_trust="untrusted-data")
+        if include_content:
+            out["content"] = row["content"]
+        return out
+
+    def search(self, actor, *, query, scopes, as_of=None, limit=20):
+        _text(query, 1024)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise Rejected("VALIDATION")
+        now = self._now()
+        instant = now if as_of is None else _date(as_of)
+        permit = self._scopes(actor, scopes)
+        with self.store.transaction() as db:
+            visible = self._visible(db, actor, permit, instant, now)
+        replaced = {r["supersedes"] for r in visible if r["supersedes"]}
+        active = [r for r in visible if r["record_id"] not in replaced]
+        peers = {}
+        for row in active:
+            peers.setdefault((row["scope"], row["kind"], row["subject"]), set()).add(row["digest"])
+        tokens = tuple(query.casefold().split())
+        matched = [r for r in active if all(t in (r["subject"] + " " + r["content"]).casefold() for t in tokens)]
+        ranked = sorted(matched, key=lambda r: (-_TRUST[r["trust"]], -r["effective_at"], r["record_id"]))
+        items = []
+        for row in ranked[:limit]:
+            item = self._item(row, include_content=False)
+            item["snippet"] = row["content"][:240]
+            item["conflict"] = len(peers[(row["scope"], row["kind"], row["subject"])]) > 1
+            items.append(item)
+        return {"items": items, "count": len(ranked), "as_of": instant}
+
+    def fetch(self, actor, *, record_id, scopes, as_of=None):
+        """Re-evaluate current grants, source state and tombstones; search is no authorization token."""
+        _checked(record_id, _ID)
+        now = self._now()
+        instant = now if as_of is None else _date(as_of)
+        permit = self._scopes(actor, scopes)
+        with self.store.transaction() as db:
+            rows = self._visible(db, actor, permit, instant, now, record_id=record_id)
+        if not rows:
+            raise Rejected("NOT_FOUND")
+        return self._item(rows[0], include_content=True)
+
+    def delete(self, actor, *, record_id, scope):
+        _checked(record_id, _ID)
+        _checked(scope, _SCOPE)
+        _authorize(actor, "manage", scope)
+        with self.store.transaction() as db:
+            record = db.execute("SELECT ingest_key FROM memory_records WHERE record_id=? AND scope=?",
+                                (record_id, scope)).fetchone()
+            if record is None:
+                raise Rejected("NOT_FOUND")
+            self._apply_tombstones(db, ({"record_id": record_id, "scope": scope, "deleted_at": self._now(),
+                                         "ingest_key": record["ingest_key"]},))
+
+    def tombstones(self, actor):
+        """Export only retention metadata, using a host-only disaster recovery grant."""
+        _authorize(actor, "backup", "system")
+        with self.store.transaction() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM memory_tombstones ORDER BY record_id")]
+
+    @staticmethod
+    def _apply_tombstones(db, tombstones):
+        for row in tombstones:
+            if not isinstance(row, dict) or set(row) != {"record_id", "scope", "deleted_at", "ingest_key"}:
+                raise Rejected("VALIDATION")
+            rid, scope = _checked(row["record_id"], _ID), _checked(row["scope"], _SCOPE)
+            key = _checked(row["ingest_key"], _HASH)
+            if db.execute("""SELECT 1 FROM memory_records WHERE
+                (record_id=? AND (scope<>? OR ingest_key<>?)) OR (ingest_key=? AND scope<>?)""",
+                          (rid, scope, key, key, scope)).fetchone():
+                raise Rejected("RESTORE_CONFLICT")
+            db.execute("INSERT OR IGNORE INTO memory_tombstones VALUES(?,?,?,?)", (rid, scope, _date(row["deleted_at"]), key))
+            db.execute("UPDATE memory_records SET content='' WHERE ingest_key=? AND scope=?", (key, scope))
+
+    def reindex(self, actor):
+        """SQLite-only search: rebuild physical indexes, with no stale external read model."""
+        _authorize(actor, "backup", "system")
+        with self.store.transaction() as db:
+            db.execute("REINDEX memory_scope_time")
+            db.execute("REINDEX memory_lineage")
