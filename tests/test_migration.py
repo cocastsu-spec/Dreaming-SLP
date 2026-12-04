@@ -6,7 +6,7 @@ import unittest
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.migration import Migrations
 from dreaming_slp.providers import Binding
-from dreaming_slp.store import Principal, Store
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 class MigrationTests(unittest.TestCase):
@@ -42,6 +42,25 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.check(fork), expected)
         self.api = Migrations(Store(self.path))
         self.assertEqual(self.check(fork), expected)
+        with self.assertRaisesRegex(Rejected,"READBACK_CONFLICT"):
+            self.check(replace(fork,thread="different-peer-thread"))
+        with self.assertRaisesRegex(Rejected,"MIGRATION_RECONCILIATION_REQUIRED"):
+            self.api.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="next")
+
+    def test_failback_requires_exact_last_verified_account_and_epoch_after_restart(self):
+        self.assertEqual(self.check(self.target),{"state":"completed","verdict":"native_verified"})
+        self.api = Migrations(Store(self.path))
+        with self.assertRaisesRegex(Rejected,"STALE_MIGRATION_SOURCE"):
+            self.api.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="old-source")
+        with self.assertRaisesRegex(Rejected,"STALE_MIGRATION_SOURCE"):
+            self.api.begin(self.actor,replace(self.target,generation=1),target_account="source",session_epoch=3,
+                           operation_key="old-epoch")
+        rollback=self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,operation_key="failback")
+        next_source=replace(self.current,generation=3)
+        self.assertEqual(self.api.commit(self.actor,rollback["migrationId"],next_source,marker_equal=True,native_readback=True),
+                         {"state":"completed","verdict":"native_verified"})
+        with self.assertRaisesRegex(Rejected,"STALE_MIGRATION_SOURCE"):
+            self.api.begin(self.actor,self.target,target_account="third",session_epoch=4,operation_key="old-target")
 
     def test_stop_before_late_provider_callback_fences_migration(self):
         Kernel(self.store).command(self.actor,"R","StopRun",{"version":4,"generation":1,"key":"stop","payload":{}})

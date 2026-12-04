@@ -15,9 +15,12 @@ class Migrations:
                 id TEXT PRIMARY KEY,run TEXT NOT NULL,task TEXT NOT NULL,peer TEXT NOT NULL,
                 account TEXT NOT NULL,run_epoch INTEGER NOT NULL,session_epoch INTEGER NOT NULL,
                 original TEXT NOT NULL,state TEXT NOT NULL,verdict TEXT,
-                operation_key TEXT NOT NULL,attempt INTEGER,UNIQUE(run,task,peer,operation_key))""")
-            if "attempt" not in {row["name"] for row in db.execute("PRAGMA table_info(provider_moves)")}:
+                operation_key TEXT NOT NULL,attempt INTEGER,observed TEXT,UNIQUE(run,task,peer,operation_key))""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_moves)")}
+            if "attempt" not in columns:
                 db.execute("ALTER TABLE provider_moves ADD COLUMN attempt INTEGER")
+            if "observed" not in columns:
+                db.execute("ALTER TABLE provider_moves ADD COLUMN observed TEXT")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS provider_move_active
                 ON provider_moves(run,task,peer) WHERE state='pending'""")
 
@@ -27,7 +30,7 @@ class Migrations:
         if not row:
             raise Rejected("NOT_FOUND")
         state = json.loads(row["state"])
-        if state.get("stopped"):
+        if state.get("stopped") or state.get("completed"):
             raise Rejected("STOPPED")
         return row["generation"], state
 
@@ -56,8 +59,19 @@ class Migrations:
                               (current.run,current.task,current.peer)).fetchone()
             if live:
                 raise Rejected("MIGRATION_BUSY")
+            recent = db.execute("SELECT observed,verdict FROM provider_moves WHERE run=? AND task=? AND peer=? "
+                                "AND run_epoch=? AND json_extract(original,'$.provider')=? AND json_extract(original,'$.thread')=? "
+                                "AND json_extract(original,'$.worktree')=? AND state='completed' "
+                                "ORDER BY session_epoch DESC LIMIT 1",
+                                (current.run,current.task,current.peer,run_epoch,current.provider,current.thread,current.worktree)).fetchone()
+            if recent:
+                if recent["verdict"] != "native_verified" or recent["observed"] is None:
+                    raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+                if recent["observed"] != original:
+                    raise Rejected("STALE_MIGRATION_SOURCE")
             mid = str(uuid4())
-            db.execute("INSERT INTO provider_moves VALUES(?,?,?,?,?,?,?,?, 'pending',NULL,?,?)",
+            db.execute("INSERT INTO provider_moves(id,run,task,peer,account,run_epoch,session_epoch,original,state,verdict,operation_key,attempt) "
+                       "VALUES(?,?,?,?,?,?,?,?,'pending',NULL,?,?)",
                        (mid,current.run,current.task,current.peer,target_account,run_epoch,session_epoch,original,operation_key,task["attempt"]))
             return {"migrationId":mid,"state":"pending","verdict":None}
 
@@ -87,11 +101,12 @@ class Migrations:
                 return {"state":"fenced","verdict":None}
             verdict = continuity(original, observed, expected_account=row["account"], expected_generation=row["session_epoch"],
                                  challenge_match=marker_equal,native_readback=native_readback)
+            readback = canonical(asdict(observed))
             if row["state"] == "completed":
-                if row["verdict"] != verdict:
+                if row["verdict"] != verdict or (row["observed"] is not None and row["observed"] != readback):
                     raise Rejected("READBACK_CONFLICT")
                 return {"state":"completed","verdict":verdict}
             if verdict == "unverified":
                 return {"state":"pending","verdict":verdict}
-            db.execute("UPDATE provider_moves SET state='completed',verdict=? WHERE id=?", (verdict,migration_id))
+            db.execute("UPDATE provider_moves SET state='completed',verdict=?,observed=? WHERE id=?", (verdict,readback,migration_id))
             return {"state":"completed","verdict":verdict}
