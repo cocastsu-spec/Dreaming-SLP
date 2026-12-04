@@ -3,6 +3,7 @@ import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, ob
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
+const pendingCreate = atom<{run: string, objective: string} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
 const bots = atom<string[]>([])
@@ -45,6 +46,9 @@ async function refresh() {
   set(status, backend + ' Chưa xác minh runtime provider.')
   set(runs, await plugin.request('dreaming.runs', {}))
   set(bots, await plugin.request('dreaming.bots', {}))
+  const pending = await plugin.request('dreaming.pendingCreate', {})
+  set(pendingCreate, pending)
+  if (pending) set(goal, pending.objective)
 }
 export function setup() { void act(refresh) }
 
@@ -63,14 +67,26 @@ export default function Panel() {
             set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
           })}>Stop Peer</Button> : null}
     </Row>)}
-    <Input label="Mục tiêu Run" value={read(goal)} onChange={v => set(goal, v)} />
+    <Input label="Mục tiêu Run" value={read(goal)} onChange={v => { if (!read(pendingCreate) && !read(busy)) set(goal, v) }} />
+    {read(pendingCreate) ? <Text>Có một mục tiêu Run chưa xác nhận. Gửi lại sẽ không tạo Run thứ hai.</Text> : null}
     <Row gap="sm">
       <Button disabled={read(busy) || !read(goal).trim()} onPress={() => void act(async () => {
-        const run = await plugin.request('dreaming.create', {objective: read(goal)})
+        let run: string
+        try {
+          run = await plugin.request('dreaming.create', {objective: read(goal)})
+          set(runs, await plugin.request('dreaming.runs', {}))
+          await selectRun(run)
+          await plugin.request('dreaming.ackCreate', {run})
+        } catch (err) {
+          const pending = await plugin.request('dreaming.pendingCreate', {})
+          set(pendingCreate, pending)
+          if (pending) set(goal, pending.objective)
+          throw err
+        }
+        set(pendingCreate, null)
         set(goal, '')
-        await refresh()
         set(status, 'Đã lưu mục tiêu Run ' + run + '. Chưa khởi chạy provider.')
-      })}>Tạo mục tiêu</Button>
+      })}>{read(pendingCreate) ? 'Xác nhận lại mục tiêu Run' : 'Tạo mục tiêu'}</Button>
       <Button disabled={read(busy)} onPress={() => void act(refresh)}>Tải lại</Button>
     </Row>
     {read(runs).map(run => <Row key={run} gap="sm">

@@ -23,6 +23,7 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   await assert.rejects(call('providerProbe',{provider:'codex'},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
   const run = await call('create', {objective: 'Đọc nội dung thử nghiệm'});
   assert.deepEqual(await call('runs', {}), [run]);
+  assert.equal(await call('ackCreate',{run}),true);
   assert.equal((await call('snapshot', {run})).state.objective, 'Đọc nội dung thử nghiệm');
   await assert.rejects(call('snapshot', {run: 'foreign'}), /SCOPE_DENIED/);
   await assert.rejects(call('snapshot', {run}, {panel: {surface: 'panel', contributionId: 'other'}}), /SCOPE_DENIED/);
@@ -48,6 +49,40 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
+});
+
+test('a lost creation reply and worker restart reserve and replay the exact Run only once', async t => {
+  const data=await mkdtemp(join(tmpdir(),'Dreaming SLP create-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const storage=new Map();
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const boot=(failIndex=false)=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+      storage:{get:key=>storage.get(key),set:(key,value)=>{
+        if (failIndex && key==='portable.runs.v1') throw new Error('SIMULATED_INDEX_WRITE_FAILURE');
+        storage.set(key,value);
+      }}},{python,data,source:process.cwd()});
+    return (key,input)=>routes.get('dreaming.'+key)(input,ctx);
+  };
+  const payload={objective:'Mục tiêu chưa nhận xác nhận'};
+  await assert.rejects(boot(true)('create',payload),/SIMULATED_INDEX_WRITE_FAILURE/);
+  assert.deepEqual(await readdir(data),[]);
+  const reserved=await boot()('pendingCreate',{});
+  assert.equal(await boot()('create',payload),reserved.run); // Simulate loss of the reply after commit.
+  const restarted=boot();
+  const intent=await restarted('pendingCreate',{});
+  assert.deepEqual(intent,reserved);
+  assert.equal(intent.objective,payload.objective);
+  await assert.rejects(restarted('create',{objective:'Do not create this Run'}),/RUN_INTENT_PENDING/);
+  assert.equal(await restarted('ackCreate',{run:'another-run'}),false);
+  assert.equal(await restarted('create',payload),intent.run);
+  assert.deepEqual(await restarted('runs',{}),[intent.run]);
+  assert.deepEqual((await restarted('events',{run:intent.run,after:0})).map(event=>event.type),['CreateRun']);
+  assert.equal(await restarted('ackCreate',{run:intent.run}),true);
+  assert.equal(await restarted('pendingCreate',{}),null);
 });
 
 test('health rejects an incompatible bridge even when all configured paths exist', async t => {
@@ -86,7 +121,9 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
       input:JSON.stringify({schemaVersion:1,stream,operation,body})+'\n'}));
   }
   const first=await human('create',{objective:'Run thứ nhất'});
+  assert.equal(await human('ackCreate',{run:first}),true);
   const second=await human('create',{objective:'Run khác'});
+  assert.equal(await human('ackCreate',{run:second}),true);
   const requestId=await human('requestTaskId',{});
   const path=String.raw`D:\Dự án thử\đầu vào.md`;
   const submitted=await human('requestTask',{run:first,requestId,goal:'Đọc yêu cầu mẫu',

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 const ID = /^[a-z0-9_-]{1,80}$/i;
 const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
+const CREATE_KEY = 'portable.run-create.v1';
 const BOTS_KEY = 'portable.bots.v1';
 const LIMIT = 1024 * 1024;
 const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
@@ -93,6 +94,16 @@ export function register(orca, cfg) {
     const data = await orca.storage.get(key);
     return Array.isArray(data) ? data.filter(run => typeof run === 'string' && ID.test(run)) : [];
   }
+  async function pendingCreate() {
+    const row = await orca.storage.get(CREATE_KEY);
+    if (row == null) return null;
+    if (!row || Object.keys(row).sort().join() !== 'objective,run' ||
+        typeof row.run !== 'string' || !ID.test(row.run) ||
+        typeof row.objective !== 'string' || !row.objective.trim() || row.objective.length > 4096) {
+      throw new Error('INVALID_RUN_INTENT');
+    }
+    return row;
+  }
   async function health(context) {
     checkContext(context);
     const configured = [cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p));
@@ -115,18 +126,41 @@ export function register(orca, cfg) {
       return probeCodex(cfg,ctx.signal);
     })),
     orca.panels.handle('dreaming.runs', (_, ctx) => {checkContext(ctx); return list();}),
+    orca.panels.handle('dreaming.pendingCreate', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).length) throw new Error('VALIDATION');
+      return pendingCreate();
+    })),
     orca.panels.handle('dreaming.create', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'objective' || typeof input.objective !== 'string' ||
           input.objective.trim().length === 0 || input.objective.length > 4096) throw new Error('VALIDATION');
       const current = await list();
-      if (current.length >= 500) throw new Error('CAPACITY');
-      const run = randomUUID();
-      // Preserve the run key before sending so an uncertain result stays discoverable.
-      await orca.storage.set(KEY, [...current, run]);
+      let pending = await pendingCreate();
+      if (pending && pending.objective !== input.objective) throw new Error('RUN_INTENT_PENDING');
+      if (!pending) {
+        if (current.length >= 500) throw new Error('CAPACITY');
+        pending = {run: randomUUID(), objective: input.objective};
+        await orca.storage.set(CREATE_KEY, pending);
+      }
+      const {run, objective} = pending;
+      if (!current.includes(run)) await orca.storage.set(KEY, [...current, run]);
       await bridge(cfg, run, 'CreateRun', {key: run, version: 0, generation: 1,
-        payload: {lead: 'lead-' + run, supervisor: 'supervisor-' + run, objective: input.objective}}, ctx.signal);
+        payload: {lead: 'lead-' + run, supervisor: 'supervisor-' + run, objective}}, ctx.signal);
       return run;
+    })),
+    orca.panels.handle('dreaming.ackCreate', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || typeof input.run !== 'string' || !ID.test(input.run)) {
+        throw new Error('VALIDATION');
+      }
+      const pending = await pendingCreate();
+      if (!pending || pending.run !== input.run || !(await list()).includes(pending.run)) return false;
+      const snapshot = await bridge(cfg, pending.run, 'Snapshot', {}, ctx.signal);
+      if (snapshot.stream !== 'run/' + pending.run || snapshot.state?.objective !== pending.objective ||
+          snapshot.state?.lead !== 'lead-' + pending.run) throw new Error('UNVERIFIED_RUN');
+      await orca.storage.set(CREATE_KEY, null);
+      return true;
     })),
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
       checkContext(ctx);
