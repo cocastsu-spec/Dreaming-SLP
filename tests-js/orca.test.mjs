@@ -48,3 +48,54 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
 });
+
+test('Human, assigned Lead, and assigned Supervisor hand off a request through the worker and real stdio entry points', async t => {
+  const data=await mkdtemp(join(tmpdir(),'Dreaming SLP roles-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const routes=new Map(), storage=new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+    storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},
+    {python,data,source:process.cwd()});
+  const context={panel:{surface:'panel',contributionId:'slp-control'}};
+  const human=(key,body)=>routes.get('dreaming.'+key)(body,context);
+  function role(subject,run,grants,operation,body) {
+    const stream='run/'+run;
+    const args=['-B','-m','dreaming_slp.bridge','--data',data,'--subject',subject,
+      ...grants.flatMap(grant=>['--grant',grant+'@'+stream])];
+    return JSON.parse(execFileSync(python,args,{encoding:'utf8',timeout:10000,
+      input:JSON.stringify({schemaVersion:1,stream,operation,body})+'\n'}));
+  }
+  const first=await human('create',{objective:'Run thứ nhất'});
+  const second=await human('create',{objective:'Run khác'});
+  const requestId=await human('requestTaskId',{});
+  const path=String.raw`D:\Dự án thử\đầu vào.md`;
+  const submitted=await human('requestTask',{run:first,requestId,goal:'Đọc yêu cầu mẫu',
+    scope:'fixture',output:'receipt',criteria:['Giữ nguyên đường dẫn'],paths:[path]});
+  assert.equal(submitted.status,'PENDING_LEAD');
+  const inbox=(subject,run,body)=>role(subject,run,['LeadRequests'],'LeadRequests',body);
+  assert.equal(inbox('human',first,{}).error,'SCOPE_DENIED');
+  assert.equal(inbox('lead-'+second,first,{}).error,'SCOPE_DENIED');
+  const exact=inbox('lead-'+first,first,{requestId}).result;
+  assert.deepEqual(exact.request.paths,[path]);
+  const approve={key:'promote',version:exact.sequence,generation:exact.generation,
+    payload:{requestId,taskId:'reviewed-task'}};
+  const approval=(subject)=>role(subject,first,['ApproveTaskRequest'],'ApproveTaskRequest',approve);
+  assert.equal(approval('human').error,'SCOPE_DENIED');
+  assert.equal(approval('lead-'+second).error,'SCOPE_DENIED');
+  assert.equal(approval('lead-'+first).result.data.status,'READY');
+  assert.deepEqual(inbox('lead-'+first,first,{}).result.requests,[]);
+  const inspect=(subject,run)=>role(subject,run,['SupervisorOverview'],'SupervisorOverview',{});
+  assert.equal(inspect('supervisor-'+second,first).error,'SCOPE_DENIED');
+  assert.deepEqual(inspect('supervisor-'+first,first).result.tasks,[
+    {taskId:'reviewed-task',peer:null,attempt:0,status:'READY',bindingRecorded:false,reviewPassed:null},
+  ]);
+  assert.deepEqual(inspect('supervisor-'+second,second).result.tasks,[]);
+  const snapshot=await human('snapshot',{run:first});
+  assert.equal(snapshot.state.taskRequests[requestId].status,'ACCEPTED_BY_LEAD');
+  assert.deepEqual(snapshot.state.tasks['reviewed-task'].contract.paths,[path]);
+  assert.equal((await human('stop',{run:first})).status,'STOPPING');
+  assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');
+  assert.equal(inspect('supervisor-'+second,second).result.stopStatus,null);
+});
