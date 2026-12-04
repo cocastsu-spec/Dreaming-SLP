@@ -1,0 +1,15 @@
+# Dependency boundaries
+
+The product checkout does not vendor stores, account credentials, browser profiles, transcripts, or upstream application binaries. Source and generated staging trees are separate.
+
+| Integration | What is in this checkout | Host requirement and proof |
+|---|---|---|
+| Orca | Original component panel, worker and explicit staged manifest | Obtain approved installation in a clean profile; an official CLI component preview validates rendering only. |
+| Paseo | Original adapter using documented local CLI and optional public SDK | Trusted host configures a loopback daemon and explicit provider/mode allowlist. A Paseo agent ID is never treated as a provider thread ID. |
+| Cockpit Tools | Original, read-only quota mapping based on public protocol documentation | Compatible separately installed Cockpit CLI/app and account observation. This checkout neither redistributes Cockpit code nor changes the OS default account. |
+| T3 Code | Local host/pair/route authority model | A separately authenticated host adapter must prove its real route, same target and native Stop. |
+| ACP / MCP | Original bounded local stdio adapters | Approved executables with a separately enforced host sandbox. A protocol adapter is not a process sandbox. |
+| Playwright | Optional host adapter | Approved Playwright runtime and sandbox-capable Chromium; no private credentials inherited from public artifacts. |
+| Legacy SLP 1.3.0 | Design and runtime comparison baseline only | Keep ownership, profile scopes, and private data separate. No legacy archive is part of the public source. |
+
+A maintainer should record exact upstream release, declared license, immutable artifact digest, and the verified fixture/live boundary for any vendor binary later added to a distribution. No license change for this checkout is implied by using a documented external protocol.
