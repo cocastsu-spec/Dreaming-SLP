@@ -1,0 +1,61 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal, Store
+
+
+class DispatcherTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name)/"db.sqlite"
+        self.store = Store(self.path)
+        self.kernel = Kernel(self.store)
+        self.host = Principal("adapter",frozenset({"ConfirmNativeBinding@run/R","dispatch@run/R","read@run/R"}))
+        self.send("human","CreateRun",0,lead="lead",supervisor="super",objective="fixture")
+        self.send("lead","AddTask",1,taskId="job",criteria=["fixture"],contract={"goal":"run","scope":"local","output":"receipt"})
+        self.assignment=self.send("lead","Assign",2,taskId="job",peer="peer",reviewer="review",worktree="box")
+
+    def send(self,name,command,version,**payload):
+        return self.kernel.command(Principal(name,frozenset({command+"@run/R"})),"R",command,
+                                   {"version":version,"generation":1,"key":str(version),"payload":payload})
+
+    @staticmethod
+    def launch(req, worktree=None):
+        return NativeLaunch(req["effectId"],req["peer"],worktree or req["worktree"],"codex","thread",True)
+
+    def test_exact_readback_attaches_real_kernel_state_and_receipt_together(self):
+        dispatcher = Dispatcher(self.store)
+        result = dispatcher.launch_once(self.host,"R",self.launch)
+        self.assertEqual(result["status"],"applied")
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch)["status"],"idle")
+        task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
+        self.assertEqual((task["status"],task["binding"]["thread"]),("IN_PROGRESS","thread"))
+
+    def test_foreign_readback_is_never_promoted_and_never_replayed(self):
+        result=Dispatcher(self.store).launch_once(self.host,"R",lambda r:self.launch(r,"foreign"))
+        self.assertEqual(result["status"],"uncertain")
+        task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
+        self.assertIsNone(task["binding"])
+        self.assertEqual(Dispatcher(Store(self.path)).launch_once(self.host,"R",self.launch)["status"],"idle")
+
+    def test_stop_during_native_launch_refuses_a_late_binding(self):
+        def stop_while_launching(req):
+            self.send("human","StopRun",3)
+            return self.launch(req)
+        result=Dispatcher(self.store).launch_once(self.host,"R",stop_while_launching)
+        self.assertEqual(result["status"],"uncertain")
+        state=self.store.snapshot(self.host,"run/R")["state"]
+        self.assertTrue(state["stopped"])
+        self.assertIsNone(state["tasks"]["job"]["binding"])
+
+
+    def test_launch_consumer_never_claims_an_effect_for_the_stop_adapter(self):
+        self.send("human","StopRun",3)
+        dispatcher=Dispatcher(self.store)
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch)["status"],"idle")
+        stop=dispatcher.effects.claim(self.host,"run/R",kinds=("stop",))
+        self.assertEqual(stop.payload["kind"],"stop")

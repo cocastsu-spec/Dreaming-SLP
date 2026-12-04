@@ -6,6 +6,7 @@ from .automation import Automation
 from .bots import Bots
 from .browser import Browser
 from .connectors import Connectors
+from .dispatch import Dispatcher
 from .effects import Effects
 from .evaluation import TraceBuffer
 from .mcp import ToolFabric
@@ -30,6 +31,7 @@ class LocalRuntime:
         self.plugins = Plugins(self.store)
         self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
+        self.dispatcher = Dispatcher(self.store)
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
         self.remote = Remote(self.store)

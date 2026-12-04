@@ -19,12 +19,22 @@ class Effects:
     def __init__(self, store):
         self.store = store
 
-    def claim(self, actor, stream):
+    def claim(self, actor, stream, *, kinds=None):
         self.store._authorize(actor, "dispatch", stream)
+        params = [stream]
+        where = "WHERE e.stream=? AND e.state='pending'"
+        if kinds is not None:
+            if not isinstance(kinds,(tuple,list)) or not kinds or len(kinds)>16 or not all(
+                isinstance(k,str) and 0<len(k)<=80 for k in kinds
+            ):
+                raise Rejected("VALIDATION")
+            marks = ",".join("?" for _ in kinds)
+            where += f" AND json_extract(e.body,'$.kind') IN ({marks})"
+            params.extend(kinds)
         with self.store.transaction() as db:
             row = db.execute(
                 "SELECT e.* FROM effects e JOIN aggregates a ON a.stream=e.stream AND a.generation=e.generation "
-                "WHERE e.stream=? AND e.state='pending' ORDER BY e.rowid LIMIT 1", (stream,)).fetchone()
+                + where + " ORDER BY e.rowid LIMIT 1", params).fetchone()
             if row is None:
                 return None
             token = str(uuid4())
