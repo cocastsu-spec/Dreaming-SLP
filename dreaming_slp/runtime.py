@@ -4,6 +4,7 @@ from pathlib import Path
 from .automation import Automation
 from .bots import Bots
 from .browser import Browser
+from .connectors import Connectors
 from .effects import Effects
 from .evaluation import TraceBuffer
 from .mcp import ToolFabric
@@ -23,6 +24,7 @@ class LocalRuntime:
         self.memory = Memory(self.store)
         self.skills = SkillRegistry(self.store)
         self.plugins = Plugins(self.store)
+        self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.remote = Remote(self.store)
