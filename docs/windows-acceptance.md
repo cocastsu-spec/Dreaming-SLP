@@ -35,6 +35,14 @@ Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification 
 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
 
+### Check the Human form and Lead readback on one disposable Run
+
+This checks part of `M02-T01`, not the Lead window jump. Start with an empty disposable Run, no Peers or provider session, and retain a private raw snapshot. On an isolated Orca desktop hosting the exact candidate, use the loaded plugin key (not a directory and not `--scenario`). Minimize or hide the window before using actions. [Orca 1.4.290 panel action reference](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-plugin-authoring/references/workflow.md#L36-L71)
+
+In one live shot: press the exact Run ID, type into `Mục tiêu Task`, `Phạm vi`, `Đầu ra`, `Tiêu chí` and `Đường dẫn tài liệu (tùy chọn)`, then press `Gửi cho Lead`. Do not select a production Run: panel state may roll back after the shot, but the Task request persists. Keep the screenshot and raw receipt private. Do not retry an uncertain submission until readback establishes whether it committed.
+
+After the shot, read the exact Run snapshot again and the exact request through the authorized Lead inbox, before approval or any other mutation. A local JSON packet can be piped into `python scripts/check_panel_task_proof.py`: include `candidate` (full SHA), `run` (Run UUID), `shot` (Orca result body), `before`/`after` (snapshot result bodies), `lead` (the `LeadRequests` detail result), and `expected` with `goal`, `scope`, `output`, `criteria`, and `paths` taken independently from the intended form inputs. The checker compares the action envelope and backend readbacks, including the literal attachment string. It emits no raw request fields, cannot authenticate the sources, and does not promote the ledger. Verify actual Lead B selection and window jump separately; this check alone cannot pass `M02-T01`.
+
 The optional CI job installs `requirements/windows-ci.txt` (pinned IANA timezone data) and runs staging only on Windows. A successful CI receipt does not certify the real Orca Desktop or vendor-provider acceptance.
 
 Use a short, empty, user-writable path for the first Windows staging run, especially when testing a host that already failed to unpack deep vendor paths. Supply that existing directory by absolute path with `-ScratchRoot`; the script creates and removes only its own unique child. Record an overlong checkout as a setup issue, not a product pass. Repeat from a separate path containing spaces and non-ASCII characters once the short-path baseline succeeds; neither case requires changing global Git or Windows settings.

@@ -1,0 +1,99 @@
+"""Check a private Orca Task submission evidence packet, not release acceptance."""
+import json
+import re
+import sys
+
+MAX_PACKET = 4 * 1024 * 1024
+UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+SHA = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
+FIELDS = ("goal", "scope", "output", "criteria", "paths")
+ACTION_COUNT = 7  # select Run, fill five fields, submit
+
+
+class ProofError(ValueError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise ProofError(reason)
+
+
+def check(packet):
+    require(isinstance(packet, dict) and set(packet) ==
+            {"candidate", "run", "shot", "before", "after", "lead", "expected"}, "PACKET")
+    candidate, run = packet["candidate"], packet["run"]
+    require(isinstance(candidate, str) and SHA.fullmatch(candidate) and
+            isinstance(run, str) and UUID.fullmatch(run), "IDENTITY")
+    shot = packet["shot"]
+    require(isinstance(shot, dict) and "scenario" not in shot and shot.get("replay", False) is False and
+            shot.get("settled") is True and shot.get("restored") is True and shot.get("errors") == [] and
+            type(shot.get("pendingRequests")) is int and shot["pendingRequests"] == 0, "SHOT_NOT_SETTLED")
+    actions = shot.get("actions")
+    require(isinstance(actions, list) and len(actions) == ACTION_COUNT and
+            all(isinstance(action, dict) and action.get("ok") is True and not action.get("error")
+                for action in actions), "SHOT_ACTIONS")
+    expected = packet["expected"]
+    require(isinstance(expected, dict) and set(expected) == set(FIELDS) and
+            all(isinstance(expected.get(k), str) and expected[k].strip() for k in FIELDS[:3]) and
+            all(isinstance(expected[k], list) and len(expected[k]) == 1 and
+                isinstance(expected[k][0], str) and expected[k][0].strip() for k in FIELDS[3:]), "EXPECTED_PAYLOAD")
+
+    def snapshot(value):
+        require(isinstance(value, dict) and value.get("stream") == "run/" + run and
+                type(value.get("sequence")) is int and value["sequence"] >= 1 and
+                type(value.get("generation")) is int and value["generation"] >= 1 and
+                isinstance(value.get("state"), dict), "RUN_BINDING")
+        state = value["state"]
+        require(state.get("lead") == "lead-" + run and state.get("stopped") is not True and
+                state.get("tasks") == {}, "NOT_DISPOSABLE_RUN")
+        return state
+
+    before, after = packet["before"], packet["after"]
+    initial, observed = snapshot(before), snapshot(after)
+    require(initial.get("taskRequests", {}) == {} and initial.get("objective") == observed.get("objective") and
+            before["sequence"] + 1 == after["sequence"] and before["generation"] == after["generation"],
+            "UNEXPECTED_STATE_CHANGE")
+    requests = observed.get("taskRequests")
+    require(isinstance(requests, dict) and len(requests) == 1, "REQUEST_COUNT")
+    request_id, request = next(iter(requests.items()))
+    require(isinstance(request_id, str) and UUID.fullmatch(request_id) and isinstance(request, dict) and
+            request.get("requestedBy") == "human" and request.get("status") == "PENDING_LEAD" and
+            all(request.get(key) == expected[key] for key in FIELDS), "REQUEST_MISMATCH")
+    lead = packet["lead"]
+    require(isinstance(lead, dict) and lead.get("run") == run and type(lead.get("sequence")) is int and
+            lead["sequence"] == after["sequence"] and type(lead.get("generation")) is int and
+            lead["generation"] == after["generation"] and
+            lead.get("request") == {**expected, "requestId": request_id, "status": "PENDING_LEAD"}, "LEAD_MISMATCH")
+    return {"check": "M02-T01_TASK_SUBMISSION", "candidate": candidate, "status": "CONSISTENT",
+            "sourceAuthenticity": "NOT_ASSESSED", "leadWindowJump": "NOT_ASSESSED", "releaseReady": False}
+
+
+def main():
+    def distinct(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ProofError("DUPLICATE_KEY")
+            obj[key] = value
+        return obj
+
+    def invalid_constant(_):
+        raise ProofError("INVALID_NUMBER")
+
+    try:
+        raw = sys.stdin.buffer.read(MAX_PACKET + 1)
+        require(0 < len(raw) <= MAX_PACKET, "INVALID_SIZE")
+        result = check(json.loads(raw.decode("utf-8"), object_pairs_hook=distinct, parse_constant=invalid_constant))
+    except ProofError as exc:
+        print(json.dumps({"status": "REJECTED", "reason": str(exc), "releaseReady": False}))
+        return 2
+    except (ValueError, RecursionError):
+        print(json.dumps({"status": "REJECTED", "reason": "INVALID_JSON", "releaseReady": False}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
