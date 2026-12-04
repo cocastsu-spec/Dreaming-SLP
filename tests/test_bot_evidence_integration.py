@@ -1,0 +1,96 @@
+"""E05 portable integration slice: schedule, Bot, memory, skills, MCP and evidence."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from dreaming_slp.automation import Daily
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.mcp import Tool
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.skills import package_digest
+from dreaming_slp.store import Principal, Rejected
+
+
+class BotEvidenceIntegration(unittest.TestCase):
+    def test_one_wake_scopes_sources_and_tools_then_routes_evidence_to_review(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db.sqlite"
+            runtime = LocalRuntime(path)
+            actor = Principal("operator", frozenset({
+                "bot.manage@bot/B", "bot.wake@bot/B", "wake@bot/B", "manage@trigger/timer",
+                "collect@trigger/timer","claim@trigger/timer","dispatch@trigger/timer",
+            }))
+            runtime.bots.create(actor,"B","Check a local fixture",budget=1,tools=["B.read"])
+            aim = runtime.automation.save_schedule(actor,"timer","B",Daily("UTC",8,0),now=1700000000)[0].instant
+            run = runtime.tick(actor,"timer",now=aim)["receipts"][0]["runId"]
+            self.assertEqual(runtime.tick(actor,"timer",now=aim)["receipts"],[])
+            scope = "run/"+run
+
+            memory_owner = Principal("curator",frozenset(f"memory.{x}@{s}" for s in ("bot/B","bot/Other")
+                       for x in ("manage","read","write")) | frozenset(f"memory.source.{x}@source/{s}"
+                       for s in ("B","Other") for x in ("manage","read")))
+            for bot,content in (("B","fixture public hint"),("Other","fixture private hint")):
+                runtime.memory.source(memory_owner,source_id=bot,scope="bot/"+bot,
+                                      reference="fixture:"+bot,digest=sha256(bot.encode()).hexdigest())
+                runtime.memory.ingest(memory_owner,scope="bot/"+bot,kind="semantic",subject="fixture",
+                                       source_id=bot,content=content)
+            bot_memory = Principal("B",frozenset({"memory.read@bot/B","memory.source.read@source/B"}))
+            matches = runtime.memory.search(bot_memory,query="fixture",scopes=["bot/B","bot/Other"])
+            self.assertEqual(matches["count"],1)
+            self.assertNotIn("private hint",str(matches))
+
+            scope_skill = "skills/project"
+            actor_skill=lambda name,*grants: Principal(name,frozenset(x+"@"+scope_skill for x in grants))
+            author = actor_skill("author","skill.register","skill.propose")
+            reviewer = actor_skill("reviewer","skill.review","skill.inspect")
+            promoter = actor_skill("operator","skill.promote")
+            manifest = {"id":"guide","version":"1.0.0","source":"fixture","entry":"SKILL.md",
+                        "resources":["SKILL.md"],"runtimes":["codex"],"requires":[],"dependencies":{},
+                        "trust":"reviewed-source","license":"MIT"}
+            files = {"SKILL.md":b"Use only the selected scoped fixture tool."}
+            pin = package_digest(manifest,files)
+            runtime.skills.register(author,"project",manifest,files,expected_digest=pin)
+            proof = "c"*64
+            proposal=runtime.skills.propose(author,"project","guide",pin,suite_digest=proof,objective="fixture")
+            raw=runtime.skills.inspect_proposal(reviewer,"project",proposal)
+            runtime.skills.review(reviewer,"project",proposal,suite_digest=proof,
+                                  candidate_digest=pin,baseline_digest=raw["parent"],result_digest="d"*64,passed=True)
+            runtime.skills.promote(promoter,"project",proposal)
+            skill_peer=Principal("peer",frozenset({"skill.pin@"+scope_skill,"skill.load@"+scope_skill,"skill.use@"+scope}))
+            self.assertEqual(runtime.skills.pin(skill_peer,"project",run,"guide",runtime="codex").digest,pin)
+            self.assertEqual(runtime.skills.load_resource(skill_peer,"project",run,"guide","SKILL.md"),files["SKILL.md"])
+
+            mcp_actor=lambda name,*grants: Principal(name,frozenset("mcp."+x+"@"+scope for x in grants))
+            lead=mcp_actor("lead","manage")
+            peer=mcp_actor("peer","discover","invoke")
+            worker=mcp_actor("adapter","worker")
+            tool=Tool("read","local fixture",{"type":"object","properties":{},"additionalProperties":False},"read")
+            a,=runtime.mcp.register(lead,scope,"A",[tool],version="1")
+            b,=runtime.mcp.register(lead,scope,"B",[tool],version="1")
+            runtime.mcp.grant(lead,scope,peer.subject,b,invoke=True)
+            self.assertEqual([row["ref"] for row in runtime.mcp.discover(peer,scope,"read")],[b])
+            with self.assertRaisesRegex(Rejected,"GRANT_DENIED"):
+                runtime.mcp.enqueue(peer,scope,a,"wrong",{})
+            pending=runtime.mcp.enqueue(peer,scope,b,"read-one",{})
+            _, claim=runtime.mcp.claim(peer,scope,pending["callId"],{})
+            runtime.mcp.finish(worker,scope,pending["callId"],claim,outcome="completed",result="fixture B")
+            output=runtime.mcp.result(peer,scope,pending["callId"])["output"]
+
+            kernel=Kernel(runtime.store)
+            seq=1
+            def issue(name,action,**payload):
+                nonlocal seq
+                reply=kernel.command(Principal(name,frozenset({action+"@"+scope})),run,action,
+                           {"version":seq,"generation":1,"key":str(seq),"payload":payload})
+                seq=reply["sequence"]
+                return reply
+            lead_id="lead-"+run
+            issue(lead_id,"AddTask",taskId="T",criteria=["verify"],contract={"goal":"check","scope":"fixture","output":"receipt"})
+            issue(lead_id,"Assign",taskId="T",peer="peer",reviewer="reviewer",worktree="fixture-tree")
+            issue("adapter","ConfirmNativeBinding",taskId="T",peer="peer",worktree="fixture-tree",provider="codex",thread="fixture-thread",attempt=1)
+            digest=sha256(output.encode()).hexdigest()
+            issue("peer","Handback",taskId="T",attempt=1,digest=digest,evidence=[pending["callId"]])
+            issue("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"verify":True})
+            result=issue(lead_id,"AcceptTask",taskId="T",attempt=1,digest=digest)
+            self.assertEqual(result["data"]["status"],"ACCEPTED")

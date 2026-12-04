@@ -42,3 +42,5 @@ For an installed host preflight, run `python scripts/native_preflight.py` (passi
 - The local Playwright transport now supports bounded, policy-checked actions in a persistent profile, with Chromium's sandbox required. The executable must be configured by the host and the transport defaults to off. Injected driver tests do not prove real cookie isolation or actual Chromium launch; POST, WebSockets and native downloads remain outside this transport.
 - The worker now submits a durable human Task request with its literal source path and a stable retry key. Only the assigned Lead may turn it into a schedulable Task; the worker fixture proves a request is not itself a dispatch.
 - Windows has a staging-only validator in `scripts/stage_orca_windows.ps1`; run on the isolated Windows checkout and retain its JSON receipt separately from native desktop acceptance.
+
+The integrated portable E05 slice now traces a scheduled wake through one Run, source ACL filtering, an evaluated pinned skill, namespaced MCP selection, and digest-based local review. It deliberately uses a fixture provider and no real browser. The product E05 remains NOT_RUN.
