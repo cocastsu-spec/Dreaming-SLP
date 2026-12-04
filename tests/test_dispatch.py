@@ -4,7 +4,8 @@ import unittest
 
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.store import Principal, Store
+from dreaming_slp.bridge import dispatch
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 class DispatcherTests(unittest.TestCase):
@@ -68,6 +69,24 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(reply["status"],"applied")
         state=self.store.snapshot(self.host,"run/R")["state"]
         self.assertEqual(state["stopReceipt"]["status"],"STOPPED")
+
+    def test_native_stop_confirmations_cannot_bypass_claim_and_readback(self):
+        dispatcher = Dispatcher(self.store)
+        self.send("human", "StopPeer", 3, taskId="job", peer="peer", attempt=1)
+        peer = {"key":"manual", "version":4, "generation":1,
+                "payload":{"taskId":"job", "peer":"peer", "attempt":1, "worktree":"box", "binding":None}}
+        with self.assertRaisesRegex(Rejected,"UNSUPPORTED"):
+            dispatch(self.store,self.host,{"schemaVersion":1,"stream":"run/R","operation":"ConfirmPeerStop","body":peer})
+        with self.assertRaisesRegex(Rejected,"NATIVE_STOP_DISPATCH_REQUIRED"):
+            self.kernel.command(self.host,"R","ConfirmPeerStop",peer)
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["status"],"STOPPING")
+        self.send("human", "StopRun", 4)
+        run = {"key":"manual", "version":5, "generation":2, "payload":{"peers":["peer"]}}
+        with self.assertRaisesRegex(Rejected,"NATIVE_STOP_DISPATCH_REQUIRED"):
+            self.kernel.command(self.host,"R","ConfirmRunStop",run)
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+        self.assertEqual(dispatcher.stop_once(self.host,"R",lambda row:NativeStop(row["effectId"],row["peers"],True))
+                         ["status"],"applied")
 
     def test_wrong_native_stop_receipt_keeps_stop_pending(self):
         dispatcher=Dispatcher(self.store)

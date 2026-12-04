@@ -54,3 +54,14 @@ class SupervisorOverviewTest(unittest.TestCase):
         view=self.read(self.observer)
         self.assertEqual((view["generation"],view["stopStatus"]),(2,"STOPPING"))
         self.assertFalse(view["completed"])
+
+    def test_old_review_does_not_become_the_verdict_for_new_attempt(self):
+        contents="a"*64
+        self.send("A","peer","Handback",4,taskId="T",attempt=1,digest=contents,evidence=["test"])
+        self.send("A","reviewer","Review",5,taskId="T",attempt=1,digest=contents,
+                  checks={"check":False},findings=["fix"])
+        self.assertIs(self.read(self.observer,taskId="T")["tasks"][0]["reviewPassed"],False)
+        self.send("A","lead","RequestRevision",6,taskId="T",attempt=1,digest=contents)
+        row=self.read(self.observer,taskId="T")["tasks"][0]
+        self.assertEqual(row["attempt"],2)
+        self.assertIsNone(row["reviewPassed"])

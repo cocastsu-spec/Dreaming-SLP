@@ -87,9 +87,11 @@ class Kernel:
             rows=[]
             for task_id in sorted(tasks if selected is None else [selected]):
                 task=tasks[task_id]
+                latest=task["history"][-1] if task["history"] else {}
+                review=latest.get("review") if latest.get("attempt")==task["attempt"] else None
                 rows.append({"taskId":task_id,"peer":task.get("peer"),"attempt":task["attempt"],
                              "status":task["status"],"bindingRecorded":task.get("binding") is not None,
-                             "reviewPassed":None if task.get("review") is None else task["review"]["passed"]})
+                             "reviewPassed":None if review is None else review["passed"]})
             stop=state.get("stopReceipt")
             return {"run":run_id,"sequence":row["version"],"generation":row["generation"],
                     "lead":state["lead"],"tasks":rows,"completed":state["completed"],
@@ -118,6 +120,10 @@ class Kernel:
         }
         if name not in actions:
             raise Rejected("UNSUPPORTED")
+        # Only the internal dispatcher may acknowledge Stop after native
+        # readback and claim/generation validation in the same transaction.
+        if name in {"ConfirmPeerStop", "ConfirmRunStop"} and connection is None:
+            raise Rejected("NATIVE_STOP_DISPATCH_REQUIRED")
         if not isinstance(request, dict) or set(request) != {"version", "generation", "key", "payload"} or not isinstance(request["payload"], dict):
             raise Rejected("VALIDATION")
 
