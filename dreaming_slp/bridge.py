@@ -57,6 +57,10 @@ def dispatch(store, principal, request):
 
 
 def main():
+    if sys.argv[1:] == ["--protocol-info"]:
+        # Exercise the packaged entry point without reading or creating state.
+        sys.stdout.buffer.write(b'{"component":"dreaming-slp-bridge","schemaVersion":1}\n')
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--subject", required=True)

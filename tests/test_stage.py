@@ -39,6 +39,10 @@ class StageTests(unittest.TestCase):
                              {p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if p.is_file()})
             self.assertTrue(all(sha256((plugin / p).read_bytes()).hexdigest() == checksum
                                 for p, checksum in manifest.items()))
+            handshake = subprocess.run([sys.executable, "-B", "-E", "-s", "-m", "dreaming_slp.bridge", "--protocol-info"],
+                                       cwd=info["environment"]["DREAMING_SLP_SOURCE"], capture_output=True, check=True)
+            self.assertEqual(json.loads(handshake.stdout), {"component": "dreaming-slp-bridge", "schemaVersion": 1})
+            self.assertEqual({p.name for p in data.iterdir()}, {"private.txt"})
             out = subprocess.run([sys.executable, "-B", "-m", "dreaming_slp.bridge", "--data", str(data),
                                   "--subject", "human", "--grant", "read@run/R"],
                                  cwd=info["environment"]["DREAMING_SLP_SOURCE"], input=b'{"schemaVersion":1,"stream":"run/R","operation":"Snapshot","body":{}}\n',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -16,7 +16,8 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
     {python: process.env.TEST_PYTHON ?? execFileSync('python', ['-c', 'import sys; print(sys.executable)'], {encoding: 'utf8'}).trim(), data, source: process.cwd()});
   const context = {panel: {surface: 'panel', contributionId: 'slp-control'}};
   const call = (operation, input, ctx = context) => routes.get('dreaming.' + operation)(input, ctx);
-  assert.equal((await call('health', {})).backend, 'paths-present');
+  assert.equal((await call('health', {})).backend, 'protocol-ready');
+  assert.deepEqual(await readdir(data), []);
   assert.deepEqual(await call('providerProbe',{provider:'codex'}),{provider:'codex',transport:'unconfigured'});
   await assert.rejects(call('providerProbe',{provider:'codex',path:'untrusted'}),/VALIDATION/);
   await assert.rejects(call('providerProbe',{provider:'codex'},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
@@ -47,6 +48,23 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
+});
+
+test('health rejects an incompatible bridge even when all configured paths exist', async t => {
+  const scratch=await mkdtemp(join(tmpdir(),'Dreaming SLP health-'));
+  t.after(()=>rm(scratch,{recursive:true,force:true}));
+  const data=join(scratch,'data'), source=join(scratch,'source'), pkg=join(source,'dreaming_slp');
+  await mkdir(data);
+  await mkdir(pkg,{recursive:true});
+  await writeFile(join(pkg,'__init__.py'),'');
+  await writeFile(join(pkg,'bridge.py'),'print(\'{"component":"dreaming-slp-bridge","schemaVersion":2}\')\n');
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const routes=new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)}},{python,source,data});
+  assert.deepEqual(await routes.get('dreaming.health')({}, {panel:{surface:'panel',contributionId:'slp-control'}}),
+    {registered:true,backend:'unavailable'});
+  assert.deepEqual(await readdir(data),[]);
 });
 
 test('Human, assigned Lead, and assigned Supervisor hand off a request through the worker and real stdio entry points', async t => {

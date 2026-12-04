@@ -8,6 +8,7 @@ const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
 const BOTS_KEY = 'portable.bots.v1';
 const LIMIT = 1024 * 1024;
+const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
 
 function checkContext(context) {
   if (context?.signal?.aborted ||
@@ -27,7 +28,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
-  const args = ['-B', '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
+  const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
   return pythonJson(cfg, args, input, signal, 15000, message => {
     if (message?.ok === true) return message.result;
@@ -69,7 +70,7 @@ export async function probeCodex(cfg, signal) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex)) return {provider:'codex', transport:'unconfigured'};
-  const args=['-B','-m','dreaming_slp.native_probe',cfg.codex];
+  const args=[...PYTHON_FLAGS,'-m','dreaming_slp.native_probe',cfg.codex];
   return pythonJson(cfg,args,'',signal,20000,reply => {
     const state=new Set(['initialized','not_tested','sandbox_unavailable','unavailable','rejected',
       'verified','unconfirmed','timeout','invalid_transport']);
@@ -98,7 +99,12 @@ export function register(orca, cfg) {
     if (!configured) return {registered: true, backend: 'unconfigured'};
     try {
       const [python, source, data] = await Promise.all([stat(cfg.python), stat(resolve(cfg.source, 'dreaming_slp', 'bridge.py')), stat(cfg.data)]);
-      return {registered: true, backend: python.isFile() && source.isFile() && data.isDirectory() ? 'paths-present' : 'unavailable'};
+      if (!python.isFile() || !source.isFile() || !data.isDirectory()) return {registered: true, backend: 'unavailable'};
+      return await pythonJson(cfg, [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--protocol-info'], '', context.signal, 5000, reply => {
+        if (!reply || Object.keys(reply).sort().join() !== 'component,schemaVersion' ||
+            reply.component !== 'dreaming-slp-bridge' || reply.schemaVersion !== 1) throw new Error('INVALID_BRIDGE_RESPONSE');
+        return {registered: true, backend: 'protocol-ready'};
+      });
     } catch {return {registered: true, backend: 'unavailable'};}
   }
   return [

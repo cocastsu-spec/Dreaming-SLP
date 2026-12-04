@@ -44,7 +44,9 @@ async function selectRun(run: string) {
 }
 async function refresh() {
   const result = await plugin.request('dreaming.health', {})
-  set(status, 'Worker đã đăng ký; backend: ' + result.backend + '. Chưa xác minh runtime provider.')
+  const backend = result.backend === 'protocol-ready' ? 'Bridge đã phản hồi đúng giao thức.'
+    : result.backend === 'unconfigured' ? 'Bridge chưa được cấu hình.' : 'Bridge không phản hồi đúng giao thức.'
+  set(status, backend + ' Chưa xác minh runtime provider.')
   set(runs, await plugin.request('dreaming.runs', {}))
   set(bots, await plugin.request('dreaming.bots', {}))
 }
