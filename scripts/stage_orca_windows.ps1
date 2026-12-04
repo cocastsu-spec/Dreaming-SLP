@@ -5,7 +5,8 @@ param(
     [string]$Node = 'node',
     [string]$Git = 'git',
     [string]$ScratchRoot,
-    [switch]$KeepStage
+    [switch]$KeepStage,
+    [string]$Orca
 )
 
 $ErrorActionPreference = 'Stop'
@@ -141,6 +142,7 @@ $receipt = [ordered]@{
         sourceArchive = 'NOT_RUN'
         packageStage = 'NOT_RUN'
         manifestAndFiles = 'NOT_RUN'
+        orcaOfflineValidate = 'NOT_RUN'
         packagedBridge = 'NOT_RUN'
         pythonSuite = 'NOT_RUN'
         nodeSuite = 'NOT_RUN'
@@ -162,6 +164,16 @@ try {
     $pythonExe = Get-Executable $Python
     $nodeExe = Get-Executable $Node
     $gitExe = Get-Executable $Git
+    $orcaExe = $null
+    if ($PSBoundParameters.ContainsKey('Orca')) {
+        $phase = 'orcaOfflineValidate'
+        if ([string]::IsNullOrWhiteSpace($Orca) -or
+            -not [IO.Path]::IsPathFullyQualified($Orca) -or $Orca -notmatch '^[a-zA-Z]:[\\/]') {
+            throw 'Orca must be an explicit absolute path to a trusted local CLI executable.'
+        }
+        $orcaExe = Get-Executable $Orca
+        $phase = 'preflight'
+    }
     $pyVersion = Invoke-Tool $pythonExe @('-I', '-B', '-c', 'import sys; print(".".join(map(str, sys.version_info[:3])))')
     $nodeVersion = Invoke-Tool $nodeExe @('--version')
     if ($pyVersion.Code -ne 0 -or $pyVersion.Text -notmatch '^\d+\.\d+\.\d+$' -or
@@ -250,6 +262,27 @@ try {
     $phase = 'manifestAndFiles'
     $receipt.package = Confirm-Manifest $plugin
     $receipt.evidence.manifestAndFiles = 'PASS'
+
+    if ($null -ne $orcaExe) {
+        $phase = 'orcaOfflineValidate'
+        Push-Location -LiteralPath $candidateSource
+        try {
+            $offline = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.verify_worker_install',
+                                               '--stage', $plugin, '--orca', $orcaExe)
+            if ($offline.Code -ne 0) { throw 'Orca offline validation did not pass.' }
+            $validation = $offline.Text | ConvertFrom-Json
+            if ($validation.status -cne 'PASSED' -or $validation.host -cne 'windows' -or
+                $validation.mode -cne 'STAGING_ONLY' -or $validation.hashes -cne 'SELF_CONSISTENT_UNPINNED' -or
+                $validation.orca_validate.status -cne 'PASSED' -or
+                $validation.orca_validate.evidence -cne 'OFFLINE_CLI' -or
+                $validation.orca_check.status -cne 'NOT_RUN' -or $validation.native_gui -cne 'NOT_RUN' -or
+                $validation.native_provider -cne 'NOT_RUN' -or $validation.stage_sha256 -cnotmatch '^[a-f0-9]{64}$') {
+                throw 'Orca offline validation emitted an unexpected receipt.'
+            }
+            $receipt.package.canonicalStageSha256 = $validation.stage_sha256
+            $receipt.evidence.orcaOfflineValidate = 'PASS'
+        } finally { Pop-Location }
+    }
 
     $phase = 'packagedBridge'
     Push-Location -LiteralPath (Join-Path $plugin 'runtime')

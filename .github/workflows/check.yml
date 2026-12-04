@@ -36,7 +36,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $receipt = ($raw -join "`n") | ConvertFrom-Json
           if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
+              $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
-              throw 'Explicit Unicode scratch root or cleanup was not verified.'
+            throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }
           $raw
+      - name: Reject an implicit Windows Orca CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $raw = & ./scripts/stage_orca_windows.ps1 -Orca 'orca-ide.exe' 2>$null
+          $code = $LASTEXITCODE
+          $receipt = ($raw -join "`n") | ConvertFrom-Json
+          if ($code -ne 1 -or $receipt.evidence.orcaOfflineValidate -cne 'FAIL' -or
+              $receipt.failurePhase -cne 'orcaOfflineValidate' -or $receipt.cleanOrcaInstall -cne 'NOT_RUN') {
+            throw 'An unpinned Orca CLI was not rejected before staging.'
+          }
