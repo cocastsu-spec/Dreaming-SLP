@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativeStop
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Store
 
@@ -14,7 +14,7 @@ class DispatcherTests(unittest.TestCase):
         self.path = Path(root.name)/"db.sqlite"
         self.store = Store(self.path)
         self.kernel = Kernel(self.store)
-        self.host = Principal("adapter",frozenset({"ConfirmNativeBinding@run/R","ConfirmRunStop@run/R","dispatch@run/R","read@run/R"}))
+        self.host = Principal("adapter",frozenset({"ConfirmNativeBinding@run/R","ConfirmRunStop@run/R","ConfirmPeerStop@run/R","dispatch@run/R","read@run/R"}))
         self.send("human","CreateRun",0,lead="lead",supervisor="super",objective="fixture")
         self.send("lead","AddTask",1,taskId="job",criteria=["fixture"],contract={"goal":"run","scope":"local","output":"receipt"})
         self.assignment=self.send("lead","Assign",2,taskId="job",peer="peer",reviewer="review",worktree="box")
@@ -94,3 +94,14 @@ class DispatcherTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"STALE_PEER_TARGET"):
             self.send("human","StopPeer",3,taskId="job",peer="peer",attempt=9)
         self.assertFalse(self.store.snapshot(self.host,"run/R")["state"]["stopped"])
+
+
+    def test_exact_peer_stop_receipt_does_not_stop_the_run(self):
+        self.send("human","StopPeer",3,taskId="job",peer="peer",attempt=1)
+        dispatcher=Dispatcher(self.store)
+        reply=dispatcher.stop_peer_once(self.host,"R",lambda r:
+            NativePeerStop(r["effectId"],r["peer"],r["worktree"],r["attempt"],r["binding"],True))
+        self.assertEqual(reply["status"],"applied")
+        state=self.store.snapshot(self.host,"run/R")["state"]
+        self.assertEqual(state["tasks"]["job"]["status"],"STOPPED")
+        self.assertFalse(state["stopped"])

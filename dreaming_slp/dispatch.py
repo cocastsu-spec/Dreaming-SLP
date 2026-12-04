@@ -23,6 +23,16 @@ class NativeLaunch:
 
 
 @dataclass(frozen=True)
+class NativePeerStop:
+    effect_id: str
+    peer: str
+    worktree: str
+    attempt: int
+    binding: dict | None
+    stopped: bool
+
+
+@dataclass(frozen=True)
 class NativeStop:
     effect_id: str
     peers: tuple[str, ...]
@@ -115,6 +125,47 @@ class Dispatcher:
                 },connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
             return {"status":"applied","effectId":claim.effect_id,"sequence":reply["sequence"]}
+        except Exception:
+            try:
+                self.effects.confirm(host,claim,"uncertain")
+            except Rejected:
+                pass
+            return {"status":"uncertain","effectId":claim.effect_id}
+
+
+    def stop_peer_once(self, host, run, stop_adapter):
+        stream = "run/" + identifier(run)
+        self.store._authorize(host,"ConfirmPeerStop",stream)
+        claim = self.effects.claim(host,stream,kinds=("stop-peer",))
+        if claim is None:
+            return {"status":"idle"}
+        def target(db):
+            effect = db.execute("SELECT claim,state FROM effects WHERE id=? AND stream=?", (claim.effect_id,stream)).fetchone()
+            agg = db.execute("SELECT generation,version,state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+            if (effect is None or agg is None or effect["claim"]!=claim.token or effect["state"]!="claimed" or
+                agg["generation"] != claim.generation):
+                raise Rejected("DISPATCH_FENCED")
+            state = json.loads(agg["state"])
+            task = state.get("tasks",{}).get(claim.payload["taskId"],{})
+            if (state.get("stopped") or task.get("status")!="STOPPING" or
+                any(task.get(name)!=claim.payload[name] for name in ("peer","worktree","binding","attempt"))):
+                raise Rejected("DISPATCH_FENCED")
+            return agg
+        try:
+            with self.store.transaction() as db:
+                target(db)
+            native=stop_adapter({"effectId":claim.effect_id,"run":run,"generation":claim.generation,**claim.payload})
+            if (type(native) is not NativePeerStop or native.stopped is not True or native.effect_id != claim.effect_id or
+                any(getattr(native,name)!=claim.payload[name] for name in ("peer","worktree","binding","attempt"))):
+                raise Rejected("STOP_READBACK_UNVERIFIED")
+            with self.store.transaction() as db:
+                aggregate=target(db)
+                result=self.kernel.command(host,run,"ConfirmPeerStop",{
+                    "key":"native-stop-peer-"+claim.effect_id,"version":aggregate["version"],"generation":claim.generation,
+                    "payload":{key:claim.payload[key] for key in ("taskId","peer","attempt","worktree","binding")},
+                },connection=db)
+                db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
+            return {"status":"applied","effectId":claim.effect_id,"sequence":result["sequence"]}
         except Exception:
             try:
                 self.effects.confirm(host,claim,"uncertain")
