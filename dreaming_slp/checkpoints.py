@@ -8,6 +8,7 @@ import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
+from .a2a import audit_stored_artifacts
 from .memory import Memory
 from .store import Rejected, Store, canonical
 
@@ -38,6 +39,13 @@ def _safe(root, name):
     return entry
 
 
+def _audit(db):
+    try:
+        return audit_stored_artifacts(db)
+    except sqlite3.DatabaseError as exc:
+        raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY") from exc
+
+
 class Checkpoints:
     def __init__(self, store, root):
         self.store = store
@@ -63,6 +71,7 @@ class Checkpoints:
             if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise Rejected("CHECKPOINT_INVALID")
             schema = candidate.execute("PRAGMA user_version").fetchone()[0]
+            _audit(candidate)
         checksum,size = _digest(db_file)
         path = directory/"manifest.json"
         fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -87,7 +96,7 @@ class Checkpoints:
         except (ValueError,RecursionError):
             manifest = None
         if (not isinstance(manifest,dict) or set(manifest)!={"version","schema","sha256","size"} or
-            manifest["version"] != 1 or not isinstance(manifest["sha256"],str) or not _HEX.fullmatch(manifest["sha256"]) or
+            type(manifest["version"]) is not int or manifest["version"] != 1 or not isinstance(manifest["sha256"],str) or not _HEX.fullmatch(manifest["sha256"]) or
             type(manifest["size"]) is not int or type(manifest["schema"]) is not int):
             raise Rejected("CHECKPOINT_INVALID")
         dest = Path(destination).absolute()
@@ -109,6 +118,8 @@ class Checkpoints:
                 if (verify.execute("PRAGMA quick_check").fetchone()[0]!="ok" or
                     verify.execute("PRAGMA user_version").fetchone()[0]!=manifest["schema"]):
                     raise Rejected("CHECKPOINT_INVALID")
+            with closing(sqlite3.connect(staged)) as audit:
+                audited = _audit(audit)
             restored = Store(staged)
             Memory(restored,restored_tombstones=Memory(self.store).tombstones(actor))
             try:
@@ -117,4 +128,4 @@ class Checkpoints:
                 raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
             except OSError as exc:
                 raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
-        return {"checkpoint":name,"status":"restored","sourceUnchanged":True}
+        return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited}

@@ -72,6 +72,54 @@ def _artifacts(payload):
     return sorted(out, key=lambda x: x["name"])
 
 
+def audit_stored_artifacts(db):
+    """Validate embedded A2A deliverables in a private database before publishing it."""
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('a2a_dispatches','a2a_artifacts')")}
+    if not tables:
+        return 0
+    if len(tables) != 2 or db.execute(
+        "SELECT 1 FROM a2a_artifacts a LEFT JOIN a2a_dispatches d ON d.id=a.dispatch "
+        "WHERE d.id IS NULL OR d.state!='handback' LIMIT 1"
+    ).fetchone():
+        raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY")
+
+    checked = 0
+    for dispatch, raw in db.execute("SELECT id,receipt FROM a2a_dispatches WHERE state='handback'"):
+        try:
+            receipt = json.loads(raw) if isinstance(raw, str) and len(raw) <= 4096 else None
+        except (ValueError, RecursionError):
+            receipt = None
+        evidence = receipt.get("evidence") if isinstance(receipt, dict) else None
+        if (not isinstance(evidence, list) or not 1 <= len(evidence) <= MAX_ARTIFACTS or
+                not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value) for value in evidence) or
+                len(set(evidence)) != len(evidence) or receipt.get("dispatch") != dispatch or
+                receipt.get("state") != "awaiting_slp_review"):
+            raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY")
+        metadata = db.execute(
+            "SELECT id,name,digest,size,length(content) FROM a2a_artifacts WHERE dispatch=? ORDER BY name LIMIT ?",
+            (dispatch, MAX_ARTIFACTS + 1)
+        ).fetchall()
+        if len(evidence) != len(metadata) or set(evidence) != {row[0] for row in metadata}:
+            raise Rejected("CHECKPOINT_ARTIFACT_MISSING")
+        if any(type(size) is not int or size < 0 or size != length for _,_,_,size,length in metadata):
+            raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY")
+        if sum(row[3] for row in metadata) > MAX_ARTIFACT_BYTES:
+            raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY")
+        rows = []
+        for artifact_id, name, checksum, _, _ in metadata:
+            content = db.execute("SELECT content FROM a2a_artifacts WHERE id=?", (artifact_id,)).fetchone()[0]
+            rows.append({"name":name,"sha256":checksum,"content":content})
+        try:
+            manifest = [{k: item[k] for k in ("name","sha256","size")} for item in _artifacts(rows)]
+        except Rejected as exc:
+            raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY") from exc
+        if _hash({"artifactManifest":manifest}) != receipt.get("digest"):
+            raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY")
+        checked += len(manifest)
+    return checked
+
+
 class A2AGateway:
     """Trusted domain service. Principals come from an authenticated host adapter."""
     def __init__(self, store):

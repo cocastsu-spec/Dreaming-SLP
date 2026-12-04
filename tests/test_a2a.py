@@ -1,3 +1,6 @@
+import json
+import sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -5,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
 from dreaming_slp.a2a import A2AGateway, MAX_ARTIFACT_BYTES
+from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -212,3 +216,52 @@ class A2ATests(TestCase):
             db.execute("UPDATE a2a_artifacts SET content=? WHERE id=?", (b"mutated", artifact_id))
         with self.assertRaisesRegex(Rejected, "A2A_ARTIFACT_INTEGRITY"):
             self.gateway.read_artifact(self.operator, "R", artifact_id)
+
+    def test_checkpoint_migrates_isolated_v1_and_preserves_a2a_artifacts(self):
+        receipt = self.return_artifacts(self.dispatch())
+        root = self.store.path.parent
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE kernel_worktree_refs")
+            db.execute("PRAGMA user_version=1")
+        backups = Checkpoints(self.store,root/"backups")
+        actor = principal("recovery","checkpoint.capture@system","checkpoint.restore@system","memory.backup@system")
+        backups.capture(actor,"legacy")
+        destination = root/"restored.sqlite"
+        self.assertEqual(backups.restore(actor,"legacy",destination=destination)["artifactsVerified"],1)
+        with closing(sqlite3.connect(destination)) as candidate:
+            self.assertEqual(candidate.execute("PRAGMA user_version").fetchone()[0],2)
+            self.assertEqual(candidate.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree='wt'").fetchone(),
+                             ("run/R","job"))
+        recovered = A2AGateway(Store(destination))
+        copy = recovered.read_artifact(self.operator,"R",receipt["evidence"][0])
+        self.assertEqual(copy["content"],artifact()["content"])
+        self.assertEqual(copy["sha256"],artifact()["sha256"])
+        with closing(sqlite3.connect(self.store.path)) as original:
+            self.assertEqual(original.execute("PRAGMA user_version").fetchone()[0],1)
+            self.assertEqual(original.execute("SELECT COUNT(*) FROM a2a_artifacts").fetchone()[0],1)
+
+    def test_restore_detects_missing_or_modified_artifact_even_with_matching_file_hash(self):
+        receipt = self.return_artifacts(self.dispatch())
+        root = self.store.path.parent
+        backups = Checkpoints(self.store,root/"backups")
+        actor = principal("recovery","checkpoint.capture@system","checkpoint.restore@system","memory.backup@system")
+        cases = [("missing","DELETE FROM a2a_artifacts WHERE id=?","CHECKPOINT_ARTIFACT_MISSING"),
+                 ("modified","UPDATE a2a_artifacts SET content=zeroblob(size) WHERE id=?","CHECKPOINT_ARTIFACT_INTEGRITY")]
+        for name, sql, expected in cases:
+            with self.subTest(name=name):
+                backups.capture(actor,name)
+                fixture = root/"backups"/name
+                source = fixture/"state.sqlite"
+                with closing(sqlite3.connect(source)) as copy, copy:
+                    copy.execute(sql,(receipt["evidence"][0],))
+                changed = source.read_bytes()
+                manifest = fixture/"manifest.json"
+                metadata = json.loads(manifest.read_bytes())
+                metadata.update(sha256=sha256(changed).hexdigest(),size=len(changed))
+                manifest.write_text(json.dumps(metadata),encoding="utf-8")
+                dest = root/(name+".sqlite")
+                with self.assertRaisesRegex(Rejected,expected):
+                    backups.restore(actor,name,destination=dest)
+                self.assertFalse(dest.exists())
+        pristine = self.gateway.read_artifact(self.operator,"R",receipt["evidence"][0])
+        self.assertEqual(pristine["content"],artifact()["content"])
