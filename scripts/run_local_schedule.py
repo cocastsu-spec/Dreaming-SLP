@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -13,6 +14,26 @@ from dreaming_slp.bots import Bots
 from dreaming_slp.kernel import identifier
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
+
+
+def exact_schedule(automation, trigger, bot):
+    bot = identifier(bot)
+    owner = Principal("human",frozenset({"read@trigger/"+trigger,"manage@trigger/"+trigger}))
+    status = automation.trigger_status(owner,trigger,owner_only=True)
+    if status["targetBot"] != bot or status["kind"] != "schedule":
+        raise Rejected("SCHEDULE_TARGET_MISMATCH")
+    with automation.store.transaction() as db:
+        if Bots._profile(db,bot)["owner"] != owner.subject:
+            raise Rejected("SCOPE_DENIED")
+    return owner, status
+
+
+def tick_exact(runtime, trigger, bot, now, limit):
+    exact_schedule(runtime.automation,trigger,bot)
+    grants = {f"{operation}@trigger/{trigger}" for operation in ("collect","claim","dispatch")}
+    grants |= {"wake@bot/"+bot,"bot.wake@bot/"+bot}
+    actor = Principal("scheduler-cli",frozenset(grants))
+    return runtime.tick(actor,trigger,now=now,limit=limit)
 
 
 def main():
@@ -36,6 +57,9 @@ def main():
         toggle.add_argument("--generation", required=True, type=int)
     tick = sub.add_parser("tick")
     tick.add_argument("--limit", default=20, type=int)
+    batch = sub.add_parser("tick-many",help="one bounded sweep over explicitly listed local schedules")
+    batch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
+    batch.add_argument("--limit",default=10,type=int,help="maximum claims per schedule, 1 to 20")
     args = parser.parse_args()
     now = int(time.time()) if args.at is None else args.at
     try:
@@ -49,34 +73,53 @@ def main():
             return 0
         if args.data is None or not args.data.is_absolute() or not args.data.is_dir():
             parser.error("an existing absolute isolated data directory is required")
-        trigger, bot = identifier(args.trigger), identifier(args.bot)
         db_path = args.data / "dreaming-slp.sqlite"
         if not db_path.is_file() or db_path.resolve() != db_path:
             raise Rejected("SCHEDULE_STORE_UNAVAILABLE")
         store = Store(db_path)
         automation = Automation(store)
+        if args.command == "tick-many":
+            targets = args.target
+            if args.bot is not None or args.trigger is not None or not 1 <= len(targets) <= 20 or not 1 <= args.limit <= 20:
+                raise Rejected("VALIDATION")
+            for trigger,bot in targets:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}",trigger):
+                    raise Rejected("VALIDATION")
+                identifier(bot)
+            if len({trigger for trigger, _ in targets}) != len(targets):
+                raise Rejected("DUPLICATE_TARGET")
+            runtime = LocalRuntime(db_path)
+            results = []
+            for trigger,bot in targets:
+                try:
+                    outcome = tick_exact(runtime,trigger,bot,now,args.limit)
+                except Rejected as error:
+                    results.append({"triggerId":trigger,"ok":False,"error":str(error)})
+                    continue
+                results.append({"triggerId":trigger,"ok":True,"collected":outcome["collected"],
+                    "runIds":[r["runId"] for r in outcome["receipts"] if r["runId"] is not None],
+                    "statuses":[r["status"] for r in outcome["receipts"]]})
+            ok = all(row["ok"] for row in results)
+            print(json.dumps({"ok":ok,"result":{"targets":results}},ensure_ascii=False))
+            return 0 if ok else 2
+        trigger, bot = args.trigger, identifier(args.bot)
+        if not isinstance(trigger,str):
+            raise Rejected("VALIDATION")
         if args.command == "daily":
-            actor = Principal("human",frozenset({"manage@trigger/"+trigger,"wake@bot/"+bot,"bot.read@bot/"+bot}))
-            # Refuse to create a schedule for an absent Bot.
-            Bots(store).history(actor,bot)
-            ticks = automation.save_schedule(actor,trigger,bot,rule,now=now)
-            result = {"triggerId":trigger,"next":[{"instant":t.instant,"local":t.local} for t in ticks]}
+            actor = Principal("human",frozenset({"bot.manage@bot/"+bot}))
+            plan = automation.plan_bot_schedule(actor,bot,trigger,rule,now=now)
+            automation.plan_bot_schedule(actor,bot,trigger,rule,now=now,expected_plan=plan["plan"])
+            result = {"triggerId":trigger,"next":[{"instant":t["instant"],"local":t["local"]} for t in plan["ticks"]]}
         else:
-            owner = Principal("human",frozenset({"read@trigger/"+trigger,"manage@trigger/"+trigger}))
-            status = automation.trigger_status(owner,trigger)
-            # The target is immutable. Reject a wrong argument before claiming or advancing the cursor.
-            if status["targetBot"] != bot or status["kind"] != "schedule":
-                raise Rejected("SCHEDULE_TARGET_MISMATCH")
             if args.command == "status":
+                _, status = exact_schedule(automation,trigger,bot)
                 result = status
             elif args.command in {"pause","resume"}:
+                owner, _ = exact_schedule(automation,trigger,bot)
                 result = automation.set_enabled(owner,trigger,args.command=="resume",now=now,
                                                        expected_generation=args.generation)
             else:
-                grants = {f"{operation}@trigger/{trigger}" for operation in ("collect","claim","dispatch")}
-                grants |= {"wake@bot/"+bot,"bot.wake@bot/"+bot}
-                actor = Principal("scheduler-cli",frozenset(grants))
-                result = LocalRuntime(db_path).tick(actor,trigger,now=now,limit=args.limit)
+                result = tick_exact(LocalRuntime(db_path),trigger,bot,now,args.limit)
         print(json.dumps({"ok":True,"result":result},ensure_ascii=False))
     except Rejected as error:
         print(json.dumps({"ok":False,"error":str(error)},ensure_ascii=False))

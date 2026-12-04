@@ -459,10 +459,12 @@ class Automation:
                 return {"status":"SAVED","triggerId":trigger_id}
         return {"status":"PREVIEW","triggerId":trigger_id,"plan":plan,"ticks":ticks}
 
-    def trigger_status(self, actor, trigger_id):
+    def trigger_status(self, actor, trigger_id, *, owner_only=False):
         self._authorize(actor, "read", trigger_id)
         with self.store.transaction() as db:
             row = self._trigger(db, trigger_id)
+            if owner_only and row["owner"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
             return {"triggerId":trigger_id,"targetBot":row["target_bot"],"kind":row["kind"],
                     "generation":row["generation"],"enabled":bool(row["enabled"]),"cursor":row["cursor"]}
 

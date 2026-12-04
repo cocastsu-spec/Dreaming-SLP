@@ -26,4 +26,6 @@ The script emits the environment for the isolated Orca worker, verifies the layo
 
 From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass its JSON to `python scripts/export_acceptance.py --fixtures-stdin`. The result binds the observations to the full commit and execution OS; the 89 product verdicts remain separate. Linux staging and component preview are not Windows/Orca Desktop acceptance. See `docs/checkpoint.md`, `docs/windows-acceptance.md` and `docs/dependency-boundaries.md`.
 
+An isolated host can perform one bounded pass over explicitly selected local schedules: `python scripts/run_local_schedule.py --data "<absolute isolated data directory>" tick-many --target <schedule-id> <bot-id> --target <another-schedule-id> <another-bot-id>`. Use up to 20 distinct schedules. A failing target is reported independently and the command exits nonzero after checking the other targets. This runs once, creates only durable local Run records for due occurrences, and does not start providers or install a background service.
+
 To enable the optional credential-free Codex diagnostic in a test profile, set `DREAMING_SLP_CODEX` to an absolute, trusted Codex CLI path in the worker environment. The probe uses a fresh local profile and does not log in or run inference.

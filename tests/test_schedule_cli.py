@@ -7,10 +7,46 @@ import tempfile
 import unittest
 
 from dreaming_slp.bots import Bots
+from dreaming_slp.automation import Automation, Daily
 from dreaming_slp.store import Principal, Store
 
 
 class ScheduleCLITest(unittest.TestCase):
+    def test_batch_exact_targets_isolate_failure_and_do_not_duplicate_wakes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder).absolute()
+            store=Store(data/"dreaming-slp.sqlite")
+            registry=Bots(store)
+            automation=Automation(store)
+            start=int(datetime(2026,1,1,tzinfo=timezone.utc).timestamp())
+            for bot,key in (("A","fixture.a"),("B","fixture:b"),("C","foreign")):
+                subject="human" if bot!="C" else "other"
+                owner=Principal(subject,frozenset({"bot.manage@bot/"+bot}))
+                registry.create(owner,bot,"local fixture",budget=2)
+                rule=Daily("UTC",12,0)
+                preview=automation.plan_bot_schedule(owner,bot,key,rule,now=start)
+                automation.plan_bot_schedule(owner,bot,key,rule,now=start,expected_plan=preview["plan"])
+            point=start+12*3600
+            entry=[sys.executable,"scripts/run_local_schedule.py","--data",str(data),"--at",str(point),"tick-many"]
+            def run(*args,code):
+                completed=subprocess.run([*entry,*args],capture_output=True,timeout=10)
+                self.assertEqual(completed.returncode,code,completed.stderr)
+                return json.loads(completed.stdout)
+            report=run("--target","fixture.a","B","--target","foreign","C","--target","fixture:b","B",code=2)
+            wrong,foreign,good=report["result"]["targets"]
+            self.assertEqual(wrong["error"],"SCHEDULE_TARGET_MISMATCH")
+            self.assertEqual(foreign["error"],"SCOPE_DENIED")
+            self.assertEqual(good["statuses"],["woken"])
+            self.assertEqual(len(good["runIds"]),1)
+            self.assertEqual(run("--target","fixture.a","A","--target","fixture.a","B",code=2)["error"],"DUPLICATE_TARGET")
+            report=run("--target","fixture.a","A","--target","fixture:b","B",code=0)
+            a,b=report["result"]["targets"]
+            self.assertEqual(a["statuses"],["woken"])
+            self.assertEqual(b["runIds"],[])
+            with store.transaction() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM bot_wakes").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT cursor FROM automation_triggers WHERE id='foreign'").fetchone()[0],start)
+
     def test_clean_process_schedule_and_tick_use_same_persistent_bot(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
