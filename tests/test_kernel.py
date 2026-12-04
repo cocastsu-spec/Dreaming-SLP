@@ -1,0 +1,76 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal, Rejected, Store
+
+
+class KernelTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "state.sqlite")
+        self.kernel = Kernel(self.store)
+        self.version = 0
+        self.actions = {
+            "user": {"CreateRun", "StopRun"}, "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask"},
+            "worker": {"ConfirmNativeBinding"}, "engineer": {"Handback"}, "reviewer": {"Review"},
+        }
+        self.send("user", "CreateRun", lead="lead", supervisor="supervisor", objective="isolated test")
+        self.add("job")
+
+    def send(self, actor, name, **payload):
+        principal = Principal(actor, frozenset(f"{x}@run/R" for x in self.actions[actor]))
+        result = self.kernel.command(principal, "R", name, {"version": self.version,
+                                     "generation": 1, "key": f"k{self.version}", "payload": payload})
+        self.version = result["sequence"]
+        return result
+
+    def add(self, name, deps=()):
+        return self.send("lead", "AddTask", taskId=name, dependencies=list(deps), criteria=["correct"],
+                         contract={"goal": "repair fixture", "scope": "worktree", "output": "patch"})
+
+    def assign(self):
+        self.send("lead", "Assign", taskId="job", peer="engineer", reviewer="reviewer", worktree="wt")
+
+    def bind(self, attempt=1, thread="native"):
+        self.send("worker", "ConfirmNativeBinding", taskId="job", peer="engineer", worktree="wt",
+                  provider="codex", thread=thread, attempt=attempt)
+
+    def handback(self, checksum, attempt):
+        self.send("engineer", "Handback", taskId="job", digest=checksum, attempt=attempt, evidence=["test"])
+
+    def test_same_engineer_and_native_thread_with_negative_control(self):
+        self.assign()
+        self.bind()
+        self.handback("a" * 64, 1)
+        self.send("reviewer", "Review", taskId="job", attempt=1, digest="a" * 64,
+                  checks={"correct": False}, findings=["finding"])
+        revision = self.send("lead", "RequestRevision", taskId="job", attempt=1, digest="a" * 64)
+        self.assertEqual(revision["data"], {"taskId": "job", "attempt": 2, "peer": "engineer", "worktree": "wt"})
+        with self.assertRaisesRegex(Rejected, "NATIVE_THREAD_MISMATCH"):
+            self.bind(2, "forked")
+        self.bind(2)
+        self.handback("b" * 64, 2)
+        with self.assertRaisesRegex(Rejected, "REJECT_STALE_REVIEW"):
+            self.send("reviewer", "Review", taskId="job", attempt=1, digest="a" * 64, checks={"correct": True})
+        self.send("reviewer", "Review", taskId="job", attempt=2, digest="b" * 64, checks={"correct": True})
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.send("engineer", "AcceptTask", taskId="job", attempt=2, digest="b" * 64)
+        self.assertEqual(self.send("lead", "AcceptTask", taskId="job", attempt=2, digest="b" * 64)["data"]["status"], "ACCEPTED")
+
+    def test_dependency_requires_acceptance(self):
+        self.add("downstream", ["job"])
+        with self.assertRaisesRegex(Rejected, "INVALID_GRAPH"):
+            self.add("self", ["self"])
+        with self.assertRaisesRegex(Rejected, "WAITING_FOR_DEPENDENCIES"):
+            self.send("lead", "Assign", taskId="downstream", peer="engineer", reviewer="reviewer", worktree="wt")
+
+    def test_stop_fences_already_enqueued_launch(self):
+        self.assign()
+        stopped = self.send("user", "StopRun")
+        with self.store.transaction() as db:
+            effects = [tuple(x) for x in db.execute("SELECT generation,state FROM effects ORDER BY generation")]
+        self.assertEqual(effects, [(1, "fenced"), (2, "pending")])
+        self.assertEqual(stopped["data"]["status"], "STOPPING")
