@@ -6,6 +6,7 @@ const goal = atom('')
 const pendingCreate = atom<{run: string, objective: string} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
+const pendingBot = atom<{bot: string, objective: string, budget: number} | null>(null)
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null}
@@ -55,6 +56,15 @@ async function refresh() {
   const pending = await plugin.request('dreaming.pendingCreate', {})
   set(pendingCreate, pending)
   if (pending) set(goal, pending.objective)
+  await refreshPendingBot()
+}
+async function refreshPendingBot() {
+  const pending = await plugin.request('dreaming.pendingBotCreate', {})
+  set(pendingBot, pending)
+  if (pending) {
+    set(botGoal, pending.objective)
+    set(botBudget, String(pending.budget))
+  }
 }
 export function setup() { void act(refresh) }
 
@@ -115,15 +125,26 @@ export default function Panel() {
         + ' · Không dùng tài khoản hay chạy model.')
     })}>Kiểm tra Codex cục bộ</Button>
     <Heading>Bot Factory</Heading>
-    <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => set(botGoal, v)} />
-    <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => set(botBudget, v)} />
-    <Button disabled={read(busy) || !read(botGoal).trim() || !/^\d{1,5}$/.test(read(botBudget))}
+    <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botGoal, v) }} />
+    <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botBudget, v) }} />
+    {read(pendingBot) ? <Text>Có một Bot chưa xác nhận. Gửi lại sẽ không tạo Bot thứ hai.</Text> : null}
+    <Button disabled={read(busy) || !read(botGoal).trim() || !/^\d{1,5}$/.test(read(botBudget)) || Number(read(botBudget)) > 10000}
       onPress={() => void act(async () => {
-        const result = await plugin.request('dreaming.botCreate', {objective: read(botGoal), budget: Number(read(botBudget))})
+        let bot: string
+        try {
+          const result = await plugin.request('dreaming.botCreate', {objective: read(botGoal), budget: Number(read(botBudget))})
+          bot = result.botId
+          set(bots, await plugin.request('dreaming.bots', {}))
+          if (await plugin.request('dreaming.ackBotCreate', {bot}) !== true) throw new Error('UNVERIFIED_BOT')
+        } catch (err) {
+          await refreshPendingBot()
+          throw err
+        }
+        set(pendingBot, null)
         set(botGoal, '')
-        await refresh()
-        set(status, 'Bot ' + result.botId + ' đang ngủ. Chưa chạy provider.')
-      })}>Tạo Bot</Button>
+        set(botBudget, '1')
+        set(status, 'Đã lưu Bot ' + bot + '.')
+      })}>{read(pendingBot) ? 'Xác nhận lại Bot' : 'Tạo Bot'}</Button>
     {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot}))
     })}>{bot}</Button>)}

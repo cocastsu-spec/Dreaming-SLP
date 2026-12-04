@@ -48,11 +48,15 @@ class Bots:
         if type(budget) is not int or not 0 <= budget <= 10000:
             raise Rejected("VALIDATION")
         allowed = sorted({_key(t) for t in tools})
+        tools_json = canonical(allowed)
         with self.store.transaction() as db:
-            if db.execute("SELECT id FROM bot_profiles WHERE id=?", (bot,)).fetchone():
+            saved = db.execute("SELECT owner,objective,tools,budget FROM bot_profiles WHERE id=?", (bot,)).fetchone()
+            if saved is None:
+                db.execute("INSERT INTO bot_profiles VALUES(?,?,?,?,?,0,1,1)",
+                           (bot, actor.subject, objective, tools_json, budget))
+            elif tuple(saved) != (actor.subject, objective, tools_json, budget):
                 raise Rejected("ALREADY_EXISTS")
-            db.execute("INSERT INTO bot_profiles VALUES(?,?,?,?,?,0,1,1)",
-                       (bot, actor.subject, objective, canonical(allowed), budget))
+        # Always the creation receipt; it does not assert the Bot's current state.
         return {"botId": bot, "epoch": 1, "state": "SLEEPING"}
 
     def set_enabled(self, actor, bot, enabled, *, expected_epoch):

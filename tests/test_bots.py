@@ -22,6 +22,19 @@ class BotTests(unittest.TestCase):
         settings = {"epoch": 1, "now": 1, "expires": 10, **kwargs}
         return self.bots.wake(self.owner, "A", event, **settings)
 
+    def test_create_replay_is_exact_and_does_not_update_existing_profile(self):
+        self.bots.set_enabled(self.owner,"A",False,expected_epoch=1)
+        original=self.bots.create(self.owner,"A","Local fixture A",tools=["read"],budget=2)
+        self.assertEqual(original,{"botId":"A","epoch":1,"state":"SLEEPING"})
+        self.assertFalse(self.bots.history(self.owner,"A")["enabled"])
+        other=Principal("other",self.owner.grants)
+        for actor,goal,tools,budget in (
+            (other,"Local fixture A",["read"],2),(self.owner,"Changed",["read"],2),
+            (self.owner,"Local fixture A",[],2),(self.owner,"Local fixture A",["read"],3),
+        ):
+            with self.assertRaisesRegex(Rejected,"ALREADY_EXISTS"):
+                self.bots.create(actor,"A",goal,tools=tools,budget=budget)
+
     def test_sleeping_does_not_create_run_and_duplicate_creates_one(self):
         self.assertEqual(self.bots.history(self.owner, "A")["runs"], [])
         with ThreadPoolExecutor(2) as pool:

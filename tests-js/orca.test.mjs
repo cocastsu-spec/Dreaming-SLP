@@ -139,6 +139,45 @@ test('health rejects an incompatible bridge even when all configured paths exist
   assert.deepEqual(await readdir(data),[]);
 });
 
+test('Bot creation survives lost acknowledgement and index write failure without duplicate profiles', async t => {
+  const data=await mkdtemp(join(tmpdir(),'Dreaming SLP Bot create-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const storage=new Map(), context={panel:{surface:'panel',contributionId:'slp-control'}};
+  const boot=(failIndex=false)=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+      get:key=>storage.get(key),set:(key,value)=>{
+        if (failIndex && key==='portable.bots.v1') throw new Error('FAILED_INDEX_WRITE');
+        storage.set(key,value);
+      },
+    }},{python,data,source:process.cwd()});
+    return (key,input)=>routes.get('dreaming.'+key)(input,context);
+  };
+  const draft={objective:'Chỉ thử Bot',budget:2};
+  await assert.rejects(boot(true)('botCreate',draft),/FAILED_INDEX_WRITE/);
+  const call=boot(), {bot}=await call('pendingBotCreate',{});
+  assert.deepEqual(await call('bots',{}),[]);
+  assert.equal(await call('ackBotCreate',{bot}),false);
+  await assert.rejects(call('botCreate',{...draft,budget:3}),/BOT_INTENT_PENDING/);
+  assert.equal((await call('botCreate',draft)).botId,bot);
+  const reopened=boot();
+  await reopened('botPause',{bot,enabled:false,epoch:1});
+  assert.equal((await reopened('botCreate',draft)).botId,bot);
+  const history=await reopened('botHistory',{bot});
+  assert.equal(history.enabled,false);
+  assert.equal(history.epoch,2);
+  assert.deepEqual(await reopened('bots',{}),[bot]);
+  assert.equal(await reopened('ackBotCreate',{bot:'foreign'}),false);
+  assert.equal(await reopened('ackBotCreate',{bot}),true);
+  assert.equal(await reopened('pendingBotCreate',{}),null);
+  const count=execFileSync(python,['-B','-c',
+    'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM bot_profiles").fetchone()[0])',
+    join(data,'dreaming-slp.sqlite')],{encoding:'utf8'}).trim();
+  assert.equal(count,'1');
+});
+
 test('Human, assigned Lead, and assigned Supervisor hand off a request through the worker and real stdio entry points', async t => {
   const data=await mkdtemp(join(tmpdir(),'Dreaming SLP roles-'));
   t.after(()=>rm(data,{recursive:true,force:true}));

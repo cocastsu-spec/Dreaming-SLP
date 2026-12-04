@@ -8,6 +8,7 @@ const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
 const CREATE_KEY = 'portable.run-create.v1';
 const BOTS_KEY = 'portable.bots.v1';
+const BOT_CREATE_KEY = 'portable.bot-create.v1';
 const LIMIT = 1024 * 1024;
 const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
 
@@ -104,6 +105,25 @@ export function register(orca, cfg) {
     }
     return row;
   }
+  const validBotGoal = value => typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 4096;
+  const validBotBudget = value => Number.isInteger(value) && value >= 0 && value <= 10000;
+  async function pendingBotCreate() {
+    const row = await orca.storage.get(BOT_CREATE_KEY);
+    if (row == null) return null;
+    if (Object.keys(row).sort().join() !== 'bot,budget,objective' || typeof row.bot !== 'string' ||
+        !ID.test(row.bot) || !validBotGoal(row.objective) || !validBotBudget(row.budget)) {
+      throw new Error('INVALID_BOT_INTENT');
+    }
+    return row;
+  }
+  async function confirmBot(pending, signal) {
+    const receipt = await bridge(cfg, pending.bot, 'BotCreate',
+      {objective:pending.objective,budget:pending.budget}, signal);
+    if (receipt?.botId !== pending.bot || receipt.epoch !== 1 || receipt.state !== 'SLEEPING') {
+      throw new Error('UNVERIFIED_BOT');
+    }
+    return receipt;
+  }
   async function health(context) {
     checkContext(context);
     const configured = [cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p));
@@ -189,16 +209,40 @@ export function register(orca, cfg) {
                    output: input.output, criteria: input.criteria, paths: input.paths}}, ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
+    orca.panels.handle('dreaming.pendingBotCreate', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).length) throw new Error('VALIDATION');
+      return pendingBotCreate();
+    })),
     orca.panels.handle('dreaming.botCreate', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'budget,objective' ||
-          typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > 4096 ||
-          !Number.isInteger(input.budget) || input.budget < 0 || input.budget > 10000) throw new Error('VALIDATION');
+          !validBotGoal(input.objective) || !validBotBudget(input.budget)) throw new Error('VALIDATION');
       const ids = await list(BOTS_KEY);
-      if (ids.length >= 500) throw new Error('CAPACITY');
-      const bot = randomUUID();
-      await orca.storage.set(BOTS_KEY, [...ids, bot]);
-      return bridge(cfg, bot, 'BotCreate', {objective: input.objective, budget: input.budget}, ctx.signal);
+      let pending = await pendingBotCreate();
+      if (pending && (pending.objective !== input.objective || pending.budget !== input.budget)) {
+        throw new Error('BOT_INTENT_PENDING');
+      }
+      if (!pending) {
+        if (ids.length >= 500) throw new Error('CAPACITY');
+        pending = {bot:randomUUID(),objective:input.objective,budget:input.budget};
+        await orca.storage.set(BOT_CREATE_KEY, pending);
+      }
+      const receipt = await confirmBot(pending, ctx.signal);
+      if (!ids.includes(pending.bot)) await orca.storage.set(BOTS_KEY, [...ids, pending.bot]);
+      return receipt;
+    })),
+    orca.panels.handle('dreaming.ackBotCreate', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'bot' || typeof input.bot !== 'string' || !ID.test(input.bot)) {
+        throw new Error('VALIDATION');
+      }
+      const pending = await pendingBotCreate();
+      if (!pending || pending.bot !== input.bot || !(await list(BOTS_KEY)).includes(input.bot)) return false;
+      const history = await bridge(cfg, pending.bot, 'BotHistory', {}, ctx.signal);
+      if (history?.botId !== pending.bot) throw new Error('UNVERIFIED_BOT');
+      await orca.storage.set(BOT_CREATE_KEY, null);
+      return true;
     })),
     orca.panels.handle('dreaming.botHistory', async (input, ctx) => {
       checkContext(ctx);
