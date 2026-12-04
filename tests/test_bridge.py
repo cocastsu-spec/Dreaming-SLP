@@ -43,3 +43,34 @@ class BridgeTests(unittest.TestCase):
         ]
         self.assertEqual(self.request("LeadRequests",{})["result"]["requests"],[])
         self.assertEqual(self.request("Snapshot",{})["error"],"SCOPE_DENIED")
+
+    def test_stop_unclaimed_run_fences_launch_without_fabricating_provider_receipt(self):
+        from dreaming_slp.effects import Effects
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.store import Principal, Store
+
+        self.command.extend(["--grant","StopRun@run/R"])
+        data = Path(self.command[self.command.index("--data")+1])
+        store = Store(data/"dreaming-slp.sqlite")
+        kernel=Kernel(store)
+        stream="run/R"
+        def issue(subject,name,version,payload):
+            return kernel.command(Principal(subject,frozenset({name+"@"+stream})),"R",name,
+                {"key":name,"version":version,"generation":1,"payload":payload})
+        issue("owner","CreateRun",0,{"lead":"lead","supervisor":"sup","objective":"fixture"})
+        issue("lead","AddTask",1,{"taskId":"job","criteria":["fixture"],
+                                 "contract":{"goal":"run","scope":"local","output":"receipt"}})
+        launch=issue("lead","Assign",2,{"taskId":"job","peer":"peer","reviewer":"review","worktree":"box"})
+        request={"key":"stop","version":3,"generation":1,"payload":{}}
+        stopped=self.request("StopRun",request)
+        self.assertEqual(stopped["result"]["data"],{"status":"STOPPED","proof":"NO_NATIVE_LAUNCH"})
+        self.assertEqual(stopped["result"]["generation"],2)
+        self.assertIsNone(stopped["result"]["effectId"])
+        self.assertEqual(self.request("StopRun",request),stopped)
+        self.assertEqual(self.request("ConfirmRunStop",request)["error"],"UNSUPPORTED")
+        effects=Effects(store)
+        actor=Principal("adapter",frozenset({"dispatch@run/R"}))
+        self.assertIsNone(effects.claim(actor,stream))
+        with store.transaction() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",
+                                             (launch["effectId"],)).fetchone()),("fenced",None))

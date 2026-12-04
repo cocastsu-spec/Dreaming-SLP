@@ -287,7 +287,7 @@ export function register(orca, cfg) {
       const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
       const task = snapshot.state.tasks[input.taskId];
       if (!task || task.peer !== input.peer || task.attempt !== input.attempt) throw new Error('STALE_PEER_TARGET');
-      if (['STOPPING','STOPPED'].includes(task.status)) return {status:task.status};
+      if (['STOPPING','STOPPED'].includes(task.status)) return {status:task.status,proof:task.stopProof};
       const payload = {taskId:input.taskId,peer:input.peer,attempt:input.attempt};
       return (await bridge(cfg,input.run,'StopPeer',{key:'peer-stop-'+input.taskId+'-'+input.attempt,
         version:snapshot.sequence,generation:snapshot.generation,payload},ctx.signal)).data;
@@ -296,7 +296,8 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
-      if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING'};
+      if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING',
+        proof:snapshot.state.stopReceipt?.proof};
       return (await bridge(cfg, input.run, 'StopRun', {key: 'stop-' + snapshot.generation,
         version: snapshot.sequence, generation: snapshot.generation, payload: {}}, ctx.signal)).data;
     })),

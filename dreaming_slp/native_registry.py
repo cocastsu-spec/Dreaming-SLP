@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 import json
 import re
 
+from .effects import proven_unsent_launch
 from .store import Rejected, canonical
 
 
@@ -193,7 +194,7 @@ class NativeRegistry:
                 seen.add(peer)
                 target=known.get(task_id)
                 if not target or not self._matches_stop_target(db,target,task,generation-1):
-                    if target is not None or not self._proven_unsent(db,run,task_id,task,generation-1):
+                    if target is not None or not proven_unsent_launch(db,"run/"+run,task_id,task,generation-1):
                         unresolved.add(peer)
                     continue
                 try:
@@ -225,21 +226,9 @@ class NativeRegistry:
                 if not self._matches_stop_target(db,target,task,generation):
                     raise Rejected("STOP_TARGET_UNVERIFIED")
                 return target
-            if self._proven_unsent(db,run,task_id,task,generation):
+            if proven_unsent_launch(db,"run/"+run,task_id,task,generation):
                 return None
             raise Rejected("STOP_TARGET_UNVERIFIED")
-
-    @staticmethod
-    def _proven_unsent(db,run,task_id,task,generation):
-        if task.get("binding") is not None or task.get("stateBeforeStop",task.get("status"))!="ASSIGNED":
-            return False
-        rows=db.execute(
-            "SELECT state,claim FROM effects WHERE stream=? AND generation=?"
-            " AND json_extract(body,'$.kind')='launch' AND json_extract(body,'$.taskId')=?"
-            " AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.peer')=?"
-            " AND json_extract(body,'$.worktree')=? LIMIT 2",
-            ("run/"+run,generation,task_id,task["attempt"],task["peer"],task["worktree"])).fetchall()
-        return len(rows)==1 and tuple(rows[0])==("fenced",None)
 
     @staticmethod
     def _matches_stop_target(db,target,task,run_epoch):

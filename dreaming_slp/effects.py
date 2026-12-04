@@ -15,6 +15,20 @@ class Claim:
     payload: dict
 
 
+def proven_unsent_launch(db, stream, task_id, task, generation, *, allow_pending=False):
+    """Use only inside the same transaction as the relevant dispatch fence."""
+    if task.get("binding") is not None or task.get("stateBeforeStop",task.get("status"))!="ASSIGNED":
+        return False
+    rows=db.execute(
+        "SELECT state,claim FROM effects WHERE stream=? AND generation=?"
+        " AND json_extract(body,'$.kind')='launch' AND json_extract(body,'$.taskId')=?"
+        " AND json_extract(body,'$.attempt')=? AND json_extract(body,'$.peer')=?"
+        " AND json_extract(body,'$.worktree')=? LIMIT 2",
+        (stream,generation,task_id,task["attempt"],task["peer"],task["worktree"])).fetchall()
+    return len(rows)==1 and rows[0]["claim"] is None and (
+        rows[0]["state"]=="fenced" or (allow_pending and rows[0]["state"]=="pending"))
+
+
 class Effects:
     def __init__(self, store):
         self.store = store

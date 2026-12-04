@@ -42,7 +42,8 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   assert.equal(Object.hasOwn(log[1],'data'),false);
   assert.deepEqual(await call('events',{run,after:2}),[]);
   await assert.rejects(call('events',{run:'foreign',after:0}),/SCOPE_DENIED/);
-  assert.equal((await call('stop', {run})).status, 'STOPPING');
+  assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
+  assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
   assert.equal((await call('snapshot', {run})).state.stopped, true);
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
   assert.equal(await call('ackBotCreate',{bot:bot.botId}),true);
@@ -255,6 +256,33 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   assert.equal(overview.supervisor,'supervisor-'+first);
   assert.equal(overview.taskRows.find(row=>row.taskId==='dependent').status,'WAITING_FOR_DEPENDENCIES');
   assert.deepEqual(summarizeRun(await human('snapshot',{run:second}),second).taskRows,[]);
+  const beforePeer=await human('snapshot',{run:first});
+  function assign(taskId,peer,worktree,version) {
+    return role('lead-'+first,first,['Assign'],'Assign',{
+      key:'assign-'+taskId,version,generation:1,payload:{taskId,peer,reviewer:'reviewer',worktree},
+    });
+  }
+  assert.equal(assign('reviewed-task','peer1','box1',beforePeer.sequence).ok,true);
+  const canceled=await human('stopPeer',{run:first,taskId:'reviewed-task',peer:'peer1',attempt:1});
+  assert.equal(canceled.status,'STOPPED');
+  assert.equal(canceled.proof,'UNSENT_LAUNCH');
+  const beforeUnknown=await human('snapshot',{run:first});
+  const unknown=role('lead-'+first,first,['AddTask'],'AddTask',{
+    key:'unknown',version:beforeUnknown.sequence,generation:1,
+    payload:{taskId:'unknown',criteria:['fixture'],contract:{goal:'fixture',scope:'local',output:'receipt'}},
+  });
+  assert.equal(unknown.ok,true);
+  assert.equal(assign('unknown','peer2','box2',unknown.result.sequence).ok,true);
+  execFileSync(python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.effects import Effects
+from dreaming_slp.store import Principal, Store
+stream='run/'+sys.argv[2]
+claim=Effects(Store(Path(sys.argv[1])/'dreaming-slp.sqlite')).claim(
+    Principal('adapter',frozenset({'dispatch@'+stream})),stream,kinds=('launch',))
+assert claim and claim.payload['taskId']=='unknown'
+`,data,first],{timeout:10000});
   assert.equal((await human('stop',{run:first})).status,'STOPPING');
   assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');
   assert.equal(inspect('supervisor-'+second,second).result.stopStatus,null);

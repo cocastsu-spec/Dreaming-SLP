@@ -75,7 +75,8 @@ def dispatch(store, principal, request, *, native_activity_host=None):
         return store.events(principal, stream, **body)
     if action not in OPERATIONS or action == "read":
         raise Rejected("UNSUPPORTED")
-    return Kernel(store).command(principal, run_id, action, body)
+    return Kernel(store).command(principal, run_id, action, body,
+                                 settle_unsent_stop=action in {"StopRun","StopPeer"})
 
 
 def main():

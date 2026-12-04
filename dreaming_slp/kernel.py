@@ -3,6 +3,7 @@ import json
 import re
 from hashlib import sha256
 
+from .effects import proven_unsent_launch
 from .store import Rejected, canonical
 
 
@@ -98,7 +99,7 @@ class Kernel:
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 
-    def command(self, principal, run_id, name, request, *, connection=None):
+    def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
         stream = "run/" + identifier(run_id)
         actions = {
             "CreateRun": self._create,
@@ -145,6 +146,17 @@ class Kernel:
                            " AND json_extract(body,'$.peer')=? AND json_extract(body,'$.attempt')=? AND"
                            " json_extract(body,'$.kind') IN ('launch','revise')",
                            (stream,payload["taskId"],payload["peer"],payload["attempt"]))
+                task = state["tasks"][payload["taskId"]]
+                if settle_unsent_stop and proven_unsent_launch(db,stream,payload["taskId"],task,request["generation"]):
+                    task["status"] = "STOPPED"
+                    task["stopProof"] = "UNSENT_LAUNCH"
+                    return state,{**result[1],"status":"STOPPED","proof":"UNSENT_LAUNCH"},None,False
+            if name == "StopRun" and settle_unsent_stop:
+                if all(proven_unsent_launch(db,stream,task_id,task,request["generation"],allow_pending=True)
+                       for task_id,task in state["tasks"].items() if "peer" in task and task["status"]!="ACCEPTED"):
+                    state["stopReceipt"].update(status="STOPPED",proof="NO_NATIVE_LAUNCH")
+                    # Store.execute still advances the epoch and fences pending effects in this transaction.
+                    return state,{"status":"STOPPED","proof":"NO_NATIVE_LAUNCH"},None,True
             if name == "Assign":
                 task_id, worktree = payload["taskId"], payload["worktree"]
                 owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (worktree,)).fetchone()

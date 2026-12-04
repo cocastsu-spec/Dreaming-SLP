@@ -83,7 +83,8 @@ export default function Panel() {
             if (!run) return
             const reply = await plugin.request('dreaming.stopPeer', {run, taskId: row.taskId, peer: row.peer, attempt: row.attempt})
             await selectRun(run)
-            set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
+            set(status, reply.proof === 'UNSENT_LAUNCH' ? 'Đã chặn Peer trước khi gửi lệnh khởi chạy.' :
+              reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
           })}>Stop Peer</Button> : null}
     </Row>)}
     <Input label="Mục tiêu Run" value={read(goal)} onChange={v => { if (!read(pendingCreate) && !read(busy)) set(goal, v) }} />
@@ -115,7 +116,8 @@ export default function Panel() {
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         const reply = await plugin.request('dreaming.stop', {run})
         if (read(selectedRun) === run) await selectRun(run)
-        set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
+        set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :
+          reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
     {renderRunOverview()}
