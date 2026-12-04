@@ -1,6 +1,7 @@
 """Local composition root for deterministic SLP workflows."""
 from pathlib import Path
 
+from .a2a import A2AGateway
 from .automation import Automation
 from .bots import Bots
 from .browser import Browser
@@ -19,6 +20,7 @@ from .store import Store
 class LocalRuntime:
     def __init__(self, db_path, *, resolve_webhook_secret=None):
         self.store = Store(db_path)
+        self.a2a = A2AGateway(self.store)
         self.automation = Automation(self.store, secret_resolver=resolve_webhook_secret)
         self.bots = Bots(self.store)
         self.memory = Memory(self.store)

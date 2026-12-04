@@ -12,7 +12,7 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 | M08–M09 | Browser scope/takeover/download policy; remote pair grants, route model, stable target and input fence fixtures | Persistent live Chromium contexts; live T3 routes, desktop screen/input, host Stop readback |
 | M10–M11 | Scoped/versioned memory and tombstones; pinned skills, reviewed promotion, runtime/resource integrity | Installed Bot/provider lifecycle and native skill load conformance |
 | M13–M14 | Durable claim and uncertainty discipline; bounded telemetry and negative oracles | Cross-process crash cutovers with live effects and packaged soak tests |
-| Plugin, ACP, A2A | Local registry prepare/cutover/disable/rollback transaction fixtures | Live plugin worker migrations, ACP/A2A endpoints, connector/OAuth |
+| Plugin, ACP, A2A | Local registry cutover/rollback, ACP v1 stdio fixture, idempotent A2A handback into Kernel, credential epoch and redaction fixtures | Live plugin migrations, ACP providers, external A2A endpoint transport and OAuth |
 
 ## Host checks
 
@@ -28,3 +28,5 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
     node --test tests-js/orca.test.mjs tests-js/activity.test.mjs
 
 For a trusted local test of the Orca component tree, use `orca-ide plugin validate orca` and the official CLI's `plugin check` on the checkout. The latter uses a stand-in host and must not be used with untrusted plugins. Capture only sanitized result summaries.
+
+Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b31565fbf7802a7244b52ac8602ae2046c4a445f`. Their tests use a local fake CLI response; no installed Paseo daemon was used, and a Paseo agent identifier is not a native provider thread receipt.
