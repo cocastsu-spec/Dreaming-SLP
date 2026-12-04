@@ -21,7 +21,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   }
   const bot = ['BotCreate', 'BotHistory', 'BotPause'].includes(operation);
   const stream = (bot ? 'bot/' : 'run/') + run;
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotPause': 'bot.manage'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   if (signal?.aborted) throw new Error('CANCELLED');
@@ -126,6 +126,14 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.events', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'after,run' || !Number.isSafeInteger(input.after) ||
+          input.after < 0 || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const rows = await bridge(cfg,input.run,'Events',{after:input.after,limit:50},ctx.signal);
+      if (!Array.isArray(rows)) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return rows.map(row=>({type:row.type, sequence:row.sequence, generation:row.generation}));
     }),
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
     orca.panels.handle('dreaming.requestTask', (input, ctx) => serialize(async () => {

@@ -16,6 +16,8 @@ const taskScope = atom('')
 const taskOutput = atom('')
 const taskCriteria = atom('')
 const taskPath = atom('')
+const timelineRows = atom<{type: string, sequence: number, generation: number}[]>([])
+const timelineCursor = atom(0)
 const pendingTaskId = atom<string | null>(null)
 const activity = atom<ReturnType<typeof activityRows>>([])
 
@@ -28,6 +30,10 @@ async function act(action: () => Promise<void>) {
 }
 async function selectRun(run: string) {
   const snapshot = await plugin.request('dreaming.snapshot', {run})
+  if (read(selectedRun) !== run) {
+    set(timelineRows, [])
+    set(timelineCursor, 0)
+  }
   set(selectedRun, run)
   set(requests, Object.entries(snapshot.state.taskRequests ?? {}).map(([requestId, row]) => {
     const item = row as {status: string, goal: string}
@@ -80,6 +86,7 @@ export default function Panel() {
       })}>Stop</Button>
     </Row>)}
     {renderTaskRequest()}
+    {renderTimeline()}
     <Heading>Provider Diagnostics</Heading>
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       const report = await plugin.request('dreaming.providerProbe', {provider: 'codex'})
@@ -140,5 +147,27 @@ function renderTaskRequest() {
         set(status, 'Đã gửi yêu cầu. Chờ Lead duyệt; chưa giao Peer.')
       })}>Gửi cho Lead</Button>
     {read(requests).map(row => <Text key={row.requestId}>{row.goal} · {row.status}</Text>)}
+  </Stack>
+}
+
+
+function renderTimeline() {
+  const run = read(selectedRun)
+  if (!run) return null
+  return <Stack gap="sm">
+    <Heading>Hoạt động Run</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const cursor = read(timelineCursor)
+      const rows = await plugin.request('dreaming.events', {run, after: cursor})
+      if (rows.some((row, index) => row.sequence !== cursor + index + 1)) {
+        set(timelineRows, [])
+        set(timelineCursor, 0)
+        set(status, 'Có khoảng trống trên timeline. Tải lại để đối chiếu.')
+        return
+      }
+      set(timelineRows, [...read(timelineRows), ...rows].slice(-50))
+      if (rows.length) set(timelineCursor, rows[rows.length - 1].sequence)
+    })}>Đọc hoạt động mới</Button>
+    {read(timelineRows).map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
   </Stack>
 }

@@ -34,6 +34,11 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   assert.equal(draft.status,'PENDING_LEAD');
   assert.deepEqual(selected.state.taskRequests[draft.requestId].paths,[windowsPath]);
   assert.equal(Object.keys(selected.state.tasks).length,0);
+  const log = await call('events',{run,after:0});
+  assert.deepEqual(log.map(row=>[row.sequence,row.type]),[[1,'CreateRun'],[2,'RequestTask']]);
+  assert.equal(Object.hasOwn(log[1],'data'),false);
+  assert.deepEqual(await call('events',{run,after:2}),[]);
+  await assert.rejects(call('events',{run:'foreign',after:0}),/SCOPE_DENIED/);
   assert.equal((await call('stop', {run})).status, 'STOPPING');
   assert.equal((await call('snapshot', {run})).state.stopped, true);
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
