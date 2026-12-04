@@ -51,6 +51,21 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   assert.equal(await call('ackBotCreate',{bot:otherBot.botId}),true);
   assert.equal((await call('botHistory', {bot: bot.botId})).consumed, 0);
   assert.deepEqual((await call('botHistory', {bot: bot.botId})).schedules, []);
+  const fixtureHour=(new Date().getUTCHours()+2)%24;
+  const newSchedule={bot:otherBot.botId,triggerId:'gui-daily',timezone:'UTC',hour:fixtureHour,minute:47,missed:'skip'};
+  const preview=await call('botSchedulePreview',newSchedule);
+  assert.equal(preview.status,'PREVIEW');
+  assert.equal(preview.ticks.length,3);
+  const suffix='T'+String(fixtureHour).padStart(2,'0')+':47:00+00:00';
+  assert.ok(preview.ticks.every(tick=>tick.utc===tick.local && tick.utc.endsWith(suffix)));
+  assert.deepEqual((await call('botHistory',{bot:otherBot.botId})).schedules,[]);
+  await assert.rejects(call('botScheduleSave',{...newSchedule,bot:bot.botId,plan:preview.plan}),/SCHEDULE_PREVIEW_CHANGED/);
+  await assert.rejects(call('botScheduleSave',{...newSchedule,minute:12,plan:preview.plan}),/SCHEDULE_PREVIEW_CHANGED/);
+  const verified={...newSchedule,plan:preview.plan};
+  assert.equal((await call('botScheduleSave',verified)).status,'SAVED');
+  assert.equal((await call('botScheduleSave',verified)).status,'ALREADY_SAVED');
+  const schedules=(await call('botHistory',{bot:otherBot.botId})).schedules;
+  assert.deepEqual(schedules.map(row=>[row.triggerId,row.missed,row.generation]),[['gui-daily','skip',1]]);
   const python = process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
     {encoding:'utf8'}).trim();
   const seed = `

@@ -22,12 +22,12 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const bot = ['BotCreate', 'BotHistory', 'BotPause', 'BotScheduleSetEnabled'].includes(operation);
-  const stream = (bot ? 'bot/' : 'run/') + run;
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
-    'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage'};
+    'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
+    'BotScheduleSave':'bot.manage'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
+  const stream = (grants[operation].startsWith('bot.') ? 'bot/' : 'run/') + run;
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
@@ -124,6 +124,20 @@ export function register(orca, cfg) {
       throw new Error('UNVERIFIED_BOT');
     }
     return receipt;
+  }
+  async function schedulePlan(input, ctx, save) {
+    checkContext(ctx);
+    const keys = save ? 'bot,hour,minute,missed,plan,timezone,triggerId' : 'bot,hour,minute,missed,timezone,triggerId';
+    if (!input || Object.keys(input).sort().join() !== keys ||
+        typeof input.triggerId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.triggerId) ||
+        typeof input.timezone !== 'string' || input.timezone.length < 1 || input.timezone.length > 128 ||
+        !Number.isSafeInteger(input.hour) || input.hour < 0 || input.hour > 23 ||
+        !Number.isSafeInteger(input.minute) || input.minute < 0 || input.minute > 59 ||
+        !['skip','coalesce','catch-up'].includes(input.missed) ||
+        (save && (typeof input.plan !== 'string' || !/^[a-f0-9]{64}$/.test(input.plan))) ||
+        !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+    const {bot, ...body} = input;
+    return bridge(cfg, bot, save ? 'BotScheduleSave' : 'BotSchedulePreview', body, ctx.signal);
   }
   async function health(context) {
     checkContext(context);
@@ -264,6 +278,8 @@ export function register(orca, cfg) {
       const {bot, ...body} = input;
       return bridge(cfg, bot, 'BotScheduleSetEnabled', body, ctx.signal);
     })),
+    orca.panels.handle('dreaming.botSchedulePreview', (input, ctx) => serialize(() => schedulePlan(input, ctx, false))),
+    orca.panels.handle('dreaming.botScheduleSave', (input, ctx) => serialize(() => schedulePlan(input, ctx, true))),
     orca.panels.handle('dreaming.stopPeer', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'attempt,peer,run,taskId' ||

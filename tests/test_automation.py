@@ -189,6 +189,25 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.count_runs(),0)
         self.assertEqual(len(reopened.collect_due(self.scheduler,"schedule",now=later.instant)["occurrences"]),1)
 
+    def test_bot_local_schedule_preview_must_survive_time_boundary_before_save(self):
+        from dreaming_slp.bots import Bots
+        actor=Principal("owner",frozenset({"bot.manage@bot/B","bot.read@bot/B"}))
+        Bots(self.store).create(actor,"B","Schedule fixture")
+        rule=Daily("UTC",12,0)
+        just_before=self.base+12*3600-1
+        preview=self.automation.plan_bot_schedule(actor,"B","schedule",rule,now=just_before)
+        self.assertEqual(preview["ticks"][0]["instant"],just_before+1)
+        with self.assertRaisesRegex(Rejected,"SCHEDULE_PREVIEW_CHANGED"):
+            self.automation.plan_bot_schedule(actor,"B","schedule",rule,now=just_before+1,
+                                              expected_plan=preview["plan"])
+        self.assertEqual(self.automation.bot_schedules(actor,"B",now=just_before+1),[])
+        current=self.automation.plan_bot_schedule(actor,"B","schedule",rule,now=just_before+1)
+        saved=self.automation.plan_bot_schedule(actor,"B","schedule",rule,now=just_before+1,
+                                               expected_plan=current["plan"])
+        self.assertEqual(saved,{"status":"SAVED","triggerId":"schedule"})
+        occurrence=self.automation.collect_due(self.scheduler,"schedule",now=current["ticks"][0]["instant"])
+        self.assertEqual(occurrence["occurrences"][0]["instant"],current["ticks"][0]["instant"])
+
     def test_owner_and_runtime_target_grants(self):
         unauthorized = Principal("blocked", frozenset({"manage@trigger/schedule"}))
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):

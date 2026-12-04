@@ -12,6 +12,9 @@ type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' 
   timezone: string, next: {instant: number, local: string} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   runs: {run: string}[], schedules: ScheduleSummary[]} | null>(null)
+const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
+type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
+const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
@@ -146,7 +149,10 @@ export default function Panel() {
         set(status, 'Đã lưu Bot ' + bot + '.')
       })}>{read(pendingBot) ? 'Xác nhận lại Bot' : 'Tạo Bot'}</Button>
     {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
-      set(selectedBot, await plugin.request('dreaming.botHistory', {bot}))
+      const view = await plugin.request('dreaming.botHistory', {bot})
+      if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
+      if (read(selectedBot)?.botId !== bot) set(schedulePreview, null)
+      set(selectedBot, view)
     })}>{bot}</Button>)}
     {renderBot()}
   </Stack>
@@ -197,9 +203,62 @@ function renderBot() {
       await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
+    {renderScheduleDraft(bot.botId)}
   </Stack>
 }
 
+function renderScheduleDraft(bot: string) {
+  const draft = read(scheduleDraft)
+  const preview = read(schedulePreview)
+  const confirmedDraft = preview?.input.bot === bot ? preview : null
+  const edit = (field: 'triggerId' | 'timezone' | 'time' | 'missed', value: string) => {
+    if (!read(busy)) {
+      set(scheduleDraft, {...read(scheduleDraft), [field]: value})
+      set(schedulePreview, null)
+    }
+  }
+  const ready = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(draft.triggerId) &&
+    draft.timezone.length > 0 && draft.timezone.length <= 128 && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.time)
+  return <Stack gap="sm">
+    <Heading>Thêm lịch hằng ngày cho Bot</Heading>
+    <Text>Lưu lịch không khởi động bộ chạy lịch hay provider.</Text>
+    <Input label="Mã lịch duy nhất" value={draft.triggerId} onChange={v => edit('triggerId',v)} />
+    <Input label="Múi giờ IANA (ví dụ Asia/Ho_Chi_Minh)" value={draft.timezone} onChange={v => edit('timezone',v)} />
+    <Input label="Giờ địa phương HH:MM" value={draft.time} onChange={v => edit('time',v)} />
+    <Text>Khi lỡ lịch: {draft.missed === 'skip' ? 'Bỏ qua sau 60 giây' :
+      draft.missed === 'coalesce' ? 'Chỉ chạy lần gần nhất' : 'Chạy bù tối đa 3 lần'}</Text>
+    <Row gap="sm">
+      <Button disabled={read(busy)} onPress={() => edit('missed','skip')}>Bỏ qua</Button>
+      <Button disabled={read(busy)} onPress={() => edit('missed','coalesce')}>Lần gần nhất</Button>
+      <Button disabled={read(busy)} onPress={() => edit('missed','catch-up')}>Chạy bù tối đa 3</Button>
+    </Row>
+    <Text>Nếu giờ bị khuyết do đổi giờ mùa hè, lịch bỏ qua ngày đó. Nếu giờ lặp, chỉ dùng lần đầu.</Text>
+    <Button disabled={read(busy) || !ready} onPress={() => void act(async () => {
+      set(schedulePreview, null)
+      const [hour,minute] = draft.time.split(':').map(Number)
+      const input = {bot,triggerId:draft.triggerId,timezone:draft.timezone,hour,minute,missed:draft.missed}
+      const report = await plugin.request('dreaming.botSchedulePreview',input)
+      if (report.status !== 'PREVIEW' || report.triggerId !== input.triggerId || !Array.isArray(report.ticks) ||
+          report.ticks.length !== 3 || !/^[a-f0-9]{64}$/.test(report.plan)) throw new Error('UNVERIFIED_SCHEDULE')
+      set(schedulePreview, {input,plan:report.plan,ticks:report.ticks})
+      set(status, 'Đã xem trước lịch, chưa lưu.')
+    })}>Xem trước 3 lần chạy</Button>
+    {confirmedDraft ? <Stack gap="sm">
+      {confirmedDraft.ticks.map(tick => <Text key={tick.instant}>{tick.local} · UTC: {tick.utc}</Text>)}
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        const reply = await plugin.request('dreaming.botScheduleSave', {...confirmedDraft.input,plan:confirmedDraft.plan})
+        if (reply.triggerId !== confirmedDraft.input.triggerId || !['SAVED','ALREADY_SAVED'].includes(reply.status))
+          throw new Error('UNVERIFIED_SCHEDULE')
+        const view = await plugin.request('dreaming.botHistory', {bot})
+        if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
+        set(selectedBot, view)
+        set(schedulePreview, null)
+        set(scheduleDraft, {...read(scheduleDraft),triggerId:''})
+        set(status, 'Đã lưu lịch cho Bot.')
+      })}>Lưu lịch đã xem trước</Button>
+    </Stack> : null}
+  </Stack>
+}
 
 function renderTaskRequest() {
   const run = read(selectedRun)

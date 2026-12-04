@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import time
 
-from .automation import Automation
+from .automation import Automation, Daily
 from .bots import Bots
 from .kernel import Kernel, identifier
 from .store import Principal, Rejected, Store, canonical
@@ -19,7 +19,8 @@ MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage",
-                  "BotScheduleSetEnabled": "bot.manage"}
+                  "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
+                  "BotScheduleSave": "bot.manage"}
 
 
 def dispatch(store, principal, request, *, native_activity_host=None):
@@ -47,6 +48,13 @@ def dispatch(store, principal, request, *, native_activity_host=None):
             return Automation(store).set_bot_schedule_enabled(
                 principal, bot_id, body["triggerId"], body["enabled"], now=int(time.time()),
                 expected_generation=body["generation"])
+        if action in {"BotSchedulePreview", "BotScheduleSave"}:
+            fields = {"triggerId", "timezone", "hour", "minute", "missed"}
+            saving = action == "BotScheduleSave"
+            if set(body) == fields | ({"plan"} if saving else set()) and (not saving or isinstance(body["plan"],str)):
+                rule = Daily(body["timezone"],body["hour"],body["minute"],body["missed"])
+                return Automation(store).plan_bot_schedule(principal,bot_id,body["triggerId"],rule,
+                    now=int(time.time()),expected_plan=body.get("plan"))
         raise Rejected("VALIDATION")
     if not stream.startswith("run/"):
         raise Rejected("VALIDATION")

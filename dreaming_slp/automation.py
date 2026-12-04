@@ -200,10 +200,13 @@ class Automation:
         with self.store.transaction() as db:
             if db.execute("SELECT 1 FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone():
                 raise Rejected("ALREADY_EXISTS")
-            db.execute("INSERT INTO automation_triggers VALUES (?,?,?,?,?,?,1,1,?)",
-                       (trigger_id, actor.subject, kind, canonical(rule), target_bot, auth_ref, now))
-            db.execute("INSERT INTO automation_state_changes VALUES (?,1,?,1,?)",
-                       (trigger_id, actor.subject, now))
+            self._insert_trigger(db, actor, trigger_id, kind, canonical(rule), target_bot, now, auth_ref)
+
+    @staticmethod
+    def _insert_trigger(db, actor, trigger_id, kind, rule, target_bot, now, auth_ref=None):
+        db.execute("INSERT INTO automation_triggers VALUES (?,?,?,?,?,?,1,1,?)",
+                   (trigger_id, actor.subject, kind, rule, target_bot, auth_ref, now))
+        db.execute("INSERT INTO automation_state_changes VALUES (?,1,?,1,?)", (trigger_id, actor.subject, now))
 
     def save_schedule(self, actor, trigger_id, target_bot, schedule, *, now):
         preview = preview_schedule(schedule, now)
@@ -414,6 +417,47 @@ class Automation:
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
                            "timezone":rule.timezone,"missed":rule.missed,"next":future})
         return result
+
+    @staticmethod
+    def _schedule_plan(actor, bot, trigger_id, schedule, now):
+        ticks = preview_schedule(schedule, now, count=3)
+        plan = sha256(canonical([actor.subject, bot, trigger_id, vars(schedule),
+                                 [tick.instant for tick in ticks]]).encode()).hexdigest()
+        return plan, [{"instant":tick.instant, "local":tick.local,
+                       "utc":_datetime(tick.instant).isoformat()} for tick in ticks]
+
+    def plan_bot_schedule(self, actor, bot, trigger_id, schedule, *, now, expected_plan=None):
+        """Preview, or explicitly save the exact same next occurrences."""
+        from .bots import Bots
+
+        self.store._authorize(actor, "bot.manage", "bot/" + _token(bot))
+        _token(trigger_id)
+        if expected_plan is not None and (not isinstance(expected_plan, str) or
+                                           not re.fullmatch(r"[a-f0-9]{64}", expected_plan)):
+            raise Rejected("VALIDATION")
+        plan, ticks = self._schedule_plan(actor, bot, trigger_id, schedule, now)
+        rule = canonical(vars(schedule))
+        with self.store.transaction() as db:
+            if Bots._profile(db, bot)["owner"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            exists = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone()
+            if exists is not None:
+                if (exists["kind"],exists["owner"],exists["target_bot"],exists["rule"]) != (
+                    "schedule",actor.subject,bot,rule
+                ):
+                    raise Rejected("ALREADY_EXISTS")
+                if expected_plan is not None:
+                    return {"status":"ALREADY_SAVED","triggerId":trigger_id}
+            if expected_plan is not None:
+                if not hmac.compare_digest(expected_plan, plan):
+                    raise Rejected("SCHEDULE_PREVIEW_CHANGED")
+                count = db.execute("""SELECT COUNT(*) FROM automation_triggers
+                    WHERE target_bot=? AND owner=? AND kind='schedule'""",(bot,actor.subject)).fetchone()[0]
+                if count >= 30:
+                    raise Rejected("CAPACITY")
+                self._insert_trigger(db,actor,trigger_id,"schedule",rule,bot,now)
+                return {"status":"SAVED","triggerId":trigger_id}
+        return {"status":"PREVIEW","triggerId":trigger_id,"plan":plan,"ticks":ticks}
 
     def trigger_status(self, actor, trigger_id):
         self._authorize(actor, "read", trigger_id)
