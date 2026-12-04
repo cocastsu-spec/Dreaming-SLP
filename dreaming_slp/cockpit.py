@@ -9,7 +9,7 @@ import subprocess
 from threading import Thread
 
 from .accounts import Observation
-from .store import Rejected
+from .store import Rejected, canonical
 
 _MAX = 64 * 1024
 _LABEL = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
@@ -50,6 +50,65 @@ class QuotaReceipt:
                                            for w in self.windows],
                 "needsRefresh":state != "available" or any(w.reset_at is not None and now >= w.reset_at
                                                            for w in self.windows)}
+
+
+class QuotaCache:
+    """A trusted writer persists only redacted observations for one local viewer."""
+    def __init__(self, store):
+        self.store = store
+        with store.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS cockpit_quota_view (
+                viewer TEXT NOT NULL, alias TEXT NOT NULL, observed_at INTEGER NOT NULL,
+                windows TEXT NOT NULL, PRIMARY KEY(viewer,alias))""")
+
+    @staticmethod
+    def _scope(viewer):
+        if not isinstance(viewer,str) or not _LABEL.fullmatch(viewer):
+            raise Rejected("VALIDATION")
+        return "quota/"+viewer
+
+    def record(self, actor, viewer, receipt, *, now):
+        self.store._authorize(actor,"quota.write",self._scope(viewer))
+        if (type(receipt) is not QuotaReceipt or not isinstance(receipt.alias,str) or not _LABEL.fullmatch(receipt.alias) or
+            receipt.state!="available" or type(now) is not int or type(receipt.observed_at) is not int or
+            not 0<=receipt.observed_at<=now<=253402300799 or type(receipt.windows) is not tuple or
+            not 1<=len(receipt.windows)<=2):
+            raise Rejected("QUOTA_OBSERVATION_UNVERIFIED")
+        names=set()
+        for window in receipt.windows:
+            if (type(window) is not QuotaWindow or window.name not in ("hourly","weekly") or window.name in names or
+                type(window.remaining_percent) is not int or not 0<=window.remaining_percent<=100 or
+                (window.reset_at is not None and (type(window.reset_at) is not int or
+                                                not receipt.observed_at<=window.reset_at<=253402300799))):
+                raise Rejected("QUOTA_OBSERVATION_UNVERIFIED")
+            names.add(window.name)
+        windows=canonical([[w.name,w.remaining_percent,w.reset_at] for w in sorted(receipt.windows,key=lambda w:w.name)])
+        with self.store.transaction() as db:
+            prior=db.execute("SELECT observed_at,windows FROM cockpit_quota_view WHERE viewer=? AND alias=?",
+                             (viewer,receipt.alias)).fetchone()
+            if prior:
+                if receipt.observed_at < prior["observed_at"]:
+                    raise Rejected("STALE_OBSERVATION")
+                if receipt.observed_at == prior["observed_at"]:
+                    if windows!=prior["windows"]:
+                        raise Rejected("QUOTA_OBSERVATION_CONFLICT")
+                    return
+            elif db.execute("SELECT COUNT(*) FROM cockpit_quota_view WHERE viewer=?",(viewer,)).fetchone()[0]>=30:
+                raise Rejected("CAPACITY")
+            db.execute("""INSERT INTO cockpit_quota_view VALUES(?,?,?,?)
+                ON CONFLICT(viewer,alias) DO UPDATE SET observed_at=excluded.observed_at,windows=excluded.windows""",
+                       (viewer,receipt.alias,receipt.observed_at,windows))
+
+    def overview(self, actor, viewer, *, now):
+        self.store._authorize(actor,"quota.read",self._scope(viewer))
+        if actor.subject!=viewer:
+            raise Rejected("SCOPE_DENIED")
+        with self.store.transaction() as db:
+            rows=db.execute("SELECT alias,observed_at,windows FROM cockpit_quota_view WHERE viewer=? ORDER BY alias",
+                            (viewer,)).fetchall()
+        return [QuotaReceipt(row["alias"],"available",observed_at=row["observed_at"],
+                             windows=tuple(QuotaWindow(*w) for w in json.loads(row["windows"]))).summary(now=now)
+                for row in rows]
 
 
 def _unique_pairs(pairs):

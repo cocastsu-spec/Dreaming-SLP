@@ -24,6 +24,10 @@ const taskDrafts = atom(new Map())
 const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
+type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: number | null,
+  ageSeconds: number | null, needsRefresh: boolean,
+  windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
+const quota = atom<QuotaRow[] | null>(null)
 
 async function act(action: () => Promise<void>) {
   if (read(busy)) return
@@ -129,6 +133,7 @@ export default function Panel() {
       set(status, 'Codex: ' + report.transport + (report.ephemeralStart ? ' · ephemeral: ' + report.ephemeralStart : '')
         + ' · Không dùng tài khoản hay chạy model.')
     })}>Kiểm tra Codex cục bộ</Button>
+    {renderQuota()}
     <Heading>Bot Factory</Heading>
     <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botGoal, v) }} />
     <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botBudget, v) }} />
@@ -157,6 +162,30 @@ export default function Panel() {
       set(selectedBot, view)
     })}>{bot}</Button>)}
     {renderBot()}
+  </Stack>
+}
+
+function renderQuota() {
+  const rows = read(quota)
+  return <Stack gap="sm">
+    <Heading>Quota tài khoản</Heading>
+    <Text>Chỉ đọc quan sát đã lưu. Không truy vấn provider hay chuyển tài khoản.</Text>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const result = await plugin.request('dreaming.quotaOverview',{})
+      if (!Array.isArray(result)) throw new Error('INVALID_QUOTA_VIEW')
+      set(quota,result)
+    })}>Đọc lại quota đã lưu</Button>
+    {rows && !rows.length ? <Text>Chưa có quan sát quota.</Text> : null}
+    {rows?.map(row => <Stack key={row.alias} gap="sm">
+      <Text>{row.alias} · Cockpit · {row.state === 'available' ? 'Có quan sát' :
+        row.state === 'stale' ? 'Dữ liệu đã cũ' : 'Chưa rõ độ mới'}</Text>
+      {row.observedAt !== null ? <Text>Quan sát lúc {new Date(row.observedAt*1000).toISOString()}
+        {row.ageSeconds !== null ? ' · ' + row.ageSeconds + ' giây trước khi đọc' : ''}</Text> : null}
+      {row.windows.map(window => <Text key={window.name}>{window.name === 'hourly' ? 'Cửa sổ giờ' : 'Cửa sổ tuần'}:
+        {' '}{window.remainingPercent}% còn lại tại lúc quan sát
+        {window.resetAt !== null ? ' · mốc reset ' + new Date(window.resetAt*1000).toISOString() : ''}</Text>)}
+      {row.needsRefresh ? <Text>Cần quan sát mới từ nguồn. Không tự đặt lại quota.</Text> : null}
+    </Stack>)}
   </Stack>
 }
 

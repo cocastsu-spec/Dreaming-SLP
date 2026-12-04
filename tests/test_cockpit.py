@@ -5,8 +5,8 @@ import tempfile
 import unittest
 
 from dreaming_slp.accounts import select
-from dreaming_slp.cockpit import CockpitQuota, parse_quota
-from dreaming_slp.store import Rejected
+from dreaming_slp.cockpit import CockpitQuota, QuotaCache, parse_quota
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 def payload(status="available", hourly=10, weekly=50, account="private-account"):
@@ -73,3 +73,29 @@ class CockpitTests(unittest.TestCase):
         raw=payload().replace(b'"accountId":',b'"accountId": "other", "accountId":',1)
         self.assertEqual(parse_quota(raw,alias="fixture",observed_at=1,
                                      expected_account_id="private-account").state,"invalid_response")
+
+    def test_quota_projection_scope_replay_and_monotonic_observation_time(self):
+        with tempfile.TemporaryDirectory() as path:
+            db=Path(path)/'fixture.sqlite'
+            writer=Principal("quota-host",frozenset({"quota.write@quota/human"}))
+            owner=Principal("human",frozenset({"quota.read@quota/human"}))
+            cache=QuotaCache(Store(db))
+            def observation(at,hourly):
+                return parse_quota(payload(hourly=hourly),alias="work",observed_at=at,
+                                   expected_account_id="private-account")
+            cache.record(writer,"human",observation(100,10),now=101)
+            cache.record(writer,"human",observation(100,10),now=104)
+            with self.assertRaisesRegex(Rejected,"QUOTA_OBSERVATION_CONFLICT"):
+                cache.record(writer,"human",observation(100,20),now=104)
+            with self.assertRaisesRegex(Rejected,"STALE_OBSERVATION"):
+                cache.record(writer,"human",observation(99,50),now=104)
+            with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+                cache.record(owner,"human",observation(105,30),now=105)
+            reopened=QuotaCache(Store(db))
+            with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+                reopened.overview(Principal("foreign",owner.grants),"human",now=200)
+            self.assertEqual(reopened.overview(owner,"human",now=105)[0]["ageSeconds"],5)
+            later=reopened.overview(owner,"human",now=221)[0]
+            self.assertEqual((later["state"],later["observedAt"],later["windows"][0]["remainingPercent"]),
+                             ("stale",100,10))
+            self.assertNotIn("private-account",repr(later))

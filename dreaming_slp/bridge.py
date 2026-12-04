@@ -11,6 +11,7 @@ import time
 
 from .automation import Automation, Daily
 from .bots import Bots
+from .cockpit import QuotaCache
 from .kernel import Kernel, identifier
 from .store import Principal, Rejected, Store, canonical
 
@@ -31,6 +32,14 @@ def dispatch(store, principal, request, *, native_activity_host=None):
     stream, action, body = request["stream"], request["operation"], request["body"]
     if not isinstance(stream, str) or not isinstance(body, dict) or not isinstance(action, str):
         raise Rejected("VALIDATION")
+    if stream.startswith("quota/"):
+        if action!="QuotaOverview" or body:
+            raise Rejected("UNSUPPORTED")
+        viewer = identifier(stream.removeprefix("quota/"))
+        store._authorize(principal,"quota.read",stream)
+        if principal.subject!=viewer:
+            raise Rejected("SCOPE_DENIED")
+        return QuotaCache(store).overview(principal,viewer,now=int(time.time()))
     if stream.startswith("bot/"):
         bot_id = identifier(stream.removeprefix("bot/"))
         if action not in BOT_OPERATIONS:
@@ -94,7 +103,8 @@ def main():
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
         if not mark or not slash or not ((kind == "run" and action in OPERATIONS) or
-                                        (kind == "bot" and action in BOT_OPERATIONS.values())):
+                                        (kind == "bot" and action in BOT_OPERATIONS.values()) or
+                                        (kind == "quota" and action == "quota.read")):
             parser.error("invalid host grant")
         identifier(resource)
     if not args.data.is_absolute() or not args.data.is_dir():

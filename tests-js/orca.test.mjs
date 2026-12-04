@@ -19,6 +19,29 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   const call = (operation, input, ctx = context) => routes.get('dreaming.' + operation)(input, ctx);
   assert.equal((await call('health', {})).backend, 'protocol-ready');
   assert.deepEqual(await readdir(data), []);
+  assert.deepEqual(await call('quotaOverview',{}),[]);
+  await assert.rejects(call('quotaOverview',{account:'foreign'}),/VALIDATION/);
+  const quotaPython=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  execFileSync(quotaPython,['-B','-c',`
+import json,sys,time
+from pathlib import Path
+from dreaming_slp.cockpit import QuotaCache, parse_quota
+from dreaming_slp.store import Principal, Store
+cache=QuotaCache(Store(Path(sys.argv[1])/'dreaming-slp.sqlite'))
+now=int(time.time())
+for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
+    actor=Principal('quota-host',frozenset({'quota.write@quota/'+viewer}))
+    raw=json.dumps({"accountId":"fixture-private-id","quota":{"status":"available",
+        "data":{"hourly_percentage":0,"weekly_percentage":40}}}).encode()
+    receipt=parse_quota(raw,alias=alias,observed_at=now-600,expected_account_id="fixture-private-id")
+    cache.record(actor,viewer,receipt,now=now)
+`,data],{timeout:10000});
+  const quota=await call('quotaOverview',{});
+  assert.deepEqual(quota.map(row=>[row.alias,row.state]),[['allowed','stale']]);
+  assert.equal(quota[0].windows[0].remainingPercent,0);
+  assert.ok(quota[0].ageSeconds>=600);
+  assert.ok(!JSON.stringify(quota).includes('fixture-private-id'));
   assert.deepEqual(await call('providerProbe',{provider:'codex'}),{provider:'codex',transport:'unconfigured'});
   await assert.rejects(call('providerProbe',{provider:'codex',path:'untrusted'}),/VALIDATION/);
   await assert.rejects(call('providerProbe',{provider:'codex'},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);

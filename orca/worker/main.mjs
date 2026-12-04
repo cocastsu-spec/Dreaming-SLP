@@ -25,9 +25,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
-    'BotScheduleSave':'bot.manage'};
+    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
-  const stream = (grants[operation].startsWith('bot.') ? 'bot/' : 'run/') + run;
+  const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
+  const stream = realm + run;
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
@@ -155,6 +156,11 @@ export function register(orca, cfg) {
   }
   return [
     orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
+    orca.panels.handle('dreaming.quotaOverview', async (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).length) throw new Error('VALIDATION');
+      return bridge(cfg,'human','QuotaOverview',{},ctx.signal);
+    }),
     orca.panels.handle('dreaming.providerProbe', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'provider' || input.provider !== 'codex') throw new Error('VALIDATION');
