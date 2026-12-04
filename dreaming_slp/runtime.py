@@ -32,6 +32,7 @@ class LocalRuntime:
         self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
         self.dispatcher = Dispatcher(self.store)
+        self.native_registry = self.dispatcher.native
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
         self.remote = Remote(self.store)

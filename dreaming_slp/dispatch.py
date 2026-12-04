@@ -9,6 +9,7 @@ import json
 
 from .effects import Effects
 from .kernel import Kernel, identifier
+from .native_registry import NativeRegistry, NativeTarget
 from .store import Rejected
 
 
@@ -20,6 +21,9 @@ class NativeLaunch:
     provider: str
     thread: str
     started: bool
+    host: str | None = None
+    adapter: str | None = None
+    agent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,7 @@ class Dispatcher:
         self.store = store
         self.effects = Effects(store)
         self.kernel = Kernel(store)
+        self.native = NativeRegistry(store)
 
     def _intent(self, db, claim):
         row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
@@ -86,6 +91,12 @@ class Dispatcher:
                     "payload":{"taskId":request["taskId"],"peer":native.peer,"worktree":native.worktree,
                                "provider":native.provider,"thread":native.thread,"attempt":request["attempt"]},
                 },connection=db)
+                if any(field is not None for field in (native.host,native.adapter,native.agent)):
+                    self.native.bind(host,NativeTarget(
+                        run=run,task=request["taskId"],peer=native.peer,worktree=native.worktree,
+                        host=native.host,adapter=native.adapter,provider=native.provider,agent=native.agent,
+                        thread=native.thread,attempt=request["attempt"],run_epoch=claim.generation,
+                    ),connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
             return {"status":"applied","effectId":claim.effect_id,"sequence":receipt["sequence"]}
         except Exception:

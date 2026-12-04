@@ -105,3 +105,22 @@ class DispatcherTests(unittest.TestCase):
         state=self.store.snapshot(self.host,"run/R")["state"]
         self.assertEqual(state["tasks"]["job"]["status"],"STOPPED")
         self.assertFalse(state["stopped"])
+
+
+    def test_exact_host_target_and_kernel_ack_commit_together(self):
+        scoped = Principal("adapter",self.host.grants | {"native.bind@run/R","native.resolve@run/R","native.host@host/local"})
+        dispatcher=Dispatcher(self.store)
+        result=dispatcher.launch_once(scoped,"R",lambda r: NativeLaunch(r["effectId"],"peer","box","codex","native",
+                                                                         True,"local","paseo","agent-1"))
+        self.assertEqual(result["status"],"applied")
+        native=Dispatcher(Store(self.path)).native.target(scoped,"R","job")
+        self.assertEqual((native.agent,native.thread),("agent-1","native"))
+
+    def test_unapproved_native_host_leaves_kernel_ack_uncommitted(self):
+        scoped = Principal("adapter",self.host.grants | {"native.bind@run/R","native.resolve@run/R","native.host@host/local"})
+        result=Dispatcher(self.store).launch_once(scoped,"R",lambda r: NativeLaunch(r["effectId"],"peer","box","codex","native",
+                                                                                  True,"foreign","paseo","agent-1"))
+        self.assertEqual(result["status"],"uncertain")
+        task=self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]
+        self.assertEqual(task["status"],"ASSIGNED")
+        self.assertIsNone(task["binding"])
