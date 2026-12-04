@@ -22,7 +22,7 @@ DOMAIN = {
     "test_kernel.py": ("M01-T02","M01-T05"),
     "test_store.py": ("M01-T03",),
     "test_review_failover_integration.py": ("E02","E03","E04"),
-    "test_runbox.py": ("M05-T01","M05-T02","M05-T04","M05-T05"),
+    "test_runbox.py": ("M05-T01","M05-T02","M05-T03","M05-T04","M05-T05"),
     "test_bots.py": ("M06-T01","M06-T02","M06-T03","M06-T04","M06-T05"),
     "test_mcp.py": ("M07-T01","M07-T02","M07-T03","M07-T04","M07-T05","P02"),
     "test_browser.py": ("M08-T02","M08-T03","M08-T04"),

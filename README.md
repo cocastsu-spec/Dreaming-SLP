@@ -21,3 +21,9 @@ To stage the plugin into a fresh folder for an isolated test profile:
     python scripts/stage_orca.py --dest path/to/new-plugin-dir --data path/to/existing-private-data
 
 The script emits the environment for the isolated Orca worker, verifies the layout through file digests, and does not install, launch, or overwrite any plugin. The package does not include Python or Orca itself.
+
+## Verify a checkpoint without certifying an installation
+
+From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass its JSON to `python scripts/export_acceptance.py --fixtures-stdin`. The result binds the observations to the full commit and execution OS; the 89 product verdicts remain separate. Linux staging and component preview are not Windows/Orca Desktop acceptance. See `docs/checkpoint.md`, `docs/windows-acceptance.md` and `docs/dependency-boundaries.md`.
+
+To enable the optional credential-free Codex diagnostic in a test profile, set `DREAMING_SLP_CODEX` to an absolute, trusted Codex CLI path in the worker environment. The probe uses a fresh local profile and does not log in or run inference.
