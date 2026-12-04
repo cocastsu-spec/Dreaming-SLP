@@ -51,3 +51,13 @@ class NativeRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"NATIVE_BINDING_MISMATCH"):
             self.registry.target(self.host,"R","T")
         self.assertEqual(self.registry.target(self.host,"R","T",allow_stopping=True),self.target)
+
+    def test_run_stop_has_separate_authority_and_resolves_only_original_binding(self):
+        self.registry.bind(self.host,self.target)
+        self.send("lead","StopRun")
+        with self.assertRaisesRegex(Rejected,"STALE_GENERATION"):
+            self.registry.target(self.host,"R","T")
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.registry.targets_for_run_stop(self.host,"R",2)
+        stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
+        self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((self.target,),()))

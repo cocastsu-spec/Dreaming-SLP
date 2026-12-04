@@ -88,3 +88,35 @@ class NativeRegistry:
             self.store._authorize(actor,"native.host","host/"+target.host)
             self._assert_current(db,target,allow_stopping=allow_stopping)
             return target
+
+    def targets_for_run_stop(self, actor, run, generation):
+        """Resolve original handles only for a currently fenced Run's pending Stop."""
+        self.store._authorize(actor, "native.stop", "run/"+run)
+        if type(generation) is not int:
+            raise Rejected("STALE_GENERATION")
+        with self.store.transaction() as db:
+            row=db.execute("SELECT state,generation FROM aggregates WHERE stream=?",("run/"+run,)).fetchone()
+            if not row or generation!=row["generation"]:
+                raise Rejected("STALE_GENERATION")
+            state=json.loads(row["state"])
+            receipt=state.get("stopReceipt")
+            if not state.get("stopped") or not receipt or receipt["status"]!="STOPPING":
+                raise Rejected("STOP_NOT_PENDING")
+            expected=receipt["peers"]
+            targets=[]
+            unresolved=set(expected)
+            known=db.execute("SELECT record FROM native_targets WHERE run=? AND state='active' ORDER BY task",(run,))
+            for result in known:
+                binding=NativeTarget(**json.loads(result["record"]))
+                if binding.peer not in expected:
+                    continue
+                task=state.get("tasks",{}).get(binding.task,{})
+                native={"provider":binding.provider,"thread":binding.thread,"peer":binding.peer,"worktree":binding.worktree}
+                if task.get("binding")!=native or task.get("attempt")!=binding.attempt or binding.run_epoch+1!=generation:
+                    continue
+                self.store._authorize(actor,"native.host","host/"+binding.host)
+                targets.append(binding)
+                unresolved.discard(binding.peer)
+            # A peer with an uncertain launch can be missing here; the host must reconcile
+            # unresolved and cannot declare those peers stopped from a database record.
+            return tuple(targets), tuple(sorted(unresolved))
