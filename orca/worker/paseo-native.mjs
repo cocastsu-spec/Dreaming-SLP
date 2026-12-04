@@ -99,6 +99,33 @@ export class PaseoNative {
       ? row.models.some(item=>item?.id===model) : null,providerAuth:'not_tested',nativeTurn:'not_tested'};
   }
 
+  /** Host-authorized test only: no prompt, mode override, or raw handle leaves this call. */
+  async probeReadOnlyCodex(binding, {providerModel, operationId}) {
+    await this.check(binding,'probe-read-only-codex');
+    if (typeof providerModel !== 'string' || !providerModel.startsWith('codex/') ||
+        !MODEL.test(providerModel) || !oid(operationId) || binding.agentId !== undefined) {
+      throw new Error('PASEO_PROFILE_NOT_APPROVED');
+    }
+    const workspace=await this.workspace(binding);
+    await this.check(binding,'probe-read-only-codex');
+    this.checkHost(binding);
+    const handle=await workspace.agents.create({
+      idempotencyKey:operationId,config:{provider:providerModel,options:{sandbox_mode:'read-only'}},
+    });
+    ensureBinding(handle,binding);
+    const snapshot=(await handle.refresh())?.agent;
+    await this.check(binding,'probe-read-only-codex');
+    this.checkHost(binding);
+    if (snapshot?.provider!=='codex' || snapshot.id!==handle.id ||
+        snapshot.workspaceId!==binding.workspaceId || pathKey(snapshot.cwd)!==pathKey(binding.cwd)) {
+      throw new Error('PASEO_BINDING_MISMATCH');
+    }
+    if (snapshot.options?.sandbox_mode!=='read-only') throw new Error('PASEO_SANDBOX_SETTING_UNVERIFIED');
+    return {agentRecord:'observed',readOnlySetting:true,
+      nativeHandle:nativeId(snapshot,'codex')===null ? 'unverified' : 'observed',
+      nativeSandboxEnforcement:'not_tested',providerAuth:'not_tested',nativeTurn:'not_tested'};
+  }
+
   async create(binding, {providerModel, approvalMode, thinking, operationId}) {
     await this.check(binding,'create');
     const allowed = this.allowedModes.get(providerModel);

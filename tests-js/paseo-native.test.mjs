@@ -167,3 +167,25 @@ test('creation refuses unexpected provider mode readback without reporting a bou
   assert.equal(f.created.length,1);
   assert.equal(f.sent.length,0);
 });
+
+test('read-only Codex probe uses upstream options, never sends, and does not return handle IDs', async () => {
+  const f=fixture();
+  f.snapshot.options={sandbox_mode:'read-only'};
+  f.snapshot.persistence=null;
+  const report=await f.api.probeReadOnlyCodex(f.binding,{providerModel:'codex/model',operationId:'probe'});
+  assert.deepEqual(f.created,[{idempotencyKey:'probe',config:{provider:'codex/model',options:{sandbox_mode:'read-only'}}}]);
+  assert.deepEqual(report,{agentRecord:'observed',readOnlySetting:true,nativeHandle:'unverified',
+    nativeSandboxEnforcement:'not_tested',providerAuth:'not_tested',nativeTurn:'not_tested'});
+  assert.equal(f.sent.length,0);
+});
+
+test('read-only probe refuses a wrong setting and a non-Codex profile', async () => {
+  const f=fixture();
+  await assert.rejects(f.api.probeReadOnlyCodex(f.binding,{providerModel:'claude/model',operationId:'probe'}),
+    /PASEO_PROFILE_NOT_APPROVED/);
+  assert.equal(f.created.length,0);
+  f.snapshot.options={sandbox_mode:'workspace-write'};
+  await assert.rejects(f.api.probeReadOnlyCodex(f.binding,{providerModel:'codex/model',operationId:'probe'}),
+    /PASEO_SANDBOX_SETTING_UNVERIFIED/);
+  assert.equal(f.sent.length,0);
+});
