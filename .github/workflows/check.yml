@@ -15,7 +15,8 @@ jobs:
           python-version: '3.12'
       - name: Install pinned Windows timezone data
         if: runner.os == 'Windows'
-        run: python -m pip install --only-binary=:all: --require-hashes -r requirements/windows-ci.txt
+        run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r requirements/windows-ci.txt
       - run: python -m unittest discover -s tests -v
       - uses: actions/setup-node@v4
         with:
@@ -25,3 +26,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/stage_orca_windows.ps1
+      - name: Verify Windows staging from a scratch path with spaces and Unicode
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'Dreaming SLP tiếng Việt'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          & ./scripts/stage_orca_windows.ps1 -ScratchRoot $scratch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

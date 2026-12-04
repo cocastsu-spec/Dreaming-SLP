@@ -178,11 +178,27 @@ try {
     $receipt.candidate = $commit.Text
     $receipt.evidence.cleanSource = 'PASS'
 
-    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    $phase = 'scratchRoot'
+    if ($PSBoundParameters.ContainsKey('ScratchRoot')) {
+        if ([string]::IsNullOrWhiteSpace($ScratchRoot) -or
+            -not [IO.Path]::IsPathFullyQualified($ScratchRoot) -or
+            $ScratchRoot -notmatch '^[a-zA-Z]:[\\/]') {
+            throw 'ScratchRoot must be an existing absolute local directory.'
+        }
+        $tempRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ScratchRoot))
+    } else {
+        $tempRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))
+    }
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    $repoRoot = [IO.Path]::TrimEndingDirectorySeparator($repo)
+    $repoPrefix = $repoRoot.TrimEnd([char]92, [char]47) + [IO.Path]::DirectorySeparatorChar
+    if ($tempRoot.Equals($repoRoot, $comparison) -or $tempRoot.StartsWith($repoPrefix, $comparison)) {
+        throw 'The scratch root must be outside the candidate checkout.'
+    }
     for ($ancestor = [IO.DirectoryInfo]::new($tempRoot); $null -ne $ancestor; $ancestor = $ancestor.Parent) {
         Assert-PlainDirectory $ancestor.FullName
     }
-    $leaf = Join-Path $tempRoot ('DreamingSLP-Acceptance-' + [Guid]::NewGuid().ToString('N'))
+    $leaf = Join-Path $tempRoot ('dslp-' + [Guid]::NewGuid().ToString('N'))
     if (Test-Path -LiteralPath $leaf) { throw 'Scratch location already exists.' }
     New-Item -ItemType Directory -Path $leaf | Out-Null
     $temporary = $leaf
