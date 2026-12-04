@@ -1,5 +1,5 @@
 /** View-only, per-Run sequencing. This module cannot start or stop an agent. */
-const VALID = new Set(['RUNNING', 'WAITING', 'IDLE', 'RECOVERING', 'COMPLETED', 'STOPPING', 'STOPPED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'ACCEPTED']);
+const VALID = new Set(['RUNNING', 'WAITING', 'IDLE', 'RECOVERING', 'STOPPING', 'STOPPED', 'COMPLETED', 'STOPPING', 'STOPPED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'ACCEPTED']);
 
 function validSequence(x) { return Number.isSafeInteger(x) && x >= 0; }
 
@@ -44,7 +44,7 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
     const fresh = age !== null && age >= 0 && age <= maxAge;
     const connected = state.live && !state.gap && agent.connected === true && fresh;
     const execution = VALID.has(agent.execution) ? agent.execution : 'UNKNOWN';
-    return {id: agent.id, taskId: agent.taskId ?? null, execution,
+    return {id: agent.id, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
             connectivity: connected ? 'CONNECTED' : seenAt === null ? 'UNVERIFIED' : 'DISCONNECTED',
             attention: typeof agent.attention === 'string' ? agent.attention : null,
             lastSeen: seenAt, pulse: connected && execution === 'RUNNING' && !reducedMotion};
@@ -56,7 +56,7 @@ export function fromKernelSnapshot(snapshot) {
   const projected = Object.entries(snapshot.state.tasks).flatMap(([taskId, task]) => {
     if (!task.peer) return [];
     const execution = task.status === 'IN_PROGRESS' ? 'UNKNOWN' : task.status;
-    return [{id: task.peer + ':' + taskId, taskId, execution, connected: null,
+    return [{id: task.peer + ':' + taskId, taskId, peer: task.peer, attempt: task.attempt, execution, connected: null,
              observedAt: null, generation: snapshot.generation,
              attention: execution === 'UNKNOWN' ? 'Chưa có tín hiệu runtime đã xác minh' : null}];
   });

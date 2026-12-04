@@ -75,3 +75,22 @@ class DispatcherTests(unittest.TestCase):
         reply=dispatcher.stop_once(self.host,"R",lambda r:NativeStop(r["effectId"],("wrong",),True))
         self.assertEqual(reply["status"],"uncertain")
         self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+
+    def test_stop_one_peer_does_not_fence_a_second_launch(self):
+        self.send("lead","AddTask",3,taskId="two",criteria=["fixture"],contract={"goal":"run","scope":"local","output":"receipt"})
+        self.send("lead","Assign",4,taskId="two",peer="other",reviewer="review",worktree="other-tree")
+        request=self.send("human","StopPeer",5,taskId="job",peer="peer",attempt=1)
+        self.assertEqual(request["data"]["status"],"STOPPING")
+        launched=Dispatcher(self.store).launch_once(self.host,"R",lambda r: NativeLaunch(
+            r["effectId"],r["peer"],r["worktree"],"codex","other-thread",True))
+        self.assertEqual(launched["status"],"applied")
+        task_state=self.store.snapshot(self.host,"run/R")["state"]["tasks"]
+        self.assertEqual([task_state[t]["status"] for t in ("job","two")],["STOPPING","IN_PROGRESS"])
+        pending=Dispatcher(self.store).effects.claim(self.host,"run/R",kinds=("stop-peer",))
+        self.assertEqual((pending.payload["taskId"],pending.payload["peer"]),("job","peer"))
+
+    def test_old_attempt_cannot_stop_reassigned_peer(self):
+        from dreaming_slp.store import Rejected
+        with self.assertRaisesRegex(Rejected,"STALE_PEER_TARGET"):
+            self.send("human","StopPeer",3,taskId="job",peer="peer",attempt=9)
+        self.assertFalse(self.store.snapshot(self.host,"run/R")["state"]["stopped"])

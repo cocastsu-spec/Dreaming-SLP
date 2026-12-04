@@ -48,8 +48,17 @@ export default function Panel() {
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
-    {read(activity).map(row => <Text key={row.id}>{row.id}: {row.execution} · {row.connectivity}
-      {row.attention ? ' · ' + row.attention : ''}</Text>)}
+    {read(activity).map(row => <Row key={row.id} gap="sm">
+      <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
+      {row.peer && row.taskId && row.attempt && !['STOPPING','STOPPED','COMPLETED','ACCEPTED'].includes(row.execution)
+        ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+            const run = read(selectedRun)
+            if (!run) return
+            const reply = await plugin.request('dreaming.stopPeer', {run, taskId: row.taskId, peer: row.peer, attempt: row.attempt})
+            await selectRun(run)
+            set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
+          })}>Stop Peer</Button> : null}
+    </Row>)}
     <Input label="Mục tiêu Run" value={read(goal)} onChange={v => set(goal, v)} />
     <Row gap="sm">
       <Button disabled={read(busy) || !read(goal).trim()} onPress={() => void act(async () => {

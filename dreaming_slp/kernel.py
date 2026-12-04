@@ -38,6 +38,8 @@ class Kernel:
             "RequestRevision": self._revise,
             "AcceptTask": self._accept,
             "StopRun": self._stop,
+            "StopPeer": self._stop_peer,
+            "ConfirmPeerStop": self._confirm_peer_stop,
             "ConfirmRunStop": self._confirm_stop,
         }
         if name not in actions:
@@ -51,6 +53,12 @@ class Kernel:
             if state.get("stopped") and name != "ConfirmRunStop":
                 raise Rejected("STOPPED")
             result = actions[name](principal.subject, state, payload)
+            if name == "StopPeer":
+                db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"
+                           " WHERE stream=? AND state IN ('pending','claimed') AND json_extract(body,'$.taskId')=?"
+                           " AND json_extract(body,'$.peer')=? AND json_extract(body,'$.attempt')=? AND"
+                           " json_extract(body,'$.kind') IN ('launch','revise')",
+                           (stream,payload["taskId"],payload["peer"],payload["attempt"]))
             if name == "Assign":
                 task_id, worktree = payload["taskId"], payload["worktree"]
                 owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (worktree,)).fetchone()
@@ -231,6 +239,32 @@ class Kernel:
             raise Rejected("INSUFFICIENT_EVIDENCE")
         task["status"] = "ACCEPTED"
         return state, {"taskId": tid, "digest": task["digest"], "status": "ACCEPTED"}, None, False
+
+    @staticmethod
+    def _peer_target(state, p, allowed):
+        taskid, task = Kernel._task(state,p,allowed)
+        if (identifier(p.get("peer")) != task["peer"] or type(p.get("attempt")) is not int or
+            p["attempt"] != task["attempt"]):
+            raise Rejected("STALE_PEER_TARGET")
+        return taskid, task
+
+    def _stop_peer(self, actor, state, p):
+        if actor not in {state["lead"],state["createdBy"]}:
+            raise Rejected("SCOPE_DENIED")
+        tid, task = self._peer_target(state,p,{"ASSIGNED","IN_PROGRESS","REVIEWING","REVISION_REQUIRED"})
+        task["stateBeforeStop"] = task["status"]
+        task["status"] = "STOPPING"
+        target = {"taskId":tid,"peer":task["peer"],"attempt":task["attempt"],"status":"STOPPING"}
+        effect = {"kind":"stop-peer","taskId":tid,"peer":task["peer"],"attempt":task["attempt"],
+                  "worktree":task["worktree"],"binding":task["binding"]}
+        return state, target, effect, False
+
+    def _confirm_peer_stop(self, actor, state, p):
+        tid, task = self._peer_target(state,p,{"STOPPING"})
+        if p.get("binding") != task["binding"] or p.get("worktree") != task["worktree"]:
+            raise Rejected("NATIVE_STOP_UNVERIFIED")
+        task["status"]="STOPPED"
+        return state, {"taskId":tid,"peer":task["peer"],"status":"STOPPED"}, None, False
 
     def _stop(self, actor, state, p):
         if actor not in {state["lead"], state["createdBy"]}:
