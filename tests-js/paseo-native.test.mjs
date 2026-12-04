@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { PaseoNative, localPaseo } from '../orca/worker/paseo-native.mjs';
+
+function fixture() {
+  const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H'};
+  const sent = [];
+  const created = [];
+  const handle = {id:'P',workspaceId:'W',cwd:binding.cwd,address:{serverId:'H',agentId:'P'},
+    runtimeInfo:{sessionId:'native-thread'}, refresh:async()=>handle,
+    async send(prompt){sent.push(prompt);}};
+  const workspace = {id:'W',directory:binding.cwd,refresh:async()=>true,
+    agents:{async create(config){created.push(config);return handle;}}};
+  let current = true;
+  const api = new PaseoNative({workspaces:{ref:()=>workspace},agents:{ref:()=>handle}},
+    {authorize:async()=>current,allowedModes:new Map([['codex/model',new Set(['approved'])]])});
+  return {api,binding,handle,workspace,sent,created,revoke:()=>{current=false;}};
+}
+
+test('create uses one existing workspace and sends prompt only after native identity readback', async () => {
+  const f = fixture();
+  const result = await f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'});
+  assert.equal(result.nativeThread,'native-thread');
+  assert.equal(f.created[0].idempotencyKey,'op');
+  assert.equal('prompt' in f.created[0],false);
+  assert.deepEqual(await f.api.send({...f.binding,...result},'Benign local test'),
+                   {status:'accepted_by_daemon',nativeThreadVerified:false});
+  assert.deepEqual(f.sent,['Benign local test']);
+});
+test('mismatch and revoked generation cannot send or fall back to a new workspace', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  f.handle.runtimeInfo.sessionId='new-thread';
+  await assert.rejects(f.api.send(pin,'Stop if context differs'),/NATIVE_THREAD_MISMATCH/);
+  f.workspace.directory=process.cwd()+'/different';
+  await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),/WORKSPACE_MISMATCH/);
+  f.revoke();
+  await assert.rejects(f.api.send(pin,'No permission'),/SCOPE_DENIED/);
+  assert.deepEqual([f.sent.length,f.created.length],[0,0]);
+});
+
+
+test('local client setup rejects public or credential-bearing endpoints before opening the vault', async () => {
+  let attempts=0;
+  const config={authenticate:async()=>{attempts++;return undefined;},authorize:async()=>true,allowedModes:new Map(),
+    loadClient:async()=>()=>({workspaces:{},agents:{},async connect(){},async close(){}})};
+  for (const endpoint of ['ws://example.invalid/ws','ws://user:secret@127.0.0.1/ws','ws://127.0.0.1/ws?token=x']) {
+    await assert.rejects(localPaseo({...config,endpoint}),/LOCAL_ENDPOINT_REQUIRED/);
+  }
+  assert.equal(attempts,0);
+  const bound=await localPaseo({...config,endpoint:'ws://127.0.0.1:6767/ws'});
+  assert.equal(attempts,1);
+  await bound.close();
+});

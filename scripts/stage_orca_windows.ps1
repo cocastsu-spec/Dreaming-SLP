@@ -255,7 +255,7 @@ try {
         $receipt.evidence.pythonSuite = 'PASS'
 
         $phase = 'nodeSuite'
-        $nodeSuite = Invoke-Tool $nodeExe @('--test', 'tests-js/orca.test.mjs', 'tests-js/activity.test.mjs')
+        $nodeSuite = Invoke-Tool $nodeExe @('--test', 'tests-js/orca.test.mjs', 'tests-js/activity.test.mjs', 'tests-js/paseo-native.test.mjs')
         $receipt.nodeExitCode = $nodeSuite.Code
         if ($nodeSuite.Code -ne 0) { throw 'Node worker suite failed.' }
         $receipt.evidence.nodeSuite = 'PASS'

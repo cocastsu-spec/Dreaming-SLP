@@ -9,7 +9,8 @@ On a Windows test machine with PowerShell 7.2+, Python 3.12+, Node 22+ and Git, 
 ```powershell
 $receipt = & pwsh -NoProfile -NonInteractive -File .\scripts\stage_orca_windows.ps1
 $code = $LASTEXITCODE
-$receipt | Set-Content -LiteralPath "$env:TEMP\DreamingSLP-windows-staging-receipt.json" -Encoding utf8
+$receiptPath = Join-Path $env:TEMP ("DreamingSLP-windows-staging-" + [Guid]::NewGuid().ToString("N") + ".json")
+$receipt | Out-File -LiteralPath $receiptPath -Encoding utf8 -NoClobber
 if ($code -ne 0) { throw 'Windows staging/self-tests failed; inspect the reported phase locally.' }
 ```
 
