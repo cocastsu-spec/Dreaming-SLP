@@ -49,7 +49,14 @@ class Kernel:
                 raise Rejected("NOT_FOUND")
             if state.get("stopped"):
                 raise Rejected("STOPPED")
-            return actions[name](principal.subject, state, payload)
+            result = actions[name](principal.subject, state, payload)
+            if name == "Assign":
+                task_id, worktree = payload["taskId"], payload["worktree"]
+                owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (worktree,)).fetchone()
+                if owner and (owner["stream"],owner["task"]) != (stream,task_id):
+                    raise Rejected("WORKTREE_IN_USE")
+                db.execute("INSERT OR IGNORE INTO kernel_worktree_refs VALUES(?,?,?)", (worktree,stream,task_id))
+            return result
 
         return self.store.execute(principal, stream=stream, action=name, key=request["key"],
                                   expected_version=request["version"], generation=request["generation"],

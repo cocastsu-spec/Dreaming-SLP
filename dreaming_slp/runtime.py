@@ -36,6 +36,20 @@ class LocalRuntime:
         self.provider_leases = Leases(self.store)
         self.telemetry = TraceBuffer()
 
+    def tick(self, actor, trigger_id, *, now, limit=20):
+        """Collect and drain a bounded number of local occurrences, without provider inference."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            from .store import Rejected
+            raise Rejected("VALIDATION")
+        collected = self.automation.collect_due(actor, trigger_id, now=now)
+        receipts = []
+        for _ in range(limit):
+            claim = self.automation.claim(actor, trigger_id, now=now)
+            if claim is None:
+                break
+            receipts.append(self.deliver_wake(actor, claim, now=now))
+        return {"triggerId":trigger_id,"collected":len(collected["occurrences"]),"receipts":receipts}
+
     def deliver_wake(self, actor, claim, *, now):
         """Claim, Bot budget, and Kernel Run reference commit in the same SQLite transaction."""
         def create(db, wake):

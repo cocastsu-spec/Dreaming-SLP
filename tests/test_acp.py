@@ -18,6 +18,8 @@ behavior, profile, logfile = sys.argv[1:]
 log = Path(logfile)
 sid = "fixture_session_1"
 pending = None
+callback_cancel = False
+file_denied = False
 
 
 def outgoing(msg):
@@ -71,10 +73,19 @@ for line in sys.stdin:
         outgoing({"id": 9999, "result": {"stopReason": "cancelled"}})
         if behavior == "silent":
             continue
+        if behavior == "callbacks" and not file_denied:
+            callback_cancel = True
+            continue
         note("terminal stream")
         reason = "end_turn" if behavior == "naturally_done" else "cancelled"
         outgoing({"id": pending, "result": {"stopReason": reason}})
         pending = None
+    elif method is None and rpc_id == "file" and behavior == "callbacks":
+        file_denied = True
+        if callback_cancel and pending is not None:
+            note("terminal stream")
+            outgoing({"id": pending, "result": {"stopReason": "cancelled"}})
+            pending = None
 """
 
 

@@ -27,16 +27,31 @@ class Store:
         self.path = path
         with self.transaction() as db:
             schema = db.execute("PRAGMA user_version").fetchone()[0]
-            if schema not in (0, 1):
+            if schema not in (0, 1, 2):
                 raise Rejected("UNSUPPORTED_SCHEMA")
             for sql in (
                 "CREATE TABLE IF NOT EXISTS aggregates (stream TEXT PRIMARY KEY, version INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS receipts (actor TEXT, stream TEXT, action TEXT, key TEXT, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor, stream, action, key))",
                 "CREATE TABLE IF NOT EXISTS events (stream TEXT, seq INTEGER, event TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(stream, seq))",
+                "CREATE TABLE IF NOT EXISTS kernel_worktree_refs (worktree TEXT PRIMARY KEY, stream TEXT NOT NULL, task TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS effects (id TEXT PRIMARY KEY, stream TEXT NOT NULL, generation INTEGER NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, claim TEXT)",
             ):
                 db.execute(sql)
-            db.execute("PRAGMA user_version=1")
+            if schema == 1:
+                for row in db.execute("SELECT stream,state FROM aggregates WHERE stream LIKE 'run/%'"):
+                    state = json.loads(row["state"])
+                    tasks = state.get("tasks", {}) if isinstance(state, dict) else {}
+                    if not isinstance(tasks, dict):
+                        raise Rejected("INCOMPATIBLE_SCHEMA")
+                    for task_id, task in tasks.items():
+                        worktree = task.get("worktree") if isinstance(task, dict) else None
+                        if not isinstance(worktree, str):
+                            continue
+                        owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (worktree,)).fetchone()
+                        if owner and (owner["stream"], owner["task"]) != (row["stream"], task_id):
+                            raise Rejected("LEGACY_WORKTREE_CONFLICT")
+                        db.execute("INSERT OR IGNORE INTO kernel_worktree_refs VALUES(?,?,?)", (worktree,row["stream"],task_id))
+            db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def transaction(self):

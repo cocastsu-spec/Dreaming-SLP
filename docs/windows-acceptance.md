@@ -1,0 +1,35 @@
+# Windows staging and acceptance
+
+**Evidence status:** The PowerShell wrapper was authored and reviewed on Linux. This does not prove it executes on Windows. No clean Orca GUI installation, native provider start, Windows permission flow, remote handset route, account failover or real desktop input was verified here. The only allowable status for those cases until Windows evidence is captured is NOT_RUN (or BLOCKED when the actual prerequisite is missing).
+
+## Profile-free Windows check
+
+On a Windows test machine with PowerShell 7.2+, Python 3.12+, Node 22+ and Git, start in a clean Git checkout of the exact candidate. Use normal user privileges. Do not install Orca, a provider, or dependencies over the production user's setup. The script has no installer or login commands.
+
+```powershell
+$receipt = & pwsh -NoProfile -NonInteractive -File .\scripts\stage_orca_windows.ps1
+$code = $LASTEXITCODE
+$receipt | Set-Content -LiteralPath "$env:TEMP\DreamingSLP-windows-staging-receipt.json" -Encoding utf8
+if ($code -ne 0) { throw 'Windows staging/self-tests failed; inspect the reported phase locally.' }
+```
+
+If a Store alias or shim shadows a prerequisite, pass its installed absolute executable path with `-Python`, `-Node`, or `-Git`. Do not change execution policy, run as administrator, or disable security features for this check. By default a new GUID-named folder under the user's temporary directory is removed at the end. `-KeepStage` retains it and prints its local-only path to standard error for an authorized isolated installation test. The wrapper does not open a native app, alter environment variables outside its process, contact a network service, touch the installed Orca profile, or overwrite an existing plugin. Retention is not an installation.
+
+What is actually exercised:
+
+1. Reject a dirty source checkout. Export **tracked committed bytes** using `git archive`; run against that copy rather than a mutable checkout.
+2. Stage into a new plugin path plus separate empty fixture data. Parse `orca-plugin.json` and verify the expected plugin ID/API/worker/panel, narrowly allowlisted manifest capabilities, and every package file digest. Reject mismatched files, unexpected file names, Windows-reserved path names and reparse points.
+3. Start the **packaged** bridge as a real Python subprocess. Request a nonexistent Run in the fresh fixture; require the exact `NOT_FOUND` receipt and creation of the SQLite store in fixture data.
+4. From that exact exported source, run `python -m unittest discover -s tests -v` and `node --test tests-js/orca.test.mjs tests-js/activity.test.mjs`. Node uses the resolved Windows Python executable for the worker fixture. A Windows exit code of zero is portable/staging evidence, not evidence that Orca registered the native panel.
+5. Print a path-free JSON receipt with commit, validation results, package and Orca manifest hashes, process exit codes, cleanup status, and explicit untouched native gates. Do not publish raw stdout/stderr, local scratch paths, Windows user identifiers, auth output or account details.
+
+Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification `STAGING_ONLY`, `nativeGui=NOT_RUN`, `provider=NOT_RUN` and `cleanOrcaInstall=NOT_RUN`. Unknown states are never inferred from a manifest checksum or a passed fixture.
+
+## Installed Windows acceptance, a separate supervised phase
+
+- Retain the exact validated stage for the test; record candidate SHA, installed Orca version, provider runtime versions, and digest. Use a fresh isolated Orca user-data/profile, empty data, an isolated fixture project/worktree and explicitly authorized native provider accounts; never import a live user profile, credentials or logs. Resolve the tested Orca version's documented test profile mechanism before launching it. Keep production unchanged.
+- In native Orca verify plugin discovery, worker registration, and create a Run from the actual panel. Trace the request through the worker and isolated backend to the corresponding exact native process, compare state after closing/reopening the test profile, then assert native Stop readback on that same target. A panel `paths-present` label or queued Stop does not prove either step.
+- Run each required Windows row of the acceptance ledger on the pinned candidate, including account/native continuity, recovery and rollback, and genuine remote/desktop flows where applicable. Record the observed source profile, backend class, run/peer/launch/generation, native thread identity and ACK/outcome as sanitized evidence, or record the exact blocker. A missing account, host, native capability, or runtime remains NOT_RUN/BLOCKED.
+- Roll back only the isolated test profile: stop only the process launched for that test; remove only the candidate plugin directory and test profile you created. Verify the frozen product branch and production profile were untouched. Do not remove unrelated valid data or force-kill all Orca instances.
+
+Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
