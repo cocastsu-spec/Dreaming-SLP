@@ -1,0 +1,110 @@
+"""Transactional command receipts, events, and effect intents."""
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import sqlite3
+from dataclasses import dataclass
+from uuid import uuid4
+
+
+class Rejected(Exception):
+    """Stable machine-readable rejection code."""
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+@dataclass(frozen=True)
+class Principal:
+    # Created by a trusted in-process adapter, never decoded from command JSON.
+    subject: str
+    grants: frozenset[str]
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.transaction() as db:
+            schema = db.execute("PRAGMA user_version").fetchone()[0]
+            if schema not in (0, 1):
+                raise Rejected("UNSUPPORTED_SCHEMA")
+            for sql in (
+                "CREATE TABLE IF NOT EXISTS aggregates (stream TEXT PRIMARY KEY, version INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS receipts (actor TEXT, stream TEXT, action TEXT, key TEXT, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor, stream, action, key))",
+                "CREATE TABLE IF NOT EXISTS events (stream TEXT, seq INTEGER, event TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(stream, seq))",
+                "CREATE TABLE IF NOT EXISTS effects (id TEXT PRIMARY KEY, stream TEXT NOT NULL, generation INTEGER NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, claim TEXT)",
+            ):
+                db.execute(sql)
+            db.execute("PRAGMA user_version=1")
+
+    @contextmanager
+    def transaction(self):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @staticmethod
+    def _authorize(actor, action, stream):
+        if not isinstance(actor, Principal) or f"{action}@{stream}" not in actor.grants:
+            raise Rejected("SCOPE_DENIED")
+
+    def execute(self, actor, *, stream, action, key, expected_version, generation, payload, apply):
+        self._authorize(actor, action, stream)
+        if not isinstance(key, str) or not key or type(expected_version) is not int or type(generation) is not int:
+            raise Rejected("VALIDATION")
+        fingerprint = sha256(canonical({"targetGeneration": generation, "payload": payload}).encode()).hexdigest()
+        with self.transaction() as db:
+            receipt = db.execute("SELECT * FROM receipts WHERE actor=? AND stream=? AND action=? AND key=?",
+                                 (actor.subject, stream, action, key)).fetchone()
+            if receipt:
+                if receipt["fingerprint"] != fingerprint:
+                    raise Rejected("IDEMPOTENCY_CONFLICT")
+                return json.loads(receipt["result"])
+            current = db.execute("SELECT * FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            version, active, state = (current["version"], current["generation"], json.loads(current["state"])) if current else (0, 1, {})
+            if generation != active:
+                raise Rejected("STALE_GENERATION")
+            if expected_version != version:
+                raise Rejected("VERSION_CONFLICT")
+            state, public, intent, fence = apply(db, state, payload)
+            next_gen = active + int(fence)
+            seq = version + 1
+            db.execute("INSERT INTO aggregates VALUES(?,?,?,?) ON CONFLICT(stream) DO UPDATE SET version=excluded.version, generation=excluded.generation, state=excluded.state",
+                       (stream, seq, next_gen, canonical(state)))
+            if fence:
+                db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END WHERE stream=? AND generation<? AND state IN ('pending','claimed')",
+                           (stream, next_gen))
+            effect_id = None
+            if intent is not None:
+                effect_id = str(uuid4())
+                db.execute("INSERT INTO effects VALUES(?,?,?,?,'pending',NULL)", (effect_id, stream, next_gen, canonical(intent)))
+            result = {"stream": stream, "sequence": seq, "generation": next_gen, "effectId": effect_id, "data": public}
+            body = canonical(result)
+            db.execute("INSERT INTO events VALUES(?,?,?,?)", (stream, seq, action, body))
+            db.execute("INSERT INTO receipts VALUES(?,?,?,?,?,?)", (actor.subject, stream, action, key, fingerprint, body))
+            return result
+
+    def events(self, actor, stream, after=0, limit=200):
+        self._authorize(actor, "read", stream)
+        if type(after) is not int or after < 0 or type(limit) is not int or not 0 < limit <= 200:
+            raise Rejected("VALIDATION")
+        with self.transaction() as db:
+            rows = db.execute("SELECT event,body FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT ?", (stream, after, limit))
+            return [{"type": row["event"], **json.loads(row["body"])} for row in rows]
+
+    def snapshot(self, actor, stream):
+        self._authorize(actor, "read", stream)
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            if row is None:
+                raise Rejected("NOT_FOUND")
+            return {"stream": stream, "sequence": row["version"], "generation": row["generation"], "state": json.loads(row["state"])}
