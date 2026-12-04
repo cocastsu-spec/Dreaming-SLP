@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "src/panel.tsx", "src/activity.mjs")
-RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bots.py", "bridge.py", "browser.py", "connectors.py", "effects.py",
+RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bots.py", "bridge.py", "browser.py", "cockpit.py", "connectors.py", "effects.py",
                  "evaluation.py", "kernel.py", "mcp.py", "memory.py", "migration.py", "native_probe.py", "paseo.py", "plugins.py",
                  "providers.py", "remote.py", "runbox.py", "runtime.py", "skills.py", "store.py")
 

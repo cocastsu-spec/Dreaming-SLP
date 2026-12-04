@@ -15,7 +15,9 @@ class Migrations:
                 id TEXT PRIMARY KEY,run TEXT NOT NULL,task TEXT NOT NULL,peer TEXT NOT NULL,
                 account TEXT NOT NULL,run_epoch INTEGER NOT NULL,session_epoch INTEGER NOT NULL,
                 original TEXT NOT NULL,state TEXT NOT NULL,verdict TEXT,
-                operation_key TEXT NOT NULL,UNIQUE(run,task,peer,operation_key))""")
+                operation_key TEXT NOT NULL,attempt INTEGER,UNIQUE(run,task,peer,operation_key))""")
+            if "attempt" not in {row["name"] for row in db.execute("PRAGMA table_info(provider_moves)")}:
+                db.execute("ALTER TABLE provider_moves ADD COLUMN attempt INTEGER")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS provider_move_active
                 ON provider_moves(run,task,peer) WHERE state='pending'""")
 
@@ -42,12 +44,12 @@ class Migrations:
             run_epoch, state = self._state(db, current.run)
             task = state.get("tasks", {}).get(current.task, {})
             expected = {key: getattr(current, key) for key in ("provider", "thread", "worktree", "peer")}
-            if task.get("binding") != expected or task.get("status") not in {"IN_PROGRESS", "REVIEWING"}:
+            if task.get("binding") != expected or task.get("status") not in {"IN_PROGRESS", "REVIEWING"} or type(task.get("attempt")) is not int:
                 raise Rejected("BINDING_MISMATCH")
             existing = db.execute("SELECT * FROM provider_moves WHERE run=? AND task=? AND peer=? AND operation_key=?",
                                   (current.run,current.task,current.peer,operation_key)).fetchone()
             if existing:
-                if (existing["original"],existing["account"],existing["session_epoch"]) != (original,target_account,session_epoch):
+                if (existing["original"],existing["account"],existing["session_epoch"],existing["attempt"]) != (original,target_account,session_epoch,task["attempt"]):
                     raise Rejected("IDEMPOTENCY_CONFLICT")
                 return {"migrationId":existing["id"],"state":existing["state"],"verdict":existing["verdict"]}
             live = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='pending'",
@@ -55,8 +57,8 @@ class Migrations:
             if live:
                 raise Rejected("MIGRATION_BUSY")
             mid = str(uuid4())
-            db.execute("INSERT INTO provider_moves VALUES(?,?,?,?,?,?,?,?, 'pending',NULL,?)",
-                       (mid,current.run,current.task,current.peer,target_account,run_epoch,session_epoch,original,operation_key))
+            db.execute("INSERT INTO provider_moves VALUES(?,?,?,?,?,?,?,?, 'pending',NULL,?,?)",
+                       (mid,current.run,current.task,current.peer,target_account,run_epoch,session_epoch,original,operation_key,task["attempt"]))
             return {"migrationId":mid,"state":"pending","verdict":None}
 
     def commit(self, actor, migration_id, observed, *, marker_equal, native_readback):
@@ -70,16 +72,19 @@ class Migrations:
             if row["state"] == "fenced":
                 return {"state":"fenced","verdict":None}
             try:
-                version, _ = self._state(db, observed.run)
+                version, state = self._state(db, observed.run)
             except Rejected as err:
                 if str(err) != "STOPPED":
                     raise
-                version = None
-            if version != row["run_epoch"]:
+                version, state = None, {}
+            original = Binding(**json.loads(row["original"]))
+            task = state.get("tasks", {}).get(row["task"], {})
+            identity = {key: getattr(original, key) for key in ("provider", "thread", "worktree", "peer")}
+            if (version != row["run_epoch"] or task.get("attempt") != row["attempt"] or
+                task.get("binding") != identity or task.get("status") not in {"IN_PROGRESS", "REVIEWING"}):
                 if row["state"] == "pending":
                     db.execute("UPDATE provider_moves SET state='fenced' WHERE id=?", (migration_id,))
                 return {"state":"fenced","verdict":None}
-            original = Binding(**json.loads(row["original"]))
             verdict = continuity(original, observed, expected_account=row["account"], expected_generation=row["session_epoch"],
                                  challenge_match=marker_equal,native_readback=native_readback)
             if row["state"] == "completed":
