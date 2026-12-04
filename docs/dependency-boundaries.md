@@ -13,3 +13,4 @@ The product checkout does not vendor stores, account credentials, browser profil
 | Legacy SLP 1.3.0 | Design and runtime comparison baseline only | Keep ownership, profile scopes, and private data separate. No legacy archive is part of the public source. |
 
 A maintainer should record exact upstream release, declared license, immutable artifact digest, and the verified fixture/live boundary for any vendor binary later added to a distribution. No license change for this checkout is implied by using a documented external protocol.
+Provider account reservations are local SQLite leases, not proof of login or quota. Release requires the receipt for that particular acquisition and the same holder, Run and native binding. An older receipt cannot release a replacement lease even when it is reacquired by the same holder. Legacy rows without receipts remain exclusive until their original expiration.

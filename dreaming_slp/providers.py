@@ -1,7 +1,9 @@
 """Provider capability and continuity receipts; transport ACK is not provider proof."""
 from dataclasses import dataclass
 import hmac
+import json
 import re
+from uuid import uuid4
 
 from .store import Rejected
 
@@ -53,6 +55,12 @@ def continuity(before, after, *, expected_account, expected_generation, challeng
     return "native_verified" if challenge_match else "unverified"
 
 
+@dataclass(frozen=True)
+class LeaseReceipt:
+    lease_id: str
+    expires: int
+
+
 class Leases:
     """Transactional single-slot account allocation; no credential storage or auth switching."""
     def __init__(self, store):
@@ -61,7 +69,12 @@ class Leases:
             db.execute("""CREATE TABLE IF NOT EXISTS provider_leases(
                 provider TEXT NOT NULL, account TEXT NOT NULL, run TEXT NOT NULL,
                 task TEXT NOT NULL, peer TEXT NOT NULL, generation INTEGER NOT NULL,
-                expires INTEGER NOT NULL, PRIMARY KEY(provider,account))""")
+                expires INTEGER NOT NULL, lease_id TEXT, holder TEXT, worktree TEXT, thread TEXT,
+                PRIMARY KEY(provider,account))""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_leases)")}
+            for name in ("lease_id", "holder", "worktree", "thread"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE provider_leases ADD COLUMN {name} TEXT")
 
     @staticmethod
     def _tuple(binding):
@@ -75,24 +88,30 @@ class Leases:
             aggregate = db.execute("SELECT generation,state FROM aggregates WHERE stream=?", ("run/" + binding.run,)).fetchone()
             if aggregate is None or aggregate["generation"] != binding.generation:
                 raise Rejected("STALE_GENERATION")
-            import json
             if json.loads(aggregate["state"]).get("stopped"):
                 raise Rejected("STOPPED")
             current = db.execute("SELECT * FROM provider_leases WHERE provider=? AND account=?",
                                  (binding.provider, binding.account)).fetchone()
             if current and current["expires"] > now:
-                if self._tuple(binding)[2:] != (current["run"], current["task"], current["peer"], current["generation"]):
+                if (not current["lease_id"] or self._tuple(binding)[2:] !=
+                    (current["run"], current["task"], current["peer"], current["generation"]) or
+                    (actor.subject, binding.worktree, binding.thread) !=
+                    (current["holder"], current["worktree"], current["thread"])):
                     raise Rejected("LEASE_UNAVAILABLE")
-                return current["expires"]
-            db.execute("INSERT INTO provider_leases VALUES(?,?,?,?,?,?,?) ON CONFLICT(provider,account) DO UPDATE SET "
-                       "run=excluded.run,task=excluded.task,peer=excluded.peer,generation=excluded.generation,expires=excluded.expires",
-                       (*self._tuple(binding), expires))
-            return expires
+                return LeaseReceipt(current["lease_id"], current["expires"])
+            receipt = LeaseReceipt(uuid4().hex, expires)
+            db.execute("INSERT INTO provider_leases(provider,account,run,task,peer,generation,expires,lease_id,holder,worktree,thread) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,account) DO UPDATE SET "
+                       "run=excluded.run,task=excluded.task,peer=excluded.peer,generation=excluded.generation,expires=excluded.expires,"
+                       "lease_id=excluded.lease_id,holder=excluded.holder,worktree=excluded.worktree,thread=excluded.thread",
+                       (*self._tuple(binding), expires, receipt.lease_id, actor.subject, binding.worktree, binding.thread))
+            return receipt
 
-    def release(self, actor, binding):
-        if not isinstance(binding, Binding):
+    def release(self, actor, binding, receipt):
+        if not isinstance(binding, Binding) or type(receipt) is not LeaseReceipt or not isinstance(receipt.lease_id, str) or not re.fullmatch(r"[0-9a-f]{32}",receipt.lease_id):
             raise Rejected("VALIDATION")
         self.store._authorize(actor, "account.lease", "run/" + binding.run)
         with self.store.transaction() as db:
             return bool(db.execute("DELETE FROM provider_leases WHERE provider=? AND account=? AND run=? AND task=? "
-                                   "AND peer=? AND generation=?", self._tuple(binding)).rowcount)
+                                   "AND peer=? AND generation=? AND lease_id=? AND holder=? AND worktree=? AND thread=?",
+                                   (*self._tuple(binding), receipt.lease_id, actor.subject, binding.worktree, binding.thread)).rowcount)

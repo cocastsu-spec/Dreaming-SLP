@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dreaming_slp.providers import Binding, Leases, continuity
+from dreaming_slp.providers import Binding, LeaseReceipt, Leases, continuity
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -47,7 +47,47 @@ class ProviderTests(unittest.TestCase):
                 return (binding, str(exc))
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(claim, (self.initial, competitor)))
-        winner, = [b for b, result in results if result == 20]
+        (winner, receipt), = [(b, result) for b, result in results if isinstance(result, LeaseReceipt)]
         loser, = [b for b, result in results if result == "LEASE_UNAVAILABLE"]
-        self.assertFalse(leases.release(actor, loser))
-        self.assertTrue(leases.release(actor, winner))
+        self.assertEqual(receipt.expires,20)
+        self.assertFalse(leases.release(actor, loser, receipt))
+        self.assertTrue(leases.release(actor, winner, receipt))
+
+    def test_expired_release_cannot_remove_reacquired_slot_with_identical_binding(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "db.sqlite"
+            store = Store(path)
+            actor = Principal("holder", frozenset({"create@run/R", "account.lease@run/R"}))
+            other = Principal("other", actor.grants)
+            store.execute(actor,stream="run/R",action="create",key="a",expected_version=0,generation=1,payload={},
+                          apply=lambda db,s,p: ({},{},None,False))
+            leases=Leases(store)
+            old=leases.acquire(actor,self.initial,now=1,expires=3)
+            self.assertEqual(leases.acquire(actor,self.initial,now=2,expires=7),old)
+            with self.assertRaisesRegex(Rejected,"LEASE_UNAVAILABLE"):
+                leases.acquire(other,self.initial,now=2,expires=7)
+            with self.assertRaisesRegex(Rejected,"LEASE_UNAVAILABLE"):
+                leases.acquire(actor,replace(self.initial,thread="foreign"),now=2,expires=7)
+            reopened=Leases(Store(path))
+            current=reopened.acquire(actor,self.initial,now=3,expires=9)
+            self.assertNotEqual(current.lease_id,old.lease_id)
+            self.assertFalse(leases.release(actor,self.initial,old))
+            self.assertFalse(leases.release(other,self.initial,current))
+            self.assertEqual(leases.acquire(actor,self.initial,now=4,expires=10),current)
+            self.assertTrue(reopened.release(actor,self.initial,current))
+
+    def test_active_legacy_lease_remains_exclusive_until_original_expiry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=Store(Path(folder)/"legacy.sqlite")
+            actor=Principal("holder",frozenset({"create@run/R","account.lease@run/R"}))
+            store.execute(actor,stream="run/R",action="create",key="a",expected_version=0,generation=1,payload={},
+                          apply=lambda db,s,p: ({},{},None,False))
+            with store.transaction() as db:
+                db.execute("CREATE TABLE provider_leases(provider TEXT, account TEXT, run TEXT, task TEXT, peer TEXT, "
+                           "generation INTEGER, expires INTEGER, PRIMARY KEY(provider,account))")
+                db.execute("INSERT INTO provider_leases VALUES('codex','account-a','R','T','E',1,3)")
+            leases=Leases(store)
+            with self.assertRaisesRegex(Rejected,"LEASE_UNAVAILABLE"):
+                leases.acquire(actor,self.initial,now=2,expires=10)
+            current=leases.acquire(actor,self.initial,now=3,expires=10)
+            self.assertTrue(leases.release(actor,self.initial,current))
