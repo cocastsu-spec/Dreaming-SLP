@@ -1,7 +1,8 @@
 """SLP task lifecycle. Only trusted adapters construct principals."""
 import re
+from hashlib import sha256
 
-from .store import Rejected
+from .store import Rejected, canonical
 
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -37,6 +38,8 @@ class Kernel:
             "Review": self._review,
             "RequestRevision": self._revise,
             "AcceptTask": self._accept,
+            "VerifyRun": self._verify_run,
+            "CompleteRun": self._complete_run,
             "StopRun": self._stop,
             "StopPeer": self._stop_peer,
             "ConfirmPeerStop": self._confirm_peer_stop,
@@ -50,6 +53,8 @@ class Kernel:
         def handler(db, state, payload):
             if name != "CreateRun" and not state:
                 raise Rejected("NOT_FOUND")
+            if state.get("completed"):
+                raise Rejected("RUN_COMPLETED")
             if state.get("stopped") and name != "ConfirmRunStop":
                 raise Rejected("STOPPED")
             result = actions[name](principal.subject, state, payload)
@@ -94,7 +99,7 @@ class Kernel:
         if lead == supervisor or not isinstance(p.get("objective"), str) or not p["objective"].strip():
             raise Rejected("VALIDATION")
         return {"lead": lead, "supervisor": supervisor, "createdBy": actor, "objective": p["objective"],
-                "stopped": False, "tasks": {}, "taskRequests": {}}, {"lead": lead, "supervisor": supervisor}, None, False
+                "stopped": False, "completed": False, "requiredGates": ["integration"], "tasks": {}, "taskRequests": {}}, {"lead": lead, "supervisor": supervisor}, None, False
 
     def _request_task(self, actor, state, p):
         if actor != state["createdBy"]:
@@ -239,6 +244,45 @@ class Kernel:
             raise Rejected("INSUFFICIENT_EVIDENCE")
         task["status"] = "ACCEPTED"
         return state, {"taskId": tid, "digest": task["digest"], "status": "ACCEPTED"}, None, False
+
+    @staticmethod
+    def _accepted_digest(state):
+        tasks = state.get("tasks", {})
+        if not tasks or any(task["status"] != "ACCEPTED" for task in tasks.values()) or any(
+            request["status"] == "PENDING_LEAD" for request in state.get("taskRequests", {}).values()
+        ):
+            raise Rejected("RUN_NOT_READY")
+        indexed = {key: {"attempt":task["attempt"],"digest":task["digest"]} for key,task in sorted(tasks.items())}
+        return sha256(canonical(indexed).encode("utf-8")).hexdigest()
+
+    def _verify_run(self, actor, state, p):
+        if actor in {state["lead"],state["createdBy"]} or any(
+            actor == task.get("peer") for task in state["tasks"].values()
+        ):
+            raise Rejected("INDEPENDENT_VERIFIER_REQUIRED")
+        candidate = self._accepted_digest(state)
+        if p.get("candidate") != candidate:
+            raise Rejected("CANDIDATE_MISMATCH")
+        checks, evidence = p.get("checks"), p.get("evidence")
+        gates = set(state.get("requiredGates", ["integration"]))
+        if not isinstance(checks,dict) or set(checks)!=gates or not all(type(v) is bool for v in checks.values()):
+            raise Rejected("VALIDATION")
+        if not isinstance(evidence,list) or not evidence:
+            raise Rejected("INSUFFICIENT_EVIDENCE")
+        proof = [identifier(item) for item in evidence]
+        state["verification"]={"candidate":candidate,"checks":checks,"verifiedBy":actor,"evidence":proof}
+        return state,{"candidate":candidate,"verified":all(checks.values())},None,False
+
+    def _complete_run(self, actor, state, p):
+        self._lead(actor,state)
+        candidate = self._accepted_digest(state)
+        if p.get("candidate") != candidate:
+            raise Rejected("CANDIDATE_MISMATCH")
+        proof = state.get("verification") or {}
+        if proof.get("candidate")!=candidate or not proof.get("checks") or not all(proof["checks"].values()):
+            raise Rejected("RUN_VERIFICATION_REQUIRED")
+        state["completed"]=True
+        return state,{"status":"COMPLETED","candidate":candidate},None,False
 
     @staticmethod
     def _peer_target(state, p, allowed):

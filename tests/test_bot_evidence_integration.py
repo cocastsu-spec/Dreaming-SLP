@@ -94,3 +94,15 @@ class BotEvidenceIntegration(unittest.TestCase):
             issue("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"verify":True})
             result=issue(lead_id,"AcceptTask",taskId="T",attempt=1,digest=digest)
             self.assertEqual(result["data"]["status"],"ACCEPTED")
+            run_reader=Principal("operator",frozenset({"read@"+scope,"bot.record@bot/B"}))
+            with self.assertRaisesRegex(Rejected,"RUN_NOT_COMPLETED"):
+                runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])
+            candidate=kernel._accepted_digest(runtime.store.snapshot(run_reader,scope)["state"])
+            with self.assertRaisesRegex(Rejected,"RUN_VERIFICATION_REQUIRED"):
+                issue(lead_id,"CompleteRun",candidate=candidate)
+            with self.assertRaisesRegex(Rejected,"INDEPENDENT_VERIFIER_REQUIRED"):
+                issue("peer","VerifyRun",candidate=candidate,checks={"integration":True},evidence=[pending["callId"]])
+            issue("reviewer","VerifyRun",candidate=candidate,checks={"integration":True},evidence=[pending["callId"]])
+            final=issue(lead_id,"CompleteRun",candidate=candidate)
+            self.assertEqual(final["data"]["status"],"COMPLETED")
+            runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])

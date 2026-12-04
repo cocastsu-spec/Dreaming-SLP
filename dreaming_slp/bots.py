@@ -143,6 +143,9 @@ class Bots:
             known = db.execute("SELECT 1 FROM bot_wakes WHERE bot=? AND run=?", (bot, run)).fetchone()
             if not known:
                 raise Rejected("NOT_FOUND")
+            aggregate = db.execute("SELECT state FROM aggregates WHERE stream=?", ("run/"+run,)).fetchone()
+            if not aggregate or not json.loads(aggregate["state"]).get("completed"):
+                raise Rejected("RUN_NOT_COMPLETED")
             prior = db.execute("SELECT evidence FROM bot_run_results WHERE run=?", (run,)).fetchone()
             if prior is not None and prior["evidence"] != canonical(refs):
                 raise Rejected("IDEMPOTENCY_CONFLICT")
