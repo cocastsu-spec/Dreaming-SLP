@@ -7,3 +7,4 @@ data/
 artifacts/
 evidence/
 *.zip
+node_modules/

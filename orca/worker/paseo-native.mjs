@@ -4,9 +4,11 @@
  * No credentials, prompt, path or opaque session are written to public logs.
  */
 import { isAbsolute, normalize } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 const KEY = /^[A-Za-z0-9_-]{1,120}$/;
 const MODEL = /^(codex|claude|gemini|pi|omp|opencode|copilot)\/[A-Za-z0-9][A-Za-z0-9._:/-]{0,179}$/;
+const quietLogger = Object.freeze({debug(){}, info(){}, warn(){}, error(){}});
 const oid = value => typeof value === 'string' && KEY.test(value);
 const pathKey = item => typeof item === 'string' && isAbsolute(item)
   ? (process.platform === 'win32' ? normalize(item).toLowerCase() : normalize(item)) : null;
@@ -70,6 +72,18 @@ export class PaseoNative {
   }
 }
 
+async function loadNodePaseo() {
+  const [{createPaseoApi},{createHostClient}] = await Promise.all([
+    import('@getpaseo/client'), import('@getpaseo/client/node'),
+  ]);
+  return ({url,...config}) => {
+    const client = createHostClient(url,{...config,clientType:'cli',clientId:randomUUID()});
+    const api = createPaseoApi(client);
+    return {...api, connect:()=>client.connect(), getConnectionState:()=>client.getConnectionState(),
+      async close(){try {await api.dispose();} finally {await client.close();}}};
+  };
+}
+
 /** Explicit local SDK setup. Not called by panel initialization or a wake event. */
 export async function localPaseo({endpoint, authenticate, authorize, allowedModes, loadClient}) {
   if (typeof endpoint !== 'string' || typeof authenticate !== 'function' ||
@@ -80,7 +94,7 @@ export async function localPaseo({endpoint, authenticate, authorize, allowedMode
       url.username || url.password || url.search || url.hash || url.pathname !== '/ws') {
     throw new Error('PASEO_LOCAL_ENDPOINT_REQUIRED');
   }
-  const maker = loadClient ?? (async () => (await import('@getpaseo/client')).createPaseoClient);
+  const maker = loadClient ?? loadNodePaseo;
   let client;
   try {
     const create = await maker();
@@ -89,11 +103,51 @@ export async function localPaseo({endpoint, authenticate, authorize, allowedMode
       throw new Error('PASEO_NOT_CONFIGURED');
     }
     client = create({url:url.href, ...(password === undefined ? {} : {password}),
-      connectTimeoutMs:5000, reconnect:{enabled:false}});
+      connectTimeoutMs:5000, reconnect:{enabled:false}, logger:quietLogger});
     await client.connect();
   } catch {
     if (client?.close) {try {await client.close();} catch {}}
     throw new Error('PASEO_CONNECT_FAILED');
   }
   return {adapter:new PaseoNative(client,{authorize,allowedModes}), close:() => client.close()};
+}
+
+/** Read-only handshake of an explicitly configured daemon, never a provider turn. */
+export async function probeLocalPaseo({endpoint, loadClient}) {
+  const result = {transport:'not_tested', providerAuth:'not_tested', nativeTurn:'not_tested'};
+  const load = loadClient ?? loadNodePaseo;
+  let host;
+  try {
+    host = await localPaseo({
+      endpoint,
+      authenticate: async () => undefined,
+      authorize: async () => false,
+      allowedModes: new Map(),
+      loadClient: async () => {
+        try {
+          const create = await load();
+          if (typeof create !== 'function') throw new Error('bad export');
+          return create;
+        } catch {
+          result.transport = 'sdk_unavailable';
+          throw new Error('sdk unavailable');
+        }
+      },
+    });
+    if (host.adapter.client.getConnectionState?.()?.status === 'connected') {
+      result.transport = 'daemon_connected';
+    } else {
+      result.transport = 'daemon_unconfirmed';
+    }
+  } catch (error) {
+    if (result.transport === 'not_tested') {
+      result.transport = ['PASEO_INVALID_ENDPOINT','PASEO_LOCAL_ENDPOINT_REQUIRED'].includes(error.message)
+        ? 'invalid_endpoint' : 'connection_unavailable';
+    }
+  } finally {
+    if (host) {
+      try { await host.close(); } catch { result.transport = 'cleanup_unconfirmed'; }
+    }
+  }
+  return result;
 }

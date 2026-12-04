@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PaseoNative, localPaseo } from '../orca/worker/paseo-native.mjs';
+import { PaseoNative, localPaseo, probeLocalPaseo } from '../orca/worker/paseo-native.mjs';
 
 function fixture() {
   const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H'};
@@ -51,4 +51,22 @@ test('local client setup rejects public or credential-bearing endpoints before o
   const bound=await localPaseo({...config,endpoint:'ws://127.0.0.1:6767/ws'});
   assert.equal(attempts,1);
   await bound.close();
+});
+
+test('read-only preflight reports daemon transport separately and closes its client', async () => {
+  let closed=0;
+  const result=await probeLocalPaseo({endpoint:'ws://127.0.0.1:6767/ws',
+    loadClient:async()=>()=>({workspaces:{},agents:{},async connect(){},async close(){closed++;},
+      getConnectionState:()=>({status:'connected'})})});
+  assert.deepEqual(result,{transport:'daemon_connected',providerAuth:'not_tested',nativeTurn:'not_tested'});
+  assert.equal(closed,1);
+});
+
+test('preflight bounds failures and never reads dependencies for a non-local URL', async () => {
+  let loads=0;
+  const loadClient=async()=>{loads++;throw new Error('sensitive path');};
+  assert.equal((await probeLocalPaseo({endpoint:'ws://example.invalid/ws',loadClient})).transport,'invalid_endpoint');
+  assert.equal(loads,0);
+  assert.deepEqual(await probeLocalPaseo({endpoint:'ws://127.0.0.1:6767/ws',loadClient}),
+    {transport:'sdk_unavailable',providerAuth:'not_tested',nativeTurn:'not_tested'});
 });

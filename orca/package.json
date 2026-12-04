@@ -1,0 +1,8 @@
+{
+  "name": "dreaming-slp-optional-paseo-host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@getpaseo/client": "0.19.1"
+  }
+}
