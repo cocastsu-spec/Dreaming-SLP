@@ -19,7 +19,7 @@ class Effects:
     def __init__(self, store):
         self.store = store
 
-    def claim(self, actor, stream, *, kinds=None):
+    def claim(self, actor, stream, *, kinds=None, before_claim=None):
         self.store._authorize(actor, "dispatch", stream)
         params = [stream]
         where = "WHERE e.stream=? AND e.state='pending'"
@@ -37,9 +37,14 @@ class Effects:
                 + where + " ORDER BY e.rowid LIMIT 1", params).fetchone()
             if row is None:
                 return None
+            payload = json.loads(row["body"])
+            if before_claim is not None:
+                # A trusted in-process guard may check domain state atomically;
+                # it must never start a provider or perform external I/O.
+                before_claim(db,payload)
             token = str(uuid4())
             db.execute("UPDATE effects SET state='claimed',claim=? WHERE id=?", (token, row["id"]))
-            return Claim(row["id"], stream, row["generation"], token, json.loads(row["body"]))
+            return Claim(row["id"], stream, row["generation"], token, payload)
 
     def confirm(self, actor, claim, outcome):
         """Call only after authenticated adapter readback. An ACK alone is not verification."""

@@ -10,6 +10,7 @@ import json
 from .effects import Effects
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
+from .skills import SkillRegistry
 from .store import Rejected
 
 
@@ -24,6 +25,7 @@ class NativeLaunch:
     host: str | None = None
     adapter: str | None = None
     agent: str | None = None
+    loaded_skills: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class Dispatcher:
         self.effects = Effects(store)
         self.kernel = Kernel(store)
         self.native = NativeRegistry(store)
+        self.skills = SkillRegistry(store)
 
     def _intent(self, db, claim):
         row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
@@ -73,16 +76,39 @@ class Dispatcher:
             raise Rejected("DISPATCH_FENCED")
         return aggregate, task
 
-    def launch_once(self, host, run, adapter):
+    def launch_once(self, host, run, adapter, *, skill_scope=None, skill_runtime=None):
         """Consume one launch/revise intent, with explicit native ownership readback."""
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmNativeBinding",stream)
-        claim = self.effects.claim(host,stream,kinds=("launch","revise"))
+        def skills_for(db,task):
+            required = task.get("requiredSkills",[])
+            if not required:
+                return ()
+            if skill_scope is None or skill_runtime is None:
+                raise Rejected("SKILL_HOST_UNCONFIGURED")
+            return self.skills.dispatch_bindings(host,skill_scope,run,required,runtime=skill_runtime,connection=db)
+
+        def guard(db,payload):
+            state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+            task = json.loads(state["state"]).get("tasks",{}).get(payload.get("taskId"),{})
+            try:
+                skills_for(db,task)
+            except Rejected as exc:
+                raise Rejected("REQUIRED_SKILL_BLOCKED") from exc
+
+        try:
+            claim = self.effects.claim(host,stream,kinds=("launch","revise"),before_claim=guard)
+        except Rejected as exc:
+            if str(exc) != "REQUIRED_SKILL_BLOCKED":
+                raise
+            cause = str(exc.__cause__)
+            return {"status":"skill_blocked","reason":cause if cause.startswith("SKILL_") else "SKILL_POLICY_DENIED"}
         if claim is None:
             return {"status":"idle"}
         try:
             with self.store.transaction() as db:
                 _, task = self._intent(db,claim)
+                required_skills=skills_for(db,task)
                 operation=claim.payload["kind"]
                 previous = None
                 if operation == "revise":
@@ -94,16 +120,21 @@ class Dispatcher:
                     "effectId":claim.effect_id,"run":run,"generation":claim.generation,
                     "taskId":claim.payload["taskId"],"peer":task["peer"],"worktree":task["worktree"],
                     "attempt":task["attempt"],"contract":task["contract"],"binding":task["binding"],
+                    "requiredSkills":required_skills,
                 }
             native = adapter(request)
             if (type(native) is not NativeLaunch or native.started is not True or native.effect_id!=claim.effect_id or
                 native.peer!=claim.payload["peer"] or native.worktree!=claim.payload["worktree"]):
                 raise Rejected("NATIVE_READBACK_UNVERIFIED")
+            if native.loaded_skills != required_skills or (required_skills and native.provider != skill_runtime):
+                raise Rejected("SKILL_LOAD_READBACK_UNVERIFIED")
             if previous and (native.host,native.adapter,native.agent,native.provider,native.thread)!=(
                     previous.host,previous.adapter,previous.agent,previous.provider,previous.thread):
                 raise Rejected("NATIVE_READBACK_UNVERIFIED")
             with self.store.transaction() as db:
-                aggregate, _ = self._intent(db,claim)
+                aggregate, current = self._intent(db,claim)
+                if skills_for(db,current) != required_skills:
+                    raise Rejected("SKILL_LOAD_READBACK_UNVERIFIED")
                 receipt=self.kernel.command(host,run,"ConfirmNativeBinding",{
                     "key":"native-"+claim.effect_id,"version":aggregate["version"],"generation":claim.generation,
                     "payload":{"taskId":claim.payload["taskId"],"peer":native.peer,"worktree":native.worktree,

@@ -224,3 +224,66 @@ class DispatcherTests(unittest.TestCase):
             NativeTargetStop(effect,generation-1,target,True))
         self.assertEqual(reply["status"],"uncertain")
         self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+
+    def prepare_required_skill_task(self):
+        self.assertEqual(Dispatcher(self.store).launch_once(self.host,"R",self.launch)["status"],"applied")
+        self.send("lead","AddTask",4,taskId="with-skill",criteria=["fixture"],
+                  contract={"goal":"checked","scope":"local","output":"receipt"},requiredSkills=["docs-guide"])
+        return self.send("lead","Assign",5,taskId="with-skill",peer="peer2",reviewer="review",worktree="box2")
+
+    def install_required_fixture_pin(self, dispatcher):
+        from dreaming_slp.skills import package_digest
+        reg = dispatcher.skills
+        authors = Principal("author",frozenset({"skill.register@skills/project","skill.propose@skills/project"}))
+        reviewer = Principal("reviewer",frozenset({"skill.review@skills/project"}))
+        promoter = Principal("operator",frozenset({"skill.promote@skills/project","skill.revoke@skills/project"}))
+        manifest = {"id":"docs-guide","version":"1.0.0","source":"fixture","entry":"SKILL.md",
+                    "resources":["SKILL.md"],"runtimes":["codex"],"dependencies":{},"requires":[],
+                    "trust":"reviewed-source","license":"MIT"}
+        files = {"SKILL.md":b"benign fixture"}
+        digest = package_digest(manifest,files)
+        reg.register(authors,"project",manifest,files,expected_digest=digest)
+        proposal = reg.propose(authors,"project","docs-guide",digest,suite_digest="1"*64,objective="check fixture")
+        reg.review(reviewer,"project",proposal,suite_digest="1"*64,result_digest="2"*64,
+                   candidate_digest=digest,baseline_digest=None,passed=True)
+        reg.promote(promoter,"project",proposal)
+        self.host = Principal(self.host.subject,self.host.grants | {
+            "skill.load@skills/project","skill.pin@skills/project","skill.use@run/R"})
+        reg.pin(self.host,"project","R","docs-guide",runtime="codex")
+        return digest,promoter
+
+    def test_required_skill_blocks_before_claim_and_retries_after_exact_pin(self):
+        from dataclasses import replace
+        receipt = self.prepare_required_skill_task()
+        dispatcher=Dispatcher(self.store)
+
+        def should_not_launch(_):
+            self.fail("required skill absent")
+
+        self.assertEqual(dispatcher.launch_once(self.host,"R",should_not_launch),
+                         {"status":"skill_blocked","reason":"SKILL_HOST_UNCONFIGURED"})
+        with self.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM effects WHERE id=?",(receipt["effectId"],)).fetchone()[0],
+                             "pending")
+        with self.assertRaisesRegex(Rejected,"REQUIRED_SKILL_DISPATCH_ONLY"):
+            self.send("adapter","ConfirmNativeBinding",6,taskId="with-skill",peer="peer2",worktree="box2",
+                      provider="codex",thread="guessed",attempt=1)
+        digest,_ = self.install_required_fixture_pin(dispatcher)
+        self.assertEqual(dispatcher.launch_once(self.host,"R",should_not_launch,skill_scope="project",skill_runtime="pi"),
+                         {"status":"skill_blocked","reason":"SKILL_RUNTIME_UNSUPPORTED"})
+
+        def launch(req):
+            self.assertEqual(req["requiredSkills"],(("docs-guide",digest),))
+            return replace(self.launch(req),loaded_skills=req["requiredSkills"])
+
+        result=dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
+        self.assertEqual(result["status"],"applied")
+
+    def test_required_skill_readback_without_digest_is_uncertain(self):
+        self.prepare_required_skill_task()
+        dispatcher=Dispatcher(self.store)
+        self.install_required_fixture_pin(dispatcher)
+        result=dispatcher.launch_once(self.host,"R",self.launch,skill_scope="project",skill_runtime="codex")
+        self.assertEqual(result["status"],"uncertain")
+        task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["with-skill"]
+        self.assertIsNone(task["binding"])

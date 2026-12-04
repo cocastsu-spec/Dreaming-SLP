@@ -415,6 +415,24 @@ class SkillRegistry:
                             {"run": run, "runtime": runtime, "grantRevision": grant_revision})
             return SkillBinding(skill, digest, artifacts[digest][0]["entry"], run, scope, runtime, grant_revision)
 
+    def dispatch_bindings(self, actor, scope, run, required, *, runtime, connection):
+        """Check immutable pins under the dispatch transaction, never auto-install a skill."""
+        self._auth(actor,scope,"skill.load")
+        self.store._authorize(actor,"skill.use","run/" + _name(run))
+        _name(runtime)
+        verified = []
+        for skill in required:
+            saved = connection.execute("SELECT * FROM skill_pins WHERE scope=? AND run=? AND skill=?",
+                                       (scope,run,_name(skill))).fetchone()
+            if not saved:
+                raise Rejected("SKILL_BINDING_NOT_FOUND")
+            if saved["runtime"] != runtime:
+                raise Rejected("SKILL_RUNTIME_UNSUPPORTED")
+            artifacts = self._graph(connection,scope,saved["digest"],skill)
+            self._verify_runtime(actor,scope,runtime,artifacts)
+            verified.append((skill,saved["digest"]))
+        return tuple(verified)
+
     def load_resource(self, actor, scope, run, skill, resource, *, dependency=None):
         self._auth(actor, scope, "skill.load")
         self.store._authorize(actor, "skill.use", "run/" + _name(run))

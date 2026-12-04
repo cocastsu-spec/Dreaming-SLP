@@ -134,6 +134,10 @@ class Kernel:
                 raise Rejected("RUN_COMPLETED")
             if state.get("stopped") and name != "ConfirmRunStop":
                 raise Rejected("STOPPED")
+            if name == "ConfirmNativeBinding" and connection is None:
+                tid = identifier(payload.get("taskId"))
+                if state.get("tasks",{}).get(tid,{}).get("requiredSkills"):
+                    raise Rejected("REQUIRED_SKILL_DISPATCH_ONLY")
             result = actions[name](principal.subject, state, payload)
             if name == "StopPeer":
                 db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"
@@ -214,7 +218,7 @@ class Kernel:
         task_id = identifier(p.get("taskId"))
         goal = {k: request[k] for k in ("goal","scope","output","paths")}
         state, public, effect, fence = self._add(actor, state, {"taskId":task_id,"criteria":request["criteria"],
-                     "contract":goal,"dependencies":p.get("dependencies",[])})
+                     "contract":goal,"dependencies":p.get("dependencies",[]),"requiredSkills":p.get("requiredSkills",[])})
         request.update(status="ACCEPTED_BY_LEAD",taskId=task_id)
         return state, {"requestId":rid, **public}, effect, fence
 
@@ -234,7 +238,14 @@ class Kernel:
             not isinstance(contract, dict) or
             any(not isinstance(contract.get(k), str) or not contract[k].strip() for k in ("goal", "scope", "output"))):
             raise Rejected("VALIDATION")
-        state["tasks"][task] = {"dependencies": deps, "criteria": criteria, "contract": contract,
+        required = p.get("requiredSkills",[])
+        if not isinstance(required,list) or len(required)>16:
+            raise Rejected("VALIDATION")
+        from .skills import _name as skill_name
+        required = [skill_name(skill) for skill in required]
+        if len(set(required)) != len(required):
+            raise Rejected("VALIDATION")
+        state["tasks"][task] = {"dependencies": deps, "requiredSkills":sorted(required), "criteria": criteria, "contract": contract,
                                 "status": "READY", "attempt": 0, "history": []}
         return state, {"taskId": task, "status": "READY"}, None, False
 
