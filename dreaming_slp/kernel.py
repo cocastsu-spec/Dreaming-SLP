@@ -99,6 +99,42 @@ class Kernel:
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 
+    def goal_progress(self, principal, run_id):
+        """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
+        stream = "run/" + identifier(run_id)
+        snapshot = self.store.snapshot(principal,stream)
+        state = snapshot["state"]
+        tasks = state.get("tasks",{})
+        accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
+        pending = sum(request["status"]=="PENDING_LEAD" for request in state.get("taskRequests",{}).values())
+        proof = state.get("verification") or {}
+        try:
+            candidate = self._accepted_digest(state)
+        except Rejected:
+            candidate = None
+        gates = sorted(state.get("requiredGates",["integration"]))
+        checks = proof.get("checks",{})
+        current = candidate is not None and proof.get("candidate")==candidate and set(checks)==set(gates)
+        verdicts = [{"id":gate,"status":("PASS" if checks[gate] else "FAIL") if current else "NOT_VERIFIED"}
+                    for gate in gates]
+        if state.get("stopped"):
+            progress = "STOPPED" if (state.get("stopReceipt") or {}).get("status")=="STOPPED" else "STOPPING"
+        elif state.get("completed"):
+            progress = "COMPLETED"
+        elif pending:
+            progress = "WAITING_LEAD_REQUESTS"
+        elif candidate is None:
+            progress = "WAITING_TASKS"
+        elif not current:
+            progress = "NEEDS_VERIFICATION"
+        elif not all(checks.values()):
+            progress = "VERIFICATION_FAILED"
+        else:
+            progress = "READY_FOR_LEAD"
+        return {"run":run_id,"sequence":snapshot["sequence"],"generation":snapshot["generation"],
+                "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
+                "pendingLeadRequests":pending,"gates":verdicts}
+
     def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
         stream = "run/" + identifier(run_id)
         actions = {

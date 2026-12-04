@@ -95,6 +95,12 @@ class BotEvidenceIntegration(unittest.TestCase):
             result=issue(lead_id,"AcceptTask",taskId="T",attempt=1,digest=digest)
             self.assertEqual(result["data"]["status"],"ACCEPTED")
             run_reader=Principal("operator",frozenset({"read@"+scope,"bot.record@bot/B"}))
+            def progress():
+                from dreaming_slp.bridge import dispatch
+                return dispatch(runtime.store,run_reader,{"schemaVersion":1,"stream":scope,
+                                                         "operation":"GoalStatus","body":{}})
+            self.assertEqual(progress()["status"],"NEEDS_VERIFICATION")
+            self.assertEqual(progress()["gates"],[{"id":"integration","status":"NOT_VERIFIED"}])
             with self.assertRaisesRegex(Rejected,"RUN_NOT_COMPLETED"):
                 runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])
             candidate=kernel._accepted_digest(runtime.store.snapshot(run_reader,scope)["state"])
@@ -102,7 +108,15 @@ class BotEvidenceIntegration(unittest.TestCase):
                 issue(lead_id,"CompleteRun",candidate=candidate)
             with self.assertRaisesRegex(Rejected,"INDEPENDENT_VERIFIER_REQUIRED"):
                 issue("peer","VerifyRun",candidate=candidate,checks={"integration":True},evidence=[pending["callId"]])
+            issue("reviewer","VerifyRun",candidate=candidate,checks={"integration":False},evidence=[pending["callId"]])
+            self.assertEqual(progress()["status"],"VERIFICATION_FAILED")
+            self.assertEqual(progress()["gates"],[{"id":"integration","status":"FAIL"}])
+            self.assertNotIn(pending["callId"],str(progress()))
+            with self.assertRaisesRegex(Rejected,"RUN_VERIFICATION_REQUIRED"):
+                issue(lead_id,"CompleteRun",candidate=candidate)
             issue("reviewer","VerifyRun",candidate=candidate,checks={"integration":True},evidence=[pending["callId"]])
+            self.assertEqual(progress()["status"],"READY_FOR_LEAD")
             final=issue(lead_id,"CompleteRun",candidate=candidate)
             self.assertEqual(final["data"]["status"],"COMPLETED")
+            self.assertEqual(progress()["status"],"COMPLETED")
             runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])

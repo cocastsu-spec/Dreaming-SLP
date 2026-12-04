@@ -24,6 +24,19 @@ const taskDrafts = atom(new Map())
 const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
+type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
+  acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
+const goalStatus = atom<GoalStatus | null>(null)
+const goalLabels: Record<string,string> = {
+  WAITING_TASKS: 'Còn Task chưa được Lead nghiệm thu',
+  WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
+  NEEDS_VERIFICATION: 'Chờ kiểm thử tích hợp độc lập',
+  VERIFICATION_FAILED: 'Kiểm thử tích hợp chưa đạt',
+  READY_FOR_LEAD: 'Đã đạt kiểm thử, chờ Lead kết thúc Run',
+  COMPLETED: 'Run đã hoàn thành',
+  STOPPING: 'Đang chờ xác nhận dừng',
+  STOPPED: 'Run đã dừng, không phải hoàn thành',
+}
 type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: number | null,
   ageSeconds: number | null, needsRefresh: boolean,
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
@@ -39,6 +52,7 @@ async function act(action: () => Promise<void>) {
 async function selectRun(run: string) {
   const snapshot = await plugin.request('dreaming.snapshot', {run})
   const overview = summarizeRun(snapshot, run)
+  if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
@@ -198,12 +212,35 @@ function renderRunOverview() {
     <Text>Phân vai đã ghi nhận. Chưa có xác nhận cửa sổ hoặc phiên provider.</Text>
     <Heading>Đồ thị Task</Heading>
     <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
+    {renderGoalStatus(view.runId)}
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
     </Stack>)}
+  </Stack>
+}
+
+function renderGoalStatus(run: string) {
+  const latest = read(goalStatus)
+  const current = latest?.run === run ? latest : null
+  return <Stack gap="sm">
+    <Heading>Nghiệm thu mục tiêu</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      set(goalStatus,null)
+      const result = await plugin.request('dreaming.goalStatus',{run})
+      if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates)) {
+        throw new Error('UNVERIFIED_GOAL_STATUS')
+      }
+      set(goalStatus,result)
+    })}>Đọc trạng thái nghiệm thu</Button>
+    {current ? <Stack gap="sm">
+      <Text>{goalLabels[current.status]} · Sự kiện #{current.sequence}</Text>
+      <Text>Task đã nghiệm thu: {current.acceptedTaskCount}/{current.taskCount} · Yêu cầu chờ Lead: {current.pendingLeadRequests}</Text>
+      {current.gates.map(gate => <Text key={gate.id}>{gate.id}: {gate.status === 'PASS' ?
+        'Đạt' : gate.status === 'FAIL' ? 'Chưa đạt' : 'Chưa xác minh'}</Text>)}
+    </Stack> : null}
   </Stack>
 }
 

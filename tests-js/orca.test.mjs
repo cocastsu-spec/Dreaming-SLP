@@ -49,6 +49,8 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.deepEqual(await call('runs', {}), [run]);
   assert.equal(await call('ackCreate',{run}),true);
   assert.equal((await call('snapshot', {run})).state.objective, 'Đọc nội dung thử nghiệm');
+  assert.equal((await call('goalStatus',{run})).status,'WAITING_TASKS');
+  await assert.rejects(call('goalStatus',{run:'foreign'}),/SCOPE_DENIED/);
   await assert.rejects(call('snapshot', {run: 'foreign'}), /SCOPE_DENIED/);
   await assert.rejects(call('snapshot', {run}, {panel: {surface: 'panel', contributionId: 'other'}}), /SCOPE_DENIED/);
   const windowsPath = String.raw`D:\Dự án thử\đầu vào.md`;
@@ -58,6 +60,10 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.deepEqual(await call('requestTask',payload),draft);
   const selected = await call('snapshot',{run});
   assert.equal(draft.status,'PENDING_LEAD');
+  const goal=await call('goalStatus',{run});
+  assert.equal(goal.status,'WAITING_LEAD_REQUESTS');
+  assert.equal(goal.pendingLeadRequests,1);
+  assert.equal(goal.sequence,selected.sequence);
   assert.deepEqual(selected.state.taskRequests[draft.requestId].paths,[windowsPath]);
   assert.equal(Object.keys(selected.state.tasks).length,0);
   const log = await call('events',{run,after:0});
@@ -67,6 +73,7 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   await assert.rejects(call('events',{run:'foreign',after:0}),/SCOPE_DENIED/);
   assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
   assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
+  assert.equal((await call('goalStatus',{run})).status,'STOPPED');
   assert.equal((await call('snapshot', {run})).state.stopped, true);
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
   assert.equal(await call('ackBotCreate',{bot:bot.botId}),true);

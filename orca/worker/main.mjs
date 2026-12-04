@@ -22,7 +22,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'Events': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read'};
@@ -207,6 +207,11 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.goalStatus', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg,input.run,'GoalStatus',{},ctx.signal);
     }),
     orca.panels.handle('dreaming.events', async (input,ctx) => {
       checkContext(ctx);

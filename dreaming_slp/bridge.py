@@ -80,6 +80,8 @@ def dispatch(store, principal, request, *, native_activity_host=None):
         return Kernel(store).supervisor_overview(principal,run_id,body)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
+    if action == "GoalStatus" and not body:
+        return Kernel(store).goal_progress(principal,run_id)
     if action == "Events" and set(body) <= {"after", "limit"}:
         return store.events(principal, stream, **body)
     if action not in OPERATIONS or action == "read":
