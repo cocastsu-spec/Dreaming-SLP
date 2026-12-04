@@ -34,3 +34,5 @@ Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification 
 - Roll back only the isolated test profile: stop only the process launched for that test; remove only the candidate plugin directory and test profile you created. Verify the frozen product branch and production profile were untouched. Do not remove unrelated valid data or force-kill all Orca instances.
 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
+
+The optional CI job installs `requirements/windows-ci.txt` (pinned IANA timezone data) and runs staging only on Windows. A successful CI receipt does not certify the real Orca Desktop or vendor-provider acceptance.
