@@ -3,10 +3,13 @@
 Packages are maps of resource names to bytes, never extracted from an archive or
 executed here. Active versions are pointers; Run bindings remain immutable.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from uuid import uuid4
 
@@ -15,7 +18,7 @@ from .store import Rejected, canonical
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 _VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:[-+][a-zA-Z0-9.-]+)?\Z")
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
-_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in "123456789¹²³"),
+_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *(f"COM{n}" for n in "123456789¹²³"),
              *(f"LPT{n}" for n in "123456789¹²³")}
 _FIELDS = {"id", "version", "source", "entry", "resources", "runtimes", "dependencies",
            "requires", "trust", "license"}
@@ -44,7 +47,8 @@ def _path(value):
         raise Rejected("INVALID_SKILL_PATH")
     for segment in value.split("/"):
         if (not segment or segment[-1] in " ."
-                or segment.split(".", 1)[0].upper() in _RESERVED
+                or segment.split(".", 1)[0].rstrip(" ").upper() in _RESERVED
+                or re.search(r"~[0-9]+(?:\.|$)",segment)
                 or any(not c.isprintable() or c in '\\:<>?"|*' for c in segment)):
             raise Rejected("INVALID_SKILL_PATH")
     return value
@@ -86,6 +90,13 @@ def _manifest(value):
     paths = _list(value["resources"], _path)
     folded = {normalize("NFC", p.casefold()) for p in paths}
     # Reject case-insensitive aliases and file/directory collisions on Windows.
+    directories = {}
+    for path in paths:
+        parts = path.split("/")
+        for depth in range(1,len(parts)):
+            key = "/".join(parts[:depth])
+            if directories.setdefault(normalize("NFC",key.casefold()),key) != key:
+                raise Rejected("INVALID_SKILL_PATH")
     if (entry not in paths or len(folded) != len(paths)
             or any("/".join(p.split("/")[:i]) in folded for p in folded for i in range(1, p.count("/") + 1))):
         raise Rejected("INVALID_SKILL_PATH")
@@ -129,6 +140,17 @@ class SkillBinding:
     scope: str
     runtime: str
     grant_revision: int
+
+
+@dataclass(frozen=True)
+class StagedSkill:
+    binding: SkillBinding
+    root: Path
+    entry: Path
+    dependency_entries: tuple[tuple[str, Path], ...]
+
+
+_DOCUMENT_SUFFIXES = frozenset({".md",".txt",".json",".yaml",".yml",".csv"})
 
 
 class SkillRegistry:
@@ -415,3 +437,57 @@ class SkillRegistry:
             if resource not in files:
                 raise Rejected("SKILL_RESOURCE_NOT_FOUND")
             return files[resource]
+
+    @contextmanager
+    def stage_document_skill(self, actor, binding, *, scratch):
+        """Yield an ephemeral text-only copy for a trusted host; never run or install it."""
+        if type(binding) is not SkillBinding:
+            raise Rejected("SKILL_BINDING_CONFLICT")
+        self._auth(actor,binding.scope,"skill.load")
+        self.store._authorize(actor,"skill.use","run/" + _name(binding.run))
+        _name(binding.skill)
+        scratch = Path(scratch)
+        if not scratch.is_absolute() or not scratch.is_dir() or scratch.resolve() != scratch:
+            raise Rejected("SKILL_STAGING_ROOT_INVALID")
+        with self.store.transaction() as db:
+            saved = db.execute("SELECT * FROM skill_pins WHERE scope=? AND run=? AND skill=?",
+                               (binding.scope,binding.run,binding.skill)).fetchone()
+            if saved is None or (saved["digest"],saved["runtime"],saved["revision"]) != (
+                binding.digest,binding.runtime,binding.grant_revision
+            ):
+                raise Rejected("SKILL_BINDING_CONFLICT")
+            artifacts = self._graph(db,binding.scope,binding.digest,binding.skill)
+            if artifacts[binding.digest][0]["entry"] != binding.entry:
+                raise Rejected("SKILL_BINDING_CONFLICT")
+            self._verify_runtime(actor,binding.scope,binding.runtime,artifacts)
+        for manifest, files in artifacts.values():
+            if Path(manifest["entry"]).suffix.casefold() != ".md":
+                raise Rejected("SKILL_DOCUMENT_ONLY")
+            for name, raw in files.items():
+                if Path(name).suffix.casefold() not in _DOCUMENT_SUFFIXES:
+                    raise Rejected("SKILL_DOCUMENT_ONLY")
+                try:
+                    if b"\0" in raw or raw.startswith(b"#!"):
+                        raise Rejected("SKILL_DOCUMENT_ONLY")
+                    raw.decode("utf-8")
+                except UnicodeError:
+                    raise Rejected("SKILL_DOCUMENT_ONLY") from None
+        with TemporaryDirectory(prefix="slp-document-skill-",dir=scratch) as work:
+            root = Path(work)
+            for digest, (_, files) in artifacts.items():
+                for name, raw in files.items():
+                    destination = root/digest/name
+                    destination.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                    with destination.open("xb") as output:
+                        output.write(raw)
+            dependencies = tuple(sorted((manifest["id"],root/digest/manifest["entry"])
+                                        for digest,(manifest,_) in artifacts.items() if digest != binding.digest))
+            # Copying is outside the DB transaction. A revoked package must
+            # not be handed off if revocation happened while files were copied.
+            with self.store.transaction() as db:
+                for digest in artifacts:
+                    row = db.execute("SELECT revoked FROM skill_versions WHERE scope=? AND digest=?",
+                                     (binding.scope,digest)).fetchone()
+                    if row is None or row["revoked"]:
+                        raise Rejected("SKILL_REVOKED")
+            yield StagedSkill(binding,root,root/binding.digest/binding.entry,dependencies)

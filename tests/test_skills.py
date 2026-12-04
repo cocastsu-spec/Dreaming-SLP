@@ -1,4 +1,7 @@
+from dataclasses import replace
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -212,3 +215,45 @@ class SkillTests(unittest.TestCase):
         self.review(p, passed=False)
         with self.assertRaisesRegex(Rejected, "SKILL_PROMOTION_DENIED"):
             self.registry.promote(self.operator, self.scope, p)
+
+    def test_document_staging_preserves_relative_bytes_for_two_host_readers(self):
+        dep = self.put(make_manifest(skill="library"))
+        dig = self.put(make_manifest(deps={"library":dep}))
+        self.activate(dig)
+        for run, runtime in (("r1","codex"),("r2","pi")):
+            binding = self.pin(run,runtime=runtime)
+            with self.registry.stage_document_skill(self.runner,binding,scratch=self.store.path.parent) as stage:
+                self.assertEqual(stage.binding.runtime,runtime)
+                self.assertEqual(stage.entry.read_bytes(),self.files["docs/SKILL.md"])
+                self.assertEqual(stage.dependency_entries,(("library",stage.root/dep/"docs/SKILL.md"),))
+                raw = subprocess.check_output([sys.executable,"-I","-B","-c",
+                    "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('sample.txt').read_bytes())"],
+                    cwd=stage.entry.parent,timeout=10)
+                self.assertEqual(raw,self.files["docs/sample.txt"])
+            self.assertFalse(stage.root.exists())
+
+    def test_document_staging_requires_live_pin_and_does_not_export_scripts(self):
+        manifest=make_manifest()
+        manifest["resources"].append("docs/worker.py")
+        files={**self.files,"docs/worker.py":b"raise RuntimeError('never run')"}
+        digest=self.put(manifest,files=files)
+        self.activate(digest)
+        binding=self.pin("r1")
+        scratch=self.store.path.parent
+        for bad in (replace(binding,entry="docs/sample.txt"),replace(binding,grant_revision=99)):
+            with self.assertRaisesRegex(Rejected,"SKILL_BINDING_CONFLICT"):
+                with self.registry.stage_document_skill(self.runner,bad,scratch=scratch):
+                    self.fail("wrong binding staged")
+        with self.assertRaisesRegex(Rejected,"SKILL_DOCUMENT_ONLY"):
+            with self.registry.stage_document_skill(self.runner,binding,scratch=scratch):
+                self.fail("script staged")
+        self.assertEqual(list(scratch.glob("slp-document-skill-*")),[])
+        self.registry.revoke(self.operator,self.scope,"guide",digest,reason="fixture")
+        with self.assertRaisesRegex(Rejected,"SKILL_REVOKED"):
+            with self.registry.stage_document_skill(self.runner,binding,scratch=scratch):
+                self.fail("revoked skill staged")
+
+    def test_document_paths_reject_windows_prefix_case_and_short_alias(self):
+        for name in ("DOCS/other.txt","docs/CONIN$.txt","docs/AUX .txt","docs/FOLDER~1/data.txt"):
+            with self.subTest(name=name),self.assertRaisesRegex(Rejected,"INVALID_SKILL_PATH"):
+                package_digest({**make_manifest(),"resources":[*self.files,name]}, {})
