@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "src/panel.tsx")
+PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "src/panel.tsx", "src/activity.mjs")
 RUNTIME_FILES = ("__init__.py", "accounts.py", "bridge.py", "effects.py",
                  "kernel.py", "native_probe.py", "runbox.py", "store.py")
 
