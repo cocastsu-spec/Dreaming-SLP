@@ -80,6 +80,12 @@ export default function Panel() {
       })}>Stop</Button>
     </Row>)}
     {renderTaskRequest()}
+    <Heading>Provider Diagnostics</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const report = await plugin.request('dreaming.providerProbe', {provider: 'codex'})
+      set(status, 'Codex: ' + report.transport + (report.ephemeralStart ? ' · ephemeral: ' + report.ephemeralStart : '')
+        + ' · Không dùng tài khoản hay chạy model.')
+    })}>Kiểm tra Codex cục bộ</Button>
     <Heading>Bot Factory</Heading>
     <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => set(botGoal, v)} />
     <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => set(botBudget, v)} />

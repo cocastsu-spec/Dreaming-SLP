@@ -29,6 +29,14 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = ['-B', '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
+  return pythonJson(cfg, args, input, signal, 15000, message => {
+    if (message?.ok === true) return message.result;
+    throw new Error(typeof message?.error === 'string' && /^[A-Z_]{1,40}$/.test(message.error)
+      ? message.error : 'INVALID_BRIDGE_RESPONSE');
+  });
+}
+
+async function pythonJson(cfg, args, input, signal, timeout, validate) {
   return new Promise((done, fail) => {
     const child = spawn(cfg.python, args, {cwd: cfg.source, shell: false, windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'], signal, env: Object.fromEntries(
@@ -36,7 +44,7 @@ export async function bridge(cfg, run, operation, body, signal) {
       )});
     let received = 0;
     const chunks = [];
-    const timer = setTimeout(() => {child.kill(); fail(new Error('OUTCOME_UNCERTAIN'));}, 15000);
+    const timer = setTimeout(() => {child.kill(); fail(new Error('OUTCOME_UNCERTAIN'));}, timeout);
     child.stdin.on('error', () => {clearTimeout(timer); fail(new Error('OUTCOME_UNCERTAIN'));});
     child.on('error', () => {clearTimeout(timer); fail(new Error('BRIDGE_UNAVAILABLE'));});
     child.stdout.on('data', chunk => {
@@ -47,14 +55,29 @@ export async function bridge(cfg, run, operation, body, signal) {
     child.on('close', code => {
       clearTimeout(timer);
       if (code !== 0) return fail(new Error('OUTCOME_UNCERTAIN'));
-      try {
-        const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (message.ok === true) done(message.result);
-        else fail(new Error(typeof message.error === 'string' && /^[A-Z_]{1,40}$/.test(message.error)
-          ? message.error : 'INVALID_BRIDGE_RESPONSE'));
-      } catch {fail(new Error('INVALID_BRIDGE_RESPONSE'));}
+      let message;
+      try {message = JSON.parse(Buffer.concat(chunks).toString('utf8'));}
+      catch {return fail(new Error('INVALID_BRIDGE_RESPONSE'));}
+      try {done(validate(message));} catch (err) {fail(err);}
     });
     child.stdin.end(input);
+  });
+}
+
+export async function probeCodex(cfg, signal) {
+  if (![cfg.python,cfg.source].every(p => typeof p === 'string' && isAbsolute(p))) {
+    throw new Error('INVALID_RUNTIME_CONFIG');
+  }
+  if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex)) return {provider:'codex', transport:'unconfigured'};
+  const args=['-B','-m','dreaming_slp.native_probe',cfg.codex];
+  return pythonJson(cfg,args,'',signal,20000,reply => {
+    const state=new Set(['initialized','not_tested','sandbox_unavailable','unavailable','rejected',
+      'verified','unconfirmed','timeout','invalid_transport']);
+    if (!reply || !state.has(reply.transport) || !state.has(reply.ephemeral_start) ||
+        reply.provider_auth !== 'not_tested' || reply.native_turn !== 'not_tested') {
+      throw new Error('INVALID_BRIDGE_RESPONSE');
+    }
+    return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start};
   });
 }
 
@@ -80,6 +103,11 @@ export function register(orca, cfg) {
   }
   return [
     orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
+    orca.panels.handle('dreaming.providerProbe', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'provider' || input.provider !== 'codex') throw new Error('VALIDATION');
+      return probeCodex(cfg,ctx.signal);
+    })),
     orca.panels.handle('dreaming.runs', (_, ctx) => {checkContext(ctx); return list();}),
     orca.panels.handle('dreaming.create', (input, ctx) => serialize(async () => {
       checkContext(ctx);
@@ -160,7 +188,7 @@ export function register(orca, cfg) {
 let handles = [];
 export default function activate(orca) {
   handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
-    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA});
+    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX});
 }
 export function deactivate() {
   for (const handle of handles.splice(0)) handle.dispose();

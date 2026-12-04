@@ -17,6 +17,9 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   const context = {panel: {surface: 'panel', contributionId: 'slp-control'}};
   const call = (operation, input, ctx = context) => routes.get('dreaming.' + operation)(input, ctx);
   assert.equal((await call('health', {})).backend, 'paths-present');
+  assert.deepEqual(await call('providerProbe',{provider:'codex'}),{provider:'codex',transport:'unconfigured'});
+  await assert.rejects(call('providerProbe',{provider:'codex',path:'untrusted'}),/VALIDATION/);
+  await assert.rejects(call('providerProbe',{provider:'codex'},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
   const run = await call('create', {objective: 'Đọc nội dung thử nghiệm'});
   assert.deepEqual(await call('runs', {}), [run]);
   assert.equal((await call('snapshot', {run})).state.objective, 'Đọc nội dung thử nghiệm');
