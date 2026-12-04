@@ -1,0 +1,120 @@
+"""Authenticated local SQLite snapshots. Restore always creates a fresh database."""
+from contextlib import closing
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from tempfile import TemporaryDirectory
+
+from .memory import Memory
+from .store import Rejected, Store, canonical
+
+
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_HEX = re.compile(r"[a-f0-9]{64}\Z")
+_MAX = 256 * 1024 * 1024
+
+
+def _digest(file):
+    check = sha256()
+    count = 0
+    with file.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024),b""):
+            count += len(block)
+            if count > _MAX:
+                raise Rejected("CHECKPOINT_TOO_LARGE")
+            check.update(block)
+    return check.hexdigest(), count
+
+
+def _safe(root, name):
+    if not isinstance(name, str) or not _ID.fullmatch(name):
+        raise Rejected("VALIDATION")
+    entry = root / name
+    if entry.resolve() != entry:
+        raise Rejected("UNSAFE_CHECKPOINT_PATH")
+    return entry
+
+
+class Checkpoints:
+    def __init__(self, store, root):
+        self.store = store
+        self.root = Path(root).absolute()
+        self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if self.root.resolve() != self.root:
+            raise Rejected("UNSAFE_CHECKPOINT_PATH")
+
+    def capture(self, actor, name):
+        self.store._authorize(actor,"checkpoint.capture","system")
+        directory = _safe(self.root,name)
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError as exc:
+            raise Rejected("CHECKPOINT_EXISTS") from exc
+        # The manifest is the final commit marker. An interrupted/failed copy cannot be opened as complete.
+        db_file = directory/"state.sqlite"
+        fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        os.close(fd)
+        actual = Path(self.store.path).absolute()
+        with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
+            source.backup(candidate)
+            if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise Rejected("CHECKPOINT_INVALID")
+            schema = candidate.execute("PRAGMA user_version").fetchone()[0]
+        checksum,size = _digest(db_file)
+        path = directory/"manifest.json"
+        fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            f.write(canonical({"version":1,"schema":schema,"sha256":checksum,"size":size}))
+            f.flush()
+            os.fsync(f.fileno())
+        return {"checkpoint":name,"sha256":checksum,"size":size}
+
+    def restore(self, actor, name, *, destination):
+        self.store._authorize(actor,"checkpoint.restore","system")
+        self.store._authorize(actor,"memory.backup","system")
+        # Read current tombstones from the active store, never from the backup or the caller.
+        directory = _safe(self.root,name)
+        manifest_path, source = directory/"manifest.json",directory/"state.sqlite"
+        if any(p.resolve()!=p or not p.is_file() for p in (manifest_path,source)):
+            raise Rejected("CHECKPOINT_INCOMPLETE")
+        with manifest_path.open("rb") as f:
+            raw = f.read(4097)
+        try:
+            manifest = json.loads(raw) if len(raw)<=4096 else None
+        except (ValueError,RecursionError):
+            manifest = None
+        if (not isinstance(manifest,dict) or set(manifest)!={"version","schema","sha256","size"} or
+            manifest["version"] != 1 or not isinstance(manifest["sha256"],str) or not _HEX.fullmatch(manifest["sha256"]) or
+            type(manifest["size"]) is not int or type(manifest["schema"]) is not int):
+            raise Rejected("CHECKPOINT_INVALID")
+        dest = Path(destination).absolute()
+        if dest.resolve()!=dest or not dest.parent.is_dir() or dest.exists():
+            raise Rejected("RESTORE_DESTINATION_NOT_FRESH")
+        with TemporaryDirectory(prefix=".dreaming-restore-",dir=dest.parent) as leaf:
+            staged=Path(leaf)/"state.sqlite"
+            fd=os.open(staged,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with source.open("rb") as original, os.fdopen(fd,"wb") as output:
+                remaining = _MAX
+                for block in iter(lambda: original.read(1024*1024),b""):
+                    remaining -= len(block)
+                    if remaining<0:
+                        raise Rejected("CHECKPOINT_TOO_LARGE")
+                    output.write(block)
+            if _digest(staged)!=(manifest["sha256"],manifest["size"]):
+                raise Rejected("CHECKPOINT_CHECKSUM")
+            with closing(sqlite3.connect(staged)) as verify:
+                if (verify.execute("PRAGMA quick_check").fetchone()[0]!="ok" or
+                    verify.execute("PRAGMA user_version").fetchone()[0]!=manifest["schema"]):
+                    raise Rejected("CHECKPOINT_INVALID")
+            restored = Store(staged)
+            Memory(restored,restored_tombstones=Memory(self.store).tombstones(actor))
+            try:
+                os.link(staged,dest)
+            except FileExistsError as exc:
+                raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
+            except OSError as exc:
+                raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
+        return {"checkpoint":name,"status":"restored","sourceUnchanged":True}
