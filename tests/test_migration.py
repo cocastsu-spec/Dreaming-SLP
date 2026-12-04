@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.migration import Migrations
+from dreaming_slp.migration import Migrations, NativeUnchangedMove
 from dreaming_slp.providers import Binding
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -72,8 +72,11 @@ class MigrationTests(unittest.TestCase):
                          {"migrationId":self.mid,"state":"fenced","verdict":None})
         self.assertEqual(self.check(self.target), {"state":"fenced","verdict":None})
         self.assertEqual(Migrations(Store(self.path)).reconcile(self.actor,"R",self.mid)["state"],"fenced")
+        with self.assertRaisesRegex(Rejected,"STOPPED"):
+            self.api.reconcile_unchanged(self.actor,"R",self.mid,
+                                         lambda *_:self.fail("must not call provider after Stop"))
 
-    def test_attempt_change_fences_late_readback_but_does_not_retry_uncertain_native_move(self):
+    def advance_attempt(self):
         kernel=Kernel(self.store)
 
         def send(subject, action, version, **payload):
@@ -86,7 +89,43 @@ class MigrationTests(unittest.TestCase):
         send("reviewer","Review",5,taskId="T",attempt=1,digest=proof,checks={"fixture":False},findings=["fix"])
         send("L","RequestRevision",6,taskId="T",attempt=1,digest=proof)
         send("worker","ConfirmNativeBinding",7,taskId="T",attempt=2,peer="E",worktree="W",provider="codex",thread="native-thread")
+
+    def test_attempt_change_fences_late_readback_but_does_not_retry_uncertain_native_move(self):
+        self.advance_attempt()
         self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
         self.assertEqual(self.check(self.target),{"state":"fenced","verdict":None})
         with self.assertRaisesRegex(Rejected,"MIGRATION_RECONCILIATION_REQUIRED"):
             self.api.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="replay-new")
+        for proof_row in (
+            NativeUnchangedMove("other-move",self.current,False,False),
+            NativeUnchangedMove(self.mid,self.target,False,False),
+            NativeUnchangedMove(self.mid,self.current,True,False),
+            NativeUnchangedMove(self.mid,self.current,False,True),
+        ):
+            with self.assertRaisesRegex(Rejected,"NATIVE_RECONCILIATION_UNVERIFIED"):
+                self.api.reconcile_unchanged(self.actor,"R",self.mid,lambda *_:proof_row)
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.api.reconcile_unchanged(Principal("observer",frozenset({"migration.manage@run/R"})),"R",self.mid,
+                                         lambda *_:self.fail("must authenticate attestation first"))
+        unchanged=self.api.reconcile_unchanged(self.actor,"R",self.mid,
+                                              lambda mid,binding:NativeUnchangedMove(mid,binding,False,False))
+        self.assertEqual(unchanged,{"migrationId":self.mid,"state":"reconciled","verdict":"native_unchanged"})
+        self.api=Migrations(Store(self.path))
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid),unchanged)
+        self.assertEqual(self.check(self.target),{"state":"fenced","verdict":None})
+        next_move=self.api.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="new-intent")
+        self.assertEqual(next_move["state"],"pending")
+        self.assertNotEqual(next_move["migrationId"],self.mid)
+
+    def test_stop_during_readback_cannot_clear_a_fence(self):
+        self.advance_attempt()
+        self.api.reconcile(self.actor,"R",self.mid)
+
+        def stop_during_readback(mid,binding):
+            Kernel(self.store).command(self.actor,"R","StopRun",{
+                "version":8,"generation":1,"key":"during-proof","payload":{}})
+            return NativeUnchangedMove(mid,binding,False,False)
+
+        with self.assertRaisesRegex(Rejected,"STOPPED"):
+            self.api.reconcile_unchanged(self.actor,"R",self.mid,stop_during_readback)
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")

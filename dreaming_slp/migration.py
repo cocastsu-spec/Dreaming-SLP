@@ -1,11 +1,19 @@
 """Durable migration intents and Stop fencing; an adapter must supply native readback."""
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import json
 from uuid import UUID, uuid4
 
 from .kernel import identifier
 from .providers import Binding, continuity
 from .store import Rejected, canonical
+
+
+@dataclass(frozen=True)
+class NativeUnchangedMove:
+    migration_id: str
+    current: Binding
+    pending: bool
+    applied: bool
 
 
 class Migrations:
@@ -74,6 +82,55 @@ class Migrations:
             db.execute("UPDATE provider_moves SET state='fenced' WHERE id=? AND state='pending'",(migration_id,))
             return {"migrationId":migration_id,"state":"fenced","verdict":None}
 
+    def reconcile_unchanged(self, actor, run, migration_id, readback):
+        """A trusted adapter may clear a fence only on exact, idle, unchanged proof.
+
+        The readback must be read-only and attest the specific provider move;
+        a session/account snapshot alone cannot rule out a queued switch.
+        """
+        identifier(run)
+        if not isinstance(migration_id,str) or not callable(readback):
+            raise Rejected("VALIDATION")
+        self.store._authorize(actor,"migration.attest","run/"+run)
+
+        def snapshot(db):
+            row = db.execute("SELECT * FROM provider_moves WHERE id=? AND run=?",(migration_id,run)).fetchone()
+            if row is None:
+                raise Rejected("NOT_FOUND")
+            if row["state"] not in {"fenced","reconciled"}:
+                raise Rejected("INVALID_TRANSITION")
+            if row["state"] == "reconciled":
+                return row,None,None
+            generation,state = self._state(db,run)
+            original = Binding(**json.loads(row["original"]))
+            task = state.get("tasks",{}).get(row["task"],{})
+            identity = {key:getattr(original,key) for key in ("provider","thread","worktree","peer")}
+            if (generation!=row["run_epoch"] or task.get("binding")!=identity or
+                task.get("status") not in {"IN_PROGRESS","REVIEWING"} or type(task.get("attempt")) is not int):
+                raise Rejected("NATIVE_RECONCILIATION_UNAVAILABLE")
+            return row,original,task["attempt"]
+
+        with self.store.transaction() as db:
+            row,original,attempt = snapshot(db)
+            if original is None:
+                return self._view(row)
+        try:
+            native = readback(migration_id,original)
+        except Exception as exc:
+            raise Rejected("NATIVE_RECONCILIATION_UNAVAILABLE") from exc
+        if (type(native) is not NativeUnchangedMove or native.migration_id!=migration_id or
+            native.current!=original or native.pending is not False or native.applied is not False):
+            raise Rejected("NATIVE_RECONCILIATION_UNVERIFIED")
+        with self.store.transaction() as db:
+            row,current,current_attempt = snapshot(db)
+            if current is None:
+                return self._view(row)
+            if current!=original or current_attempt!=attempt:
+                raise Rejected("STALE_RECONCILIATION")
+            db.execute("UPDATE provider_moves SET state='reconciled',verdict='native_unchanged' WHERE id=? AND state='fenced'",
+                       (migration_id,))
+            return {"migrationId":migration_id,"state":"reconciled","verdict":"native_unchanged"}
+
     def begin(self, actor, current, *, target_account, session_epoch, operation_key):
         if (not isinstance(current, Binding) or not isinstance(target_account, str) or target_account == current.account or
             type(session_epoch) is not int or session_epoch <= current.generation or not isinstance(operation_key,str) or
@@ -131,7 +188,7 @@ class Migrations:
             row = db.execute("SELECT * FROM provider_moves WHERE id=? AND run=?", (migration_id,observed.run)).fetchone()
             if not row:
                 raise Rejected("NOT_FOUND")
-            if row["state"] == "fenced":
+            if row["state"] in {"fenced","reconciled"}:
                 return {"state":"fenced","verdict":None}
             try:
                 version, state = self._state(db, observed.run)
