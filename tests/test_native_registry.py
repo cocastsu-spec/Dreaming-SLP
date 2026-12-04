@@ -92,3 +92,62 @@ class NativeRegistryTests(unittest.TestCase):
         self.send("lead","StopRun")
         stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
         self.assertEqual(self.registry.targets_for_run_stop(stopper,"R",2),((),("peer",)))
+
+    def supervisor_request(self, auto_observe, *, subject="supervisor", host=None, body=None):
+        from dreaming_slp.bridge import dispatch
+        return dispatch(self.store, Principal(subject,frozenset({"SupervisorOverview@run/R"})),
+                        {"schemaVersion":1,"stream":"run/R","operation":"SupervisorOverview",
+                         "body":{"taskId":"T"} if body is None else body},
+                        native_activity_host=(self.host if host is None else host, auto_observe))
+
+    def test_supervisor_sees_activity_but_not_raw_native_identity(self):
+        from dreaming_slp.native_registry import NativeActivity
+        self.registry.bind(self.host,self.target)
+
+        def observe(target):
+            self.assertEqual(self.target,target)
+            return NativeActivity(target,"running","reported_active")
+
+        result=self.supervisor_request(observe)
+        self.assertEqual(result["nativeActivity"], {"status":"running","activeTurn":"reported_active",
+            "source":"TRUSTED_HOST_OBSERVATION","stopProof":"NOT_TESTED"})
+        for field in ("agent","thread","worktree"):
+            self.assertNotIn(field,str(result))
+        self.assertEqual(result["providerTranscript"],"NOT_CONNECTED")
+
+    def test_supervisor_does_not_invoke_host_for_foreign_role_scope_or_unselected_task(self):
+        self.registry.bind(self.host,self.target)
+
+        def no_read(_target):
+            self.fail("Must not look up provider")
+
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.supervisor_request(no_read,subject="lead")
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            self.supervisor_request(no_read,host=Principal("worker",frozenset({"native.resolve@run/R"})))
+        self.assertNotIn("nativeActivity",self.supervisor_request(no_read,body={}))
+
+    def test_supervisor_discards_observation_if_stop_changes_generation_mid_read(self):
+        from dreaming_slp.native_registry import NativeActivity
+        self.registry.bind(self.host,self.target)
+
+        def stop_then_observe(target):
+            self.send("lead","StopRun")
+            return NativeActivity(target,"idle","reported_none")
+
+        result=self.supervisor_request(stop_then_observe)
+        self.assertEqual(result["generation"],2)
+        self.assertEqual(result["stopStatus"],"STOPPING")
+        self.assertEqual(result["nativeActivity"],{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
+
+    def test_supervisor_drops_provider_failure_or_wrong_target_without_raw_error(self):
+        from dreaming_slp.native_registry import NativeActivity
+        self.registry.bind(self.host,self.target)
+
+        def broken(_target):
+            raise RuntimeError("private provider error")
+
+        foreign=lambda target: NativeActivity(replace(target,thread="replacement"),"idle","reported_none")
+        for observe in (broken, foreign, lambda _target:{"status":"idle","raw":"secret"}):
+            activity=self.supervisor_request(observe)["nativeActivity"]
+            self.assertEqual(activity,{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})

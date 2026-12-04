@@ -19,7 +19,7 @@ OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "Reques
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage"}
 
 
-def dispatch(store, principal, request):
+def dispatch(store, principal, request, *, native_activity_host=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -46,6 +46,12 @@ def dispatch(store, principal, request):
     if action == "LeadRequests":
         return Kernel(store).lead_requests(principal,run_id,body)
     if action == "SupervisorOverview":
+        if native_activity_host is not None and set(body) == {"taskId"}:
+            # Supplied in-process by the trusted host, never from the stdio request.
+            from .native_registry import NativeRegistry
+            actor, observe = native_activity_host
+            return NativeRegistry(store).supervisor_activity(
+                principal, actor, run_id, body["taskId"], observe)
         return Kernel(store).supervisor_overview(principal,run_id,body)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
