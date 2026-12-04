@@ -63,6 +63,33 @@ export class PaseoNative {
     return {workspace:'verified',providerAuth:'not_tested',nativeTurn:'not_tested'};
   }
 
+  async inspectProvider(binding, providerModel) {
+    await this.check(binding,'inspect-provider');
+    if (typeof providerModel !== 'string' || !MODEL.test(providerModel) ||
+        typeof this.client.providers?.waitForReady !== 'function') {
+      throw new Error('PASEO_PROFILE_NOT_APPROVED');
+    }
+    await this.workspace(binding);
+    await this.check(binding,'inspect-provider');
+    this.checkHost(binding);
+    const separator=providerModel.indexOf('/');
+    const provider=providerModel.slice(0,separator), model=providerModel.slice(separator+1);
+    let snapshot;
+    try {
+      snapshot = await this.client.providers.waitForReady({cwd:binding.cwd,timeoutMs:5000});
+    } catch {
+      throw new Error('PASEO_PROVIDER_DISCOVERY_UNAVAILABLE');
+    }
+    await this.check(binding,'inspect-provider');
+    this.checkHost(binding);
+    const matches = Array.isArray(snapshot?.entries) ? snapshot.entries.filter(row=>row?.provider===provider) : [];
+    const row = matches.length===1 ? matches[0] : null;
+    const status = row?.enabled === false ? 'disabled'
+      : ['ready','loading','error','unavailable'].includes(row?.status) ? row.status : 'unknown';
+    return {discovery:status, modelListed:status==='ready' && Array.isArray(row.models)
+      ? row.models.some(item=>item?.id===model) : null,providerAuth:'not_tested',nativeTurn:'not_tested'};
+  }
+
   async create(binding, {providerModel, approvalMode, thinking, operationId}) {
     await this.check(binding,'create');
     const allowed = this.allowedModes.get(providerModel);

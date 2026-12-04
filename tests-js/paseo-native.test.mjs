@@ -101,3 +101,24 @@ test('host change while workspace refresh is pending never creates an agent', as
     /DAEMON_MISMATCH/);
   assert.equal(f.created.length,0);
 });
+
+test('provider discovery scopes the daemon read to its exact workspace and returns only observations', async () => {
+  const f=fixture();
+  f.api.client.providers={waitForReady:async opts=>{
+    assert.deepEqual(opts,{cwd:f.binding.cwd,timeoutMs:5000});
+    return {entries:[{provider:'codex',enabled:true,status:'ready',models:[{id:'namespace/model'}],error:'private'}]};
+  }};
+  assert.deepEqual(await f.api.inspectProvider(f.binding,'codex/namespace/model'),
+    {discovery:'ready',modelListed:true,providerAuth:'not_tested',nativeTurn:'not_tested'});
+  assert.equal((await f.api.inspectProvider(f.binding,'codex/other')).modelListed,false);
+  assert.equal((await f.api.inspectProvider(f.binding,'claude/other')).discovery,'unknown');
+  assert.equal(f.created.length,0);
+});
+
+test('discovery never returns raw diagnostics or a stale host result', async () => {
+  const f=fixture();
+  f.api.client.providers={waitForReady:async()=>{throw new Error('private message');}};
+  await assert.rejects(f.api.inspectProvider(f.binding,'codex/model'),/PASEO_PROVIDER_DISCOVERY_UNAVAILABLE/);
+  f.api.client.providers.waitForReady=async()=>{f.rebind();return {entries:[]};};
+  await assert.rejects(f.api.inspectProvider(f.binding,'codex/model'),/PASEO_DAEMON_MISMATCH/);
+});

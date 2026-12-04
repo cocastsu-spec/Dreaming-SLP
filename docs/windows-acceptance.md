@@ -36,3 +36,5 @@ Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
 
 The optional CI job installs `requirements/windows-ci.txt` (pinned IANA timezone data) and runs staging only on Windows. A successful CI receipt does not certify the real Orca Desktop or vendor-provider acceptance.
+
+Use a short, empty, user-writable path for the first Windows staging run, especially when testing a host that already failed to unpack deep vendor paths. Record an overlong checkout as a setup issue, not a product pass. Repeat from a separate path containing spaces and non-ASCII characters once the short-path baseline succeeds; neither case requires changing global Git or Windows settings.
