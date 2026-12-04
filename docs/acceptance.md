@@ -107,3 +107,13 @@ Linux domain/fixture tests exercise dependency gating, rejection of a foreign or
 The Windows reference archive was verified against the documented SHA-256 and used as a read-only behavioral reference. Its worker explicitly requires drive-letter paths and executables ending in `.exe`, and the adapter contains Windows-specific profile and process code. The portable domain does not yet replace or wire into that worker. Neither native Orca integration nor the legacy data opening/rollback gate is verified.
 
 The new worker registration was exercised from Node using an Orca API fixture and a real Python process. It does not require a child shell. The fixture checks Unicode data, panel scoping, foreign Run denial, and persisted Stop. The host manifest and TSX panel have not been loaded by a real Orca Desktop profile. Native provider dispatch, account migration, installer, motion, and integrated journeys remain unchecked.
+
+## Native Codex handshake (Linux, isolated profile)
+
+The local Codex CLI `0.172.0-alpha.2` App Server accepted `initialize` over stdio. It rejected a no-login, read-only ephemeral `thread/start` in the sandbox helper, so the probe reports `sandbox_unavailable` and did not send a turn. No credential or shared profile was used. This is transport evidence only, not M03 or cross-account continuity acceptance.
+
+Run the same credential-free probe with a fully qualified executable path:
+
+    python -m dreaming_slp.native_probe /absolute/path/to/codex
+
+On Windows pass the absolute Codex executable path, quoted if it contains spaces.
