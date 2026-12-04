@@ -65,9 +65,9 @@ export default function Panel() {
         await selectRun(run)
       })}>{run}</Button>
       <Button disabled={read(busy)} onPress={() => void act(async () => {
-        await plugin.request('dreaming.stop', {run})
+        const reply = await plugin.request('dreaming.stop', {run})
         set(activity, [])
-        set(status, 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
+        set(status, reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
     {renderTaskRequest()}

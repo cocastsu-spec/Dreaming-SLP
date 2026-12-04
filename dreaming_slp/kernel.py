@@ -38,6 +38,7 @@ class Kernel:
             "RequestRevision": self._revise,
             "AcceptTask": self._accept,
             "StopRun": self._stop,
+            "ConfirmRunStop": self._confirm_stop,
         }
         if name not in actions:
             raise Rejected("UNSUPPORTED")
@@ -47,7 +48,7 @@ class Kernel:
         def handler(db, state, payload):
             if name != "CreateRun" and not state:
                 raise Rejected("NOT_FOUND")
-            if state.get("stopped"):
+            if state.get("stopped") and name != "ConfirmRunStop":
                 raise Rejected("STOPPED")
             result = actions[name](principal.subject, state, payload)
             if name == "Assign":
@@ -235,4 +236,16 @@ class Kernel:
         if actor not in {state["lead"], state["createdBy"]}:
             raise Rejected("SCOPE_DENIED")
         state["stopped"] = True
-        return state, {"status": "STOPPING"}, {"kind": "stop", "peers": sorted({t["peer"] for t in state["tasks"].values() if "peer" in t and t["status"] != "ACCEPTED"})}, True
+        peers = sorted({t["peer"] for t in state["tasks"].values() if "peer" in t and t["status"] != "ACCEPTED"})
+        state["stopReceipt"] = {"status":"STOPPING","peers":peers}
+        return state, {"status":"STOPPING"}, {"kind":"stop","peers":peers}, True
+
+    def _confirm_stop(self, actor, state, payload):
+        awaiting = state.get("stopReceipt")
+        if not state.get("stopped") or not awaiting or awaiting.get("status") != "STOPPING":
+            raise Rejected("INVALID_TRANSITION")
+        peers = payload.get("peers")
+        if not isinstance(peers,list) or not all(isinstance(x,str) for x in peers) or sorted(peers)!=awaiting["peers"]:
+            raise Rejected("NATIVE_STOP_UNVERIFIED")
+        awaiting["status"] = "STOPPED"
+        return state, {"status":"STOPPED"}, None, False

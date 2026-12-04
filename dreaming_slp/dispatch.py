@@ -22,6 +22,13 @@ class NativeLaunch:
     started: bool
 
 
+@dataclass(frozen=True)
+class NativeStop:
+    effect_id: str
+    peers: tuple[str, ...]
+    stopped: bool
+
+
 class Dispatcher:
     def __init__(self, store):
         self.store = store
@@ -73,6 +80,42 @@ class Dispatcher:
             return {"status":"applied","effectId":claim.effect_id,"sequence":receipt["sequence"]}
         except Exception:
             # Do not leak a prompt, path, account, thread or provider exception.
+            try:
+                self.effects.confirm(host,claim,"uncertain")
+            except Rejected:
+                pass
+            return {"status":"uncertain","effectId":claim.effect_id}
+
+
+    def stop_once(self, host, run, stop_adapter):
+        stream = "run/" + identifier(run)
+        self.store._authorize(host,"ConfirmRunStop",stream)
+        claim = self.effects.claim(host,stream,kinds=("stop",))
+        if claim is None:
+            return {"status":"idle"}
+        expected = claim.payload.get("peers")
+        try:
+            if not isinstance(expected,list) or not all(isinstance(x,str) for x in expected):
+                raise Rejected("STOP_READBACK_UNVERIFIED")
+            native = stop_adapter({"effectId":claim.effect_id,"run":run,
+                                   "generation":claim.generation,"peers":tuple(expected)})
+            if (type(native) is not NativeStop or native.stopped is not True or
+                native.effect_id != claim.effect_id or tuple(sorted(native.peers)) != tuple(expected)):
+                raise Rejected("STOP_READBACK_UNVERIFIED")
+            with self.store.transaction() as db:
+                row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
+                                 (claim.effect_id,stream,claim.generation)).fetchone()
+                agg = db.execute("SELECT generation,version FROM aggregates WHERE stream=?",(stream,)).fetchone()
+                if (not row or not agg or row["state"]!="claimed" or row["claim"]!=claim.token or
+                    agg["generation"]!=claim.generation):
+                    raise Rejected("DISPATCH_FENCED")
+                reply = self.kernel.command(host,run,"ConfirmRunStop",{
+                    "key":"native-stop-"+claim.effect_id,"version":agg["version"],"generation":claim.generation,
+                    "payload":{"peers":expected},
+                },connection=db)
+                db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
+            return {"status":"applied","effectId":claim.effect_id,"sequence":reply["sequence"]}
+        except Exception:
             try:
                 self.effects.confirm(host,claim,"uncertain")
             except Rejected:

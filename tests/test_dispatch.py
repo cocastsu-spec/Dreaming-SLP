@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dreaming_slp.dispatch import Dispatcher, NativeLaunch
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativeStop
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Store
 
@@ -14,7 +14,7 @@ class DispatcherTests(unittest.TestCase):
         self.path = Path(root.name)/"db.sqlite"
         self.store = Store(self.path)
         self.kernel = Kernel(self.store)
-        self.host = Principal("adapter",frozenset({"ConfirmNativeBinding@run/R","dispatch@run/R","read@run/R"}))
+        self.host = Principal("adapter",frozenset({"ConfirmNativeBinding@run/R","ConfirmRunStop@run/R","dispatch@run/R","read@run/R"}))
         self.send("human","CreateRun",0,lead="lead",supervisor="super",objective="fixture")
         self.send("lead","AddTask",1,taskId="job",criteria=["fixture"],contract={"goal":"run","scope":"local","output":"receipt"})
         self.assignment=self.send("lead","Assign",2,taskId="job",peer="peer",reviewer="review",worktree="box")
@@ -59,3 +59,19 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch)["status"],"idle")
         stop=dispatcher.effects.claim(self.host,"run/R",kinds=("stop",))
         self.assertEqual(stop.payload["kind"],"stop")
+
+
+    def test_stop_acknowledges_only_exact_expected_peer_set(self):
+        dispatcher=Dispatcher(self.store)
+        self.send("human","StopRun",3)
+        reply=dispatcher.stop_once(self.host,"R",lambda r:NativeStop(r["effectId"],r["peers"],True))
+        self.assertEqual(reply["status"],"applied")
+        state=self.store.snapshot(self.host,"run/R")["state"]
+        self.assertEqual(state["stopReceipt"]["status"],"STOPPED")
+
+    def test_wrong_native_stop_receipt_keeps_stop_pending(self):
+        dispatcher=Dispatcher(self.store)
+        self.send("human","StopRun",3)
+        reply=dispatcher.stop_once(self.host,"R",lambda r:NativeStop(r["effectId"],("wrong",),True))
+        self.assertEqual(reply["status"],"uncertain")
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")

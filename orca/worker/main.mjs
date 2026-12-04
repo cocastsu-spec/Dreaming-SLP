@@ -138,7 +138,7 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
-      if (snapshot.state.stopped) return {status: 'STOPPING'};
+      if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING'};
       return (await bridge(cfg, input.run, 'StopRun', {key: 'stop-' + snapshot.generation,
         version: snapshot.sequence, generation: snapshot.generation, payload: {}}, ctx.signal)).data;
     })),
