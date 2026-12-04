@@ -235,3 +235,36 @@ test('activity denies stale authorization or swapped native thread after queue r
     await assert.rejects(f.api.observeActivity(pin),/SCOPE_DENIED|DAEMON_MISMATCH|NATIVE_THREAD_MISMATCH/);
   }
 });
+
+test('disposable probe requires exact workspace and listed model before no-prompt creation', async () => {
+  const {runProbe}=await import('../scripts/probe_paseo_read_only.mjs');
+  const packet={purpose:'disposable-read-only',endpoint:'ws://127.0.0.1:1234/ws',cwd:process.cwd(),
+    serverId:'H',workspaceId:'W',providerModel:'codex/model',operationId:'attempt'};
+  const ops=[];
+  const f=fixture();
+  f.snapshot.options={sandbox_mode:'read-only'};
+  f.snapshot.persistence=null;
+  f.api.client.providers={waitForReady:async()=>({
+    entries:[{provider:'codex',status:'ready',models:[{id:'model'}]}],
+  })};
+  const connect=async config=>{
+    ops.push('connect');
+    f.api.authorize=config.authorize;
+    assert.equal(await config.authenticate(),undefined);
+    return {adapter:f.api,async close(){ops.push('closed');}};
+  };
+  assert.equal((await runProbe({...packet,credential:'do-not-read'},{connect})).status,'INVALID_INPUT');
+  assert.equal(ops.length,0);
+  assert.equal((await runProbe({...packet,providerModel:'codex/not-listed'},{connect})).status,'MODEL_NOT_CONFIRMED');
+  assert.equal((await runProbe({...packet,workspaceId:'other'},{connect})).status,'WORKSPACE_BLOCKED');
+  assert.equal(f.created.length,0);
+  const report=await runProbe(packet,{connect});
+  assert.deepEqual(report,{classification:'DISPOSABLE_DAEMON_ONLY',installedAcceptance:'NOT_RUN',
+    providerAuth:'not_tested',nativeTurn:'not_tested',status:'READ_ONLY_SETTING_OBSERVED',
+    workspace:'verified',modelListed:true,nativeHandle:'unverified',nativeSandboxEnforcement:'not_tested'});
+  assert.deepEqual(f.created,[{idempotencyKey:'attempt',config:{provider:'codex/model',options:{sandbox_mode:'read-only'}}}]);
+  assert.equal(f.sent.length,0);
+  assert.deepEqual(ops,['connect','closed','connect','closed','connect','closed']);
+  f.snapshot.options.sandbox_mode='unexpected';
+  assert.equal((await runProbe(packet,{connect})).status,'RECORD_OUTCOME_UNCERTAIN');
+});
