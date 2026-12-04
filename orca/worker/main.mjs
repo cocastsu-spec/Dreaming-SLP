@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 const ID = /^[a-z0-9_-]{1,80}$/i;
 const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
+const BOTS_KEY = 'portable.bots.v1';
 const LIMIT = 1024 * 1024;
 
 function checkContext(context) {
@@ -18,8 +19,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const stream = 'run/' + run;
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'StopRun': 'StopRun'};
+  const bot = ['BotCreate', 'BotHistory', 'BotPause'].includes(operation);
+  const stream = (bot ? 'bot/' : 'run/') + run;
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'StopRun': 'StopRun',
+    'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotPause': 'bot.manage'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   if (signal?.aborted) throw new Error('CANCELLED');
   const input = JSON.stringify({schemaVersion: 1, stream, operation, body}) + '\n';
@@ -62,8 +65,8 @@ export function register(orca, cfg) {
     queue = outcome.catch(() => undefined);
     return outcome;
   };
-  async function list() {
-    const data = await orca.storage.get(KEY);
+  async function list(key = KEY) {
+    const data = await orca.storage.get(key);
     return Array.isArray(data) ? data.filter(run => typeof run === 'string' && ID.test(run)) : [];
   }
   async function health(context) {
@@ -96,6 +99,28 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
     }),
+    orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
+    orca.panels.handle('dreaming.botCreate', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'budget,objective' ||
+          typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > 4096 ||
+          !Number.isInteger(input.budget) || input.budget < 0 || input.budget > 10000) throw new Error('VALIDATION');
+      const ids = await list(BOTS_KEY);
+      if (ids.length >= 500) throw new Error('CAPACITY');
+      const bot = randomUUID();
+      await orca.storage.set(BOTS_KEY, [...ids, bot]);
+      return bridge(cfg, bot, 'BotCreate', {objective: input.objective, budget: input.budget}, ctx.signal);
+    })),
+    orca.panels.handle('dreaming.botHistory', async (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'bot' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotHistory', {}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.botPause', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotPause', {epoch: input.epoch, enabled: input.enabled}, ctx.signal);
+    })),
     orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');

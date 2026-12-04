@@ -24,4 +24,10 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   await assert.rejects(call('snapshot', {run}, {panel: {surface: 'panel', contributionId: 'other'}}), /SCOPE_DENIED/);
   assert.equal((await call('stop', {run})).status, 'STOPPING');
   assert.equal((await call('snapshot', {run})).state.stopped, true);
+  const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
+  assert.deepEqual(await call('bots', {}), [bot.botId]);
+  assert.equal((await call('botHistory', {bot: bot.botId})).consumed, 0);
+  await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
+  assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
+  await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
 });

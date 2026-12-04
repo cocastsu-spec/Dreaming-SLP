@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 
+from .bots import Bots
 from .kernel import Kernel, identifier
 from .store import Principal, Rejected, Store, canonical
 
@@ -15,6 +16,7 @@ MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "CreateRun", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "StopRun"}
+BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage"}
 
 
 def dispatch(store, principal, request):
@@ -23,7 +25,22 @@ def dispatch(store, principal, request):
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
         raise Rejected("UNSUPPORTED_SCHEMA")
     stream, action, body = request["stream"], request["operation"], request["body"]
-    if not isinstance(stream, str) or not stream.startswith("run/") or not isinstance(body, dict) or not isinstance(action, str):
+    if not isinstance(stream, str) or not isinstance(body, dict) or not isinstance(action, str):
+        raise Rejected("VALIDATION")
+    if stream.startswith("bot/"):
+        bot_id = identifier(stream.removeprefix("bot/"))
+        if action not in BOT_OPERATIONS:
+            raise Rejected("UNSUPPORTED")
+        store._authorize(principal, BOT_OPERATIONS[action], stream)
+        bots = Bots(store)
+        if action == "BotCreate" and set(body) == {"objective", "budget"}:
+            return bots.create(principal, bot_id, body["objective"], budget=body["budget"])
+        if action == "BotHistory" and not body:
+            return bots.history(principal, bot_id)
+        if action == "BotPause" and set(body) == {"epoch", "enabled"}:
+            return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
+        raise Rejected("VALIDATION")
+    if not stream.startswith("run/"):
         raise Rejected("VALIDATION")
     run_id = identifier(stream.removeprefix("run/"))
     if action == "Snapshot" and not body:
@@ -43,10 +60,12 @@ def main():
     args = parser.parse_args()
     subject = identifier(args.subject)
     for grant in args.grant:
-        action, mark, stream = grant.partition("@run/")
-        if not mark or action not in OPERATIONS:
+        action, mark, target = grant.partition("@")
+        kind, slash, resource = target.partition("/")
+        if not mark or not slash or not ((kind == "run" and action in OPERATIONS) or
+                                        (kind == "bot" and action in BOT_OPERATIONS.values())):
             parser.error("invalid host grant")
-        identifier(stream)
+        identifier(resource)
     if not args.data.is_absolute() or not args.data.is_dir():
         parser.error("an existing absolute data directory is required")
     actor = Principal(subject, frozenset(args.grant))

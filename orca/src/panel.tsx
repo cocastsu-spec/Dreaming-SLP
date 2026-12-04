@@ -2,6 +2,10 @@ import { activityRows, fromKernelSnapshot } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
+const botGoal = atom('')
+const botBudget = atom('1')
+const bots = atom<string[]>([])
+const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number, runs: {run: string}[]} | null>(null)
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
@@ -18,6 +22,7 @@ async function refresh() {
   const result = await plugin.request('dreaming.health', {})
   set(status, 'Worker đã đăng ký; backend: ' + result.backend + '. Chưa xác minh runtime provider.')
   set(runs, await plugin.request('dreaming.runs', {}))
+  set(bots, await plugin.request('dreaming.bots', {}))
 }
 export function setup() { void act(refresh) }
 
@@ -49,5 +54,32 @@ export default function Panel() {
         set(status, 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
       })}>Stop</Button>
     </Row>)}
+    <Heading>Bot Factory</Heading>
+    <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => set(botGoal, v)} />
+    <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => set(botBudget, v)} />
+    <Button disabled={read(busy) || !read(botGoal).trim() || !/^\d{1,5}$/.test(read(botBudget))}
+      onPress={() => void act(async () => {
+        const result = await plugin.request('dreaming.botCreate', {objective: read(botGoal), budget: Number(read(botBudget))})
+        set(botGoal, '')
+        await refresh()
+        set(status, 'Bot ' + result.botId + ' đang ngủ. Chưa chạy provider.')
+      })}>Tạo Bot</Button>
+    {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
+      set(selectedBot, await plugin.request('dreaming.botHistory', {bot}))
+    })}>{bot}</Button>)}
+    {renderBot()}
+  </Stack>
+}
+
+function renderBot() {
+  const bot = read(selectedBot)
+  if (!bot) return null
+  return <Stack gap="sm">
+    <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'} · {bot.consumed} Run</Text>
+    {bot.runs.map(r => <Text key={r.run}>{r.run}</Text>)}
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
+      set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
+    })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
   </Stack>
 }
