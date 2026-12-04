@@ -86,3 +86,121 @@ class Runbox:
         _git(self.repo, "worktree", "remove", str(work))
         # Runtime data may be evidence. Never remove it in this operation.
         return {"status": "released", "dataRetained": True}
+
+    def snapshot(self, key, *, max_total=8 * 1024 * 1024):
+        """Return a private checkout snapshot; never include ignored files or runtime storage."""
+        from base64 import b64encode
+        from hashlib import sha256
+
+        if type(max_total) is not int or not 1 <= max_total <= 32 * 1024 * 1024:
+            raise RunboxError("SNAPSHOT_LIMIT")
+        work = self._dir(key) / "work"
+        if not work.is_dir() or work.resolve() != work:
+            raise RunboxError("NOT_READY")
+        base = _git(work, "rev-parse", "HEAD")
+
+        def paths(*flags):
+            result = subprocess.run(["git", "-C", str(work), "ls-files", "-z", *flags],
+                                    capture_output=True, check=False, timeout=15)
+            if result.returncode:
+                raise RunboxError("LIST_FAILED")
+            try:
+                return set(result.stdout.decode("utf-8").rstrip("\0").split("\0")) - {""}
+            except UnicodeError as exc:
+                raise RunboxError("UNSUPPORTED_PATH_ENCODING") from exc
+
+        tracked = paths("--cached")
+        owned = sorted(tracked | paths("--others", "--exclude-standard"))
+        if len(owned) > 10000:
+            raise RunboxError("SNAPSHOT_LIMIT")
+        entries = []
+        remaining = max_total
+        for name in owned:
+            target = _contained(work, name)
+            if target.is_symlink():
+                raise RunboxError("UNSUPPORTED_LINK")
+            if not target.exists() and name in tracked:
+                entries.append({"path": name, "deleted": True})
+                continue
+            if not target.is_file():
+                raise RunboxError("UNSUPPORTED_ENTRY")
+            with target.open("rb") as handle:
+                data = handle.read(remaining + 1)
+            remaining -= len(data)
+            if remaining < 0:
+                raise RunboxError("SNAPSHOT_LIMIT")
+            entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": bool(target.stat().st_mode & 0o100),
+                            "data": b64encode(data).decode("ascii")})
+        index_diff = _git(work, "diff", "--cached", "--name-only")
+        if index_diff:
+            raise RunboxError("STAGED_STATE_UNSUPPORTED")
+        return {"schema": 1, "base": base, "entries": entries}
+
+    def restore(self, key, manifest):
+        """Restore into a fresh allocated worktree; validate all data before writing."""
+        from base64 import b64decode
+        from hashlib import sha256
+
+        if not isinstance(manifest, dict) or set(manifest) != {"schema", "base", "entries"} or manifest["schema"] != 1:
+            raise RunboxError("INVALID_MANIFEST")
+        if not isinstance(manifest["entries"], list) or len(manifest["entries"]) > 10000:
+            raise RunboxError("SNAPSHOT_LIMIT")
+        location = self._dir(key) / "work"
+        prepared = []
+        total = 0
+        seen = set()
+        for entry in manifest["entries"]:
+            if not isinstance(entry, dict):
+                raise RunboxError("INVALID_MANIFEST")
+            name = entry.get("path")
+            target = _contained(location, name)
+            if name.casefold() in seen:
+                raise RunboxError("DUPLICATE_PATH")
+            seen.add(name.casefold())
+            if set(entry) == {"path", "deleted"} and entry["deleted"] is True:
+                prepared.append((name, None, False))
+                continue
+            if set(entry) != {"path", "sha256", "executable", "data"} or type(entry["executable"]) is not bool or not isinstance(entry["data"], str):
+                raise RunboxError("INVALID_MANIFEST")
+            if len(entry["data"]) > 45 * 1024 * 1024:
+                raise RunboxError("SNAPSHOT_LIMIT")
+            try:
+                data = b64decode(entry["data"], validate=True)
+            except ValueError as exc:
+                raise RunboxError("INVALID_MANIFEST") from exc
+            total += len(data)
+            if total > 32 * 1024 * 1024:
+                raise RunboxError("SNAPSHOT_LIMIT")
+            if sha256(data).hexdigest() != entry["sha256"]:
+                raise RunboxError("CHECKSUM_MISMATCH")
+            prepared.append((name, data, entry["executable"]))
+        work = self.allocate(key, manifest["base"])
+        # Check actual base paths again: a real checkout can introduce a symlink/submodule.
+        changes = [(_contained(work, name), data, mode) for name, data, mode in prepared]
+        if any(target.is_symlink() or (target.exists() and not target.is_file()) for target, _, _ in changes):
+            raise RunboxError("UNSUPPORTED_ENTRY")
+        for target, data, executable in changes:
+            if data is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                if os.name != "nt":
+                    target.chmod(0o755 if executable else 0o644)
+        return work
+
+
+def _contained(root, name):
+    if not isinstance(name, str) or not name or "\\" in name or any(ord(c) < 32 for c in name):
+        raise RunboxError("UNSAFE_PATH")
+    parts = name.split("/")
+    if any(not p or p in {".", ".."} or p.casefold() == ".git" or p.endswith((".", " ")) or
+           any(c in ':*?"<>|' for c in p) or p.split(".", 1)[0].casefold() in {
+              "con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+              *(f"lpt{i}" for i in range(1, 10))}
+           for p in parts):
+        raise RunboxError("UNSAFE_PATH")
+    target = root.joinpath(*parts)
+    if target.resolve() != target:
+        raise RunboxError("UNSAFE_PATH")
+    return target

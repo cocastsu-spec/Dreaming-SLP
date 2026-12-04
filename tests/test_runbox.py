@@ -53,3 +53,21 @@ class RunboxTests(unittest.TestCase):
             self.box.allocate("../outside", self.commit)
         with self.assertRaisesRegex(RunboxError, "PINNED_COMMIT"):
             self.box.allocate("inside", "HEAD")
+
+    def test_snapshot_replays_uncommitted_files_and_deletions(self):
+        a = self.box.allocate("source", self.commit)
+        (a / "seed").unlink()
+        (a / "dữ liệu.bin").write_bytes(b"\x00\x98")
+        manifest = self.box.snapshot("source")
+        restored = self.box.restore("target", manifest)
+        self.assertFalse((restored / "seed").exists())
+        self.assertEqual((restored / "dữ liệu.bin").read_bytes(), b"\x00\x98")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_wrong_snapshot_digest_is_rejected_before_allocation(self):
+        self.box.allocate("source", self.commit)
+        manifest = self.box.snapshot("source")
+        manifest["entries"][0]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(RunboxError, "CHECKSUM_MISMATCH"):
+            self.box.restore("target", manifest)
+        self.assertFalse((self.box.root / "target").exists())
