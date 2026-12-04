@@ -1,0 +1,98 @@
+"""Run explicit portable test slices and emit fixture observations for the 89-row exporter.
+
+Successful fixture results are development evidence only. Never use this
+script to certify an installed GUI, model session, live account or remote host.
+"""
+import argparse
+import json
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+if __package__:
+    from .export_acceptance import CHECKOUT, InvalidEvidence, _pinned_ledger
+else:
+    from export_acceptance import CHECKOUT, InvalidEvidence, _pinned_ledger
+
+
+DOMAIN = {
+    "test_multi_run.py": ("M01-T01","M01-T04"),
+    "test_kernel.py": ("M01-T02","M01-T05"),
+    "test_store.py": ("M01-T03",),
+    "test_review_failover_integration.py": ("E02","E03","E04"),
+    "test_runbox.py": ("M05-T01","M05-T02","M05-T04","M05-T05"),
+    "test_bots.py": ("M06-T01","M06-T02","M06-T03","M06-T04","M06-T05"),
+    "test_mcp.py": ("M07-T01","M07-T02","M07-T03","M07-T04","M07-T05","P02"),
+    "test_browser.py": ("M08-T02","M08-T03","M08-T04"),
+    "test_remote.py": ("M09-T01","M09-T02","M09-T03","M09-T04","M09-T05"),
+    "test_memory.py": ("M10-T01","M10-T02","M10-T03","M10-T04","M10-T05"),
+    "test_skills.py": ("M11-T01","M11-T02","M11-T03","M11-T04"),
+    "test_automation.py": ("M12-T01","M12-T02","M12-T03","M12-T04","M12-T05"),
+    "test_crash_boundary.py": ("E07","M13-T01"),
+    "test_checkpoints.py": ("M13-T05",),
+    "test_evaluation.py": ("M14-T01","M14-T02","M14-T03","M14-T04","M14-T05"),
+    "test_plugins.py": ("P01","P03","P05"),
+    "test_acp.py": ("G01",),
+    "test_a2a.py": ("G02",),
+    "test_connectors.py": ("G03",),
+    "test_bot_evidence_integration.py": ("E05",),
+}
+WORKER = {
+    "tests-js/orca.test.mjs": ("M02-T01",),
+    "tests-js/activity.test.mjs": ("M02-T02","M02-T04","E09"),
+    "tests-js/paseo-native.test.mjs": ("M03-T05",),
+}
+_RAN = re.compile(r"Ran ([0-9]+) tests?")
+_SKIPPED = re.compile(r"skipped[= ]([0-9]+)")
+
+
+def _run(argv, is_python):
+    try:
+        outcome = subprocess.run(argv,cwd=CHECKOUT,stdin=subprocess.DEVNULL,capture_output=True,
+                                 timeout=30,text=True,encoding="utf-8",errors="replace",shell=False)
+    except (OSError,subprocess.TimeoutExpired):
+        return "BLOCKED"
+    if outcome.returncode != 0:
+        return "FAIL"
+    log = outcome.stdout + outcome.stderr
+    if is_python:
+        count = _RAN.search(log)
+        skipped = _SKIPPED.search(log)
+        if not count or int(count[1]) == 0 or (skipped and int(skipped[1]) > 0):
+            return "NOT_RUN"
+    elif not re.search(r"(?m)(?:ℹ tests |# tests )([1-9][0-9]*)",log):
+        return "NOT_RUN"
+    return "PASS"
+
+
+def build():
+    candidate,_ = _pinned_ledger(CHECKOUT)
+    records=[]
+    for filename, ids in DOMAIN.items():
+        status=_run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,"-q"],True)
+        records.extend({"id":case,"kind":"DOMAIN","status":status} for case in ids)
+    for filename, ids in WORKER.items():
+        status=_run(["node","--test","--test-reporter=tap",filename],False)
+        records.extend({"id":case,"kind":"WORKER_CONTRACT","status":status} for case in ids)
+    if _pinned_ledger(CHECKOUT)[0] != candidate:
+        raise InvalidEvidence("Checkout changed during fixture collection.")
+    return {"schemaVersion":1,"candidateCommit":candidate,"executionOS":platform.system(),
+            "classification":"SYNTHETIC_FIXTURE","observations":records}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.parse_args()
+    try:
+        report=build()
+    except InvalidEvidence as err:
+        print("Fixture evidence unavailable: "+str(err),file=sys.stderr)
+        return 2
+    print(json.dumps(report,sort_keys=True,ensure_ascii=True))
+    return int(any(x["status"]=="FAIL" for x in report["observations"]))
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
