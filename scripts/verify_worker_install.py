@@ -174,7 +174,10 @@ def _manifest(raw):
             or not isinstance(manifest["engines"], dict) or set(manifest["engines"]) != {"orca"}
             or not isinstance(manifest["engines"]["orca"], str)):
         _fail("INVALID_PLUGIN_MANIFEST")
-    return {"id": "slp-control", "version": manifest["version"], "worker": "declared", "panel": "declared"}
+    version_core = re.match(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?=$|[-+])", manifest["version"])
+    if version_core is None:
+        _fail("INVALID_PLUGIN_MANIFEST")
+    return {"id": "slp-control", "version": version_core.group(), "worker": "declared", "panel": "declared"}
 
 
 def _environment(home, *, host=True):
@@ -248,17 +251,21 @@ def verify(stage, *, orca=None, expected_sha=None, check=False, timeout=15.0):
     except StageVerificationError as exc:
         result["status"], result["reason"] = "FAILED", str(exc)
         return result
-    except OSError:
+    except (OSError, RuntimeError):
         result["reason"] = "STAGE_UNAVAILABLE"
         return result
     if orca is None:
         result["reason"] = "EXPLICIT_ORCA_CLI_REQUIRED"
         return result
     exe = Path(orca)
-    if not exe.is_absolute() or not exe.is_file() or (os.name == "nt" and exe.suffix.lower() != ".exe"):
+    try:
+        if not exe.is_absolute() or not exe.is_file() or (os.name == "nt" and exe.suffix.lower() != ".exe"):
+            result["reason"] = "EXPLICIT_ORCA_CLI_INVALID"
+            return result
+        exe = exe.resolve(strict=True)
+    except (OSError, RuntimeError):
         result["reason"] = "EXPLICIT_ORCA_CLI_INVALID"
         return result
-    exe = exe.resolve()
     try:
         with TemporaryDirectory(prefix="dreaming-orca-verify-") as work:
             root = Path(work)
