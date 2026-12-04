@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activityRows, applyObservation, disconnect, fromKernelSnapshot, start, useSnapshot } from '../orca/src/activity.mjs';
+import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, fromKernelSnapshot,
+  observeTimelineHead, start, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -34,6 +35,37 @@ test('a kernel task in progress is not provider heartbeat evidence', () => {
   }});
   assert.deepEqual(activityRows(projected, 100).map(r => [r.execution, r.connectivity, r.pulse]),
     [['UNKNOWN', 'UNVERIFIED', false]]);
+});
+
+test('timeline refuses cross-Run, stale, missing, and out-of-order pages; resync uses a fresh Run snapshot', () => {
+  const row=(sequence,generation=1)=>({sequence,generation,type:'RequestTask'});
+  let state=emptyTimeline('A',3);
+  const append=(rows,after=state.cursor,runId='A')=>appendTimelinePage(state,{rows,after,runId});
+  state=append([row(1)]);
+  assert.equal(append([row(2)],1,'B'),state);
+  assert.equal(append([row(1)],0),state);
+  assert.equal(append([]).gap,true);
+  state=append([row(3)]);
+  assert.deepEqual(state.rows,[row(1)]);
+  assert.equal(state.cursor,1);
+  assert.equal(append([row(2)]),state);
+  assert.equal(observeTimelineHead(state,'A',2),state);
+  state=observeTimelineHead(state,'A',3);
+  assert.deepEqual(state,emptyTimeline('A',3));
+  state=append([row(1),row(2,2),row(3,2)]);
+  assert.equal(append([row(4,1)]).gap,true);
+  assert.equal(append([]),state);
+  assert.deepEqual(observeTimelineHead(state,'B',8),emptyTimeline('B',8));
+});
+
+test('timeline windows keep at most fifty events without losing the page cursor', () => {
+  const page=(start,length)=>Array.from({length},(_,i)=>({sequence:start+i,generation:1,type:'RequestTask'}));
+  const first=appendTimelinePage(emptyTimeline('A',55),{runId:'A',after:0,rows:page(1,50)});
+  const second=appendTimelinePage(first,{runId:'A',after:50,rows:page(51,5)});
+  assert.equal(second.rows.length,50);
+  assert.equal(second.rows[0].sequence,6);
+  assert.equal(second.cursor,55);
+  assert.equal(appendTimelinePage(second,{runId:'A',after:55,rows:page(56,51)}).gap,true);
 });
 
 test('panel freezes the exact task draft for each Run across navigation and lost acknowledgments', async () => {

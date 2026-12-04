@@ -62,3 +62,34 @@ export function fromKernelSnapshot(snapshot) {
   });
   return useSnapshot(start(runId), {runId, sequence: snapshot.sequence, agents: projected});
 }
+
+export function emptyTimeline(runId, knownHead = 0) {
+  return {runId, cursor: 0, knownHead, gap: false, rows: []};
+}
+
+export function observeTimelineHead(state, runId, sequence) {
+  if (!validSequence(sequence)) return state;
+  if (state.runId !== runId) return emptyTimeline(runId, sequence);
+  if (state.gap) return sequence < state.knownHead ? state : emptyTimeline(runId, sequence);
+  return {...state, knownHead: Math.max(state.knownHead, sequence)};
+}
+
+export function appendTimelinePage(state, {runId, after, rows}) {
+  // A stale reply from a different selection or page cannot reset a good cursor.
+  if (runId !== state.runId || after !== state.cursor || state.gap) return state;
+  if (!Array.isArray(rows) || rows.length > 50 || (!rows.length && state.knownHead > after)) {
+    return {...state, gap: true};
+  }
+  let generation = state.rows.at(-1)?.generation ?? 0;
+  for (const [index, row] of rows.entries()) {
+    if (!row || row.sequence !== after + index + 1 || !validSequence(row.sequence) ||
+        !validSequence(row.generation) || row.generation < generation ||
+        typeof row.type !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/i.test(row.type)) {
+      return {...state, gap: true};
+    }
+    generation = row.generation;
+  }
+  if (!rows.length) return state;
+  const cursor = rows.at(-1).sequence;
+  return {...state, cursor, knownHead: Math.max(state.knownHead, cursor), rows: [...state.rows, ...rows].slice(-50)};
+}

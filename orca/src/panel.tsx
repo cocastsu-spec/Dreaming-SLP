@@ -1,5 +1,5 @@
 import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
-import { activityRows, fromKernelSnapshot } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -13,8 +13,7 @@ const busy = atom(false)
 const selectedRun = atom<string | null>(null)
 const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
-const timelineRows = atom<{type: string, sequence: number, generation: number}[]>([])
-const timelineCursor = atom(0)
+const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
 
 async function act(action: () => Promise<void>) {
@@ -26,10 +25,7 @@ async function act(action: () => Promise<void>) {
 }
 async function selectRun(run: string) {
   const snapshot = await plugin.request('dreaming.snapshot', {run})
-  if (read(selectedRun) !== run) {
-    set(timelineRows, [])
-    set(timelineCursor, 0)
-  }
+  set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   const pending = draftFor(read(taskDrafts), run).pending
   if (pending && Object.hasOwn(snapshot.state.taskRequests ?? {}, pending.requestId)) {
@@ -161,20 +157,20 @@ function renderTaskRequest() {
 function renderTimeline() {
   const run = read(selectedRun)
   if (!run) return null
+  const view = read(timeline)
   return <Stack gap="sm">
     <Heading>Hoạt động Run</Heading>
+    {view.gap ? <Text>Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo.</Text> : null}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
-      const cursor = read(timelineCursor)
-      const rows = await plugin.request('dreaming.events', {run, after: cursor})
-      if (rows.some((row, index) => row.sequence !== cursor + index + 1)) {
-        set(timelineRows, [])
-        set(timelineCursor, 0)
-        set(status, 'Có khoảng trống trên timeline. Tải lại để đối chiếu.')
+      const current = read(timeline)
+      if (read(selectedRun) !== run || current.runId !== run) return
+      if (current.gap) {
+        await selectRun(run)
         return
       }
-      set(timelineRows, [...read(timelineRows), ...rows].slice(-50))
-      if (rows.length) set(timelineCursor, rows[rows.length - 1].sequence)
-    })}>Đọc hoạt động mới</Button>
-    {read(timelineRows).map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
+      const rows = await plugin.request('dreaming.events', {run, after: current.cursor})
+      set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
+    })}>{view.gap ? 'Tải lại trạng thái Run' : 'Đọc hoạt động mới'}</Button>
+    {view.rows.map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
   </Stack>
 }
