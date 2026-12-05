@@ -69,3 +69,12 @@ an unknown send; it does not issue a second permission to send or scan for
 an apparent replacement. A late exact acknowledgement can be retained but
 cannot give a stopped or restored Run control of that terminal. This journal
 does not call Orca or enable any native launch capability by itself.
+
+The staged optional `launchLeadOnce` adapter joins those pieces through a
+trusted host planner and local journal. It sends only an explicit local
+workspace ID and Orca agent name. It does not send a prompt, run on a timer,
+grant capabilities, or reuse an acknowledgement from another runtime. With
+an existing acknowledged terminal it can corroborate that exact pane after
+restart without calling the launch API again. It is not registered as a panel
+route; the production worker has not been bound to a trusted Orca runtime
+identity or capability grant.
