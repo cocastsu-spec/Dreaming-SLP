@@ -4,6 +4,8 @@ import { isAbsolute, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const ID = /^[a-z0-9_-]{1,80}$/i;
+const SERVER_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?$/;
+const VERSION_PINS = new Set(['unconfigured','matched','mismatch','unverifiable']);
 const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
 const CREATE_KEY = 'portable.run-create.v1';
@@ -99,14 +101,22 @@ export async function probeCodex(cfg, signal) {
   }
   if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex)) return {provider:'codex', transport:'unconfigured'};
   const args=[...PYTHON_FLAGS,'-m','dreaming_slp.native_probe',cfg.codex];
+  if (cfg.expectedCodexVersion !== undefined) {
+    if (typeof cfg.expectedCodexVersion !== 'string' || !SERVER_VERSION.test(cfg.expectedCodexVersion))
+      throw new Error('INVALID_RUNTIME_CONFIG');
+    args.push('--expected-version',cfg.expectedCodexVersion);
+  }
   return pythonJson(cfg,args,'',signal,20000,reply => {
     const state=new Set(['initialized','not_tested','sandbox_unavailable','unavailable','rejected',
       'verified','unconfirmed','timeout','invalid_transport']);
     if (!reply || !state.has(reply.transport) || !state.has(reply.ephemeral_start) ||
-        reply.provider_auth !== 'not_tested' || reply.native_turn !== 'not_tested') {
+        reply.provider_auth !== 'not_tested' || reply.native_turn !== 'not_tested' ||
+        !VERSION_PINS.has(reply.version_pin) || (reply.observed_version !== null &&
+          (typeof reply.observed_version !== 'string' || !SERVER_VERSION.test(reply.observed_version)))) {
       throw new Error('INVALID_BRIDGE_RESPONSE');
     }
-    return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start};
+    return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start,
+      observedVersion:reply.observed_version,versionPin:reply.version_pin};
   });
 }
 
@@ -130,7 +140,9 @@ export function providerDiagnostics(codex, observedAt = null) {
           source:'codex_app_server_probe',reason:codex.ephemeralStart};
       }
     }
-    return {provider,state,observedAt:configured ? observedAt : null,capabilities};
+    return {provider,state,observedAt:configured ? observedAt : null,capabilities,
+      observedVersion:configured ? codex.observedVersion ?? null : null,
+      versionPin:configured ? codex.versionPin ?? 'unconfigured' : 'unconfigured'};
   })};
 }
 
@@ -409,7 +421,8 @@ export default function activate(orca) {
   handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
     source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX,
     runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT,
-    botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES});
+    botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES,
+    expectedCodexVersion: process.env.DREAMING_SLP_CODEX_VERSION});
 }
 export function deactivate() {
   for (const handle of handles.splice(0)) handle.dispose();

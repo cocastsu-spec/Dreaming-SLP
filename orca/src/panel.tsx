@@ -52,7 +52,8 @@ type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: nu
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
 const quota = atom<QuotaRow[] | null>(null)
 type ProviderCell = {state:string, source:string | null, reason:string}
-const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>}[]>([])
+const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
+  observedVersion: string | null, versionPin: string}[]>([])
 
 type MemoryPreview = {record_id: string, subject: string, source_id: string, snippet: string, conflict: boolean}
 const memoryQuery = atom('')
@@ -176,6 +177,9 @@ export default function Panel() {
     {read(providerProfiles).map(profile => <Stack key={profile.provider} gap="sm">
       <Text>{profile.provider}: {profile.state === 'not_wired_in_panel' ? 'Chưa nối vào bảng này' :
         profile.state === 'unconfigured' ? 'Chưa cấu hình kiểm tra' : 'Đã kiểm tra kết nối cục bộ, chưa chạy model'}</Text>
+      {profile.observedVersion ? <Text>Phiên bản do runtime báo: {profile.observedVersion}</Text> : null}
+      {profile.versionPin === 'mismatch' || profile.versionPin === 'unverifiable'
+        ? <Text>Chưa khớp phiên bản đã đặt, không thử tạo phiên.</Text> : null}
       {profile.observedAt !== null ? <Text>Thời điểm kiểm tra: {new Date(profile.observedAt * 1000).toLocaleString()}</Text> : null}
       <Text>Kết nối: {profile.capabilities.transport.state === 'unknown' ? 'Chưa xác minh' : profile.capabilities.transport.reason}</Text>
       <Text>Phiên tạm: {profile.capabilities.ephemeralStart.state === 'unknown' ? 'Chưa xác minh' : profile.capabilities.ephemeralStart.reason}</Text>

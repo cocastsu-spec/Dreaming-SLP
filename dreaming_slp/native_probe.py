@@ -3,6 +3,7 @@ import argparse
 from dataclasses import asdict, dataclass
 import json
 import os
+import re
 from pathlib import Path
 from queue import Empty, Full, Queue
 import stat
@@ -13,6 +14,8 @@ import time
 
 
 MAX_MESSAGE = 1024 * 1024
+_VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][A-Za-z0-9][A-Za-z0-9.-]{0,48})?"
+_AGENT = re.compile(rf"^(?:dreaming_slp_probe|codex_cli_rs)/({_VERSION})(?=\s|$)")
 
 
 @dataclass(frozen=True)
@@ -22,6 +25,8 @@ class Probe:
     provider_auth: str = "not_tested"
     native_turn: str = "not_tested"
     cross_account_continuity: str = "not_tested"
+    observed_version: str | None = None
+    version_pin: str = "unconfigured"
 
 
 class ProbeError(Exception):
@@ -83,7 +88,41 @@ class Rpc:
                 raise ProbeError("timeout")
 
 
-def codex_probe(executable, *, timeout=5):
+def _probe_rpc(rpc, workspace, expected_version):
+    greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
+    info = greeting.get("result")
+    if not isinstance(info, dict):
+        return Probe("rejected", "not_tested")
+    agent = info.get("userAgent")
+    observed = _AGENT.match(agent) if isinstance(agent, str) and len(agent) <= 1024 else None
+    version = observed.group(1) if observed else None
+    pin = ("unconfigured" if expected_version is None else "unverifiable" if version is None else
+           "matched" if version == expected_version else "mismatch")
+
+    def result(ephemeral):
+        return Probe("initialized", ephemeral, observed_version=version, version_pin=pin)
+
+    if pin in ("unverifiable", "mismatch"):
+        return result("not_tested")
+    rpc.notify("initialized")
+    try:
+        reply = rpc.request("thread/start", {"cwd":str(workspace), "ephemeral":True,
+                                             "sandbox":"read-only", "approvalPolicy":"never"})
+    except ProbeError as err:
+        return result(str(err))
+    if "error" in reply:
+        error = reply["error"]
+        message = str(error.get("message", "")).lower() if isinstance(error, dict) else ""
+        return result("sandbox_unavailable" if "sandbox helper" in message or "bubblewrap" in message else "rejected")
+    payload = reply.get("result")
+    thread = payload.get("thread") if isinstance(payload, dict) else None
+    valid = isinstance(thread, dict) and bool(thread.get("id")) and thread.get("ephemeral") is True
+    return result("verified" if valid else "unconfirmed")
+
+
+def codex_probe(executable, *, timeout=5, expected_version=None):
+    if expected_version is not None and (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)):
+        raise ValueError("invalid expected Codex version")
     executable = Path(executable)
     if not executable.is_absolute() or not executable.is_file() or not 0 < timeout <= 30:
         raise ValueError("absolute Codex executable and a bounded timeout required")
@@ -103,25 +142,7 @@ def codex_probe(executable, *, timeout=5):
             return Probe("unavailable", "not_tested")
         try:
             rpc = Rpc(process, timeout)
-            greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
-            if not isinstance(greeting.get("result"), dict):
-                return Probe("rejected", "not_tested")
-            rpc.notify("initialized")
-            try:
-                reply = rpc.request("thread/start", {"cwd": str(root / "project"), "ephemeral": True,
-                                                      "sandbox": "read-only", "approvalPolicy": "never"})
-            except ProbeError as err:
-                return Probe("initialized", str(err))
-            if "error" in reply:
-                error = reply["error"]
-                message = str(error.get("message", "")).lower() if isinstance(error, dict) else ""
-                if "sandbox helper" in message or "bubblewrap" in message:
-                    return Probe("initialized", "sandbox_unavailable")
-                return Probe("initialized", "rejected")
-            result = reply.get("result")
-            thread = result.get("thread") if isinstance(result, dict) else None
-            valid = isinstance(thread, dict) and bool(thread.get("id")) and thread.get("ephemeral") is True
-            return Probe("initialized", "verified" if valid else "unconfirmed")
+            return _probe_rpc(rpc, root / "project", expected_version)
         except ProbeError as err:
             return Probe(str(err), "not_tested")
         finally:
@@ -140,8 +161,9 @@ def codex_probe(executable, *, timeout=5):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("codex")
+    parser.add_argument("--expected-version")
     args = parser.parse_args()
-    print(json.dumps(asdict(codex_probe(args.codex)), sort_keys=True))
+    print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version)), sort_keys=True))
 
 
 if __name__ == "__main__":
