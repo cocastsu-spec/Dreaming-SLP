@@ -570,32 +570,38 @@ class ToolFabric:
             status = ("uncertain" if row["effect"] == "write" else "unavailable") if outcome == "transport_lost" else ("uncertain" if outcome == "failed" and row["effect"] == "write" else outcome)
             data = None
             if outcome == "completed":
-                try:
-                    data = _blob(result, row["result_limit"]).decode("utf-8")
-                except Rejected:
-                    # Completion of the operation remains durable, never re-run it
-                    # just because the result cannot be stored.
+                # Successful completion is durable even when the payload must
+                # be dropped. Never retain a late reply after policy changed
+                # or the caller requested cancellation.
+                now = self.now()
+                if row["status"] != "in_flight" or not self._result_policy_current(db,row,now):
                     status = "result_omitted"
-                    if self.retain_large_results and row["status"] == "in_flight" and self._retain_result(db,row,result):
-                        status = "result_stored"
+                else:
+                    try:
+                        data = _blob(result, row["result_limit"]).decode("utf-8")
+                    except Rejected:
+                        status = "result_omitted"
+                        if self.retain_large_results and self._retain_result(db,row,result,now):
+                            status = "result_stored"
             db.execute("UPDATE mcp_calls SET status=?,result=?,receipt=? WHERE id=?",
                        (status, data, effect_receipt, call_id))
             self._audit(db, scope, worker, status, call_id, row["grant_revision"])
             return self._receipt(self._call(db, scope, call_id))
 
-    def _retain_result(self, db, row, result):
-        try:
-            data = _blob(result,_ARTIFACT_LIMIT)
-        except Rejected:
-            return False
-        now = self.now()
-        live = db.execute("""SELECT 1 FROM mcp_grants g JOIN mcp_servers s ON s.scope=g.scope AND s.server=g.server
+    @staticmethod
+    def _result_policy_current(db, row, now):
+        return db.execute("""SELECT 1 FROM mcp_grants g JOIN mcp_servers s ON s.scope=g.scope AND s.server=g.server
+                             JOIN mcp_tools t ON t.scope=g.scope AND t.server=g.server AND t.name=g.name AND t.schema=g.schema
                              WHERE g.scope=? AND g.subject=? AND g.server=? AND g.name=? AND g.schema=?
                              AND g.revision=? AND s.revision=? AND g.enabled=1 AND g.invokable=1 AND s.enabled=1
                              AND (g.expires IS NULL OR g.expires>?)""",
                           (row["scope"],row["actor"],row["server"],row["name"],row["schema"],
-                           row["grant_revision"],row["server_revision"],now)).fetchone()
-        if live is None:
+                           row["grant_revision"],row["server_revision"],now)).fetchone() is not None
+
+    def _retain_result(self, db, row, result, now):
+        try:
+            data = _blob(result,_ARTIFACT_LIMIT)
+        except Rejected:
             return False
         db.execute("DELETE FROM mcp_result_artifacts WHERE scope=? AND expires<=?",(row["scope"],now))
         stored, total = db.execute(

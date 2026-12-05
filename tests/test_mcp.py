@@ -364,3 +364,38 @@ for line in sys.stdin:
             self.assertEqual(reopened.dispatch_local(self.peer,self.worker,self.scope,unaffected,self.args,a)["status"],"completed")
         self.assertFalse(b_log.exists())
         self.assertEqual(a_log.read_text(encoding="utf-8").splitlines(),["A"])
+
+    def test_late_mcp_completion_after_authority_loss_retains_only_receipt(self):
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time,retain_large_results=True)
+        for index, reason in enumerate(("revoked","expired","cancelled","server-changed","current")):
+            with self.subTest(reason=reason):
+                self.policy_time = 100 + index * 10
+                self.grant(self.ref_b, expires=self.policy_time+1 if reason=="expired" else None)
+                self.call_key = reason
+                call = self.enqueue()["callId"]
+                _, token = self.fabric.claim(self.peer,self.scope,call,self.args)
+                if reason == "revoked":
+                    self.fabric.revoke(self.lead,self.scope,"peer","B","read")
+                    self.grant(self.ref_b)
+                elif reason == "expired":
+                    self.policy_time += 1
+                elif reason == "cancelled":
+                    self.fabric.cancel(self.peer,self.scope,call)
+                elif reason == "server-changed":
+                    self.fabric.set_enabled(self.lead,self.scope,"B",False)
+                    self.fabric.set_enabled(self.lead,self.scope,"B",True)
+                result = "benign synthetic response"
+                done = self.fabric.finish(self.worker,self.scope,call,token,outcome="completed",result=result,
+                                          effect_receipt="fixture-receipt")
+                self.assertEqual(done["status"],"completed" if reason=="current" else "result_omitted")
+                reopened = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+                with reopened.store.transaction() as db:
+                    row = db.execute("SELECT result,receipt FROM mcp_calls WHERE id=?",(call,)).fetchone()
+                    self.assertEqual(row["receipt"],"fixture-receipt")
+                    self.assertEqual(row["result"] is not None,reason=="current")
+                    self.assertIsNone(db.execute("SELECT 1 FROM mcp_result_artifacts WHERE call=?",(call,)).fetchone())
+                if reason == "current":
+                    self.assertEqual(reopened.result(self.peer,self.scope,call)["output"],result)
+                if reason == "cancelled":
+                    self.assertIsNone(reopened.result(self.peer,self.scope,call)["output"])
+                self.assertIsNone(reopened.claim(self.peer,self.scope,call,self.args)[1])
