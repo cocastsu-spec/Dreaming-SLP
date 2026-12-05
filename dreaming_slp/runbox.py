@@ -1,4 +1,5 @@
 """Git worktree backend: file/worktree separation, never an OS sandbox."""
+from contextlib import contextmanager
 import os
 import json
 from pathlib import Path
@@ -9,6 +10,10 @@ import sys
 
 
 class RunboxError(Exception):
+    pass
+
+
+class _OperationBusy(RunboxError):
     pass
 
 
@@ -198,19 +203,52 @@ class Runbox:
                 raise RunboxError("RUNTIME_RECONCILE_REQUIRED")
         return tmp,data
 
+    @staticmethod
+    @contextmanager
+    def _operation(location):
+        # Exclusive across processes, not just threads. Never infer that an
+        # old guard is stale from its age, as the host may still own a process.
+        guard = location / "operation.guard"
+        try:
+            guard.mkdir(mode=0o700)
+        except FileExistsError as exc:
+            raise _OperationBusy("WORKTREE_OPERATION_ACTIVE_OR_UNCERTAIN") from exc
+        except OSError as exc:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED") from exc
+        retain = False
+        try:
+            yield
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
+            retain = True
+            raise
+        finally:
+            if not retain:
+                try:
+                    guard.rmdir()
+                except OSError as exc:
+                    raise RunboxError("WORKTREE_OPERATION_RECONCILE_REQUIRED") from exc
+
     def run_python(self, key, args, *, timeout=60):
         location = self._dir(key)
-        self._registered_allocation(location,key)
-        tmp,data = self._runtime_dirs(location)
-        work = location / "work"
-        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "LANG", "LC_ALL") if k in os.environ}
-        env.update({"TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),
-                    "DREAMING_SLP_DATA_DIR": str(data), "PYTHONUTF8": "1"})
-        return subprocess.run([sys.executable, "-B", *args], cwd=work, env=env, capture_output=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        with self._operation(location):
+            self._registered_allocation(location,key)
+            tmp,data = self._runtime_dirs(location)
+            work = location / "work"
+            env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "LANG", "LC_ALL") if k in os.environ}
+            env.update({"TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),
+                        "DREAMING_SLP_DATA_DIR": str(data), "PYTHONUTF8": "1"})
+            return subprocess.run([sys.executable, "-B", *args], cwd=work, env=env, capture_output=True,
+                                  encoding="utf-8", errors="replace", timeout=timeout, check=False)
 
     def release_worktree(self, key):
         location = self._dir(key)
+        try:
+            with self._operation(location):
+                return self._release_worktree(location,key)
+        except _OperationBusy:
+            return {"status":"retained","reason":"worktree_operation_active_or_uncertain"}
+
+    def _release_worktree(self, location, key):
         work = location / "work"
         receipt = location / "release.json"
         expected = {"key":key, "allocation":self._allocation_receipt(location,key), "version":1}

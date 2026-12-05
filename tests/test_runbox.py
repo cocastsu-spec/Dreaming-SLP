@@ -200,6 +200,56 @@ with socket.socket() as listener:
         self.assertFalse(work.exists())
         self.assertEqual((work.parent / "data" / "evidence").read_text(encoding="utf-8"), "proof")
 
+    def test_cleanup_retains_clean_worktree_while_an_independent_handle_executes(self):
+        work = self.box.allocate("active", self.commit)
+        self.box.allocate("unrelated", self.commit)
+        data = work.parent / "data"
+        other = Runbox(self.repo, self.box.root)
+        script = (
+            "import os,time; from pathlib import Path; "
+            "p=Path(os.environ['DREAMING_SLP_DATA_DIR']); (p/'ready').touch(); "
+            "exec(\"while not (p/'finish').exists(): time.sleep(.02)\"); "
+            "print(Path('seed').read_text(encoding='utf-8'))"
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.box.run_python, "active", ["-c", script], timeout=15)
+            try:
+                deadline = time.monotonic() + 8
+                while not (data / "ready").exists():
+                    if future.done() or time.monotonic() >= deadline:
+                        self.fail("fixture did not signal active execution")
+                    time.sleep(.02)
+                self.assertEqual(other.release_worktree("active"),
+                                 {"status": "retained", "reason": "worktree_operation_active_or_uncertain"})
+                self.assertTrue(work.is_dir())
+                self.assertEqual(other.release_worktree("unrelated")["status"], "released")
+                with self.assertRaisesRegex(RunboxError, "WORKTREE_OPERATION_ACTIVE_OR_UNCERTAIN"):
+                    other.run_python("active", ["-c", "raise AssertionError('must not run')"])
+            finally:
+                (data / "finish").touch()
+            result = future.result(timeout=8)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, "base"))
+        self.assertEqual(other.release_worktree("active")["status"], "released")
+
+    def test_interrupted_operation_guard_is_not_cleared_automatically(self):
+        work = self.box.allocate("uncertain", self.commit)
+        guard = work.parent / "operation.guard"
+        guard.mkdir()
+        reopened = Runbox(self.repo, self.box.root)
+        self.assertEqual(reopened.release_worktree("uncertain")["status"], "retained")
+        with self.assertRaisesRegex(RunboxError, "WORKTREE_OPERATION_ACTIVE_OR_UNCERTAIN"):
+            reopened.run_python("uncertain", ["-c", "raise AssertionError('must not run')"])
+        self.assertTrue(guard.is_dir())
+        self.assertTrue(work.is_dir())
+        self.assertFalse((work.parent / "release.pending").exists())
+
+    def test_direct_python_timeout_retains_guard_for_reconciliation(self):
+        work = self.box.allocate("timeout", self.commit)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.box.run_python("timeout", ["-c", "import time; time.sleep(5)"], timeout=.2)
+        self.assertTrue((work.parent / "operation.guard").is_dir())
+        self.assertEqual(self.box.release_worktree("timeout")["status"], "retained")
+
     def test_clean_release_receipt_replays_after_restart_but_an_unknown_reappearance_does_not(self):
         work = self.box.allocate("replay",self.commit)
         expected = {"status":"released","dataRetained":True}

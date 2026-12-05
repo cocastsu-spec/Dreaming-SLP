@@ -102,6 +102,8 @@ Six Linux tests cover serialized mutation, receipt replay, scoped reads, rollbac
 
 Linux domain/fixture tests exercise dependency gating, rejection of a foreign or stale review, same-Peer revision with a new-thread negative control, and fenced launch after Stop. The Git backend creates detached worktrees pinned to a full SHA, with distinct data and temporary folders. It refuses an OS-isolation request rather than treating a worktree as a sandbox. Release preserves runtime evidence and refuses to discard dirty files.
 
+The local Runbox Python runner and worktree cleanup acquire the same per-allocation guard. Cleanup retains a clean worktree while that runner is active, and an interrupted or timed-out run leaves the guard for host reconciliation. Do not clear it based on age; first establish that no matching execution remains. This guard does not track native dispatch or prove that a process tree stopped.
+
 ## 1.3.0 interoperability
 
 The Windows reference archive was verified against the documented SHA-256 and used as a read-only behavioral reference. Its worker explicitly requires drive-letter paths and executables ending in `.exe`, and the adapter contains Windows-specific profile and process code. The portable domain does not yet replace or wire into that worker. Neither native Orca integration nor the legacy data opening/rollback gate is verified.
