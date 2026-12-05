@@ -227,19 +227,30 @@ class Bots:
                 raise Rejected("IDEMPOTENCY_CONFLICT")
             db.execute("INSERT OR IGNORE INTO bot_run_results VALUES(?,?,?)", (run, bot, canonical(refs)))
 
-    def history(self, actor, bot, *, panel_summary=False):
+    def history(self, actor, bot, *, panel_summary=False, before=None):
         bot = identifier(bot)
         _require(actor, "read", bot)
         with self.store.transaction() as db:
             profile = self._profile(db, bot)
             if panel_summary:
-                query = """SELECT w.run,w.epoch,c.run AS known,c.parent_run FROM bot_wakes w
-                           LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid DESC LIMIT 40"""
+                cursor = None
+                if before is not None:
+                    cursor = db.execute("SELECT rowid FROM bot_wakes WHERE bot=? AND run=?",
+                                        (bot, identifier(before))).fetchone()
+                    if cursor is None:
+                        raise Rejected("HISTORY_CURSOR_NOT_FOUND")
+                rows = db.execute("""SELECT w.run,w.epoch,c.run AS known,c.parent_run FROM bot_wakes w
+                           LEFT JOIN bot_wake_causes c ON c.run=w.run
+                           WHERE w.bot=? AND (? IS NULL OR w.rowid<?) ORDER BY w.rowid DESC LIMIT 41""",
+                                  (bot, cursor[0] if cursor else None, cursor[0] if cursor else None)).fetchall()
+                next_before = rows[39]["run"] if len(rows) > 40 else None
+                rows = rows[:40]
             else:
-                query = """SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
+                if before is not None:
+                    raise Rejected("VALIDATION")
+                rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
                            FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
-                           LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid"""
-            rows = db.execute(query, (bot,)).fetchall()
+                           LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
             total = (db.execute("SELECT COUNT(*) FROM bot_wakes WHERE bot=?", (bot,)).fetchone()[0]
                      if panel_summary else len(rows))
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
@@ -261,7 +272,10 @@ class Bots:
                     if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
                         item["parentRun"] = row["parent_run"]
                 history.append(item)
-            return {"botId": bot, "epoch": profile["epoch"], "enabled": bool(profile["enabled"]),
+            result = {"botId": bot, "epoch": profile["epoch"], "enabled": bool(profile["enabled"]),
                     "consumed": profile["spent"], "budget": profile["budget"],
                     "remaining": max(0, profile["budget"] - profile["spent"]),
                     "runCount": total, "runs":history}
+            if panel_summary:
+                result["nextBefore"] = next_before
+            return result

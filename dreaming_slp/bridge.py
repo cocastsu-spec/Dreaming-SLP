@@ -50,8 +50,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         bots = Bots(store)
         if action == "BotCreate" and set(body) == {"objective", "budget"}:
             return bots.create(principal, bot_id, body["objective"], budget=body["budget"])
-        if action == "BotHistory" and not body:
-            history = bots.history(principal, bot_id, panel_summary=True)
+        if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
+            history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
         if action in {"BotMemorySearch", "BotMemoryOpen"}:
             store._authorize(principal, "memory.read", stream)

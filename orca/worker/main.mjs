@@ -360,8 +360,11 @@ export function register(orca, cfg) {
     })),
     orca.panels.handle('dreaming.botHistory', async (input, ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).join() !== 'bot' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.bot, 'BotHistory', {}, ctx.signal);
+      const fields = input ? Object.keys(input).sort().join() : '';
+      if ((fields !== 'bot' && fields !== 'before,bot') ||
+          (fields === 'before,bot' && (typeof input.before !== 'string' || !ID.test(input.before))) ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotHistory', fields === 'bot' ? {} : {before: input.before}, ctx.signal);
     }),
     orca.panels.handle('dreaming.botMemorySearch', async (input, ctx) => {
       checkContext(ctx);

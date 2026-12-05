@@ -70,6 +70,14 @@ class BotTests(unittest.TestCase):
         self.assertNotIn("private-proof", str(view))
         self.assertNotIn("evidence", view["runs"][-1])
         self.assertEqual(self.bots.history(owner,"C")["runs"][-1]["evidence"], ["private-proof"])
+        newer = self.bots.wake(owner, "C", "newer-event", epoch=1, now=2, expires=10)["runId"]
+        self.assertNotIn(newer, runs)
+        older = dispatch(self.store, owner, {**request,"body":{"before":view["nextBefore"]}})
+        self.assertEqual([row["run"] for row in older["runs"]], runs[:2])
+        self.assertIsNone(older["nextBefore"])
+        foreign = self.wake()["runId"]
+        with self.assertRaisesRegex(Rejected, "^HISTORY_CURSOR_NOT_FOUND$"):
+            dispatch(self.store, owner, {**request,"body":{"before":foreign}})
 
     def test_message_cannot_inherit_sender_tool_or_cycle(self):
         self.bots.connect(self.owner, "A", "B")
