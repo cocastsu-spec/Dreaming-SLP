@@ -126,7 +126,10 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     if action in {"ReserveTaskSubmission","PendingTaskSubmission","CommitTaskSubmission","CancelTaskSubmission"}:
         required = {"storeInstance"} | ({"payload"} if action == "ReserveTaskSubmission" else
                                        {"requestId"} if action in {"CommitTaskSubmission","CancelTaskSubmission"} else set())
-        if set(body) != required:
+        with_mirror = action == "PendingTaskSubmission" and set(body) == required | {"mirroredRequestId"}
+        if set(body) != required and not with_mirror:
+            raise Rejected("VALIDATION")
+        if with_mirror and not isinstance(body["mirroredRequestId"],str):
             raise Rejected("VALIDATION")
         kernel = Kernel(store)
         if action == "ReserveTaskSubmission":
@@ -135,7 +138,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return kernel.commit_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
         if action == "CancelTaskSubmission":
             return kernel.cancel_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
-        return kernel.pending_task_submission(principal,run_id,body["storeInstance"])
+        return kernel.pending_task_submission(principal,run_id,body["storeInstance"],
+                                              mirrored_request_id=body.get("mirroredRequestId"))
     if action == "GoalStatus":
         if body:
             raise Rejected("VALIDATION")

@@ -104,3 +104,18 @@ class TaskSubmissionIntentTests(unittest.TestCase):
             self.assertEqual(cancel,"TASK_ALREADY_SUBMITTED")
             self.assertEqual(commit["data"]["requestId"],"a")
             self.assertEqual(list(saved["state"]["taskRequests"]),["a"])
+
+    def test_recovery_read_distinguishes_cancellation_from_missing_receipt(self):
+        self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("a"))
+        self.kernel.cancel_task_submission(self.owner,"R",self.instance,"a")
+        self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("b"))
+        reopened = Kernel(Store(self.path))
+        for key, cancelled in (("a",True),("b",False),("unknown",False)):
+            self.assertEqual(reopened.pending_task_submission(self.owner,"R",self.instance,mirrored_request_id=key),
+                             {"pending":self.draft("b"),"mirroredRequestCancelled":cancelled})
+        outsider = Principal("outsider",self.owner.grants)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            reopened.pending_task_submission(outsider,"R",self.instance,mirrored_request_id="a")
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            reopened.pending_task_submission(self.owner,"R","old-store",mirrored_request_id="a")
+        self.assertEqual(self.store.snapshot(self.owner,"run/R")["state"]["taskRequests"],{})

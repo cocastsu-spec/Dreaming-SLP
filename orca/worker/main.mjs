@@ -387,24 +387,45 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
     orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const fields = input ? Object.keys(input).sort().join() : '';
+      const explicit = fields === 'requestId,run';
+      if ((!explicit && fields !== 'run') ||
+          (explicit && (typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId))) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const current = await taskContext(input.run,ctx.signal);
-      const local = await taskIntent(input.run,current.storeInstance);
-      const pending = await bridge(cfg,input.run,'PendingTaskSubmission',{storeInstance:current.storeInstance},ctx.signal);
+      let local = await taskIntent(input.run,current.storeInstance);
+      const request = {storeInstance:current.storeInstance};
+      const checkedId = input.requestId ?? local?.requestId;
+      if (checkedId) request.mirroredRequestId = checkedId;
+      const reply = await bridge(cfg,input.run,'PendingTaskSubmission',request,ctx.signal);
+      let pending = reply;
+      let cancelled = false;
+      if (checkedId) {
+        if (!reply || typeof reply.mirroredRequestCancelled !== 'boolean' ||
+            !Object.hasOwn(reply,'pending')) throw new Error('INVALID_BRIDGE_RESPONSE');
+        pending = reply.pending;
+        cancelled = reply.mirroredRequestCancelled;
+        if (cancelled && local?.requestId === checkedId) {
+          if ((await taskIntent(input.run,current.storeInstance))?.requestId === checkedId)
+            await orca.storage.set(taskIntentKey(input.run),null);
+          local = null;
+        }
+      }
+      const result = value => explicit ? {pending:value,cancelledRequestId:cancelled ? checkedId : null} : value;
       if (pending) {
         const durable = {run:input.run,...taskPayload({run:input.run,...pending})};
         if (local && !observedTask(current,local) && JSON.stringify(local) !== JSON.stringify(durable))
           throw new Error('TASK_INTENT_CONFLICT');
-        return durable;
+        return result(durable);
       }
-      if (!local) return null;
+      if (!local) return result(null);
       if (!observedTask(current,local)) {
         // A fenced or closed Run cannot later commit the saved submission.
         if (!current.state.stopped && !current.state.completed &&
-            Object.keys(current.state.taskRequests ?? {}).length < 500) return local;
+            Object.keys(current.state.taskRequests ?? {}).length < 500) return result(local);
       }
       await orca.storage.set(taskIntentKey(input.run),null);
-      return null;
+      return result(null);
     })),
     orca.panels.handle('dreaming.cancelTaskRequest', (input,ctx) => serialize(async () => {
       checkContext(ctx);

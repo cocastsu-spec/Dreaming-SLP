@@ -145,7 +145,12 @@ async function selectRun(run: string) {
   // The worker's private submission journal survives renderer and worker restarts.
   // A missing advisory read never clears an unresolved local payload.
   try {
-    const saved = await plugin.request('dreaming.pendingTaskRequest',{run})
+    const recovery = pending
+      ? await plugin.request('dreaming.pendingTaskRequest',{run,requestId:pending.requestId})
+      : null
+    if (pending && recovery?.cancelledRequestId === pending.requestId)
+      set(taskDrafts,unlockDraft(read(taskDrafts),run,pending.requestId))
+    const saved = pending ? recovery?.pending : await plugin.request('dreaming.pendingTaskRequest',{run})
     if (saved) set(taskDrafts,restorePendingDraft(read(taskDrafts),run,saved))
     else if (pending && (snapshot.state.stopped || snapshot.state.completed ||
         Object.keys(snapshot.state.taskRequests ?? {}).length >= 500)) {

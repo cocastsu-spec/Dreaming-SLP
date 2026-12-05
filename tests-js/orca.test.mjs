@@ -537,6 +537,7 @@ test('Task submission survives worker restart before send and after commit witho
   const payload = {run:a,requestId,goal:'Gửi lại đúng yêu cầu',scope:'fixture',output:'report',
     criteria:['check'],paths:[String.raw`D:\Dự án\tệp.md`, '/tmp/tệp.md']};
   await assert.rejects(call('requestTask',payload,{...base,signal:controller.signal}),/CANCELLED/);
+  const savedMirror = storage.get('portable.task-submit.v2.' + a);
   call = worker();
   assert.deepEqual((await call('snapshot',{run:a})).state.taskRequests,{});
   assert.equal(await call('pendingTaskRequest',{run:b}),null);
@@ -592,8 +593,17 @@ Kernel(store).reserve_task_submission(Principal('human',frozenset({'RequestTask@
   await assert.rejects(call('cancelTaskRequest',{run:b,requestId}),/TASK_SUBMISSION_UNAVAILABLE/);
   assert.equal((await call('pendingTaskRequest',{run:b})).requestId,draft.requestId);
   const abandoned = {run:b,requestId:draft.requestId};
-  assert.deepEqual(await call('cancelTaskRequest',abandoned),{requestId:draft.requestId,status:'CANCELLED'});
+  // A different worker commits cancellation without clearing this worker's
+  // mirror. Reopening that panel must not restore the discarded request.
+  const mirrorKey = 'portable.task-submit.v2.' + b;
+  storage.set(mirrorKey,{storeInstance:savedMirror.storeInstance,intent:draft});
+  assert.deepEqual(await call('pendingTaskRequest',abandoned),{pending:draft,cancelledRequestId:null});
   assert.deepEqual(await independent('cancelTaskRequest',abandoned),{requestId:draft.requestId,status:'CANCELLED'});
+  assert.deepEqual(await call('pendingTaskRequest',abandoned),{pending:null,cancelledRequestId:draft.requestId});
+  assert.equal(storage.get(mirrorKey),null);
+  assert.deepEqual(await call('pendingTaskRequest',abandoned),{pending:null,cancelledRequestId:draft.requestId});
+  assert.deepEqual(await call('pendingTaskRequest',{run:a,requestId:draft.requestId}),{pending:null,cancelledRequestId:null});
+  assert.deepEqual(await call('cancelTaskRequest',abandoned),{requestId:draft.requestId,status:'CANCELLED'});
   await assert.rejects(independent('requestTask',draft),/TASK_SUBMISSION_CANCELLED/);
   assert.equal(await independent('pendingTaskRequest',{run:b}),null);
   const edited = {...draft,goal:'Bản đã sửa',requestId:await call('requestTaskId',{})};

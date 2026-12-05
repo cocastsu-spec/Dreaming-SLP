@@ -338,19 +338,23 @@ class Kernel:
             db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
             return receipt
 
-    def pending_task_submission(self, principal, run, instance):
+    def pending_task_submission(self, principal, run, instance, *, mirrored_request_id=None):
         stream = "run/" + identifier(run)
         self.store._authorize(principal,"RequestTask",stream)
+        if mirrored_request_id is not None:
+            mirrored_request_id = identifier(mirrored_request_id)
         with self.store.transaction() as db:
             row,state = self._task_submission_context(db,principal,stream,instance)
             pending = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
                                  (stream,)).fetchone()
-            if not pending:
-                return None
-            if state.get("completed") or state.get("stopped") or pending["generation"] != row["generation"]:
+            if pending and (state.get("completed") or state.get("stopped") or pending["generation"] != row["generation"]):
                 db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
-                return None
-            return json.loads(pending["payload"])
+                pending = None
+            payload = json.loads(pending["payload"]) if pending else None
+            if mirrored_request_id is not None:
+                return {"pending":payload,"mirroredRequestCancelled":
+                        self._task_submission_cancelled(db,stream,mirrored_request_id)}
+            return payload
 
     def commit_task_submission(self, principal, run, instance, request_id):
         stream = "run/" + identifier(run)
