@@ -24,6 +24,8 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 
 ## Reproducible local checks
 
+The M04 recovery gate tests the pinned [Codex full usage response](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountRateLimitsResponse.ts). A positive percentage or sparse notification cannot authorize recovery. The full affirmative reply must match the active reservation, verified provider account and fresh request. This gate does not issue the read or resume the Peer; native continuity still requires its own evidence.
+
     python -m unittest discover -s tests -v
     node --test tests-js/*.test.mjs
 
