@@ -103,6 +103,21 @@ def _optional_lstat(path):
         raise RunboxError("PATH_PREFIX_CONFLICT") from exc
 
 
+def _reject_known_secret_paths(paths):
+    """Do not read or restore common credential files, even when tracked."""
+    common = {".env", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials",
+              "id_rsa", "id_ed25519", "credentials.json", "service-account.json"}
+    private_dirs = {".ssh", ".aws", ".gnupg"}
+    for name in paths:
+        parts = name.casefold().split("/")
+        leaf = parts[-1]
+        if (leaf in common or (leaf.startswith(".env.") and leaf not in {".env.example", ".env.sample"})
+            or leaf.endswith((".pem", ".p12", ".pfx", ".key"))
+            or private_dirs.intersection(parts[:-1])
+            or tuple(parts[-2:]) in {(".codex","auth.json"), (".docker","config.json"), ("gh","hosts.yml")}):
+            raise RunboxError("SNAPSHOT_CREDENTIAL_PATH")
+
+
 class Runbox:
     tiers = frozenset({"worktree"})
 
@@ -337,6 +352,7 @@ class Runbox:
 
         tracked = _listed_paths(work, "ls-files", "-z", "--cached")
         owned = sorted(tracked | _listed_paths(work, "ls-files", "-z", "--others", "--exclude-standard"))
+        _reject_known_secret_paths(owned)
         _portable_casing(owned)
         if len(owned) > 10000:
             raise RunboxError("SNAPSHOT_LIMIT")
@@ -404,6 +420,7 @@ class Runbox:
                 raise RunboxError("INVALID_MANIFEST")
             name = entry.get("path")
             _contained(location, name)
+            _reject_known_secret_paths((name,))
             if name.casefold() in seen:
                 raise RunboxError("DUPLICATE_PATH")
             seen.add(name.casefold())

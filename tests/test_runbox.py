@@ -501,3 +501,38 @@ with socket.socket() as listener:
         with self.assertRaisesRegex(RunboxError, "CASE_ALIAS"):
             self.box.restore("alias", manifest)
         self.assertFalse((self.box.root / "alias").exists())
+
+    def test_snapshot_refuses_known_credential_files_before_opening_checkout_bytes(self):
+        work = self.box.allocate("credential-test", self.commit)
+        for name in (".env", "config/.ENV.Local", "nested/.AWS/credentials", ".codex/auth.json", "test.p12"):
+            candidate = work / name
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            candidate.write_bytes(b"synthetic fixture, not a credential")
+            real_open = Path.open
+
+            def guarded_open(path, *args, **kwargs):
+                if path.is_relative_to(work):
+                    self.fail("checkpoint opened a file before validating the full inventory")
+                return real_open(path, *args, **kwargs)
+
+            with self.subTest(name=name), patch.object(Path,"open",guarded_open):
+                with self.assertRaisesRegex(RunboxError,"^SNAPSHOT_CREDENTIAL_PATH$"):
+                    self.box.snapshot("credential-test")
+            candidate.unlink()
+        (work / ".env.example").write_text("EXAMPLE_ONLY=placeholder",encoding="utf-8")
+        snapshot = self.box.snapshot("credential-test")
+        self.assertIn(".env.example",{entry["path"] for entry in snapshot["entries"]})
+        (work / ".netrc").write_text("synthetic placeholder",encoding="utf-8")
+        subprocess.check_call(["git","-C",str(work),"add","--",".netrc"])
+        subprocess.check_call(["git","-C",str(work),"-c","user.name=fixture","-c",
+                               "user.email=fixture@example.invalid","commit","-qm","synthetic local test"])
+        with self.assertRaisesRegex(RunboxError,"^SNAPSHOT_CREDENTIAL_PATH$"):
+            self.box.snapshot("credential-test")
+
+    def test_restore_rejects_legacy_snapshot_with_credential_filename_before_allocation(self):
+        self.box.allocate("source", self.commit)
+        manifest = self.box.snapshot("source")
+        manifest["entries"].append({**manifest["entries"][0], "path":"nested/.docker/config.json"})
+        with self.assertRaisesRegex(RunboxError,"^SNAPSHOT_CREDENTIAL_PATH$"):
+            self.box.restore("target",manifest)
+        self.assertFalse((self.box.root / "target").exists())
