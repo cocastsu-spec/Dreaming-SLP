@@ -106,6 +106,20 @@ export function summarizeRun(snapshot, runId, previous = null) {
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 
+/** Page one already-authorized advisory observation, without a new Git read. */
+export function fileChangesPage(observation, scope, requestedPage) {
+  if (!observation || !scope || !['run','taskId','generation','sequence','attempt'].every(
+      key => observation[key] === scope[key]) ||
+      !Array.isArray(observation.committed) || !Array.isArray(observation.pending) ||
+      !Number.isSafeInteger(requestedPage) || requestedPage < 0) return null;
+  const size = 30;
+  const pages = Math.max(1, Math.ceil(Math.max(observation.committed.length, observation.pending.length) / size));
+  if (requestedPage >= pages) return null;
+  const start = requestedPage * size;
+  return {page: requestedPage, pages, committed: observation.committed.slice(start, start + size),
+    pending: observation.pending.slice(start, start + size)};
+}
+
 /** Refresh only the selected Run; an authoritative list may remove it. */
 export async function refreshRunSelection(runId, available, {select, clear}) {
   if (!runId) return;

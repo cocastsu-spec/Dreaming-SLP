@@ -298,6 +298,8 @@ export function register(orca, cfg) {
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const result = await bridge(cfg,input.run,'WorktreeChanges',{taskId:input.taskId},ctx.signal);
       if (result?.run !== input.run || result.taskId !== input.taskId || !Number.isSafeInteger(result.sequence) ||
+          !Number.isSafeInteger(result.generation) || result.generation < 1 ||
+          !Number.isSafeInteger(result.attempt) || result.attempt < 1 ||
           !Array.isArray(result.pending) || !Array.isArray(result.committed)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),

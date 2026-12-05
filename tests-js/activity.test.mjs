@@ -142,3 +142,23 @@ test('stale Peer Stop controls cannot retarget an identical Task on another Run 
   assert.equal(peerStopInput(rows[0], summarizeRun({...form,generation:8},'A')), null);
   assert.equal(peerStopInput({...rows[0],execution:'STOPPED'}, summarizeRun(form,'A')), null);
 });
+
+test('File Changes can page past thirty without keeping files from a prior Run, Task, or attempt', async () => {
+  const {fileChangesPage} = await import('../orca/src/activity.mjs');
+  const scope = {run:'A', taskId:'T', generation:3, sequence:20, attempt:2};
+  const committed = Array.from({length:31},(_,i)=>({path:'tệp '+i,status:'M'}));
+  const pending = [{path:'chưa lưu',index:'?',workingTree:'?'}];
+  const receipt = {...scope, committed, pending};
+  const first = fileChangesPage(receipt, scope, 0);
+  const second = fileChangesPage(receipt, scope, 1);
+  assert.equal(first.pages,2);
+  assert.equal(first.committed.length,30);
+  assert.deepEqual(first.pending,pending);
+  assert.deepEqual(second.committed,[committed[30]]);
+  assert.deepEqual(second.pending,[]);
+  for (const diff of [{run:'B'},{taskId:'Q'},{generation:4},{sequence:21},{attempt:3}]) {
+    assert.equal(fileChangesPage(receipt, {...scope,...diff}, 0), null);
+  }
+  assert.equal(fileChangesPage(receipt, scope, 2),null);
+  assert.equal(fileChangesPage({...scope, committed:[], pending:[]}, scope, 0).pages,1);
+});

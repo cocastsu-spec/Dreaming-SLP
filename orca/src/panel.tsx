@@ -1,5 +1,5 @@
 import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -29,9 +29,11 @@ const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
-type WorktreeChanges = {run: string, taskId: string, sequence: number,
+type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
+const worktreePage = atom(0)
+const worktreeViewRevision = atom(0)
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
@@ -83,6 +85,7 @@ function clearRunSelection() {
   set(timeline, emptyTimeline(null))
   set(goalStatus, null)
   set(worktreeChanges, null)
+  set(worktreePage, 0)
   set(attemptTimeline, null)
   // Keep per-Run drafts: a retry must preserve the original request key.
 }
@@ -97,7 +100,11 @@ async function selectRun(run: string) {
     throw err
   }
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
-  if (read(worktreeChanges)?.run !== run || read(worktreeChanges)?.sequence !== snapshot.sequence) set(worktreeChanges,null)
+  const changes = read(worktreeChanges)
+  if (changes && (changes.run !== run || changes.sequence !== snapshot.sequence || changes.generation !== snapshot.generation)) {
+    set(worktreeChanges, null)
+    set(worktreePage, 0)
+  }
   if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence) set(attemptTimeline,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
@@ -292,17 +299,28 @@ function renderRunOverview() {
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
       <Button disabled={read(busy)} onPress={() => void act(async () => {
+        const selected = read(runOverview)
+        if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
+            selected.generation !== view.generation || read(selectedRun) !== view.runId) return
         set(worktreeChanges,null)
+        set(worktreePage,0)
+        set(worktreeViewRevision, read(worktreeViewRevision) + 1)
         try {
           const result = await plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId})
           await selectRun(view.runId)
-          if (read(runOverview)?.sequence !== result.sequence) throw new Error('STALE_WORKTREE_READ')
+          const confirmed = read(runOverview)
+          const task = confirmed?.taskRows.find(t => t.taskId === row.taskId)
+          if (!confirmed || !task || !fileChangesPage(result, {run: confirmed.runId, taskId: task.taskId,
+            sequence: confirmed.sequence, generation: confirmed.generation, attempt: task.attempt}, 0)) {
+            throw new Error('STALE_WORKTREE_READ')
+          }
           set(worktreeChanges,result)
         } catch {
           set(status,'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
         }
       })}>Xem file thay đổi</Button>
-      {renderWorktreeChanges(view.runId,row.taskId)}
+      {renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
+        generation: view.generation, attempt: row.attempt})}
       {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
@@ -310,15 +328,28 @@ function renderRunOverview() {
   </Stack>
 }
 
-function renderWorktreeChanges(run: string, taskId: string) {
+function renderWorktreeChanges(scope: {run: string, taskId: string, generation: number, sequence: number, attempt: number}) {
   const current = read(worktreeChanges)
-  if (!current || current.run !== run || current.taskId !== taskId) return null
+  const revision = read(worktreeViewRevision)
+  const page = fileChangesPage(current, scope, read(worktreePage))
+  if (!page || !current) return null
+  function navigate(next: number) {
+    // A click queued from a prior Task or refresh cannot page the new result.
+    if (read(worktreeViewRevision) === revision && fileChangesPage(read(worktreeChanges), scope, next)) {
+      set(worktreePage, next)
+    }
+  }
   return <Stack gap="sm">
     <Text>Đã commit: {current.committed.length} · Chưa commit: {current.pending.length}</Text>
-    {current.committed.slice(0,30).map(row => <Text key={'commit:'+row.path}>{row.status} · {row.path}</Text>)}
-    {current.pending.slice(0,30).map(row => <Text key={'pending:'+row.path}>
+    <Text>Danh sách tại lần đọc Git. Bấm xem lại để cập nhật.</Text>
+    {page.committed.map(row => <Text key={'commit:'+row.path}>{row.status} · {row.path}</Text>)}
+    {page.pending.map(row => <Text key={'pending:'+row.path}>
       {row.index.trim() || '–'}/{row.workingTree.trim() || '–'} · {row.path}</Text>)}
-    {current.committed.length > 30 || current.pending.length > 30 ? <Text>Hiển thị tối đa 30 file mỗi nhóm.</Text> : null}
+    {page.pages > 1 ? <Row gap="sm">
+      <Button disabled={read(busy) || page.page === 0} onPress={() => navigate(page.page - 1)}>Trang trước</Button>
+      <Text>Trang {page.page + 1}/{page.pages}</Text>
+      <Button disabled={read(busy) || page.page + 1 === page.pages} onPress={() => navigate(page.page + 1)}>Trang sau</Button>
+    </Row> : null}
   </Stack>
 }
 
