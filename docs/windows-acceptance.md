@@ -18,7 +18,7 @@ If a Store alias or shim shadows a prerequisite, pass its installed absolute exe
 
 What is actually exercised:
 
-1. Reject a dirty source checkout. Export **tracked committed bytes** using `git archive`; run against that copy rather than a mutable checkout.
+1. Reject a dirty source checkout. Export **tracked committed bytes** using `git archive`; run against that copy rather than a mutable checkout. Before extraction, check the archive's commit comment, bounded inventory, portable paths, and file types. The comment ties this staging step to the locally generated archive, not an independent signature.
 2. Stage into a new plugin path plus separate empty fixture data. Parse `orca-plugin.json` and verify the expected plugin ID/API/worker/panel, narrowly allowlisted manifest capabilities, and every package file digest. Reject mismatched files, unexpected file names, Windows-reserved path names and reparse points.
 3. Start the **packaged** bridge as a real Python subprocess. Request a nonexistent Run in the fresh fixture; require the exact `NOT_FOUND` receipt and creation of the SQLite store in fixture data.
 4. From that exact exported source, run `python -m unittest discover -s tests -v` and `python -m scripts.run_node_suite` (discovers every `tests-js/*.test.mjs`, requires a complete all-passed TAP footer, and reports counts without raw logs). The wrapper reports Python tests run and skips separately. Node uses the resolved Windows Python executable for the worker fixture. A Windows exit code of zero is portable/staging evidence, not evidence that Orca registered the native panel.
