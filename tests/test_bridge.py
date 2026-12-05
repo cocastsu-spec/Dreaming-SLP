@@ -74,3 +74,44 @@ class BridgeTests(unittest.TestCase):
         with store.transaction() as db:
             self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",
                                              (launch["effectId"],)).fetchone()),("fenced",None))
+
+    def test_bot_memory_stdio_uses_host_grants_and_rechecks_source_on_open(self):
+        from dreaming_slp.bots import Bots
+        from dreaming_slp.memory import Memory
+        from dreaming_slp.store import Principal, Store
+
+        data = Path(self.command[self.command.index("--data")+1])
+        store = Store(data/"dreaming-slp.sqlite")
+        memory = Memory(store)
+        grants = {"bot.manage@bot/" + bot for bot in ("A","B")}
+        for bot, source in (("A","alpha"), ("B","beta"), ("B","extra")):
+            grants |= {"memory." + verb + "@bot/" + bot for verb in ("read","write","manage")}
+            grants |= {"memory.source." + verb + "@source/" + source for verb in ("read","manage")}
+        owner = Principal("owner", frozenset(grants))
+        for bot in ("A","B"):
+            Bots(store).create(owner, bot, "synthetic")
+        rows = {}
+        for bot, source in (("A","alpha"), ("B","beta"), ("B","extra")):
+            memory.source(owner, scope="bot/"+bot, source_id=source, reference="fixture:"+source, digest="f"*64)
+            rows[source] = memory.ingest(owner, scope="bot/"+bot, source_id=source,
+                                         subject="Nhật ký", content="Nhật ký "+source, kind="episodic")["record_id"]
+        bridged = memory.ingest(owner, scope="bot/B", source_id="alpha", subject="Nhật ký",
+                                content="Nhật ký linked", kind="episodic")["record_id"]
+        self.command.extend(["--grant","bot.read@bot/B","--grant","memory.read@bot/B",
+                             "--grant","memory.read@bot/A","--grant","memory.source.read@source/alpha",
+                             "--grant","memory.source.read@source/beta"])
+        search = self.request("BotMemorySearch", {"query":"nhật ký"}, stream="bot/B")
+        self.assertEqual(search["result"]["count"], 1)
+        self.assertEqual(search["result"]["items"][0]["record_id"], rows["beta"])
+        self.assertNotIn("Nhật ký extra", str(search))
+        self.assertNotIn("Nhật ký alpha", str(search))
+        self.assertEqual(self.request("BotMemorySearch", {"query":"Nhật ký","scopes":["bot/A"]}, stream="bot/B")["error"], "VALIDATION")
+        self.assertEqual(self.request("BotMemoryOpen", {"recordId":rows["alpha"]}, stream="bot/B")["error"], "NOT_FOUND")
+        self.assertEqual(self.request("BotMemoryOpen", {"recordId":bridged}, stream="bot/B")["error"], "NOT_FOUND")
+        opening = {"recordId":rows["beta"]}
+        self.assertEqual(self.request("BotMemoryOpen", opening, stream="bot/B")["result"]["content_trust"],
+                         "untrusted-data")
+        memory.source(owner, scope="bot/B", source_id="beta", reference="fixture:beta", digest="f"*64, enabled=False)
+        self.assertEqual(self.request("BotMemoryOpen", opening, stream="bot/B")["error"], "NOT_FOUND")
+        self.command[self.command.index("--subject")+1] = "other"
+        self.assertEqual(self.request("BotMemorySearch", {"query":"Nhật ký"}, stream="bot/B")["error"], "SCOPE_DENIED")

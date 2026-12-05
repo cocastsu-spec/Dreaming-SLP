@@ -13,13 +13,15 @@ from .automation import Automation, Daily
 from .bots import Bots
 from .cockpit import QuotaCache
 from .kernel import Kernel, identifier
+from .memory import Memory
 from .store import Principal, Rejected, Store, canonical
 
 MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
-BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause": "bot.manage",
+BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
+                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage"}
 
@@ -51,6 +53,21 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if action == "BotHistory" and not body:
             history = bots.history(principal, bot_id)
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
+        if action in {"BotMemorySearch", "BotMemoryOpen"}:
+            store._authorize(principal, "memory.read", stream)
+            with store.transaction() as db:
+                if Bots._profile(db, bot_id)["owner"] != principal.subject:
+                    raise Rejected("SCOPE_DENIED")
+            # Only this Bot's memory is visible. The enclosing host must
+            # independently authorize every source; payload cannot add scopes.
+            memory_actor = Principal(principal.subject, frozenset(
+                grant for grant in principal.grants
+                if grant == "memory.read@" + stream or grant.startswith("memory.source.read@source/")))
+            if action == "BotMemorySearch" and set(body) == {"query"}:
+                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], limit=20)
+            if action == "BotMemoryOpen" and set(body) == {"recordId"}:
+                return Memory(store).fetch(memory_actor, record_id=body["recordId"], scopes=[stream])
+            raise Rejected("VALIDATION")
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
         if action == "BotScheduleSetEnabled" and set(body) == {"triggerId", "enabled", "generation"}:
@@ -119,7 +136,8 @@ def main():
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
         if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action == "WorktreeChanges")) or
-                                        (kind == "bot" and action in BOT_OPERATIONS.values()) or
+                                        (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
+                                        (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):
             parser.error("invalid host grant")
         identifier(resource)
