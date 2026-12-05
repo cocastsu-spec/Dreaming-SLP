@@ -37,6 +37,39 @@ class MigrationTests(unittest.TestCase):
     def check(self, after):
         return self.api.commit(self.actor,self.mid,after,marker_equal=True,native_readback=True)
 
+    def test_restore_fences_native_moves_and_copied_lease_before_publication(self):
+        from dreaming_slp.checkpoints import Checkpoints
+        from dreaming_slp.providers import Leases
+
+        backup = Principal("owner", frozenset({"checkpoint.capture@system","checkpoint.restore@system",
+                                               "memory.backup@system"}))
+        checkpoints = Checkpoints(self.store, self.path.parent / "backups")
+        reservation_binding = replace(self.current, account="target")
+        receipt = self.api.leases.acquire(self.actor, reservation_binding, now=10, expires=30)
+        checkpoints.capture(backup, "pending")
+        before = self.path.read_bytes()
+        dest = self.path.with_name("restored.sqlite")
+        result = checkpoints.restore(backup, "pending", destination=dest)
+        clone = Migrations(Store(dest))
+        self.assertEqual(clone.reconcile(self.actor, "R", self.mid),
+                         {"migrationId":self.mid,"state":"fenced","verdict":None})
+        self.assertEqual(clone.commit(self.actor,self.mid,self.target,marker_equal=True,native_readback=True),
+                         {"state":"fenced","verdict":None})
+        with self.assertRaisesRegex(Rejected,"^MIGRATION_RESTORE_RECONCILIATION_REQUIRED$"):
+            clone.reconcile_unchanged(self.actor, "R", self.mid,
+                                       lambda *_: self.fail("restored database must not contact provider"))
+        with self.assertRaisesRegex(Rejected,"^MIGRATION_RESTORE_RECONCILIATION_REQUIRED$"):
+            clone.begin(self.actor,self.current,target_account="third",session_epoch=3,operation_key="new")
+        copied_leases = Leases(Store(dest))
+        with self.assertRaisesRegex(Rejected, "^LEASE_UNAVAILABLE$"):
+            copied_leases.acquire(self.actor, reservation_binding, now=10, expires=30)
+        self.assertFalse(copied_leases.release(self.actor, reservation_binding, receipt))
+        self.assertEqual(result["providerMovesNeedingReview"], 1)
+        self.assertEqual(result["providerLeasesFenced"], 1)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"pending")
+        self.assertEqual(self.api.leases.acquire(self.actor, reservation_binding, now=10, expires=30),receipt)
+
     def test_new_thread_never_claims_native_and_durable_duplicate(self):
         fork = replace(self.target,thread="fork")
         expected = {"state":"completed","verdict":"logical_only"}

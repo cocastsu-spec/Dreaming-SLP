@@ -182,6 +182,15 @@ observation, revision, and Stop must not act on the original native session
 from the restored database. Keep the live original unchanged and inspect its
 native receipts separately. Do not attempt blind rebinding to resume.
 
+If the backup includes an in-flight provider account move, verify the copied
+move is fenced. Its late ACK cannot become a new continuity receipt and the
+copy must not call the provider to retry or reconcile a migration. An old
+account lease must not authorize an operation or release its reservation in
+the copy. Record `providerMovesNeedingReview` and `providerLeasesFenced`
+from the restore receipt. The copied expiry is not a live account lock
+shared with the original instance; use isolated accounts for post-restore
+testing, and do not resume copied Runs against existing live sessions.
+
 ### Orca activity observations (M02-T02)
 
 The [Orca 1.4.290 host contract](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#agentslist)

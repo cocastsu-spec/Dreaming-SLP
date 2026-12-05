@@ -60,6 +60,29 @@ class Migrations:
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS provider_move_active
                 ON provider_moves(run,task,peer) WHERE state='pending'""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS provider_restore_fence(run TEXT PRIMARY KEY)""")
+
+    def fence_restored(self, actor):
+        """Provider state copied from a backup does not grant live authority."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        with self.store.transaction() as db:
+            db.execute("""INSERT OR IGNORE INTO provider_restore_fence(run)
+                          SELECT substr(stream,5) FROM aggregates WHERE stream LIKE 'run/%'""")
+            db.execute("UPDATE provider_moves SET state='fenced',verdict=NULL WHERE state='pending'")
+            # Keep copied reservations exclusive until their recorded expiry but
+            # make the old receipt unusable for lease read, release or renewal.
+            db.execute("UPDATE provider_leases SET lease_id=NULL,issued_at=NULL,holder=NULL WHERE lease_id IS NOT NULL")
+            return {
+                "providerMovesNeedingReview": db.execute(
+                    "SELECT count(*) FROM provider_moves WHERE state='fenced'").fetchone()[0],
+                "providerLeasesFenced": db.execute("SELECT count(*) FROM provider_leases").fetchone()[0],
+            }
+
+    @staticmethod
+    def _require_live_run(db, run):
+        if db.execute("SELECT 1 FROM provider_restore_fence WHERE run=?", (run,)).fetchone():
+            raise Rejected("MIGRATION_RESTORE_RECONCILIATION_REQUIRED")
+
     @staticmethod
     def _state(db, run):
         row = db.execute("SELECT generation,state FROM aggregates WHERE stream=?", ("run/" + run,)).fetchone()
@@ -121,6 +144,7 @@ class Migrations:
         self.store._authorize(actor,"migration.attest","run/"+run)
 
         def snapshot(db):
+            self._require_live_run(db, run)
             row = db.execute("SELECT * FROM provider_moves WHERE id=? AND run=?",(migration_id,run)).fetchone()
             if row is None:
                 raise Rejected("NOT_FOUND")
@@ -170,6 +194,7 @@ class Migrations:
         self.store._authorize(actor, "migration.manage", "run/" + current.run)
         original = canonical(asdict(current))
         with self.store.transaction() as db:
+            self._require_live_run(db, current.run)
             run_epoch, state = self._state(db, current.run)
             task = state.get("tasks", {}).get(current.task, {})
             expected = {key: getattr(current, key) for key in ("provider", "thread", "worktree", "peer")}
@@ -230,6 +255,7 @@ class Migrations:
                 raise Rejected("NOT_FOUND")
             if row["state"] in {"fenced","reconciled"}:
                 return {"state":"fenced","verdict":None}
+            self._require_live_run(db, observed.run)
             try:
                 version, state = self._state(db, observed.run)
             except Rejected as err:
