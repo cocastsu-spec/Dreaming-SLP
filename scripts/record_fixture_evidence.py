@@ -45,7 +45,8 @@ WORKER = {
     "tests-js/paseo-native.test.mjs": ("M03-T05",),
 }
 _RAN = re.compile(r"Ran ([0-9]+) tests?")
-_SKIPPED = re.compile(r"skipped[= ]([0-9]+)")
+_NOT_EXECUTED = re.compile(r"(?:skipped|expected failures)[= ]([0-9]+)")
+_NODE_TOTALS = re.compile(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]{1,8})$")
 
 
 def _run(argv, is_python):
@@ -59,11 +60,15 @@ def _run(argv, is_python):
     log = outcome.stdout + outcome.stderr
     if is_python:
         count = _RAN.search(log)
-        skipped = _SKIPPED.search(log)
-        if not count or int(count[1]) == 0 or (skipped and int(skipped[1]) > 0):
+        if not count or int(count[1]) == 0 or any(int(n) > 0 for n in _NOT_EXECUTED.findall(log)):
             return "NOT_RUN"
-    elif not re.search(r"(?m)(?:ℹ tests |# tests )([1-9][0-9]*)",log):
-        return "NOT_RUN"
+    else:
+        fields = _NODE_TOTALS.findall(outcome.stdout)
+        totals = {key:int(value) for key,value in fields}
+        if len(fields) != 6 or len(totals) != 6 or not totals["tests"]:
+            return "NOT_RUN"
+        if totals["tests"] != totals["pass"] or any(totals[k] for k in ("fail","cancelled","skipped","todo")):
+            return "NOT_RUN"
     return "PASS"
 
 

@@ -27,3 +27,13 @@ class FixtureEvidenceTests(TestCase):
             returncode=1,stdout="secret fixture",stderr=""
         )):
             self.assertEqual(fixture._run(["synthetic"],True),"FAIL")
+
+    def test_node_requires_complete_unskipped_footer(self):
+        def footer(passed, skipped, todo):
+            return f"# tests 2\n# suites 0\n# pass {passed}\n# fail 0\n# cancelled 0\n# skipped {skipped}\n# todo {todo}\n# duration_ms 1\n"
+        for output, status in ((footer(2,0,0),"PASS"),(footer(1,1,0),"NOT_RUN"),
+                               (footer(1,0,1),"NOT_RUN"),("# tests 2\n","NOT_RUN"),
+                               (footer(2,0,0)+footer(2,0,0),"NOT_RUN")):
+            with self.subTest(status=status, output=output), mock.patch.object(fixture.subprocess, "run",
+                 return_value=SimpleNamespace(returncode=0, stdout=output, stderr="")):
+                self.assertEqual(fixture._run(["synthetic"], False), status)
