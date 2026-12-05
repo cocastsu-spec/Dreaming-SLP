@@ -77,3 +77,30 @@ class TaskSubmissionIntentTests(unittest.TestCase):
         with copy.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM task_submission_intents").fetchone()[0],0)
         self.assertEqual(self.kernel.pending_task_submission(self.owner,"R",self.instance),self.draft("a"))
+
+    def test_cancel_and_commit_contend_without_resurrecting_request(self):
+        self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("a"))
+        ready = Barrier(2)
+        def transition(action):
+            kernel = Kernel(Store(self.path))
+            ready.wait(timeout=5)
+            try:
+                return getattr(kernel,action)(self.owner,"R",self.instance,"a")
+            except Rejected as exc:
+                return str(exc)
+        with ThreadPoolExecutor(2) as pool:
+            cancel, commit = pool.map(transition,("cancel_task_submission","commit_task_submission"))
+        saved = self.store.snapshot(self.owner,"run/R")
+        if isinstance(cancel,dict):
+            self.assertEqual(cancel,{"requestId":"a","status":"CANCELLED"})
+            self.assertEqual(commit,"TASK_SUBMISSION_UNAVAILABLE")
+            with self.assertRaisesRegex(Rejected,"^TASK_SUBMISSION_CANCELLED$"):
+                self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("a"))
+            with self.assertRaisesRegex(Rejected,"^TASK_SUBMISSION_CANCELLED$"):
+                self.kernel.command(self.owner,"R","RequestTask",{"generation":1,"version":1,"key":"a",
+                                    "payload":self.draft("a")})
+            self.assertEqual(saved["state"]["taskRequests"],{})
+        else:
+            self.assertEqual(cancel,"TASK_ALREADY_SUBMITTED")
+            self.assertEqual(commit["data"]["requestId"],"a")
+            self.assertEqual(list(saved["state"]["taskRequests"]),["a"])

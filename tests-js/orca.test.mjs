@@ -575,6 +575,30 @@ cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
   assert.deepEqual(Object.keys(saved),[requestId]);
   assert.deepEqual(saved[requestId].paths,payload.paths);
   assert.deepEqual((await call('snapshot',{run:b})).state.taskRequests,{});
+  await assert.rejects(call('cancelTaskRequest',{run:a,requestId}),/TASK_ALREADY_SUBMITTED/);
+  const draft = {...payload,run:b,requestId:await call('requestTaskId',{})};
+  execFileSync(cfg.python,['-B','-c',`
+import json,sys
+from pathlib import Path
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal,Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+d=json.loads(sys.argv[2])
+run=d.pop('run')
+with store.transaction() as db:
+    instance=store.instance(db)
+Kernel(store).reserve_task_submission(Principal('human',frozenset({'RequestTask@run/'+run})),run,instance,d)
+`,data,JSON.stringify(draft)],{timeout:10000});
+  await assert.rejects(call('cancelTaskRequest',{run:b,requestId}),/TASK_SUBMISSION_UNAVAILABLE/);
+  assert.equal((await call('pendingTaskRequest',{run:b})).requestId,draft.requestId);
+  const abandoned = {run:b,requestId:draft.requestId};
+  assert.deepEqual(await call('cancelTaskRequest',abandoned),{requestId:draft.requestId,status:'CANCELLED'});
+  assert.deepEqual(await independent('cancelTaskRequest',abandoned),{requestId:draft.requestId,status:'CANCELLED'});
+  await assert.rejects(independent('requestTask',draft),/TASK_SUBMISSION_CANCELLED/);
+  assert.equal(await independent('pendingTaskRequest',{run:b}),null);
+  const edited = {...draft,goal:'Bản đã sửa',requestId:await call('requestTaskId',{})};
+  assert.equal((await call('requestTask',edited)).requestId,edited.requestId);
+  assert.deepEqual(Object.keys((await call('snapshot',{run:b})).state.taskRequests),[edited.requestId]);
 });
 
 test('Peer filter persists across worker registration without changing Run storage', async () => {

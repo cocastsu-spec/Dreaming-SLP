@@ -40,6 +40,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   }
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'AttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
+    'CancelTaskSubmission':'RequestTask',
     'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
@@ -404,6 +405,30 @@ export function register(orca, cfg) {
       }
       await orca.storage.set(taskIntentKey(input.run),null);
       return null;
+    })),
+    orca.panels.handle('dreaming.cancelTaskRequest', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'requestId,run' ||
+          typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const current = await taskContext(input.run,ctx.signal);
+      const local = await taskIntent(input.run,current.storeInstance);
+      const request = {storeInstance:current.storeInstance,requestId:input.requestId};
+      let receipt;
+      try { receipt = await bridge(cfg,input.run,'CancelTaskSubmission',request,ctx.signal); }
+      catch (err) {
+        if (err?.message !== 'TASK_SUBMISSION_UNAVAILABLE' || local?.requestId !== input.requestId) throw err;
+        // An older private-journal draft can only be discarded through the
+        // same registered reservation fence. This path never sends a Task.
+        const {run,...payload} = local;
+        await bridge(cfg,run,'ReserveTaskSubmission',{storeInstance:request.storeInstance,payload},ctx.signal);
+        receipt = await bridge(cfg,run,'CancelTaskSubmission',request,ctx.signal);
+      }
+      if (receipt?.status !== 'CANCELLED' || receipt.requestId !== input.requestId)
+        throw new Error('UNVERIFIED_TASK_CANCELLATION');
+      if ((await taskIntent(input.run,current.storeInstance))?.requestId === input.requestId)
+        await orca.storage.set(taskIntentKey(input.run),null);
+      return receipt;
     })),
     orca.panels.handle('dreaming.requestTask', (input, ctx) => serialize(async () => {
       checkContext(ctx);

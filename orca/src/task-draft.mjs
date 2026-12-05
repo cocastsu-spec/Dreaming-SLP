@@ -76,3 +76,9 @@ export function ackDraft(drafts, run, requestId) {
   next.delete(run);
   return next;
 }
+
+export function unlockDraft(drafts, run, requestId) {
+  const draft = draftFor(drafts,run);
+  if (draft.pending?.requestId !== requestId) return drafts;
+  return new Map(drafts).set(run,{...draft,pending:null});
+}

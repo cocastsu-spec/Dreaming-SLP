@@ -1,4 +1,4 @@
-import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft } from './task-draft.mjs'
+import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
@@ -723,6 +723,20 @@ function renderTaskRequest() {
     <Button disabled={read(busy) || !!draft.pending || draft.extraPaths.length >= 15}
       onPress={() => pathAction('add')}>Thêm đường dẫn</Button>
     {draft.pending ? <Text>Đang chờ xác nhận. Gửi lại sẽ dùng đúng yêu cầu đã lưu của Run này.</Text> : null}
+    {draft.pending ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const key = draft.pending.requestId
+      if (read(selectedRun) !== run || draftFor(read(taskDrafts),run).pending?.requestId !== key) return
+      try {
+        const receipt = await plugin.request('dreaming.cancelTaskRequest',{run,requestId:key})
+        if (receipt.requestId !== key || receipt.status !== 'CANCELLED') throw new Error('UNVERIFIED_CANCELLATION')
+        set(taskDrafts,unlockDraft(read(taskDrafts),run,key))
+        set(status,'Đã bỏ lượt gửi chưa tới Lead. Nội dung vẫn còn để sửa.')
+      } catch (err) {
+        if (!(err instanceof Error) || err.message !== 'TASK_ALREADY_SUBMITTED') throw err
+        await selectRun(run)
+        set(status,'Lead đã nhận yêu cầu này. Bỏ bản nháp không thu hồi yêu cầu đã gửi.')
+      }
+    })}>Bỏ lượt gửi và sửa bản nháp</Button> : null}
     <Button disabled={read(busy) || (!draft.pending && !draftReady(draft))}
       onPress={() => void act(async () => {
         if (read(selectedRun) !== run) return

@@ -123,9 +123,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         raise Rejected("VALIDATION")
     if action == "AttemptTimeline":
         return Kernel(store).attempt_timeline(principal,run_id,body)
-    if action in {"ReserveTaskSubmission","PendingTaskSubmission","CommitTaskSubmission"}:
+    if action in {"ReserveTaskSubmission","PendingTaskSubmission","CommitTaskSubmission","CancelTaskSubmission"}:
         required = {"storeInstance"} | ({"payload"} if action == "ReserveTaskSubmission" else
-                                       {"requestId"} if action == "CommitTaskSubmission" else set())
+                                       {"requestId"} if action in {"CommitTaskSubmission","CancelTaskSubmission"} else set())
         if set(body) != required:
             raise Rejected("VALIDATION")
         kernel = Kernel(store)
@@ -133,6 +133,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return kernel.reserve_task_submission(principal,run_id,body["storeInstance"],body["payload"])
         if action == "CommitTaskSubmission":
             return kernel.commit_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
+        if action == "CancelTaskSubmission":
+            return kernel.cancel_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
         return kernel.pending_task_submission(principal,run_id,body["storeInstance"])
     if action == "GoalStatus":
         if body:

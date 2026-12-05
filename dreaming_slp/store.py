@@ -32,6 +32,7 @@ class Store:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS store_identity (slot INTEGER PRIMARY KEY CHECK(slot=1), nonce TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS task_submission_intents (stream TEXT PRIMARY KEY, generation INTEGER NOT NULL, payload TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS task_submission_cancellations (stream TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(stream,request_id))",
                 "CREATE TABLE IF NOT EXISTS aggregates (stream TEXT PRIMARY KEY, version INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS receipts (actor TEXT, stream TEXT, action TEXT, key TEXT, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor, stream, action, key))",
                 "CREATE TABLE IF NOT EXISTS events (stream TEXT, seq INTEGER, event TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(stream, seq))",
