@@ -136,6 +136,24 @@ class BrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
             self.browser.take_over(self.agent, profile_lease=self.profile, tab_lease=self.tab)
 
+    def test_completed_artifact_rechecks_same_size_replacement_after_reopen(self):
+        item = self.browser.begin_download(self.agent, profile_lease=self.profile, tab_lease=self.tab,
+                                          url=self.site, filename="payload.txt")
+        self.browser.append_download(self.agent, profile_lease=self.profile, tab_lease=self.tab,
+                                     download_id=item, offset=0, data=b"approved")
+        self.browser.finish_download(self.agent, profile_lease=self.profile, tab_lease=self.tab,
+                                     download_id=item, size=8, digest=sha256(b"approved").hexdigest())
+        self.browser.close_profile(self.human, self.profile, process_exited=True)
+        recovered = Browser(self.store, self.root)
+        self.assertEqual(recovered.download(self.human, profile=self.pid, download_id=item)["artifact"], item)
+        target = self.root / self.pid / "downloads" / f"{item}-payload.txt"
+        target.write_bytes(b"changed!")
+        with self.assertRaisesRegex(Rejected, "^DOWNLOAD_DIGEST_MISMATCH$"):
+            recovered.download(self.human, profile=self.pid, download_id=item)
+        target.unlink()
+        with self.assertRaisesRegex(Rejected, "^DOWNLOAD_MISSING$"):
+            recovered.download(self.human, profile=self.pid, download_id=item)
+
     def test_driver_dispatch_serializes_with_takeover(self):
         sent = Event()
         done = Event()

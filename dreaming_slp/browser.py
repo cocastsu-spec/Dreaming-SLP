@@ -4,12 +4,13 @@ This module is the host-side policy boundary, not a browser driver. Only the
 trusted driver may supply native targets, call dispatch hooks or report bytes.
 """
 from dataclasses import dataclass
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from ipaddress import ip_address
 from pathlib import Path
 import json
 import os
 import re
+import stat
 from sqlite3 import IntegrityError
 import time
 from urllib.parse import urlsplit
@@ -80,6 +81,41 @@ def _safe_name(name):
             or name.split(".", 1)[0].rstrip().lower() in _RESERVED):
         raise Rejected("UNSAFE_DOWNLOAD_NAME")
     return name
+
+
+def _completed_digest(path, size):
+    """Validate a bounded, stable regular file in the managed artifact store."""
+    def signature(info):
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise Rejected("UNSAFE_DOWNLOAD_PATH")
+        if info.st_size != size:
+            raise Rejected("DOWNLOAD_INCOMPLETE")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    if type(size) is not int or not 0 <= size <= _MAX_DOWNLOAD:
+        raise Rejected("DOWNLOAD_INCOMPLETE")
+    try:
+        before = signature(path.lstat())
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if signature(os.fstat(stream.fileno())) != before:
+                raise Rejected("DOWNLOAD_CHANGED")
+            digest, remaining = sha256(), size
+            while remaining:
+                chunk = stream.read(min(remaining, _MAX_CHUNK))
+                if not chunk:
+                    raise Rejected("DOWNLOAD_INCOMPLETE")
+                remaining -= len(chunk)
+                digest.update(chunk)
+            if (stream.read(1) or signature(os.fstat(stream.fileno())) != before
+                    or signature(path.lstat()) != before):
+                raise Rejected("DOWNLOAD_CHANGED")
+            return digest.hexdigest()
+    except FileNotFoundError as exc:
+        raise Rejected("DOWNLOAD_MISSING") from exc
+    except OSError as exc:
+        raise Rejected("DOWNLOAD_READ_FAILED") from exc
 
 
 @dataclass(frozen=True)
@@ -404,7 +440,7 @@ class Browser:
             public = {field: row[field] for field in ("id", "filename", "state", "size", "digest")}
             if row["state"] == "complete":
                 target = self._artifact_path(profile, row, pending=False)
-                if not target.is_file() or target.stat().st_size != row["size"]:
-                    raise Rejected("DOWNLOAD_MISSING")
+                if _completed_digest(target, row["size"]) != row["digest"]:
+                    raise Rejected("DOWNLOAD_DIGEST_MISMATCH")
                 public["artifact"] = row["id"]
             return public

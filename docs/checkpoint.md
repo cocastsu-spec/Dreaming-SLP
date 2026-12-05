@@ -41,6 +41,7 @@ For an installed host preflight, run `python scripts/native_preflight.py` (passi
 
 - The local Playwright transport now supports bounded, policy-checked actions in a persistent profile, with Chromium's sandbox required. The executable must be configured by the host and the transport defaults to off. Injected driver tests do not prove real cookie isolation or actual Chromium launch; POST, WebSockets and native downloads remain outside this transport.
 - Local tab close requires the current input lease and closes only the bound native page. An unconfirmed close blocks new input and page requests without releasing the slot. A confirmed close fences the durable tab and marks pending downloads interrupted. This is injected-driver evidence, not an installed Desktop result.
+- Download-policy readback checks the saved size and SHA-256 before returning a completed artifact reference. A same-size file replacement after profile reopen is rejected. Playwright still does not produce native downloads through this path.
 - The worker now submits a durable human Task request with its literal source path and a stable retry key. Only the assigned Lead may turn it into a schedulable Task; the worker fixture proves a request is not itself a dispatch.
 - Windows has a staging-only validator in `scripts/stage_orca_windows.ps1`; run on the isolated Windows checkout and retain its JSON receipt separately from native desktop acceptance.
 
