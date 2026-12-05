@@ -1,5 +1,7 @@
 """Check which native gates are runnable without signing in or mutating host settings."""
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -56,6 +58,34 @@ def _probe_unix(native_platform):
         return {"status":"blocked","errno":exc.errno,"stage":"temporary_directory"}
 
 
+def _windows_display(loader=None):
+    """Classify this process's window station, not the presence of an Orca GUI."""
+    class UserObjectFlags(ctypes.Structure):
+        # Win32 BOOL and DWORD are both exactly 32 bits.
+        _fields_ = [("inherit", ctypes.c_int32), ("reserved", ctypes.c_int32),
+                    ("flags", ctypes.c_uint32)]
+
+    try:
+        if loader is None:
+            loader = ctypes.WinDLL
+        user32 = loader("user32")
+        current = user32.GetProcessWindowStation
+        current.argtypes = []
+        current.restype = wintypes.HANDLE
+        read = user32.GetUserObjectInformationW
+        read.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                         ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        read.restype = ctypes.c_int32
+        station = current()  # Borrowed handle, owned by the calling process.
+        flags = UserObjectFlags()
+        needed = ctypes.c_uint32()
+        if not station or not read(station, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+            return "unknown"
+        return "possible" if flags.flags & 1 else "missing"
+    except (OSError, AttributeError):
+        return "unknown"
+
+
 def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, lookup=shutil.which):
     native_platform = platform.system().lower()
     cli = {
@@ -69,13 +99,14 @@ def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, l
     }
     sockets = {"loopback": _probe_socket(socket.AF_INET, bind=("127.0.0.1",0))}
     sockets["unix"] = _probe_unix(native_platform)
-    display = native_platform == "windows" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    display = (_windows_display() if native_platform == "windows" else
+               "possible" if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else "missing")
     out = {
         "os": native_platform,
         "python": list(sys.version_info[:3]),
         "executables": {name: "present" if path else "missing" for name,path in cli.items()},
         "transport": sockets,
-        "display": "possible" if display else "missing",
+        "display": display,
         "orca_manifest": "not_run",
         "release": "not_verified",
     }

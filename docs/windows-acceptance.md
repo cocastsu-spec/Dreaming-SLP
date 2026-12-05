@@ -321,3 +321,11 @@ APIs. Confirm it does not launch an agent, move keyboard focus, or display
 native IDs. Even if every method is exposed, verify its actual authorization,
 the same-profile local runtime identity, and the exact Lead pane in separate
 steps. This output cannot pass M02-T01.
+
+Before the native GUI journey, run `python -m scripts.native_preflight` from
+the actual test worker's user session. The read-only
+[Windows station visibility check](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-userobjectflags)
+reports `display: missing` when that process has no visible window station,
+and `unknown` if the station cannot be queried. A `possible` result is only
+a prerequisite: it does not prove an unlocked desktop, a visible Orca window,
+or access to Orca's runtime. Record the GUI and IPC gates separately.

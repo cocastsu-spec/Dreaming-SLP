@@ -1,9 +1,10 @@
+import ctypes
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
-from scripts.native_preflight import _probe_socket, inspect, resolved
+from scripts.native_preflight import _probe_socket, _windows_display, inspect, resolved
 
 
 class NativePreflightTests(TestCase):
@@ -36,3 +37,34 @@ class NativePreflightTests(TestCase):
             self.assertEqual(report["executables"]["orca"],"present")
             self.assertEqual(report["orca_manifest"],"rejected")
             self.assertNotIn(tmp,str(report))
+
+    def test_windows_station_visibility_is_not_assumed(self):
+        user32 = mock.Mock()
+        user32.GetProcessWindowStation.return_value = 123
+
+        def visible(handle, index, output, size, needed):
+            self.assertEqual((handle, index, size), (123, 1, 12))
+            ctypes.cast(output, ctypes.POINTER(ctypes.c_uint32))[2] = 1
+            return 1
+
+        load = lambda _: user32
+        user32.GetUserObjectInformationW.side_effect = visible
+        self.assertEqual(_windows_display(load), "possible")
+        user32.GetUserObjectInformationW.side_effect = None
+        user32.GetUserObjectInformationW.return_value = 1
+        self.assertEqual(_windows_display(load), "missing")
+        user32.GetUserObjectInformationW.return_value = 0
+        self.assertEqual(_windows_display(load), "unknown")
+        user32.GetUserObjectInformationW.reset_mock()
+        user32.GetProcessWindowStation.return_value = None
+        self.assertEqual(_windows_display(load), "unknown")
+        user32.GetUserObjectInformationW.assert_not_called()
+
+    def test_windows_inspection_reports_inaccessible_station_as_unknown(self):
+        with mock.patch("scripts.native_preflight.platform.system",return_value="Windows"), \
+             mock.patch("scripts.native_preflight._windows_display",return_value="unknown"), \
+             mock.patch.dict("scripts.native_preflight.os.environ",{"DISPLAY":"local-fixture"}):
+            report = inspect(lookup=lambda _: None)
+        self.assertEqual(report["display"],"unknown")
+        self.assertEqual(report["transport"]["unix"]["status"],"not_applicable")
+        self.assertEqual(report["release"],"not_verified")
