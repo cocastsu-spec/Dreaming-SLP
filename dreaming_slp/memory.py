@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
+from unicodedata import normalize
 from uuid import uuid4
 import re
 import time
@@ -42,6 +43,12 @@ def _date(value):
     if type(value) is not int or not 0 <= value <= 253402300799:
         raise Rejected("VALIDATION")
     return value
+
+
+def _search_key(value):
+    # Canonical equivalents (for example Vietnamese pasted from different
+    # apps) match without dropping accents or changing stored provenance.
+    return normalize("NFC", normalize("NFC", value).casefold())
 
 
 def _authorize(actor, verb, resource):
@@ -225,8 +232,12 @@ class Memory:
         peers = {}
         for row in active:
             peers.setdefault((row["scope"], row["kind"], row["subject"]), set()).add(row["digest"])
-        tokens = tuple(query.casefold().split())
-        matched = [r for r in active if all(t in (r["subject"] + " " + r["content"]).casefold() for t in tokens)]
+        tokens = tuple(_search_key(query).split())
+        matched = []
+        for row in active:
+            haystack = _search_key(row["subject"] + " " + row["content"])
+            if all(token in haystack for token in tokens):
+                matched.append(row)
         ranked = sorted(matched, key=lambda r: (-_TRUST[r["trust"]], -r["effective_at"], r["record_id"]))
         items = []
         for row in ranked[:limit]:

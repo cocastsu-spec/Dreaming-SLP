@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 import unittest
+from unicodedata import normalize
 
 from dreaming_slp.memory import Memory
 from dreaming_slp.store import Principal, Rejected, Store
@@ -50,6 +51,20 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "^NOT_FOUND$"):
             self.memory.fetch(self.bot, record_id=private, scopes=self.scopes)
         self.assertEqual(self.memory.fetch(self.bot, record_id=shared, scopes=["project/P"])["source_ref"], "fixture:P")
+
+    def test_search_vietnamese_canonical_equivalence_preserves_accents_and_text(self):
+        # A pasted note may use a different Unicode form from typed search.
+        original = normalize("NFD", "Nhật ký bộ nhớ")
+        written = self.write("bot/B", "B", original)
+        self.write("bot/A", "A", "Nhật ký bộ nhớ không chia sẻ")
+        for typed in ("NHẬT KÝ BỘ NHỚ", normalize("NFD", "NHẬT KÝ BỘ NHỚ")):
+            result = self.memory.search(self.bot, query=typed, scopes=self.scopes)
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["items"][0]["snippet"], original)
+            self.assertEqual(result["items"][0]["digest"], written["digest"])
+        self.assertEqual(self.memory.search(self.bot, query="bo nho", scopes=self.scopes)["count"], 0)
+        opened = self.memory.fetch(self.bot, record_id=written["record_id"], scopes=self.scopes)
+        self.assertEqual(opened["content"], original)
 
     def test_as_of_and_conflicting_visible_sources(self):
         old = self.write("project/P", "P", "X report", effective_at=90)["record_id"]
