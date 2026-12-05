@@ -88,3 +88,40 @@ class WebhookRuntimeTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT spent FROM bot_profiles WHERE id='B'").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT count(*) FROM automation_occurrences").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 1)
+
+    def test_terminal_wake_denial_rolls_back_partial_bot_and_run_writes(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as temp:
+            db = Path(temp) / "fixture.sqlite"
+            runtime = LocalRuntime(db)
+            owner = Principal("owner", frozenset({"bot.manage@bot/B", "wake@bot/B", "manage@trigger/timer"}))
+            worker = Principal("worker", frozenset({"bot.wake@bot/B", "wake@bot/B", "collect@trigger/timer",
+                                                    "claim@trigger/timer", "dispatch@trigger/timer"}))
+            runtime.bots.create(owner, "B", "Local fixture", budget=2)
+            first, second, *_ = runtime.automation.save_schedule(owner, "timer", "B", Daily("UTC", 8, 0),
+                                                                 now=2_000_000_000)
+            real_wake = runtime.bots.wake
+
+            def late_denial(*args, **kwargs):
+                self.assertTrue(real_wake(*args, **kwargs)["runId"])
+                raise Rejected("BOT_PAUSED")
+
+            with patch.object(runtime.bots, "wake", side_effect=late_denial):
+                denied, = runtime.tick(worker, "timer", now=first.instant)["receipts"]
+
+            self.assertEqual((denied["status"], denied["suppressReason"], denied["runId"]),
+                             ("suppressed", "bot_paused", None))
+            reopened = LocalRuntime(db)
+            self.assertEqual(reopened.tick(worker, "timer", now=first.instant)["receipts"], [])
+            with reopened.store.transaction() as conn:
+                self.assertEqual(conn.execute("SELECT spent FROM bot_profiles WHERE id='B'").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT count(*) FROM bot_wakes").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 0)
+            allowed, = reopened.tick(worker, "timer", now=second.instant)["receipts"]
+            self.assertEqual(allowed["status"], "woken")
+            self.assertIsNotNone(allowed["runId"])
+            with reopened.store.transaction() as conn:
+                self.assertEqual(conn.execute("SELECT spent FROM bot_profiles WHERE id='B'").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT count(*) FROM bot_wakes").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 1)

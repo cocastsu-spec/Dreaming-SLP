@@ -381,15 +381,21 @@ class Automation:
             if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_DENIALS.values()):
                 return self._receipt(row)
             intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
+            # A terminal policy denial still commits the suppression receipt,
+            # but must never commit earlier writes made by the wake adapter.
+            db.execute("SAVEPOINT automation_wake")
             try:
                 run_id = None if create_run is None else _token(create_run(db, intent))
             except Rejected as exc:
                 reason = _TERMINAL_WAKE_DENIALS.get(str(exc))
                 if reason is None:
                     raise
+                db.execute("ROLLBACK TO automation_wake")
+                db.execute("RELEASE automation_wake")
                 db.execute("UPDATE automation_occurrences SET state='suppressed',suppress_reason=? "
                            "WHERE trigger_id=? AND event_key=?", (reason, claim.trigger_id, claim.event_key))
                 return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
+            db.execute("RELEASE automation_wake")
             db.execute("""UPDATE automation_occurrences SET state='woken',run_id=?
                 WHERE trigger_id=? AND event_key=?""", (run_id, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))

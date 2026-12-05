@@ -132,3 +132,5 @@ Optional `DREAMING_SLP_CODEX_VERSION` pins the reported app-server version befor
 ### Local webhook worker boundary
 
 A trusted host can call `Automation.receive_webhook` to verify and persist a signed occurrence before responding. A separate worker can use `LocalRuntime.drain_webhook` with an explicitly configured trigger/Bot pair. The worker needs the trigger's claim and dispatch grants and the Bot's wake grants, but no signing secret. Workers can reopen the store after a restart; replay reads the same occurrence and cannot charge the Bot budget a second time. The integration test uses two SQLite workers and a signed synthetic event, rejects an invalid signature and wrong trigger/Bot mapping, and checks the exact Run count and the Bot's budget. This is a host API, not an installed HTTP endpoint or an installed-product acceptance result.
+
+A terminal policy denial during wake saves the suppression receipt but rolls back any changes the wake adapter made to the Bot budget or Run. A test injects the denial after real Bot and Kernel writes; after reopening the database, those writes are absent and the next eligible tick can create a Run normally.
