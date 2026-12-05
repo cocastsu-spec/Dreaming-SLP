@@ -175,7 +175,15 @@ and Vietnamese text. Each restore must return
 sidecar, or changing the original. Then restore to a distinct unused path and
 check artifact and recovery receipts. A filesystem without atomic no-replace
 hard links must report `ATOMIC_INSTALL_UNAVAILABLE`, not fall back to
-overwriting or publishing a partially staged database. If the backup includes
+overwriting or publishing a partially staged database. The preflight checks
+hard-link identity and no-replace behavior with tiny files in the temporary
+staging directory under the actual destination parent before copying any
+backup bytes. Use the intended restore volume, not a different scratch volume.
+Microsoft's [filesystem comparison](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison#functionality)
+lists hard links for NTFS but not exFAT or FAT32. Verify on the selected host;
+a passing preflight is not an installed restore or concurrency verdict.
+
+If the backup includes
 an active native binding, verify that the restore receipt reports it in
 `nativeTargetsNeedingReview`. The copied binding is historical only:
 observation, revision, and Stop must not act on the original native session
@@ -207,5 +215,13 @@ not retarget the selected Run or reset a heartbeat clock. After dropping a
 notification, compare a new explicit read with the exact native identity.
 Confirm the original state-start time is unchanged by repeated reads,
 replacing or disconnecting the exact instance invalidates old observations,
-and reduced motion preserves the status text. An Orca state or transition is
+and reduced motion preserves the status text. In a disposable terminal, include
+same-handle session replacement: Orca's [CLI session guide](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-cli.md#agents-by-id)
+distinguishes terminal identity, Orca session identity, and the provider's
+conversation identity. A successful launch response is not evidence that
+the agent has reported a session yet. The current SLP dispatcher binds the
+provider's own target, not the receipt of an Orca launch. Do not infer those
+identities are equivalent. A missing pane from [truncated terminal inventory](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#terminallist)
+is not proof of a terminal release, nor does Orca's focused-workspace close
+permission establish SLP ownership. An Orca state or transition is
 not a native provider heartbeat, completion receipt, or Stop acknowledgment.

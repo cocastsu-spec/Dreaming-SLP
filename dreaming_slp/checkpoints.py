@@ -62,6 +62,30 @@ def _require_fresh_destination(dest):
         raise Rejected("RESTORE_DESTINATION_NOT_FRESH")
 
 
+def _preflight_publication(leaf):
+    """Check link and no-replace semantics on the actual staging volume."""
+    source = leaf / "link-source"
+    other = leaf / "link-other"
+    linked = leaf / "link-destination"
+    try:
+        for path, marker in ((source, b"source"), (other, b"other")):
+            with path.open("xb") as handle:
+                handle.write(marker)
+        os.link(source, linked)
+        try:
+            os.link(other, linked)
+        except FileExistsError:
+            pass
+        else:
+            raise Rejected("ATOMIC_INSTALL_UNAVAILABLE")
+        if not source.samefile(linked) or linked.read_bytes() != b"source":
+            raise Rejected("ATOMIC_INSTALL_UNAVAILABLE")
+    except OSError as exc:
+        raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
+    for path in (linked, other, source):
+        path.unlink()
+
+
 def _audit(db):
     try:
         return audit_stored_artifacts(db)
@@ -125,7 +149,9 @@ class Checkpoints:
         dest = Path(destination).absolute()
         _require_fresh_destination(dest)
         with TemporaryDirectory(prefix=".dreaming-restore-",dir=dest.parent) as leaf:
-            staged=Path(leaf)/"state.sqlite"
+            stage_dir = Path(leaf)
+            _preflight_publication(stage_dir)
+            staged = stage_dir / "state.sqlite"
             fd=os.open(staged,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             with source.open("rb") as original, os.fdopen(fd,"wb") as output:
                 remaining = _MAX

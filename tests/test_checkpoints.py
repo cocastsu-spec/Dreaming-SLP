@@ -66,6 +66,30 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(sidecar.read_bytes(), b"arrived during staging")
         self.assertEqual(list(self.root.glob(".dreaming-restore-*")), [])
 
+    def test_unsupported_publication_fails_before_reading_snapshot_bytes(self):
+        from errno import ENOTSUP
+
+        self.checkpoints.capture(self.actor, "old")
+        parent = self.root / "Đích Windows fixture"
+        parent.mkdir()
+        destination = parent / "new.sqlite"
+        real_open = Path.open
+
+        def only_manifest(path, *args, **kwargs):
+            if path.name == "state.sqlite":
+                self.fail("must test the destination before copying the backup")
+            return real_open(path, *args, **kwargs)
+
+        def unavailable(source, target):
+            self.assertTrue(Path(source).is_relative_to(parent))
+            self.assertTrue(Path(target).is_relative_to(parent))
+            raise OSError(ENOTSUP, "fixture simulated no hard links")
+
+        with patch("dreaming_slp.checkpoints.os.link", unavailable), patch.object(Path, "open", only_manifest):
+            with self.assertRaisesRegex(Rejected, "^ATOMIC_INSTALL_UNAVAILABLE$"):
+                self.checkpoints.restore(self.actor, "old", destination=destination)
+        self.assertEqual(list(parent.iterdir()), [])
+
     def test_bad_hash_does_not_install_a_database(self):
         self.checkpoints.capture(self.actor,"old")
         source = self.root/"backups"/"old"/"state.sqlite"
