@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from dreaming_slp.bots import Bots
+from dreaming_slp.bridge import dispatch
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -53,6 +54,22 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.bots.history(self.owner, "A")["consumed"], 0)
         with self.store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM aggregates").fetchone()[0], 0)
+
+    def test_panel_history_bounds_rows_and_keeps_budget_distinct(self):
+        owner = Principal("owner", frozenset(f"bot.{verb}@bot/C" for verb in ("read","manage","wake")))
+        self.bots.create(owner, "C", "Many fixture Runs", budget=50)
+        runs = [self.bots.wake(owner, "C", f"event-{i}", epoch=1, now=1, expires=10)["runId"]
+                for i in range(42)]
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO bot_run_results VALUES(?,?,?)", (runs[-1], "C", '["private-proof"]'))
+            db.execute("UPDATE bot_profiles SET spent=45 WHERE id='C'")
+        request = {"schemaVersion":1,"stream":"bot/C","operation":"BotHistory","body":{}}
+        view = dispatch(self.store, owner, request)
+        self.assertEqual([row["run"] for row in view["runs"]], runs[-40:])
+        self.assertEqual((view["runCount"],view["consumed"],view["budget"],view["remaining"]), (42,45,50,5))
+        self.assertNotIn("private-proof", str(view))
+        self.assertNotIn("evidence", view["runs"][-1])
+        self.assertEqual(self.bots.history(owner,"C")["runs"][-1]["evidence"], ["private-proof"])
 
     def test_message_cannot_inherit_sender_tool_or_cycle(self):
         self.bots.connect(self.owner, "A", "B")

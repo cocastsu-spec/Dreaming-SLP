@@ -11,6 +11,7 @@ const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
+  budget: number, remaining: number, runCount: number,
   runs: {run: string, wakeOrigin?: string}[], schedules: ScheduleSummary[]} | null>(null)
 const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
 type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
@@ -346,7 +347,9 @@ function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
   return <Stack gap="sm">
-    <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'} · {bot.consumed} Run</Text>
+    <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'}</Text>
+    <Text>Ngân sách Run: đã dùng {bot.consumed}/{bot.budget} · Còn {bot.remaining}</Text>
+    {bot.runCount > bot.runs.length ? <Text>Đang xem {bot.runs.length} Run gần nhất trong {bot.runCount} Run lưu được.</Text> : null}
     {bot.runs.map(r => <Text key={r.run}>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}</Text>)}
     {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
       <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :

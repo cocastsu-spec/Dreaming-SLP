@@ -227,15 +227,21 @@ class Bots:
                 raise Rejected("IDEMPOTENCY_CONFLICT")
             db.execute("INSERT OR IGNORE INTO bot_run_results VALUES(?,?,?)", (run, bot, canonical(refs)))
 
-    def history(self, actor, bot):
+    def history(self, actor, bot, *, panel_summary=False):
         bot = identifier(bot)
         _require(actor, "read", bot)
         with self.store.transaction() as db:
             profile = self._profile(db, bot)
-            rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
-                                FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
-                                LEFT JOIN bot_wake_causes c ON c.run=w.run
-                                WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
+            if panel_summary:
+                query = """SELECT w.run,w.epoch,c.run AS known,c.parent_run FROM bot_wakes w
+                           LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid DESC LIMIT 40"""
+            else:
+                query = """SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
+                           FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
+                           LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid"""
+            rows = db.execute(query, (bot,)).fetchall()
+            total = (db.execute("SELECT COUNT(*) FROM bot_wakes WHERE bot=?", (bot,)).fetchone()[0]
+                     if panel_summary else len(rows))
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
                 AND name IN ('automation_occurrences','automation_triggers')""")}
             automated = {}
@@ -246,13 +252,16 @@ class Bots:
                     JOIN automation_triggers t ON t.id=o.trigger_id AND t.target_bot=w.bot
                     WHERE w.bot=? AND o.state='woken' GROUP BY w.run""", (bot,)))
             history = []
-            for row in rows:
+            for row in reversed(rows) if panel_summary else rows:
                 origin = (automated[row["run"]] if row["run"] in automated else
                           "handoff" if row["parent_run"] else "local" if row["known"] else "unknown")
-                item = {"run":row["run"], "epoch":row["epoch"], "wakeOrigin":origin,
-                        "evidence":json.loads(row["evidence"]) if row["evidence"] else []}
-                if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
-                    item["parentRun"] = row["parent_run"]
+                item = {"run":row["run"], "epoch":row["epoch"], "wakeOrigin":origin}
+                if not panel_summary:
+                    item["evidence"] = json.loads(row["evidence"]) if row["evidence"] else []
+                    if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
+                        item["parentRun"] = row["parent_run"]
                 history.append(item)
             return {"botId": bot, "epoch": profile["epoch"], "enabled": bool(profile["enabled"]),
-                    "consumed": profile["spent"], "runs":history}
+                    "consumed": profile["spent"], "budget": profile["budget"],
+                    "remaining": max(0, profile["budget"] - profile["spent"]),
+                    "runCount": total, "runs":history}
