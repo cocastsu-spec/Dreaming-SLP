@@ -175,7 +175,12 @@ and Vietnamese text. Each restore must return
 sidecar, or changing the original. Then restore to a distinct unused path and
 check artifact and recovery receipts. A filesystem without atomic no-replace
 hard links must report `ATOMIC_INSTALL_UNAVAILABLE`, not fall back to
-overwriting or publishing a partially staged database.
+overwriting or publishing a partially staged database. If the backup includes
+an active native binding, verify that the restore receipt reports it in
+`nativeTargetsNeedingReview`. The copied binding is historical only:
+observation, revision, and Stop must not act on the original native session
+from the restored database. Keep the live original unchanged and inspect its
+native receipts separately. Do not attempt blind rebinding to resume.
 
 ### Orca activity observations (M02-T02)
 

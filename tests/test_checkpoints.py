@@ -280,6 +280,45 @@ class CheckpointTests(unittest.TestCase):
             })
         self.assertEqual(self.store.path.read_bytes(), original)
 
+    def test_restore_cannot_observe_or_stop_copied_native_targets(self):
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.native_registry import NativeRegistry, NativeTarget
+
+        run = "fixture"
+        kernel = Kernel(self.store)
+        host = Principal("worker", frozenset({"native.host@host/local"} |
+            {verb + "@run/" + run for verb in ("native.bind", "native.resolve", "native.stop")}))
+        registry = NativeRegistry(self.store)
+
+        def send(kernel, subject, action, seq, **payload):
+            return kernel.command(Principal(subject, frozenset({action + "@run/" + run})),
+                                  run, action, {"version":seq,"generation":1,"key":str(seq),"payload":payload})
+
+        send(kernel, "user", "CreateRun", 0, lead="lead", supervisor="sup", objective="fixture")
+        send(kernel, "lead", "AddTask", 1, taskId="T", criteria=["test"],
+             contract={"goal":"do","scope":"local","output":"fixture"})
+        send(kernel, "lead", "Assign", 2, taskId="T", peer="peer", reviewer="rev", worktree="box")
+        send(kernel, "worker", "ConfirmNativeBinding", 3, taskId="T", peer="peer", worktree="box",
+             provider="codex", thread="thread", attempt=1)
+        target = NativeTarget(run,"T","peer","box","local","paseo","codex","agent","thread",1,1)
+        registry.bind(host, target)
+        self.checkpoints.capture(self.actor, "native")
+        original = self.store.path.read_bytes()
+        dest = self.root / "restored.sqlite"
+        receipt = self.checkpoints.restore(self.actor, "native", destination=dest)
+        clone = Store(dest)
+        restored = NativeRegistry(clone)
+        with self.assertRaisesRegex(Rejected, "^NOT_FOUND$"):
+            restored.target(host, run, "T")
+        self.assertEqual(receipt["nativeTargetsNeedingReview"], 1)
+        with self.assertRaisesRegex(Rejected, "^NATIVE_BINDING_MISMATCH$"):
+            restored.bind(host, target)
+        send(Kernel(clone), "lead", "StopPeer", 4, taskId="T", peer="peer", attempt=1)
+        with self.assertRaisesRegex(Rejected, "^STOP_TARGET_UNVERIFIED$"):
+            restored.target_for_peer_stop(host, run, "T", 1)
+        self.assertEqual(registry.target(host, run, "T"), target)
+        self.assertEqual(self.store.path.read_bytes(), original)
+
     def test_restore_fences_bot_epochs_links_and_spent_budget(self):
         from dreaming_slp.bots import Bots
 

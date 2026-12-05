@@ -15,6 +15,7 @@ from .bots import Bots
 from .effects import Effects
 from .mcp import ToolFabric
 from .memory import Memory
+from .native_registry import NativeRegistry
 from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
 
@@ -147,6 +148,7 @@ class Checkpoints:
             bots = Bots(staged_store)
             ToolFabric(staged_store).fence_restored_authority(actor)
             uncertain = Effects(staged_store).quarantine_restored(actor)
+            native_targets = NativeRegistry(staged_store).fence_restored_targets(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
@@ -163,4 +165,5 @@ class Checkpoints:
                     raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
-                "effectsNeedingReview":uncertain,"botsPaused":paused_bots}
+                "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
+                "botsPaused":paused_bots}

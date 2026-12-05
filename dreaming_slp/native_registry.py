@@ -61,6 +61,13 @@ class NativeRegistry:
                 run TEXT NOT NULL,task TEXT NOT NULL,host TEXT NOT NULL,adapter TEXT NOT NULL,agent TEXT NOT NULL,
                 record TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run,task),UNIQUE(host,adapter,agent))""")
 
+    def fence_restored_targets(self, actor):
+        """Retain historical bindings without granting authority over live provider handles."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        with self.store.transaction() as db:
+            db.execute("UPDATE native_targets SET state='quarantined' WHERE state='active'")
+            return db.execute("SELECT count(*) FROM native_targets WHERE state='quarantined'").fetchone()[0]
+
     @staticmethod
     def _assert_current(db,target,*,allow_stopping=False):
         run=db.execute("SELECT generation,state FROM aggregates WHERE stream=?",("run/"+target.run,)).fetchone()
