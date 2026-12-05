@@ -88,7 +88,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         return task_changes(store,principal,run_id,body["taskId"],runbox_host)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
-    if action == "GoalStatus" and not body:
+    if action == "GoalStatus":
+        if body:
+            raise Rejected("VALIDATION")
         return Kernel(store).goal_progress(principal,run_id)
     if action == "Events" and set(body) <= {"after", "limit"}:
         return store.events(principal, stream, **body)

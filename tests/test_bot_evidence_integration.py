@@ -9,7 +9,7 @@ from dreaming_slp.kernel import Kernel
 from dreaming_slp.mcp import Tool
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.skills import package_digest
-from dreaming_slp.store import Principal, Rejected
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 class BotEvidenceIntegration(unittest.TestCase):
@@ -95,12 +95,19 @@ class BotEvidenceIntegration(unittest.TestCase):
             result=issue(lead_id,"AcceptTask",taskId="T",attempt=1,digest=digest)
             self.assertEqual(result["data"]["status"],"ACCEPTED")
             run_reader=Principal("operator",frozenset({"read@"+scope,"bot.record@bot/B"}))
-            def progress():
+            def progress(**caller_body):
                 from dreaming_slp.bridge import dispatch
-                return dispatch(runtime.store,run_reader,{"schemaVersion":1,"stream":scope,
-                                                         "operation":"GoalStatus","body":{}})
+                # Reopen the durable store for each projection, with no provider connection.
+                return dispatch(Store(path),run_reader,{"schemaVersion":1,"stream":scope,
+                                                        "operation":"GoalStatus","body":caller_body})
             self.assertEqual(progress()["status"],"NEEDS_VERIFICATION")
             self.assertEqual(progress()["gates"],[{"id":"integration","status":"NOT_VERIFIED"}])
+            for provider_goal in ("completed","cleared","unavailable"):
+                with self.subTest(provider_goal=provider_goal):
+                    with self.assertRaisesRegex(Rejected,"VALIDATION"):
+                        progress(providerGoal=provider_goal)
+                    self.assertEqual(progress()["status"],"NEEDS_VERIFICATION")
+                    self.assertEqual(progress()["sequence"],seq)
             with self.assertRaisesRegex(Rejected,"RUN_NOT_COMPLETED"):
                 runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])
             candidate=kernel._accepted_digest(runtime.store.snapshot(run_reader,scope)["state"])
