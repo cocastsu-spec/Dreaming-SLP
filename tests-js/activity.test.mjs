@@ -109,3 +109,23 @@ test('panel freezes the exact task draft for each Run across navigation and lost
   assert.equal(draftFor(after,'A').goal,'');
   assert.equal(draftFor(after,'B').goal,'For B only');
 });
+
+test('refresh reloads only the selected Run, clearing a removed selection without falling back to a neighbor', async () => {
+  const {refreshRunSelection} = await import('../orca/src/activity.mjs');
+  const calls = [];
+  const callbacks = {select: async id => { calls.push(id); }, clear: () => { calls.push('clear'); }};
+  await refreshRunSelection('B', ['A','B'], callbacks);
+  await refreshRunSelection('B', ['A'], callbacks);
+  await refreshRunSelection(null, ['A'], callbacks);
+  await assert.rejects(refreshRunSelection('A', {id:'A'}, callbacks), /RUN_INDEX_UNVERIFIED/);
+  assert.deepEqual(calls, ['B','clear','clear']);
+});
+
+test('Run overview refuses a late snapshot within the same selection, not a lower-sequence different Run', () => {
+  const form = {stream:'run/A',sequence:5,state:{lead:'L',supervisor:'S',tasks:{}}};
+  const view = summarizeRun(form,'A');
+  assert.equal(summarizeRun({...form,sequence:5},'A',view).sequence,5);
+  assert.equal(summarizeRun({...form,sequence:6},'A',view).sequence,6);
+  assert.throws(()=>summarizeRun({...form,sequence:4},'A',view),/RUN_SNAPSHOT_STALE/);
+  assert.equal(summarizeRun({...form,stream:'run/B',sequence:1},'B',view).sequence,1);
+});

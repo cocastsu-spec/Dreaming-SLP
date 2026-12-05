@@ -1,5 +1,5 @@
 import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -74,9 +74,27 @@ async function act(action: () => Promise<void>) {
   catch { set(status, 'Yêu cầu chưa xác nhận. Tải lại trước khi thao tác lại.') }
   finally { set(busy, false) }
 }
+function clearRunSelection() {
+  set(selectedRun, null)
+  set(runOverview, null)
+  set(activity, [])
+  set(requests, [])
+  set(timeline, emptyTimeline(null))
+  set(goalStatus, null)
+  set(worktreeChanges, null)
+  set(attemptTimeline, null)
+  // Keep per-Run drafts: a retry must preserve the original request key.
+}
 async function selectRun(run: string) {
-  const snapshot = await plugin.request('dreaming.snapshot', {run})
-  const overview = summarizeRun(snapshot, run)
+  let snapshot
+  let overview
+  try {
+    snapshot = await plugin.request('dreaming.snapshot', {run})
+    overview = summarizeRun(snapshot, run, read(runOverview))
+  } catch (err) {
+    clearRunSelection()
+    throw err
+  }
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   if (read(worktreeChanges)?.run !== run || read(worktreeChanges)?.sequence !== snapshot.sequence) set(worktreeChanges,null)
   if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence) set(attemptTimeline,null)
@@ -99,7 +117,19 @@ async function refresh() {
   const backend = result.backend === 'protocol-ready' ? 'Bridge đã phản hồi đúng giao thức.'
     : result.backend === 'unconfigured' ? 'Bridge chưa được cấu hình.' : 'Bridge không phản hồi đúng giao thức.'
   set(status, backend + ' Chưa xác minh runtime provider.')
-  set(runs, await plugin.request('dreaming.runs', {}))
+  let available: string[]
+  try {
+    available = await plugin.request('dreaming.runs', {})
+    if (!Array.isArray(available) || !available.every(id => typeof id === 'string')) {
+      throw new Error('RUN_INDEX_UNVERIFIED')
+    }
+  } catch (err) {
+    set(runs, [])
+    clearRunSelection()
+    throw err
+  }
+  set(runs, available)
+  await refreshRunSelection(read(selectedRun), available, {select: selectRun, clear: clearRunSelection})
   set(bots, await plugin.request('dreaming.bots', {}))
   const pending = await plugin.request('dreaming.pendingCreate', {})
   set(pendingCreate, pending)

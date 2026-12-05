@@ -63,10 +63,13 @@ export function fromKernelSnapshot(snapshot) {
   return useSnapshot(start(runId), {runId, sequence: snapshot.sequence, agents: projected});
 }
 
-export function summarizeRun(snapshot, runId) {
+export function summarizeRun(snapshot, runId, previous = null) {
   if (!snapshot || snapshot.stream !== 'run/' + runId || !validSequence(snapshot.sequence) ||
       !snapshot.state?.tasks || typeof snapshot.state.tasks !== 'object' || Array.isArray(snapshot.state.tasks)) {
     throw new Error('RUN_SCOPE_MISMATCH');
+  }
+  if (previous?.runId === runId && snapshot.sequence < previous.sequence) {
+    throw new Error('RUN_SNAPSHOT_STALE');
   }
   const {tasks, lead, supervisor, stopped, completed} = snapshot.state;
   if (![lead, supervisor].every(id => typeof id === 'string' && id.length > 0) || lead === supervisor) {
@@ -88,6 +91,20 @@ export function summarizeRun(snapshot, runId) {
   });
   return {runId, sequence: snapshot.sequence, lead, supervisor, taskRows,
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
+}
+
+/** Refresh only the selected Run; an authoritative list may remove it. */
+export async function refreshRunSelection(runId, available, {select, clear}) {
+  if (!runId) return;
+  if (!Array.isArray(available) || !available.every(id => typeof id === 'string')) {
+    clear();
+    throw new Error('RUN_INDEX_UNVERIFIED');
+  }
+  if (!available.includes(runId)) {
+    clear();
+    return;
+  }
+  await select(runId);
 }
 
 export function emptyTimeline(runId, knownHead = 0) {
