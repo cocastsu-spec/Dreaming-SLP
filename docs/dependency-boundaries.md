@@ -98,3 +98,12 @@ The reset time is a recheck signal, not extra quota. Exclusions, missing
 model support and reserved aliases remain ineligible. Its result lists
 aliases and reasons only; the preview does not acquire a lease, authorize
 migration or change accounts.
+
+A trusted local owner policy can also make a reservation in the same
+SQLite transaction that reads quota and verifies the current Kernel
+assignment. Only the local human quota namespace supplies reservable
+account aliases. One alternate slot can be reserved per assignment; an
+existing slot is replayed only if it still qualifies. Active or uncertain
+dispatch for that assignment blocks preparation. Reservation does not
+freeze future dispatch, authorize a provider turn, or change login state;
+the migration controller still owns those checks and actions.

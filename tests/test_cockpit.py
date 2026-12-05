@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
 import json
 from pathlib import Path
 import sys
@@ -241,3 +244,57 @@ class CockpitTests(unittest.TestCase):
             store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
             self.assertIsNone(choice(115).account)
             self.assertNotIn("private-plus",repr(choice(115)))
+
+    def test_quota_selection_and_last_slot_reservation_share_one_transaction(self):
+        from dreaming_slp.effects import Effects
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.providers import Binding, Leases
+
+        with tempfile.TemporaryDirectory() as path:
+            db = Path(path)/"fixture.sqlite"
+            store = Store(db)
+            cache = QuotaCache(store)
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            candidate = CockpitCandidate("target","private-account",frozenset({"model"}),1,True)
+            capture = parse_quota(payload(captured=100),alias="target",expected_account_id="private-account")
+            cache.record(writer,"human",capture,now=100,started_ns=100)
+            def setup(run):
+                actor = Principal("planner",frozenset({"quota.plan@quota/human",*(f"{name}@run/{run}"
+                                                       for name in ("CreateRun","account.lease","StopRun","dispatch"))}))
+                kernel = Kernel(store)
+                for version,(subject,command,body) in enumerate((
+                    ("planner","CreateRun",{"lead":"lead","supervisor":"supervisor","objective":"fixture"}),
+                    ("lead","AddTask",{"taskId":"T","criteria":["fixture"],
+                                      "contract":{"goal":"local","scope":"local","output":"receipt"}}),
+                    ("lead","Assign",{"taskId":"T","peer":"P","reviewer":"reviewer","worktree":"W"+run}),
+                    ("worker","ConfirmNativeBinding",{"taskId":"T","provider":"codex","peer":"P",
+                                                     "worktree":"W"+run,"thread":"thread"+run,"attempt":1}),
+                )):
+                    kernel.command(Principal(subject,frozenset({f"{command}@run/{run}"})),run,command,
+                                   {"version":version,"generation":1,"key":command,"payload":body})
+                return actor,Binding(run,"T","P","W"+run,"codex","thread"+run,"original"+run,1)
+            scopes = [setup("A"),setup("B")]
+            barrier = Barrier(2)
+            def reserve(scope, *, wait=False):
+                replica = QuotaCache(Store(db))
+                if wait:
+                    barrier.wait(timeout=5)
+                return replica.reserve_selection(scope[0],"human",scope[1],(candidate,),
+                                                 expected_attempt=1,model="model",now=105,expires=108)
+            with ThreadPoolExecutor(2) as pool:
+                all_results = list(pool.map(lambda state:reserve(state,wait=True),scopes))
+            winner, = [i for i,(_,receipt) in enumerate(all_results) if receipt]
+            self.assertEqual(dict(all_results[1-winner][0].reasons)["target"],"LEASE_UNAVAILABLE")
+            self.assertEqual(reserve(scopes[winner]),all_results[winner])
+            actor,binding = scopes[winner]
+            Kernel(store).command(actor,binding.run,"StopRun",{"version":4,"generation":1,"key":"stop","payload":{}})
+            with self.assertRaisesRegex(Rejected,"STALE_GENERATION|STOPPED"):
+                reserve(scopes[winner])
+            self.assertTrue(Leases(store).release(actor,replace(binding,account="target"),all_results[winner][1]))
+            actor,binding = scopes[1-winner]
+            claim = Effects(store).claim(actor,"run/"+binding.run)
+            self.assertIsNotNone(claim)
+            with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
+                reserve(scopes[1-winner])
+            Effects(store).confirm(actor,claim,"not_applied")
+            self.assertIsNotNone(reserve(scopes[1-winner])[1])

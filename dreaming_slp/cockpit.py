@@ -1,5 +1,6 @@
 """Read-only Cockpit CLI interoperability; no vendor code or credential access."""
-from dataclasses import dataclass, field
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
 import hmac
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 from threading import Thread
 
 from .accounts import Observation, select
+from .providers import Binding, Leases
 from .store import Rejected, canonical
 
 _MAX = 64 * 1024
@@ -205,7 +207,8 @@ class QuotaCache:
         return result
 
 
-    def preview_selection(self, actor, viewer, candidates, *, model, now, maximum_age=120, reserved=frozenset()):
+    def preview_selection(self, actor, viewer, candidates, *, model, now, maximum_age=120, reserved=frozenset(),
+                          connection=None):
         """Read-only planner input. No lease, login, migration, or provider turn."""
         self.store._authorize(actor,"quota.plan",self._scope(viewer))
         if (not isinstance(candidates,(tuple,list)) or len(candidates)>30 or
@@ -218,7 +221,7 @@ class QuotaCache:
                 not isinstance(reserved,frozenset) or not reserved<={item.alias for item in candidates}):
             raise Rejected("VALIDATION")
         candidates = tuple(candidates)
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             instance = self.store.instance(db)
             rows = {row["alias"]:row for row in db.execute("""SELECT alias,source_instance,account_tag,
                 windows,observed_at,check_state FROM cockpit_quota_view WHERE viewer=?""",(viewer,))}
@@ -236,6 +239,57 @@ class QuotaCache:
                 excluded=candidate.excluded,refresh_at=earliest,
                 refresh_failed=bool(verified and row["check_state"]!="confirmed")))
         return select(observed,provider="codex",model=model,now=now,maximum_age=maximum_age,reserved=reserved)
+
+
+    def reserve_selection(self, actor, viewer, current, candidates, *, expected_attempt, model, now,
+                          expires, maximum_age=120):
+        """Reserve one eligible alternate slot, not authority to send a provider turn."""
+        if (viewer!="human" or type(current) is not Binding or current.provider!="codex" or type(expected_attempt) is not int or
+                expected_attempt<1 or not isinstance(candidates,(tuple,list)) or
+                len(candidates)>30 or not all(type(item) is CockpitCandidate for item in candidates) or
+                any(item.alias==current.account for item in candidates)):
+            raise Rejected("VALIDATION")
+        stream = "run/"+current.run
+        self.store._authorize(actor,"quota.plan",self._scope(viewer))
+        self.store._authorize(actor,"account.lease",stream)
+        leases = Leases(self.store)
+        leases._check_window(current,now,expires)
+        aliases = frozenset(item.alias for item in candidates)
+        with self.store.transaction() as db:
+            leases._check_run(db,current)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_restore_fence'").fetchone() and db.execute(
+                    "SELECT 1 FROM provider_restore_fence WHERE run=?",(current.run,)).fetchone():
+                raise Rejected("MIGRATION_RESTORE_RECONCILIATION_REQUIRED")
+            state = json.loads(db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()["state"])
+            task = state.get("tasks",{}).get(current.task,{})
+            if (task.get("attempt")!=expected_attempt or task.get("status") not in {"IN_PROGRESS","REVIEWING"} or
+                    task.get("binding")!={key:getattr(current,key) for key in ("provider","thread","peer","worktree")}):
+                raise Rejected("BINDING_MISMATCH")
+            if db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=? AND
+                    state IN ('claimed','uncertain') AND
+                    (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
+                    (stream,current.generation,current.task)).fetchone():
+                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+            live = db.execute("SELECT * FROM provider_leases WHERE provider=? AND expires>?",
+                              (current.provider,now)).fetchall()
+            owned = [row for row in live if row["account"]!=current.account and
+                     (row["run"],row["task"],row["peer"],row["generation"])==
+                     (current.run,current.task,current.peer,current.generation)]
+            if len(owned)>1 or (owned and (owned[0]["holder"]!=actor.subject or owned[0]["account"] not in aliases or
+                    (owned[0]["worktree"],owned[0]["thread"])!=(current.worktree,current.thread))):
+                raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
+            pinned = owned[0]["account"] if owned else None
+            blocked = {row["account"] for row in live if row["account"]!=pinned}
+            if pinned:
+                # Never reserve a second alternate on retry. An invalidated
+                # reservation must be released through its exact receipt.
+                blocked.update(aliases-{pinned})
+            decision = self.preview_selection(actor,viewer,candidates,model=model,now=now,maximum_age=maximum_age,
+                                              reserved=frozenset(blocked & aliases),connection=db)
+            if decision.account is None:
+                return decision,None
+            chosen = replace(current,account=decision.account)
+            return decision,leases.acquire(actor,chosen,now=now,expires=expires,connection=db)
 
 
 def _unique_pairs(pairs):

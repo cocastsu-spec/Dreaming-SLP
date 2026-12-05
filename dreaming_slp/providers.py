@@ -1,4 +1,5 @@
 """Provider capability and continuity receipts; transport ACK is not provider proof."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hmac
 import json
@@ -123,10 +124,10 @@ class Leases:
         ).fetchone():
             raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
 
-    def acquire(self, actor, binding, *, now, expires):
+    def acquire(self, actor, binding, *, now, expires, connection=None):
         self._check_window(binding, now, expires)
         self.store._authorize(actor, "account.lease", "run/" + binding.run)
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             self._check_run(db, binding)
             current = db.execute("SELECT * FROM provider_leases WHERE provider=? AND account=?",
                                  (binding.provider, binding.account)).fetchone()
