@@ -318,3 +318,59 @@ assert claim and claim.payload['taskId']=='unknown'
   assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');
   assert.equal(inspect('supervisor-'+second,second).result.stopStatus,null);
 });
+
+test('opt-in Orca worker reads only the assigned worktree from Git through stdio', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming SLP changes-'));
+  t.after(() => rm(data,{recursive:true,force:true}));
+  const python = process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const repo=join(data,'repo'), root=join(data,'allocations');
+  const seed = `
+from pathlib import Path
+import subprocess,sys
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.runbox import Runbox
+from dreaming_slp.store import Principal,Store
+data=Path(sys.argv[1]).resolve()
+repo=data/'repo'
+repo.mkdir()
+def git(*args):
+    return subprocess.check_output(['git','-C',str(repo),*args],text=True).strip()
+git('init','-q')
+(repo/'tracked').touch()
+git('add','tracked')
+git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','base')
+base=git('rev-parse','HEAD')
+box=Runbox(repo,data/'allocations')
+kernel=Kernel(Store(data/'dreaming-slp.sqlite'))
+for run,owner,ref in [('left','human','first'),('right','different-owner','second')]:
+    work=box.allocate(ref,base)
+    (work/(ref+'-private')).write_text('private body',encoding='utf-8')
+    def write(who,operation,at,payload):
+        actor=Principal(who,frozenset({operation+'@run/'+run}))
+        kernel.command(actor,run,operation,dict(version=at,generation=1,key=operation,payload=payload))
+    write(owner,'CreateRun',0,dict(lead='lead',supervisor='supervisor',objective='test'))
+    write('lead','AddTask',1,dict(taskId='same',dependencies=[],criteria=['ok'],
+          contract=dict(goal='test',scope='local',output='test')))
+    write('lead','Assign',2,dict(taskId='same',peer='peer',reviewer='reviewer',worktree=ref))
+`;
+  execFileSync(python,['-B','-c',seed,data],{timeout:10000});
+  const context={panel:{surface:'panel',contributionId:'slp-control'}};
+  const wire=cfg=>{
+    const routes=new Map();
+    register({panels:{handle:(key,func)=>routes.set(key,func)},storage:{
+      get:key=>key==='portable.runs.v1'?['left','right']:null}}, {python,data,source:process.cwd(),...cfg});
+    return (input,ctx=context)=>routes.get('dreaming.worktreeChanges')(input,ctx);
+  };
+  const good={run:'left',taskId:'same'};
+  await assert.rejects(wire({})(good),/WORKTREE_HOST_UNCONFIGURED/);
+  const read=wire({runboxRepo:repo,runboxRoot:root});
+  const row=await read(good);
+  assert.equal(row.run,'left');
+  assert.equal(row.taskId,'same');
+  assert.deepEqual(row.pending,[{path:'first-private',index:'?',workingTree:'?'}]);
+  assert.ok(!JSON.stringify(row).includes('private body'));
+  await assert.rejects(read({run:'right',taskId:'same'}),/SCOPE_DENIED/);
+  await assert.rejects(read({...good,worktreeRef:'second'}),/SCOPE_DENIED/);
+  await assert.rejects(read(good,{panel:{surface:'panel',contributionId:'foreign'}}),/SCOPE_DENIED/);
+});

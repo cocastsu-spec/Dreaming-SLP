@@ -25,7 +25,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
-    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read'};
+    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
   const stream = realm + run;
@@ -34,7 +34,14 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
-  return pythonJson(cfg, args, input, signal, 15000, message => {
+  const readsChanges = operation === 'WorktreeChanges';
+  if (readsChanges) {
+    if (![cfg.runboxRepo,cfg.runboxRoot].every(p => typeof p === 'string' && isAbsolute(p))) {
+      throw new Error('WORKTREE_HOST_UNCONFIGURED');
+    }
+    args.push('--runbox-repo',cfg.runboxRepo,'--runbox-root',cfg.runboxRoot);
+  }
+  return pythonJson(cfg, args, input, signal, readsChanges ? 45000 : 15000, message => {
     if (message?.ok === true) return message.result;
     throw new Error(typeof message?.error === 'string' && /^[A-Z_]{1,40}$/.test(message.error)
       ? message.error : 'INVALID_BRIDGE_RESPONSE');
@@ -213,6 +220,16 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg,input.run,'GoalStatus',{},ctx.signal);
     }),
+    orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const result = await bridge(cfg,input.run,'WorktreeChanges',{taskId:input.taskId},ctx.signal);
+      if (result?.run !== input.run || result.taskId !== input.taskId || !Number.isSafeInteger(result.sequence) ||
+          !Array.isArray(result.pending) || !Array.isArray(result.committed)) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
     orca.panels.handle('dreaming.events', async (input,ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'after,run' || !Number.isSafeInteger(input.after) ||
@@ -318,7 +335,8 @@ export function register(orca, cfg) {
 let handles = [];
 export default function activate(orca) {
   handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
-    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX});
+    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX,
+    runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT});
 }
 export function deactivate() {
   for (const handle of handles.splice(0)) handle.dispose();

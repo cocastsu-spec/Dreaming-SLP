@@ -106,13 +106,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--subject", required=True)
+    parser.add_argument("--runbox-repo", type=Path)
+    parser.add_argument("--runbox-root", type=Path)
     parser.add_argument("--grant", action="append", default=[])
     args = parser.parse_args()
     subject = identifier(args.subject)
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and action in OPERATIONS) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action == "WorktreeChanges")) or
                                         (kind == "bot" and action in BOT_OPERATIONS.values()) or
                                         (kind == "quota" and action == "quota.read")):
             parser.error("invalid host grant")
@@ -127,7 +129,19 @@ def main():
         if not raw or len(raw) > MAX_LINE:
             raise Rejected("TOO_LARGE" if raw else "VALIDATION")
         request = json.loads(raw, parse_constant=bad_constant)
-        response = {"ok": True, "result": dispatch(Store(args.data / "dreaming-slp.sqlite"), actor, request)}
+        runbox_host = None
+        if isinstance(request,dict) and request.get("operation") == "WorktreeChanges":
+            if args.runbox_repo is not None or args.runbox_root is not None:
+                from .runbox import Runbox, RunboxError
+                try:
+                    dirs = (args.runbox_repo,args.runbox_root)
+                    if not all(p is not None and p.is_absolute() and p.is_dir() and p.resolve() == p for p in dirs):
+                        raise Rejected("WORKTREE_HOST_UNAVAILABLE")
+                    runbox_host = Runbox(*dirs)
+                except (OSError, RunboxError):
+                    raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
+        response = {"ok": True, "result": dispatch(Store(args.data / "dreaming-slp.sqlite"), actor, request,
+                                                    runbox_host=runbox_host)}
     except Rejected as err:
         response = {"ok": False, "error": str(err)}
     except (ValueError, RecursionError):

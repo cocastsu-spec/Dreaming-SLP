@@ -27,6 +27,9 @@ const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
+type WorktreeChanges = {run: string, taskId: string, sequence: number,
+  committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
+const worktreeChanges = atom<WorktreeChanges | null>(null)
 const goalLabels: Record<string,string> = {
   WAITING_TASKS: 'Còn Task chưa được Lead nghiệm thu',
   WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
@@ -53,6 +56,7 @@ async function selectRun(run: string) {
   const snapshot = await plugin.request('dreaming.snapshot', {run})
   const overview = summarizeRun(snapshot, run)
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
+  if (read(worktreeChanges)?.run !== run || read(worktreeChanges)?.sequence !== snapshot.sequence) set(worktreeChanges,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
@@ -216,9 +220,33 @@ function renderRunOverview() {
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        set(worktreeChanges,null)
+        try {
+          const result = await plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId})
+          await selectRun(view.runId)
+          if (read(runOverview)?.sequence !== result.sequence) throw new Error('STALE_WORKTREE_READ')
+          set(worktreeChanges,result)
+        } catch {
+          set(status,'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
+        }
+      })}>Xem file thay đổi</Button>
+      {renderWorktreeChanges(view.runId,row.taskId)}
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
     </Stack>)}
+  </Stack>
+}
+
+function renderWorktreeChanges(run: string, taskId: string) {
+  const current = read(worktreeChanges)
+  if (!current || current.run !== run || current.taskId !== taskId) return null
+  return <Stack gap="sm">
+    <Text>Đã commit: {current.committed.length} · Chưa commit: {current.pending.length}</Text>
+    {current.committed.slice(0,30).map(row => <Text key={'commit:'+row.path}>{row.status} · {row.path}</Text>)}
+    {current.pending.slice(0,30).map(row => <Text key={'pending:'+row.path}>
+      {row.index.trim() || '–'}/{row.workingTree.trim() || '–'} · {row.path}</Text>)}
+    {current.committed.length > 30 || current.pending.length > 30 ? <Text>Hiển thị tối đa 30 file mỗi nhóm.</Text> : null}
   </Stack>
 }
 
