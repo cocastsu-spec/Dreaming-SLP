@@ -43,6 +43,29 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual((data["usage"]["total"], data["usage"]["unknown"]), (0, 1))
         self.assertEqual(data["continuity"], dict(native=1, logical=1, unknown=0, observations=2))
 
+    def test_metrics_reconciles_duplicates_without_last_writer_wins(self):
+        turn = replace(self.trace, kind="turn", operation="turn-one", usage_tokens=0)
+        move = replace(self.trace, kind="migration", operation="move-one", mode="native")
+        stop = replace(self.trace, kind="stop", operation="stop-one", latency_ms=3)
+        observations = (
+            turn, replace(turn, usage_tokens=None), replace(turn, cost_microunits=5),
+            replace(turn, cost_microunits=7),
+            move, replace(move, mode="logical"), replace(move, mode="unknown"),
+            replace(move, generation=2, mode="logical"),
+            stop, replace(stop, latency_ms=5), replace(stop, attempt=2, latency_ms=12),
+        )
+        for rows in (observations, reversed(observations)):
+            with self.subTest(rows=type(rows)):
+                trace = TraceBuffer()
+                for row in rows:
+                    self.assertTrue(trace.emit(row))
+                data = trace.metrics(self.viewer,"R")
+                self.assertEqual(data["definitionVersion"],2)
+                self.assertEqual(data["usage"],dict(unit="tokens",observations=1,known=1,unknown=0,total=0))
+                self.assertEqual(data["cost"],dict(unit="microunits",observations=1,known=0,unknown=1,total=None))
+                self.assertEqual(data["continuity"],dict(native=0,logical=1,unknown=1,observations=2))
+                self.assertEqual(data["stopLatency"],dict(unit="ms",observations=2,known=1,unknown=1,p50=12,p95=None))
+
     def test_m14_t04_blocked_exporter_does_not_block_writer(self):
         started = Event()
         release = Event()

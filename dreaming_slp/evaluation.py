@@ -155,30 +155,36 @@ class TraceBuffer:
 
     def metrics(self, actor, run, **filters):
         rows = [r for _, r in self._snapshot(actor, run, **filters) if r.outcome == "confirmed"]
-        turns = [r for r in rows if r.kind == "turn"]
-        moves = [r for r in rows if r.kind == "migration"]
-        # Deduplicate the same observation only for confirmed outcomes, per operation
-        # and attempt, never across a distinct generation or runtime occurrence.
-        def unique(items):
-            return list({(r.task, r.attempt, r.generation, r.operation): r for r in items}.values())
+        def group(kind):
+            observations = {}
+            for row in rows:
+                if row.kind == kind:
+                    key = (row.task, row.attempt, row.generation, row.operation)
+                    observations.setdefault(key, []).append(row)
+            return observations.values()
 
-        turns, moves = unique(turns), unique(moves)
-        latency = sorted(r.latency_ms for r in unique([r for r in rows if r.kind == "stop"])
-                         if r.latency_ms is not None)
+        def reconciled(items, field):
+            # Missing data is not a contradiction, but two distinct reported values
+            # for one confirmed occurrence cannot be reconciled by arrival order.
+            values = {value for r in items if (value := getattr(r,field)) is not None and value != "unknown"}
+            return next(iter(values)) if len(values)==1 else None
+
+        turns, moves, stops = group("turn"), group("migration"), group("stop")
+        modes = [reconciled(samples,"mode") for samples in moves]
+        latency = sorted(value for samples in stops if (value := reconciled(samples,"latency_ms")) is not None)
 
         def measure(field, unit):
-            known = [value for r in turns if (value := getattr(r, field)) is not None]
+            known = [value for samples in turns if (value := reconciled(samples,field)) is not None]
             return {"unit": unit, "observations": len(turns), "known": len(known),
                     "unknown": len(turns) - len(known), "total": sum(known) if known else None}
 
-        return {"definitionVersion": 1, "source": "confirmed_trace_observations_partial",
+        return {"definitionVersion": 2, "source": "confirmed_trace_observations_partial",
                 "usage": measure("usage_tokens", "tokens"),
                 "cost": measure("cost_microunits", "microunits"),
-                "continuity": {"native": sum(r.mode == "native" for r in moves),
-                               "logical": sum(r.mode == "logical" for r in moves),
-                               "unknown": sum(r.mode not in {"native", "logical"} for r in moves),
-                               "observations": len(moves)},
-                "stopLatency": {"unit": "ms", "known": len(latency),
+                "continuity": {"native": modes.count("native"), "logical": modes.count("logical"),
+                               "unknown": modes.count(None), "observations": len(moves)},
+                "stopLatency": {"unit": "ms", "observations":len(stops), "known": len(latency),
+                                "unknown":len(stops)-len(latency),
                                 "p50": latency[math.ceil(.5 * len(latency)) - 1] if latency else None,
                                 "p95": latency[math.ceil(.95 * len(latency)) - 1] if len(latency) >= 20 else None}}
 
