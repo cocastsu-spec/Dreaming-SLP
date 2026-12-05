@@ -205,3 +205,46 @@ class CheckpointTests(unittest.TestCase):
             recovered.result(peer, scope, complete)
         self.assertIsNone(recovered.claim(peer, scope, pending, {})[1])
         self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_restore_does_not_dispatch_copied_native_intents_or_attest_unsent(self):
+        from dreaming_slp.dispatch import Dispatcher
+        from dreaming_slp.effects import Effects
+        from dreaming_slp.kernel import Kernel
+
+        kernel = Kernel(self.store)
+        host = Principal("worker", frozenset({"dispatch@run/fixture", "ConfirmNativeBinding@run/fixture"}))
+
+        def command(subject, operation, version, **payload):
+            actor = Principal(subject, frozenset({operation + "@run/fixture"}))
+            return kernel.command(actor, "fixture", operation, {
+                "version":version, "generation":1, "key":str(version), "payload":payload
+            })
+
+        command("human", "CreateRun", 0, lead="lead", supervisor="super", objective="fixture")
+        for name, version in (("first", 1), ("second", 3)):
+            command("lead", "AddTask", version, taskId=name, criteria=["fixture"],
+                    contract={"goal":"run","scope":"local","output":"receipt"})
+            command("lead", "Assign", version+1, taskId=name, peer="peer-"+name, reviewer="review", worktree="box-"+name)
+        effects = Effects(self.store)
+        first = effects.claim(host, "run/fixture")
+        self.checkpoints.capture(self.actor, "old")
+        # In the live database both launches were handed to a worker, but the snapshot only
+        # knows about one. The copy cannot prove the second was never sent.
+        second = effects.claim(host, "run/fixture")
+        effects.confirm(host, second, "applied")
+        original = self.store.path.read_bytes()
+
+        dest = self.root/"restored.sqlite"
+        receipt = self.checkpoints.restore(self.actor, "old", destination=dest)
+        clone = Store(dest)
+        sent = []
+        self.assertEqual(Dispatcher(clone).launch_once(host, "fixture", sent.append)["status"], "idle")
+        self.assertEqual(sent, [])
+        self.assertEqual(receipt["effectsNeedingReview"], 2)
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            Effects(clone).confirm(host, first, "applied")
+        with clone.transaction() as db:
+            self.assertEqual(dict(db.execute("SELECT id,state FROM effects")), {
+                first.effect_id:"uncertain", second.effect_id:"uncertain"
+            })
+        self.assertEqual(self.store.path.read_bytes(), original)

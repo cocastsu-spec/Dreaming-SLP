@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
 from .automation import Automation
+from .effects import Effects
 from .mcp import ToolFabric
 from .memory import Memory
 from .skills import SkillRegistry
@@ -129,6 +130,7 @@ class Checkpoints:
             skills = SkillRegistry(staged_store)
             automation = Automation(staged_store)
             ToolFabric(staged_store).fence_restored_authority(actor)
+            uncertain = Effects(staged_store).quarantine_restored(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
@@ -140,4 +142,4 @@ class Checkpoints:
                 except OSError as exc:
                     raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
-                "schedulesPaused":schedules}
+                "schedulesPaused":schedules,"effectsNeedingReview":uncertain}

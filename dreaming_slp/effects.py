@@ -33,6 +33,16 @@ class Effects:
     def __init__(self, store):
         self.store = store
 
+    def quarantine_restored(self, actor):
+        """Keep unresolved copied effects non-dispatchable pending reconciliation."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        with self.store.transaction() as db:
+            # Pending is relative to the snapshot. It is not proof of non-send:
+            # the original dispatcher may have handed off the same ID later.
+            db.execute("""UPDATE effects SET state='uncertain',claim=NULL
+                          WHERE state IN ('pending','claimed','uncertain')""")
+            return db.execute("SELECT count(*) FROM effects WHERE state='uncertain'").fetchone()[0]
+
     def claim(self, actor, stream, *, kinds=None, eligible=None):
         """Claim the oldest eligible current-generation effect under the write lock."""
         self.store._authorize(actor, "dispatch", stream)

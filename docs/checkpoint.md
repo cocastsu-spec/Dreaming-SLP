@@ -102,3 +102,5 @@ The local Run bridge supports an exact-attempt timeline for durable assignment, 
 Copied local schedules always restore paused. The new generation exceeds both copies and the cursor does not move backward. Pending and claimed wake rows are fenced without replay; completed receipts remain historical. The owner must explicitly resume before future ticks. This does not validate webhook recovery or already-created native Run effects.
 
 A restored MCP catalog requires explicit server enablement and new per-tool grants. Queued calls are denied, interrupted reads become unavailable, and interrupted writes stay uncertain for separate reconciliation. Restoring issues no MCP requests; stale worker claims cannot complete copied calls, and new grants cannot expose old results.
+
+The restore receipt counts Kernel effects needing review. Pending in a backup does not prove a native intent was never sent: the original dispatcher may have sent it after capture. Restored pending and claimed intents become uncertain and undispatchable; copied claim tokens are cleared. This is quarantine, not native reconciliation or permission to attach the copy to the original providers.
