@@ -157,6 +157,39 @@ class AutomationTests(unittest.TestCase):
         reopened.wake(self.worker, new, now=later.instant, create_run=self.local_run)
         self.assertEqual(self.count_runs(), 1)
 
+    def test_clock_rollback_cannot_dispatch_or_retry_before_claim_issuance(self):
+        tick = self.schedule()[0].instant
+        issued = tick + 7
+        self.automation.collect_due(self.scheduler, "schedule", now=tick)
+        claim = self.automation.claim(self.worker, "schedule", now=issued, lease_seconds=2)
+        reopened = Automation(Store(self.path))
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            reopened.wake(self.worker, claim, now=issued - 1, create_run=self.local_run)
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            reopened.retry(self.worker, claim, now=issued - 1)
+        self.assertIsNone(reopened.claim(self.worker, "schedule", now=issued - 1))
+        self.assertEqual(self.count_runs(), 0)
+        receipt = reopened.wake(self.worker, claim, now=issued, create_run=self.local_run)
+        self.assertEqual(reopened.wake(self.worker, claim, now=issued - 1,
+                                      create_run=lambda *_: self.fail("receipt replay sent twice")), receipt)
+        self.assertEqual(self.count_runs(), 1)
+
+    def test_legacy_claim_has_no_dispatch_authority_until_reclaimed_at_expiry(self):
+        now = self.schedule()[0].instant
+        self.automation.collect_due(self.scheduler, "schedule", now=now)
+        legacy = self.automation.claim(self.worker, "schedule", now=now, lease_seconds=2)
+        with self.store.transaction() as db:
+            db.execute("ALTER TABLE automation_occurrences DROP COLUMN lease_issued_at")
+        reopened = Automation(Store(self.path))
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            reopened.wake(self.worker, legacy, now=now + 1, create_run=self.local_run)
+        self.assertIsNone(reopened.claim(self.worker, "schedule", now=now + 1))
+        current = reopened.claim(self.worker, "schedule", now=now + 2)
+        self.assertNotEqual(current.token, legacy.token)
+        self.assertEqual(current.wake_id, legacy.wake_id)
+        reopened.wake(self.worker, current, now=now + 2, create_run=self.local_run)
+        self.assertEqual(self.count_runs(), 1)
+
     def test_retry_and_expired_token_are_fenced(self):
         now = self.schedule()[0].instant
         self.automation.collect_due(self.scheduler, "schedule", now=now)

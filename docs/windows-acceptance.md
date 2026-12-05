@@ -225,3 +225,15 @@ identities are equivalent. A missing pane from [truncated terminal inventory](ht
 is not proof of a terminal release, nor does Orca's focused-workspace close
 permission establish SLP ownership. An Orca state or transition is
 not a native provider heartbeat, completion receipt, or Stop acknowledgment.
+
+### Scheduler lease under clock changes (M12-T01/T02)
+
+Use the isolated candidate store and an injected clock for this negative
+control; do not adjust the machine clock. Collect a due tick, claim it at a
+later time, restart the scheduler, and inject a time before claim issuance.
+The original claim must neither wake nor retry, and another worker must
+not take the still-reserved slot. At the issuance boundary the live claim
+may commit exactly one wake. A journaled result can be read again without a
+new Run. For an upgraded legacy claim with no issuance time, verify that it
+cannot dispatch and that reclaim at expiry preserves the same wake ID.
+Record this separately from a real Windows sleep/wake sequence.

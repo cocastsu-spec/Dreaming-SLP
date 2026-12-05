@@ -169,8 +169,11 @@ class Automation:
                 instant INTEGER NOT NULL, intended_local TEXT, fingerprint TEXT NOT NULL, auth_verdict TEXT NOT NULL,
                 state TEXT NOT NULL, wake_id TEXT NOT NULL UNIQUE, run_id TEXT, lease_token TEXT,
                 lease_actor TEXT, lease_until INTEGER, attempt INTEGER NOT NULL DEFAULT 0,
-                next_attempt INTEGER NOT NULL, suppress_reason TEXT,
+                next_attempt INTEGER NOT NULL, suppress_reason TEXT, lease_issued_at INTEGER,
                 PRIMARY KEY(trigger_id,event_key))""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(automation_occurrences)")}
+            if "lease_issued_at" not in columns:
+                db.execute("ALTER TABLE automation_occurrences ADD COLUMN lease_issued_at INTEGER")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_due
                 ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_run
@@ -333,8 +336,8 @@ class Automation:
                 return None
             token = uuid4().hex
             db.execute("""UPDATE automation_occurrences SET state='claimed',lease_token=?,lease_actor=?,
-                lease_until=?,attempt=attempt+1 WHERE trigger_id=? AND event_key=?""",
-                       (token, actor.subject, now + lease_seconds, trigger_id, row["event_key"]))
+                lease_issued_at=?,lease_until=?,attempt=attempt+1 WHERE trigger_id=? AND event_key=?""",
+                       (token, actor.subject, now, now + lease_seconds, trigger_id, row["event_key"]))
             return Claim(trigger_id, row["event_key"], token, row["generation"], row["wake_id"])
 
     @staticmethod
@@ -348,7 +351,10 @@ class Automation:
             return trigger, row
         if not trigger["enabled"] or trigger["generation"] != claim.generation:
             raise Rejected("STALE_GENERATION")
-        if row["state"] != "claimed" or row["lease_until"] <= now:
+        # Upgraded legacy claims without an issuance time remain exclusive
+        # until their stored expiry, but cannot authorize a new wake or retry.
+        if (row["state"] != "claimed" or row["lease_issued_at"] is None or
+                not row["lease_issued_at"] <= now < row["lease_until"]):
             raise Rejected("STALE_CLAIM")
         return trigger, row
 
@@ -391,7 +397,7 @@ class Automation:
             if row["state"] not in {"woken", "suppressed"}:
                 exhausted = row["attempt"] >= _MAX_ATTEMPTS
                 db.execute("""UPDATE automation_occurrences SET state=?,next_attempt=?,suppress_reason=?,
-                    lease_token=NULL,lease_actor=NULL,lease_until=NULL WHERE trigger_id=? AND event_key=?""",
+                    lease_token=NULL,lease_actor=NULL,lease_until=NULL,lease_issued_at=NULL WHERE trigger_id=? AND event_key=?""",
                            ("suppressed" if exhausted else "pending", now + min(60, 2 ** row["attempt"]),
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
@@ -560,7 +566,7 @@ class Automation:
                 db.execute("UPDATE automation_triggers SET enabled=0,generation=?,cursor=? WHERE id=?",
                            (generation, cursor, trigger_id))
                 db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='restore-fenced',
-                              lease_token=NULL,lease_actor=NULL,lease_until=NULL
+                              lease_token=NULL,lease_actor=NULL,lease_until=NULL,lease_issued_at=NULL
                               WHERE trigger_id=? AND state IN ('pending','claimed')""", (trigger_id,))
                 db.execute("INSERT INTO automation_state_changes VALUES (?,?,?,0,?)",
                            (trigger_id, generation, actor.subject, now))
