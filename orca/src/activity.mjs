@@ -1,4 +1,5 @@
 /** View-only, per-Run sequencing. This module cannot start or stop an agent. */
+const STOPPABLE_TASK = new Set(['ASSIGNED', 'IN_PROGRESS', 'REVIEWING', 'REVISION_REQUIRED']);
 const STOP_INELIGIBLE = new Set(['STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED']);
 
 const VALID = new Set(['RUNNING', 'WAITING', 'IDLE', 'RECOVERING', 'STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'STOPPING', 'STOPPED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'ACCEPTED']);
@@ -61,6 +62,9 @@ export function peerStopInput(row, selection) {
       !Number.isSafeInteger(row.attempt) || row.attempt < 1 ||
       typeof row.taskId !== 'string' || !row.taskId || typeof row.peer !== 'string' || !row.peer ||
       STOP_INELIGIBLE.has(row.execution)) return null;
+  const task = selection.taskRows.find(current => current.taskId === row.taskId);
+  if (selection.status !== 'OPEN' || !task || task.peer !== row.peer ||
+      task.attempt !== row.attempt || !STOPPABLE_TASK.has(task.status)) return null;
   return {run: row.runId, generation: row.generation, taskId: row.taskId, peer: row.peer, attempt: row.attempt};
 }
 
@@ -99,7 +103,7 @@ export function summarizeRun(snapshot, runId, previous = null) {
       (VALID.has(task.status) || ['READY', 'IN_PROGRESS'].includes(task.status) ? task.status : 'UNKNOWN');
     const latest = Array.isArray(task.history) ? task.history.at(-1) : null;
     const review = latest?.attempt === task.attempt ? latest?.review : null;
-    return {taskId, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
+    return {taskId, peer: typeof task.peer === 'string' ? task.peer : null, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
   return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows,

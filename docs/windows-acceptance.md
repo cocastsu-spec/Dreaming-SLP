@@ -140,6 +140,11 @@ private. Re-resolve these independently on the owning host after the action.
   by host readback. Do not infer either result merely from a button response.
   Independently verify Run B still streams and Run A still accepts unrelated
   work.
+- **Assignment changed:** Keep the original control identity, then replace
+  that Task's attempt through the normal workflow and refresh the same Run.
+  Verify the old control cannot send Stop for the replacement, while the new
+  control carries the new attempt. Unrelated activity alone must not disable a
+  still-current control. Keep a second native readback for the neighboring Peer.
 - **Natural finish before the action:** Wait for the same turn to complete
   naturally just before acting on its earlier visible control. Preserve the
   native Completed result. No active turn, timeout, and a mismatched or

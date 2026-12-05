@@ -143,6 +143,26 @@ test('stale Peer Stop controls cannot retarget an identical Task on another Run 
   assert.equal(peerStopInput({...rows[0],execution:'STOPPED'}, summarizeRun(form,'A')), null);
 });
 
+test('Peer Stop checks current same-Run assignment after refresh without retargeting', async () => {
+  const {peerStopInput} = await import('../orca/src/activity.mjs');
+  const form = {stream:'run/A',sequence:5,generation:7,state:{lead:'L',supervisor:'S',tasks:{
+    task:{dependencies:[],peer:'peer-first',attempt:1,status:'IN_PROGRESS'},
+    neighbor:{dependencies:[],peer:'peer-neighbor',attempt:1,status:'ASSIGNED'},
+  }}};
+  const row = activityRows(fromKernelSnapshot(form), 100)[0];
+  const current = (update, runState = {}) => summarizeRun({...form,sequence:6,
+    state:{...form.state,...runState,tasks:{...form.state.tasks,task:{...form.state.tasks.task,...update}}}},'A');
+  assert.equal(peerStopInput(row, current({})).peer, 'peer-first');
+  for (const changed of [{attempt:2},{peer:'peer-replacement'},{status:'STOPPING'},
+    {status:'STOPPED'},{status:'ACCEPTED'},{status:'READY'},{status:'UNRECOGNIZED'}]) {
+    assert.equal(peerStopInput(row, current(changed)), null, JSON.stringify(changed));
+  }
+  assert.equal(peerStopInput(row, current({}, {stopped:true})), null);
+  assert.equal(peerStopInput(row, current({}, {completed:true})), null);
+  const replacement = {...row, attempt:2};
+  assert.equal(peerStopInput(replacement, current({attempt:2})).attempt, 2);
+});
+
 test('File Changes can page past thirty without keeping files from a prior Run, Task, or attempt', async () => {
   const {fileChangesPage} = await import('../orca/src/activity.mjs');
   const scope = {run:'A', taskId:'T', generation:3, sequence:20, attempt:2};
