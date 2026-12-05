@@ -42,3 +42,15 @@ time. After upgrade, an earlier lease with no stored issue time keeps its
 slot until the prior expiry, but cannot authorize use or renewal. A fresh
 exact lease can then be issued. This protects the pre-issuance boundary; it
 is not an authority to assume quota recovered after a clock or reset event.
+
+### Local Orca Lead pane binding
+
+`OrcaLaunchRegistry` is an in-process boundary for a trusted Orca launch
+adapter, not a provider-thread alias or panel registration API. A record is
+bound to an exact Run generation, Lead, local runtime instance, workspace,
+terminal and Orca session. Only the Run owner can resolve the current record;
+retired identities cannot be reused within that runtime, and a restored
+database cannot reactivate an old record. No trusted production source for
+these launch receipts is wired yet, so neither this registry nor the helper
+is exposed as a Jump button. Orca workspace readback after a future focus
+request still cannot establish exact keyboard focus.

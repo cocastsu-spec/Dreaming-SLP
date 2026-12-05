@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {focusLeadPane} from '../orca/worker/lead-focus.mjs';
 
-const lead = {run:'run-b',generation:1,lead:'Lead B',launchId:'launch-b',hostId:'local',
+const lead = {run:'run-b',generation:1,lead:'Lead B',launchId:'launch-b',hostId:'local',runtimeId:'local-runtime-a',
   workspaceId:'workspace-b',terminalId:'terminal-b',sessionId:'session-b'};
 function fixture(answers) {
   const calls = [];
@@ -53,4 +53,11 @@ test('superseded, lost, and mismatched acknowledged focus are not retried', asyn
     assert.deepEqual(await focusLeadPane(host,lead,() => lead),readback(status));
     assert.equal(host.calls.filter(([name])=>name==='terminal.focus').length,1);
   }
+});
+
+test('old focus control cannot address a different Orca runtime', async () => {
+  const host = fixture(normal);
+  assert.deepEqual(await focusLeadPane(host,lead,() => ({...lead,runtimeId:'local-runtime-b'})),
+    readback('UNAVAILABLE'));
+  assert.deepEqual(host.calls,[]);
 });

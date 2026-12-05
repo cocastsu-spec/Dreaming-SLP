@@ -1,5 +1,5 @@
 /** Optional local Orca Lead pane focus. Requires a trusted owner-bound launch registry. */
-const KEYS = ['run','generation','lead','launchId','hostId','workspaceId','terminalId','sessionId'];
+const KEYS = ['run','generation','lead','launchId','hostId','runtimeId','workspaceId','terminalId','sessionId'];
 const OPAQUE = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 const available = status => ({status, exactPaneReadback: 'NOT_AVAILABLE'});
 
