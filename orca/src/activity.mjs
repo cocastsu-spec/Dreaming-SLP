@@ -118,6 +118,13 @@ export function summarizeRun(snapshot, runId, previous = null) {
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 
+/** Keep a noninteractive, content-free receipt only for a known transport interruption. */
+export function staleRunReceipt(receipt, requestedRun, error) {
+  if (!receipt || receipt.runId !== requestedRun ||
+      !['BRIDGE_UNAVAILABLE','OUTCOME_UNCERTAIN','RUN_SNAPSHOT_STALE'].includes(error?.message)) return null;
+  return receipt;
+}
+
 /** Page one already-authorized advisory observation, without a new Git read. */
 export function fileChangesPage(observation, scope, requestedPage) {
   if (!observation || !scope || !['run','taskId','generation','sequence','attempt'].every(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  observeTimelineHead, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -225,4 +225,16 @@ test('Peer display filter never returns rows from another Run or generation', ()
   assert.deepEqual(filterActivityRows(rows,selection,'attention'),[stopped]);
   assert.deepEqual(filterActivityRows(rows,{...selection,status:'STOP_FENCED'},'stoppable'),[]);
   assert.deepEqual(filterActivityRows(rows,null,'all'),[]);
+});
+
+test('Run receipt survives a known transport failure but not scope or identity loss', () => {
+  const receipt = Object.freeze({runId:'A',sequence:9,observedAt:1234,tasks:2,accepted:1});
+  assert.equal(staleRunReceipt(receipt,'A',new Error('BRIDGE_UNAVAILABLE')),receipt);
+  assert.equal(staleRunReceipt(receipt,'A',new Error('OUTCOME_UNCERTAIN')),receipt);
+  assert.equal(staleRunReceipt(receipt,'A',new Error('RUN_SNAPSHOT_STALE')),receipt);
+  assert.equal(staleRunReceipt(receipt,'B',new Error('OUTCOME_UNCERTAIN')),null);
+  for (const code of ['SCOPE_DENIED','NOT_FOUND','RUN_SCOPE_MISMATCH','INVALID_BRIDGE_RESPONSE'])
+    assert.equal(staleRunReceipt(receipt,'A',new Error(code)),null);
+  assert.equal(staleRunReceipt(null,'A',new Error('OUTCOME_UNCERTAIN')),null);
+  assert.throws(() => summarizeRun({stream:'run/A',sequence:8,state:{tasks:{}}},'A',receipt),/RUN_SNAPSHOT_STALE/);
 });

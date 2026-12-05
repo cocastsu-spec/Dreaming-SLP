@@ -1,5 +1,5 @@
 import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -30,6 +30,9 @@ const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', a
 type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
+type RunReceipt = {runId: string, sequence: number, observedAt: number, tasks: number, accepted: number}
+const lastRunReceipt = atom<RunReceipt | null>(null)
+const offlineRun = atom<RunReceipt | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
@@ -82,6 +85,8 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(lastRunReceipt, null)
+  set(offlineRun, null)
   set(selectedRun, null)
   set(runOverview, null)
   set(activity, [])
@@ -93,16 +98,25 @@ function clearRunSelection() {
   set(attemptTimeline, null)
   // Keep per-Run drafts: a retry must preserve the original request key.
 }
+function dropLiveRun(run: string | null, error: unknown) {
+  const stale = staleRunReceipt(read(lastRunReceipt),run,error)
+  clearRunSelection()
+  set(lastRunReceipt,stale)
+  set(offlineRun,stale)
+}
 async function selectRun(run: string) {
   let snapshot
   let overview
   try {
     snapshot = await plugin.request('dreaming.snapshot', {run})
-    overview = summarizeRun(snapshot, run, read(runOverview))
+    overview = summarizeRun(snapshot, run, read(lastRunReceipt))
   } catch (err) {
-    clearRunSelection()
+    dropLiveRun(run,err)
     throw err
   }
+  set(offlineRun,null)
+  set(lastRunReceipt,{runId:run,sequence:snapshot.sequence,observedAt:Date.now(),
+    tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   const changes = read(worktreeChanges)
   if (changes && (changes.run !== run || changes.sequence !== snapshot.sequence || changes.generation !== snapshot.generation)) {
@@ -135,7 +149,14 @@ async function selectRun(run: string) {
   set(status, snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
 }
 async function refresh() {
-  const result = await plugin.request('dreaming.health', {})
+  let result
+  try {
+    result = await plugin.request('dreaming.health', {})
+  } catch (err) {
+    dropLiveRun(read(selectedRun) ?? read(offlineRun)?.runId ?? null,err)
+    set(runs,[])
+    throw err
+  }
   const backend = result.backend === 'protocol-ready' ? 'Bridge đã phản hồi đúng giao thức.'
     : result.backend === 'unconfigured' ? 'Bridge chưa được cấu hình.' : 'Bridge không phản hồi đúng giao thức.'
   set(status, backend + ' Chưa xác minh runtime provider.')
@@ -151,7 +172,7 @@ async function refresh() {
     throw err
   }
   set(runs, available)
-  await refreshRunSelection(read(selectedRun), available, {select: selectRun, clear: clearRunSelection})
+  await refreshRunSelection(read(selectedRun) ?? read(offlineRun)?.runId, available, {select: selectRun, clear: clearRunSelection})
   try {
     const preference = await plugin.request('dreaming.activityFilter', {})
     if (Object.hasOwn(filters,preference.mode)) set(activityFilter, preference.mode)
@@ -174,11 +195,16 @@ export function setup() { void act(refresh) }
 
 export default function Panel() {
   const overview = read(runOverview)
+  const offline = read(offlineRun)
   const mode = read(activityFilter)
   const visibleActivity = filterActivityRows(read(activity),overview,mode)
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
+    {offline ? <Stack gap="sm">
+      <Text>Không xác minh được trạng thái Run {offline.runId}. Chỉ xem bản ghi trước đó.</Text>
+      <Text>{new Date(offline.observedAt).toLocaleString()} · Sự kiện #{offline.sequence} · {offline.accepted}/{offline.tasks} Task đã nghiệm thu</Text>
+    </Stack> : null}
     {overview ? <Stack gap="sm">
       <Text>Bộ lọc Peer của Run đang chọn: {filters[mode]}</Text>
       <Row gap="sm">{(Object.keys(filters) as ActivityFilter[]).map(value =>
@@ -230,7 +256,8 @@ export default function Panel() {
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         await selectRun(run)
       })}>{run}</Button>
-      <Button disabled={read(busy)} onPress={() => void act(async () => {
+      <Button disabled={read(busy) || offline?.runId === run} onPress={() => void act(async () => {
+        if (read(offlineRun)?.runId === run) return
         const reply = await plugin.request('dreaming.stop', {run})
         if (read(selectedRun) === run) await selectRun(run)
         set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :

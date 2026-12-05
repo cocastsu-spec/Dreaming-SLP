@@ -304,3 +304,5 @@ case, use real Windows sleep/resume and collect separate timestamps.
 ### Peer filter persistence
 
 In the installed panel, choose a Run with an active and a non-stoppable Peer. Use the keyboard to cycle the Peer filter buttons and confirm the written filter label and rendered Peer list agree. Reopen the panel and verify the choice remains; select a second Run and confirm none of the first Run's Peer rows or Stop controls remain. Restore **Tất cả Peer** and verify the task/Run states did not change. The portable worker tests cover preference readback and selection scoping, not native keyboard focus, rendering, or live Stop.
+
+When validating the Run view under a local bridge interruption, retain only the last summary for the exact selected Run: original read time, sequence and counts. No stale Peer Stop or Task submission may be available. If the Run leaves the authorized list or the worker denies access, remove even that summary. Restore the bridge and verify readback at or above the last observed sequence. This does not replace the separate live heartbeat-loss test.
