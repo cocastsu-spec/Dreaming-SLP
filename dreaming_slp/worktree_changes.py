@@ -1,0 +1,47 @@
+"""In-process projection of one authorized task's private Git filenames."""
+import json
+
+from .kernel import identifier
+from .runbox import RunboxError
+from .store import Rejected
+
+
+def _read_assignment(store, viewer, stream, task_id):
+    with store.transaction() as db:
+        row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
+        if row is None:
+            raise Rejected("NOT_FOUND")
+        state = json.loads(row["state"])
+        if viewer.subject not in {state["createdBy"],state["lead"]}:
+            raise Rejected("SCOPE_DENIED")
+        task = state["tasks"].get(task_id)
+        if task is None:
+            raise Rejected("NOT_FOUND")
+        ref = task.get("worktree")
+        if ref is None:
+            raise Rejected("WORKTREE_UNASSIGNED")
+        owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (ref,)).fetchone()
+        if owner is None or (owner["stream"],owner["task"]) != (stream,task_id):
+            raise Rejected("WORKTREE_BINDING_UNVERIFIED")
+        return (row["generation"],row["version"],task["attempt"],ref)
+
+
+def task_changes(store, viewer, run_id, task_id, runbox):
+    """The authenticated adapter chooses runbox; identifiers never select an arbitrary path."""
+    stream = "run/" + identifier(run_id)
+    task_id = identifier(task_id)
+    store._authorize(viewer, "WorktreeChanges", stream)
+    before = _read_assignment(store, viewer, stream, task_id)
+    generation,sequence,attempt,ref = before
+    try:
+        result = runbox.changes(ref)
+    except RunboxError as error:
+        if str(error) == "CHANGE_LIST_LIMIT":
+            raise Rejected("CHANGE_LIST_LIMIT") from None
+        raise Rejected("WORKTREE_UNAVAILABLE") from None
+    # Git observation is outside the transaction. A concurrent state change invalidates
+    # this advisory read; don't show even filenames from a superseded assignment.
+    if _read_assignment(store,viewer,stream,task_id) != before:
+        raise Rejected("STALE_WORKTREE_READ")
+    return {**result, "run":run_id,"taskId":task_id,"generation":generation,
+            "sequence":sequence,"attempt":attempt}

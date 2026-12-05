@@ -6,7 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from dreaming_slp.bridge import dispatch
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.runbox import Runbox, RunboxError
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 @unittest.skipUnless(shutil.which("git"), "Git required")
@@ -76,6 +79,47 @@ class RunboxTests(unittest.TestCase):
             self.box.changes("a",maximum_paths=1)
         with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
             self.box.changes("unregistered")
+
+    def test_bridge_resolves_changes_from_run_task_and_rechecks_after_git(self):
+        store = Store(self.repo.parent / "test.sqlite")
+        kernel = Kernel(store)
+        def command(run, actor, name, version, **payload):
+            return kernel.command(Principal(actor,frozenset({f"{name}@run/{run}"})),run,name,
+                                  {"version":version,"generation":1,"key":name,"payload":payload})
+        for run,owner,label in (("A","alice","left"),("B","bob","right")):
+            work = self.box.allocate(label, self.commit)
+            (work/f"{label}-private").touch()
+            command(run,owner,"CreateRun",0,lead=f"lead-{label}",supervisor=f"supervisor-{label}",objective="fixture")
+            command(run,f"lead-{label}","AddTask",1,taskId="same-task",criteria=["isolated"],dependencies=[],
+                    contract={"goal":"fixture","scope":"local","output":"changes"})
+            command(run,f"lead-{label}","Assign",2,taskId="same-task",peer=f"peer-{label}",
+                    reviewer=f"review-{label}",worktree=label)
+        def request(run, subject="alice", **body):
+            viewer = Principal(subject,frozenset({f"WorktreeChanges@run/{run}"}))
+            return dispatch(store,viewer,{"schemaVersion":1,"stream":f"run/{run}",
+                                          "operation":"WorktreeChanges","body":{"taskId":"same-task",**body}},
+                            runbox_host=self.box)
+        with patch.object(self.box,"changes", wraps=self.box.changes) as observe:
+            with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+                request("B")
+            with self.assertRaisesRegex(Rejected,"VALIDATION"):
+                request("A",worktreeRef="right")
+            observe.assert_not_called()
+            result = request("A")
+            observe.assert_called_once_with("left")
+        self.assertEqual((result["run"],result["taskId"],result["worktreeRef"],result["attempt"]),
+                         ("A","same-task","left",1))
+        self.assertEqual([row["path"] for row in result["pending"]],["left-private"])
+        self.assertNotIn(str(self.repo.parent),repr(result))
+        self.assertEqual([r["path"] for r in request("B","lead-right")["pending"]],["right-private"])
+        original = self.box.changes
+        def concurrent_stop(ref):
+            selected = original(ref)
+            command("A","alice","StopRun",3)
+            return selected
+        with patch.object(self.box,"changes",side_effect=concurrent_stop):
+            with self.assertRaisesRegex(Rejected,"STALE_WORKTREE_READ"):
+                request("A")
 
     def test_tier_fails_closed_and_clean_release_retains_data(self):
         with self.assertRaisesRegex(RunboxError, "UNSUPPORTED"):

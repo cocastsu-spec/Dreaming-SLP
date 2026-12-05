@@ -24,7 +24,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotPause
                   "BotScheduleSave": "bot.manage"}
 
 
-def dispatch(store, principal, request, *, native_activity_host=None):
+def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -78,6 +78,14 @@ def dispatch(store, principal, request, *, native_activity_host=None):
             return NativeRegistry(store).supervisor_activity(
                 principal, actor, run_id, body["taskId"], observe)
         return Kernel(store).supervisor_overview(principal,run_id,body)
+    if action == "WorktreeChanges":
+        if set(body) != {"taskId"}:
+            raise Rejected("VALIDATION")
+        store._authorize(principal,"WorktreeChanges",stream)
+        if runbox_host is None:
+            raise Rejected("WORKTREE_HOST_UNCONFIGURED")
+        from .worktree_changes import task_changes
+        return task_changes(store,principal,run_id,body["taskId"],runbox_host)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
     if action == "GoalStatus" and not body:
