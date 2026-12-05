@@ -156,6 +156,33 @@ class MemoryTests(unittest.TestCase):
             self.memory.delete(self.bot, record_id=rid, scope="project/P")
         self.assertNotIn("memory.manage@project/P", self.bot.grants)
 
+    def test_retention_reindex_tombstones_only_expired_and_survives_restore(self):
+        content = "expired placeholder"
+        leased = self.write("project/P", "P", content, expires_at=110)["record_id"]
+        retained = self.write("project/P", "P", "retained placeholder", expires_at=111)["record_id"]
+        restore = self.path.with_name("pre-expiry.sqlite")
+        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+            source.backup(destination)
+        self.now = 110
+        with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+            self.memory.reindex(self.bot)
+        self.memory.reindex(self.owner)
+        self.memory.reindex(self.owner)
+        tombstones = self.memory.tombstones(self.owner)
+        self.assertEqual([(row["record_id"], row["deleted_at"]) for row in tombstones], [(leased, 110)])
+        self.assertEqual(self.memory.fetch(self.bot, record_id=retained, scopes=self.scopes)["content"],
+                         "retained placeholder")
+        # A restored snapshot and a clock rollback cannot undo recorded expiry.
+        self.now = 100
+        recovery = Memory(Store(restore), clock=lambda: self.now, restored_tombstones=tombstones)
+        self.assertEqual(recovery.search(self.bot, query="placeholder", scopes=self.scopes)["count"], 1)
+        with self.assertRaisesRegex(Rejected, "^TOMBSTONED$"):
+            recovery.ingest(self.owner, scope="project/P", kind="semantic", subject="mã báo cáo",
+                            source_id="P", content=content, expires_at=110)
+        with recovery.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT content FROM memory_records WHERE record_id=?",
+                                        (leased,)).fetchone()[0], "")
+
     def test_expired_items_are_unavailable_even_in_historical_read(self):
         rid = self.write("project/P", "P", "expires", expires_at=101)["record_id"]
         self.now = 101

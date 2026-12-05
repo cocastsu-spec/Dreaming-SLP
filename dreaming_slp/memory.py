@@ -323,8 +323,21 @@ class Memory:
                                  (current["enabled"],current["revision"],current["reference"],current["digest"],current["trust"],sid))
 
     def reindex(self, actor):
-        """SQLite-only search: rebuild physical indexes, with no stale external read model."""
+        """Record observed expiry and rebuild indexes in one maintenance transaction.
+
+        Reads remain expiry-filtered even before maintenance. An authoritative
+        tombstone then fences old snapshots and exact ingestion retries. This
+        clears live SQLite content, not bytes in pre-existing backups or WALs.
+        """
         _authorize(actor, "backup", "system")
         with self.store.transaction() as db:
+            now = self._now()
+            self._apply_tombstones(db, (dict(row) for row in db.execute("""
+                SELECT r.record_id, r.scope, r.expires_at AS deleted_at, r.ingest_key
+                FROM memory_records r WHERE r.expires_at<=?
+                AND NOT EXISTS(SELECT 1 FROM memory_tombstones t
+                    WHERE t.record_id=r.record_id OR t.ingest_key=r.ingest_key)
+                ORDER BY r.record_id
+            """, (now,)).fetchall()))
             db.execute("REINDEX memory_scope_time")
             db.execute("REINDEX memory_lineage")
