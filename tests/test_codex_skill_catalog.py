@@ -1,0 +1,71 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from dreaming_slp.native_probe import ProbeError
+from dreaming_slp.skills import SkillRegistry
+from dreaming_slp.store import Store
+from scripts import probe_codex_skill_catalog as catalog
+
+
+class FakeRpc:
+    def __init__(self, fixtures, *, version=catalog._PIN, home=None):
+        self.calls = []
+        self.responses = {}
+        self.version = version
+        self.home = home
+        for cwd, entry, _, _ in fixtures:
+            self.responses[str(cwd)] = {"cwd": str(cwd), "errors": [], "skills": [
+                {"name": catalog._SKILL, "path": str(entry), "scope": "repo", "enabled": True}
+            ]}
+
+    def request(self, method, params):
+        self.calls.append(method)
+        if method == "initialize":
+            return {"result": {"userAgent": f"dreaming_slp_probe/{self.version}", "codexHome": str(self.home)}}
+        if method == "skills/list" and params["forceReload"] is True:
+            return {"result": {"data": [self.responses[params["cwds"][0]]]}}
+        raise AssertionError(method)
+
+    def notify(self, method):
+        self.calls.append(method)
+
+
+class CodexSkillCatalogTests(TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        registry = SkillRegistry(Store(self.root / "fixture.sqlite"))
+        self.fixtures = [catalog._prepare(registry, self.root, label, i)
+                         for i, label in enumerate(("primary", "neighbor"))]
+        self.rpc = FakeRpc(self.fixtures, home=self.root)
+
+    def test_exact_profile_reads_two_scoped_catalogs_without_starting_a_thread(self):
+        catalog._observe(self.rpc, self.root, self.fixtures)
+        self.assertNotEqual(self.fixtures[0][-1], self.fixtures[1][-1])
+        self.assertEqual(self.rpc.calls, ["initialize", "initialized", "skills/list", "skills/list"])
+
+    def test_mismatch_in_version_or_home_never_lists_skills(self):
+        for attr, bad, error in (("version", "0.172.0", "version_unconfirmed"),
+                                 ("home", self.root / "different", "profile_unconfirmed")):
+            rpc = FakeRpc(self.fixtures, home=self.root)
+            setattr(rpc, attr, bad)
+            with self.assertRaisesRegex(ProbeError, error):
+                catalog._observe(rpc, self.root, self.fixtures)
+            self.assertEqual(rpc.calls, ["initialize"])
+
+    def test_neighbor_or_duplicate_path_does_not_confirm_the_pin(self):
+        first = self.rpc.responses[str(self.fixtures[0][0])]["skills"]
+        other = self.rpc.responses[str(self.fixtures[1][0])]["skills"][0]
+        first.append(other)
+        with self.assertRaisesRegex(ProbeError, "catalog_path_unconfirmed"):
+            catalog._observe(self.rpc, self.root, self.fixtures)
+        first[:] = [other]
+        with self.assertRaisesRegex(ProbeError, "catalog_path_unconfirmed"):
+            catalog._observe(self.rpc, self.root, self.fixtures)
+
+    def test_changed_resource_cannot_be_confirmed_by_an_enabled_exact_path(self):
+        (self.fixtures[0][1].parent / "sample.txt").write_text("changed fixture", encoding="utf-8")
+        with self.assertRaisesRegex(ProbeError, "catalog_digest_unconfirmed"):
+            catalog._observe(self.rpc, self.root, self.fixtures)

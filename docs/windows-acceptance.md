@@ -103,3 +103,19 @@ Orca 1.4.290 documents [visible per-worktree Chromium tabs](https://github.com/s
 
 4. Open another tab with the same explicit profile in each worktree and repeat readback. Restart the isolated Orca test instance without stopping the fixture server, resolve the current page IDs again and repeat. An old ID must not be reused without fresh validation. Try the exact ID of a closed fixture tab and check that the read fails instead of reading another tab. For a missing or mismatched profile, abort before snapshotting; do not recover by falling back to the default profile. Record native failures as observed.
 5. Keep raw IDs and UI frames private. Record only the candidate, host/Orca version, whether each independent profile matched in both UI and CLI, and whether the negative controls rejected. Even a passing upstream result leaves M08-T01 open until the installed SLP Run/Task binding to the exact profile and tab is observed. M08-T02 through T05 require separate checks.
+
+### Codex skill discovery preflight
+
+With the trusted, pinned Codex CLI, run
+`python -m scripts.probe_codex_skill_catalog "<absolute path to codex.exe>"`
+from the candidate source root (the Linux command takes the absolute Linux
+executable path). The probe needs no signed-in account. It stages two reviewed
+versions of a synthetic document skill in separate disposable repository roots
+and checks exact path, enabled repo scope, and package digest against the
+readback from the pinned App Server. The same name in the neighboring root is
+a negative control. No shared profile is changed.
+
+A successful receipt says `NATIVE_DISCOVERY_ONLY`. It is not an installed
+Orca check, does not start a thread or execute a skill, and cannot pass M11-T05,
+which requires two real native invocations. Recheck the exact Run pin and
+current grants before that separate test.
