@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
 from .automation import Automation
+from .mcp import ToolFabric
 from .memory import Memory
 from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
@@ -127,6 +128,7 @@ class Checkpoints:
             restored = Memory(staged_store)
             skills = SkillRegistry(staged_store)
             automation = Automation(staged_store)
+            ToolFabric(staged_store).fence_restored_authority(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)

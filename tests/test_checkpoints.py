@@ -161,3 +161,47 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(recovered.collect_due(worker, "once-daily", now=third)["occurrences"], [])
         self.assertEqual(len(recovered.collect_due(worker, "once-daily", now=fourth)["occurrences"]), 1)
         self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_restore_fences_mcp_grants_and_does_not_replay_copied_calls(self):
+        from dreaming_slp.mcp import Tool, ToolFabric
+
+        scope = "run/local"
+        admin = Principal("admin", frozenset({"mcp.manage@" + scope}))
+        peer = Principal("peer", frozenset({"mcp.discover@" + scope, "mcp.invoke@" + scope}))
+        worker = Principal("worker", frozenset({"mcp.worker@" + scope}))
+        fabric = ToolFabric(self.store)
+        read, write = fabric.register(admin, scope, "fixture", [
+            Tool("read", "Read fixture", {"type":"object"}, "read"),
+            Tool("write", "Write fixture", {"type":"object"}, "write"),
+        ], version="1")
+        for ref in (read, write):
+            fabric.grant(admin, scope, peer.subject, ref, invoke=True)
+        complete = fabric.enqueue(peer, scope, read, "completed-read", {})["callId"]
+        _, completed_claim = fabric.claim(peer, scope, complete, {})
+        fabric.finish(worker, scope, complete, completed_claim, outcome="completed", result="private fixture")
+        pending = fabric.enqueue(peer, scope, read, "queued-read", {})["callId"]
+        reading = fabric.enqueue(peer, scope, read, "started-read", {})["callId"]
+        fabric.claim(peer, scope, reading, {})
+        writing = fabric.enqueue(peer, scope, write, "started-write", {})["callId"]
+        _, stale_claim = fabric.claim(peer, scope, writing, {})
+        self.checkpoints.capture(self.actor, "old")
+        fabric.revoke(admin, scope, peer.subject, read.server, read.name)
+        original = self.store.path.read_bytes()
+
+        dest = self.root/"restored.sqlite"
+        self.checkpoints.restore(self.actor, "old", destination=dest)
+        recovered = ToolFabric(Store(dest))
+        self.assertEqual(recovered.discover(peer, scope), [])
+        self.assertEqual(recovered.claim(peer, scope, pending, {})[0]["status"], "denied")
+        self.assertEqual(recovered.status(peer, scope, reading)["status"], "unavailable")
+        self.assertEqual(recovered.status(peer, scope, writing)["status"], "uncertain")
+        self.assertEqual(recovered.status(peer, scope, complete)["status"], "completed")
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            recovered.finish(worker, scope, writing, stale_claim, outcome="completed")
+        recovered.set_enabled(admin, scope, "fixture", True)
+        self.assertEqual(recovered.discover(peer, scope), [])
+        recovered.grant(admin, scope, peer.subject, read, invoke=True)
+        with self.assertRaisesRegex(Rejected, "^STALE_POLICY$"):
+            recovered.result(peer, scope, complete)
+        self.assertIsNone(recovered.claim(peer, scope, pending, {})[1])
+        self.assertEqual(self.store.path.read_bytes(), original)

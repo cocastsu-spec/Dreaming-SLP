@@ -575,6 +575,21 @@ class ToolFabric:
             except (ValueError,RecursionError):
                 raise Rejected("MCP_ARTIFACT_INTEGRITY") from None
 
+    def fence_restored_authority(self, actor):
+        """Quarantine copied MCP authority and unsettled calls, without transport."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        with self.store.transaction() as db:
+            if (db.execute("SELECT 1 FROM mcp_servers WHERE revision>=?", (2**63-1,)).fetchone()
+                    or db.execute("SELECT 1 FROM mcp_grants WHERE revision>=?", (2**63-1,)).fetchone()):
+                raise Rejected("MCP_RECOVERY_REVISION_EXHAUSTED")
+            db.execute("UPDATE mcp_servers SET enabled=0,revision=revision+1")
+            db.execute("UPDATE mcp_grants SET enabled=0,revision=revision+1")
+            db.execute("""UPDATE mcp_calls SET claim=NULL,status=CASE
+                          WHEN status='queued' THEN 'denied'
+                          WHEN effect='write' THEN 'uncertain'
+                          ELSE 'unavailable' END
+                          WHERE status IN ('queued','in_flight','cancel_pending')""")
+
     def audit(self, actor, scope):
         self._scope(actor, "manage", scope)
         with self.store.transaction() as db:
