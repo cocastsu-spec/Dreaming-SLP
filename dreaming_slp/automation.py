@@ -317,11 +317,18 @@ class Automation:
             return self._accept(db, trigger, "event:" + _token(event["id"]), signed_at,
                                 None, digest, "verified", now)
 
-    def claim(self, actor, trigger_id, *, now, lease_seconds=30):
+    def claim(self, actor, trigger_id, *, now, lease_seconds=30, webhook_bot=None):
         self._authorize(actor, "claim", trigger_id)
         now, lease_seconds = _timestamp(now), _integer(lease_seconds, 1, 300)
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
+            if webhook_bot is not None:
+                bot_scope = "bot/" + _token(webhook_bot)
+                self._authorize(actor, "dispatch", trigger_id)
+                self.store._authorize(actor, "wake", bot_scope)
+                self.store._authorize(actor, "bot.wake", bot_scope)
+                if trigger["kind"] != "webhook" or trigger["target_bot"] != webhook_bot:
+                    raise Rejected("WEBHOOK_TARGET_MISMATCH")
             if not trigger["enabled"]:
                 return None
             db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='retry-limit'

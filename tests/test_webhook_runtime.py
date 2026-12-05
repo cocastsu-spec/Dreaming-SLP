@@ -1,0 +1,90 @@
+"""Portable M12 integration with real SQLite restarts, no external ingress."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import hmac
+import unittest
+
+from dreaming_slp.automation import Daily
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.store import Principal, Rejected
+
+
+class WebhookRuntimeTests(unittest.TestCase):
+    def test_signed_ingress_and_independent_workers_survive_a_lost_ack(self):
+        with TemporaryDirectory() as temp:
+            db = Path(temp) / "fixture.sqlite"
+            secret = b"synthetic-key-for-local-test-only!"
+            now = 2_000_000_000
+            owner = Principal("owner", frozenset({"wake@bot/B", "bot.manage@bot/B",
+                                                  "manage@trigger/hook", "manage@trigger/timer"}))
+            ingress = Principal("ingress-test", frozenset({"ingress@trigger/hook"}))
+            worker_grants = frozenset({"wake@bot/B", "bot.wake@bot/B", "wake@bot/C",
+                                       "bot.wake@bot/C", "claim@trigger/hook", "dispatch@trigger/hook",
+                                       "claim@trigger/timer", "dispatch@trigger/timer"})
+            worker = Principal("worker", worker_grants)
+
+            def gateway():
+                return LocalRuntime(db, resolve_webhook_secret=lambda ref: secret if ref == "fixture-key" else None)
+
+            runtime = gateway()
+            runtime.bots.create(owner, "B", "Local fixture", budget=2)
+            runtime.automation.save_webhook(owner, "hook", "B", "fixture", "fixture-key", now=now)
+            runtime.automation.save_schedule(owner, "timer", "B", Daily("UTC", 8, 0), now=now)
+
+            def receive(app, instant, body, *, valid=True):
+                message = f"dreaming-slp-webhook-v1\nhook\n{instant}\n".encode() + body
+                signature = hmac.new(secret, message, sha256).hexdigest() if valid else "0" * 64
+                return app.automation.receive_webhook(ingress, "hook", body, now=instant,
+                                                       signed_at=instant, signature="v1="+signature)
+
+            body = b'{"id":"event1","type":"fixture","version":1}'
+            with self.assertRaisesRegex(Rejected, "^AUTH_DENIED$"):
+                receive(runtime, now, body, valid=False)
+            self.assertEqual(runtime.drain_webhook(worker, "hook", "B", now=now), [])
+            accepted = receive(runtime, now, body)
+            self.assertEqual((accepted["status"], accepted["runId"], accepted["attempts"]), ("pending", None, 0))
+            del runtime
+
+            # A reopened worker needs no secret and cannot drain a schedule or neighboring Bot.
+            worker_runtime = LocalRuntime(db)
+            for trigger, bot in (("timer", "B"), ("hook", "C")):
+                with self.subTest(trigger=trigger, bot=bot):
+                    with self.assertRaisesRegex(Rejected, "^WEBHOOK_TARGET_MISMATCH$"):
+                        worker_runtime.drain_webhook(worker, trigger, bot, now=now)
+            for missing in ("dispatch@trigger/hook", "wake@bot/B", "bot.wake@bot/B"):
+                with self.subTest(missing=missing):
+                    with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+                        worker_runtime.drain_webhook(Principal("no-grant", worker_grants - {missing}),
+                                                      "hook", "B", now=now)
+            self.assertEqual(receive(gateway(), now, body), accepted)
+
+            workers = [worker_runtime, LocalRuntime(db)]
+            ready = Barrier(2)
+
+            def drain(index):
+                ready.wait(timeout=5)
+                return workers[index].drain_webhook(Principal(f"worker{index}", worker_grants),
+                                                     "hook", "B", now=now)
+
+            with ThreadPoolExecutor(2) as pool:
+                receipts = sum(pool.map(drain, (0, 1)), [])
+            receipt, = receipts
+            self.assertEqual((receipt["wakeId"], receipt["status"], receipt["attempts"]),
+                             (accepted["wakeId"], "woken", 1))
+            self.assertIsNotNone(receipt["runId"])
+
+            # Sender retries after losing the original response; format and signed time can differ.
+            restarted = gateway()
+            replay = b'{ "version": 1, "type": "fixture", "id": "event1" }'
+            self.assertEqual(receive(restarted, now+1, replay), receipt)
+            self.assertEqual(restarted.drain_webhook(worker, "hook", "B", now=now+1), [])
+            history = restarted.bots.history(Principal("owner", frozenset({"bot.read@bot/B"})), "B")
+            self.assertEqual([(r["run"], r["wakeOrigin"]) for r in history["runs"]],
+                             [(receipt["runId"], "webhook")])
+            with restarted.store.transaction() as conn:
+                self.assertEqual(conn.execute("SELECT spent FROM bot_profiles WHERE id='B'").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT count(*) FROM automation_occurrences").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 1)

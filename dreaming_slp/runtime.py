@@ -17,7 +17,7 @@ from .playwright_adapter import PlaywrightBrowser
 from .providers import Leases
 from .remote import Remote
 from .skills import SkillRegistry
-from .store import Store
+from .store import Rejected, Store
 
 
 class LocalRuntime:
@@ -44,16 +44,25 @@ class LocalRuntime:
     def tick(self, actor, trigger_id, *, now, limit=20):
         """Collect and drain a bounded number of local occurrences, without provider inference."""
         if type(limit) is not int or not 1 <= limit <= 100:
-            from .store import Rejected
             raise Rejected("VALIDATION")
         collected = self.automation.collect_due(actor, trigger_id, now=now)
+        receipts = self._drain(actor, trigger_id, now, limit)
+        return {"triggerId":trigger_id,"collected":len(collected["occurrences"]),"receipts":receipts}
+
+    def drain_webhook(self, actor, trigger_id, bot, *, now, limit=20):
+        """Drain an explicit trusted trigger/Bot pair, independently of ingress/ACK."""
+        if type(limit) is not int or not 1 <= limit <= 100 or not isinstance(bot, str):
+            raise Rejected("VALIDATION")
+        return self._drain(actor, trigger_id, now, limit, webhook_bot=bot)
+
+    def _drain(self, actor, trigger_id, now, limit, *, webhook_bot=None):
         receipts = []
         for _ in range(limit):
-            claim = self.automation.claim(actor, trigger_id, now=now)
+            claim = self.automation.claim(actor, trigger_id, now=now, webhook_bot=webhook_bot)
             if claim is None:
                 break
             receipts.append(self.deliver_wake(actor, claim, now=now))
-        return {"triggerId":trigger_id,"collected":len(collected["occurrences"]),"receipts":receipts}
+        return receipts
 
     def deliver_wake(self, actor, claim, *, now):
         """Claim, Bot budget, and Kernel Run reference commit in the same SQLite transaction."""
