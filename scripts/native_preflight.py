@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 def resolved(name, override, lookup=shutil.which):
@@ -21,13 +22,38 @@ def resolved(name, override, lookup=shutil.which):
 
 
 def _probe_socket(family, *, bind=None):
+    stage = "create"
     try:
         with socket.socket(family) as channel:
             if bind is not None:
+                stage = "bind"
                 channel.bind(bind)
+                stage = "listen"
+                channel.listen(1)
+                channel.settimeout(1)
+                stage = "roundtrip"
+                with socket.socket(family) as client:
+                    client.settimeout(1)
+                    client.connect(channel.getsockname())
+                    server, _ = channel.accept()
+                    with server:
+                        server.settimeout(1)
+                        client.sendall(b"v")
+                        if server.recv(1) != b"v":
+                            return {"status":"blocked","errno":None,"stage":stage}
     except (OSError, ValueError) as exc:
-        return {"status": "blocked", "errno": getattr(exc,"errno",None)}
+        return {"status": "blocked", "errno": getattr(exc,"errno",None), "stage":stage}
     return {"status": "available"}
+
+
+def _probe_unix(native_platform):
+    if native_platform == "windows" or not hasattr(socket,"AF_UNIX"):
+        return {"status":"not_applicable"}
+    try:
+        with TemporaryDirectory(prefix="dslp-ipc-") as path:
+            return _probe_socket(socket.AF_UNIX, bind=str(Path(path)/"probe.sock"))
+    except OSError as exc:
+        return {"status":"blocked","errno":exc.errno,"stage":"temporary_directory"}
 
 
 def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, lookup=shutil.which):
@@ -42,7 +68,7 @@ def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, l
         "node": resolved("node", None, lookup),
     }
     sockets = {"loopback": _probe_socket(socket.AF_INET, bind=("127.0.0.1",0))}
-    sockets["unix"] = _probe_socket(socket.AF_UNIX) if hasattr(socket,"AF_UNIX") else {"status":"not_available"}
+    sockets["unix"] = _probe_unix(native_platform)
     display = native_platform == "windows" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     out = {
         "os": native_platform,

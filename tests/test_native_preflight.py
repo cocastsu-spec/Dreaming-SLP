@@ -17,7 +17,15 @@ class NativePreflightTests(TestCase):
 
     def test_denied_socket_retains_errno_as_distinct_blocker(self):
         with mock.patch("scripts.native_preflight.socket.socket",side_effect=PermissionError(1,"fixture")):
-            self.assertEqual(_probe_socket(socket.AF_INET), {"status":"blocked","errno":1})
+            self.assertEqual(_probe_socket(socket.AF_INET), {"status":"blocked","errno":1,"stage":"create"})
+
+    def test_socket_creation_does_not_count_when_listen_is_denied(self):
+        with mock.patch("scripts.native_preflight.socket.socket") as socket_factory:
+            listener = socket_factory.return_value.__enter__.return_value
+            listener.listen.side_effect = PermissionError(1, "discard local-only detail")
+            report = _probe_socket(socket.AF_INET, bind=("127.0.0.1", 0))
+        self.assertEqual(report, {"status":"blocked","errno":1,"stage":"listen"})
+        listener.bind.assert_called_once_with(("127.0.0.1", 0))
 
     def test_configured_path_and_manifest_rejection_do_not_leak_path(self):
         with TemporaryDirectory() as tmp:
