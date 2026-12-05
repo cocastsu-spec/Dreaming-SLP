@@ -362,6 +362,26 @@ class SkillRegistry:
             self._audit(db, scope, skill, "rollback", actor, digest, {"previous": expected_active})
         return digest
 
+    def apply_recovery_authority(self, actor, active):
+        """Deny old copies of revoked or unknown packages before publication.
+
+        Called only for a private restore while the active Store is locked.
+        Current artifacts, pointers and approvals are never imported.
+        """
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        has_catalog = active.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_versions'").fetchone()
+        with self.store.transaction() as restored:
+            history = restored.execute("SELECT scope,skill,version,digest FROM skill_versions WHERE revoked=0").fetchall()
+            for scope, skill, version, digest in history:
+                current = active.execute("SELECT skill,version,revoked FROM skill_versions WHERE scope=? AND digest=?",
+                                         (scope, digest)).fetchone() if has_catalog else None
+                if current is not None and (current["skill"], current["version"]) != (skill, version):
+                    raise Rejected("SKILL_RECOVERY_AUTHORITY_CONFLICT")
+                if current is None or current["revoked"] != 0:
+                    restored.execute("UPDATE skill_versions SET revoked=1 WHERE scope=? AND digest=?",
+                                     (scope, digest))
+
     def revoke(self, actor, scope, skill, digest, *, reason):
         self._auth(actor, scope, "skill.revoke")
         _name(skill)

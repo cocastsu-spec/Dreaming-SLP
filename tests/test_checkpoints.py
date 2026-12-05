@@ -82,3 +82,36 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"MEMORY_RECOVERY_AUTHORITY_CONFLICT"):
             self.checkpoints.restore(self.actor,"old",destination=dest)
         self.assertFalse(dest.exists())
+
+    def test_restore_does_not_reactivate_skill_revoked_after_capture(self):
+        from dreaming_slp.skills import SkillRegistry, package_digest
+
+        catalog = SkillRegistry(self.store)
+        curator = Principal("catalog", frozenset({"skill.register@skills/project",
+                                                  "skill.revoke@skills/project",
+                                                  "skill.register@skills/other"}))
+        files = {"SKILL.md": b"synthetic instructions"}
+        manifest = {"id":"guide","version":"1.0.0","source":"synthetic","entry":"SKILL.md",
+                    "resources":["SKILL.md"],"runtimes":["codex"],"dependencies":{},
+                    "requires":[],"trust":"reviewed-source","license":"MIT"}
+        digest = package_digest(manifest, files)
+        catalog.register(curator, "project", manifest, files, expected_digest=digest)
+        catalog.register(curator, "other", manifest, files, expected_digest=digest)
+        self.checkpoints.capture(self.actor, "old")
+        catalog.revoke(curator, "project", "guide", digest, reason="synthetic recall")
+        original = self.store.path.read_bytes()
+        dest = self.root/"restored.sqlite"
+        self.checkpoints.restore(self.actor, "old", destination=dest)
+        recovered = Store(dest)
+        with recovered.transaction() as db:
+            restored = dict(db.execute("SELECT scope,revoked FROM skill_versions WHERE digest=?", (digest,)))
+            self.assertEqual(restored, {"project": 1, "other": 0})
+        self.assertEqual(self.store.path.read_bytes(), original)
+
+        # A snapshot cannot supply its own authorization on an unrelated local Store.
+        unknown_store = Store(self.root/"independent.sqlite")
+        unknown_dest = self.root/"restored-independent.sqlite"
+        Checkpoints(unknown_store, self.root/"backups").restore(self.actor, "old", destination=unknown_dest)
+        with Store(unknown_dest).transaction() as db:
+            restored = dict(db.execute("SELECT scope,revoked FROM skill_versions WHERE digest=?", (digest,)))
+            self.assertEqual(restored, {"project": 1, "other": 1})

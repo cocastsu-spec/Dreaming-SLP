@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
 from .memory import Memory
+from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
 
 
@@ -120,9 +121,12 @@ class Checkpoints:
                     raise Rejected("CHECKPOINT_INVALID")
             with closing(sqlite3.connect(staged)) as audit:
                 audited = _audit(audit)
-            restored = Memory(Store(staged))
+            staged_store = Store(staged)
+            restored = Memory(staged_store)
+            skills = SkillRegistry(staged_store)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
+                skills.apply_recovery_authority(actor,active)
                 try:
                     os.link(staged,dest)
                 except FileExistsError as exc:
