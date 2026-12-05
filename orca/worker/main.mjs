@@ -43,7 +43,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
-    'McpPeerTools':'mcp.inspect_assignment'};
+    'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
   const stream = realm + run;
@@ -375,6 +375,13 @@ export function register(orca, cfg) {
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg,input.run,'McpPeerTools',{taskId:input.taskId},ctx.signal);
     }),
+    orca.panels.handle('dreaming.mcpRevokePeerTool', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,name,peer,revision,run,sequence,server,taskId' ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const {run,...target} = input;
+      return bridge(cfg,run,'McpRevokePeerTool',target,ctx.signal);
+    })),
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
     orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
       checkContext(ctx);

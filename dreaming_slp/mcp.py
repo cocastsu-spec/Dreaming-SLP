@@ -395,6 +395,43 @@ class ToolFabric:
                     "more":len(rows)>50,"tools":[{"server":row["server"],"name":row["name"],
                     "revision":row["revision"],"status":status(row)} for row in rows[:50]]}
 
+    def revoke_task_grant(self, actor, run, *, taskId, peer, attempt, generation, sequence, server, name, revision):
+        """Revoke only the observed grant for the exact current Run/Peer assignment."""
+        from .kernel import identifier
+
+        scope = "run/" + identifier(run)
+        task_id = identifier(taskId)
+        self._scope(actor, "revoke_assignment", scope)
+        for value in (peer,server,name):
+            _name(value)
+        if any(type(value) is not int or not 1 <= value < 2**63
+               for value in (attempt,generation,sequence,revision)):
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            aggregate = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?",
+                                   (scope,)).fetchone()
+            if aggregate is None:
+                raise Rejected("NOT_FOUND")
+            state = json.loads(aggregate["state"])
+            if actor.subject not in {state["createdBy"],state["lead"]}:
+                raise Rejected("SCOPE_DENIED")
+            task = state["tasks"].get(task_id)
+            if (aggregate["version"] != sequence or aggregate["generation"] != generation
+                or state.get("completed") or state.get("stopped") or not task or task.get("peer") != peer
+                or task.get("attempt") != attempt
+                or task.get("status") not in {"ASSIGNED","IN_PROGRESS","REVIEWING","REVISION_REQUIRED"}):
+                raise Rejected("STALE_MCP_ASSIGNMENT")
+            result = db.execute("""
+                UPDATE mcp_grants SET enabled=0,revision=revision+1
+                 WHERE scope=? AND subject=? AND server=? AND name=? AND enabled=1 AND revision=?
+                 RETURNING revision
+                """,(scope,peer,server,name,revision)).fetchone()
+            if result is None:
+                raise Rejected("STALE_MCP_GRANT")
+            self._audit(db,scope,actor,"revoke",peer+"/"+server+"/"+name,result["revision"])
+            return {"run":run,"taskId":task_id,"peer":peer,"server":server,"name":name,
+                    "revision":result["revision"],"status":"REVOKED"}
+
     def schema(self, actor, scope, ref):
         self._scope(actor, "discover", scope)
         with self.store.transaction() as db:

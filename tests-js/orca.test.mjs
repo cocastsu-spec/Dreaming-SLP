@@ -304,7 +304,7 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   }
   const assignment=assign('reviewed-task','peer1','box1',beforePeer.sequence);
   assert.equal(assignment.ok,true);
-  execFileSync(python,['-B','-c',`
+  const queuedMcp = execFileSync(python,['-B','-c',`
 import sys
 from pathlib import Path
 from dreaming_slp.mcp import Tool, ToolFabric
@@ -317,17 +317,42 @@ for scope, subject, server in [('run/'+sys.argv[2],'peer1','A'),('run/'+sys.argv
     ref, = fabric.register(lead,scope,server,[tool],version='1')
     fabric.grant(lead,scope,subject,ref,invoke=(server=='B'))
     if server=='B':
-        fabric.revoke(lead,scope,subject,server,'read')
-`,data,first,second],{timeout:10000});
+        caller = Principal(subject,frozenset({'mcp.invoke@'+scope}))
+        print(fabric.enqueue(caller,scope,ref,'fixture-queued',{})['callId'])
+`,data,first,second],{timeout:10000,encoding:'utf8'}).trim();
   const mcp = await human('mcpPeerTools',{run:first,taskId:'reviewed-task'});
   assert.deepEqual(mcp.tools,[{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},
-    {server:'B',name:'read',revision:2,status:'REVOKED'}]);
+    {server:'B',name:'read',revision:1,status:'INVOKE_GRANTED'}]);
   assert.equal(mcp.peer,'peer1');
   assert.ok(!JSON.stringify(mcp).includes('untrusted fixture description'));
   await assert.rejects(human('mcpPeerTools',{run:first,taskId:'reviewed-task',subject:'different-peer'}),/SCOPE_DENIED/);
   await assert.rejects(human('mcpPeerTools',{run:second,taskId:'reviewed-task'}),/MCP_TASK_UNASSIGNED/);
   const deniedMcp = role('foreign',first,['mcp.inspect_assignment'],'McpPeerTools',{taskId:'reviewed-task'});
   assert.equal(deniedMcp.error,'SCOPE_DENIED');
+  const {run,taskId,peer,attempt,generation,sequence}=mcp;
+  const revoke={run,taskId,peer,attempt,generation,sequence,server:'B',name:'read',revision:1};
+  await assert.rejects(human('mcpRevokePeerTool',{...revoke,peer:'different-peer'}),/STALE_MCP_ASSIGNMENT/);
+  await assert.rejects(human('mcpRevokePeerTool',{...revoke,sequence:sequence-1}),/STALE_MCP_ASSIGNMENT/);
+  await assert.rejects(human('mcpRevokePeerTool',{...revoke,revision:2}),/STALE_MCP_GRANT/);
+  const {run:_run, ...body} = revoke;
+  assert.equal(role('foreign',first,['mcp.revoke_assignment'],'McpRevokePeerTool',body).error,'SCOPE_DENIED');
+  const revoked=await human('mcpRevokePeerTool',revoke);
+  assert.deepEqual(revoked,{run,taskId,peer,server:'B',name:'read',revision:2,status:'REVOKED'});
+  await assert.rejects(human('mcpRevokePeerTool',revoke),/STALE_MCP_GRANT/);
+  assert.deepEqual((await human('mcpPeerTools',{run,taskId})).tools,
+    [{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},{server:'B',name:'read',revision:2,status:'REVOKED'}]);
+  assert.equal(execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.mcp import ToolFabric
+from dreaming_slp.store import Principal, Store
+fabric = ToolFabric(Store(Path(sys.argv[1]) / 'dreaming-slp.sqlite'))
+scope = 'run/' + sys.argv[2]
+caller = Principal('peer1',frozenset({'mcp.invoke@'+scope}))
+receipt, token = fabric.claim(caller,scope,sys.argv[3],{})
+assert token is None
+print(receipt['status'])
+`,data,first,queuedMcp],{timeout:10000,encoding:'utf8'}).trim(),'denied');
   const attemptTarget={run:first,taskId:'reviewed-task',attempt:1};
   const trace=await human('attemptTimeline',attemptTarget);
   assert.deepEqual(trace.events,[{event:'Assign',sequence:assignment.result.sequence,generation:1}]);

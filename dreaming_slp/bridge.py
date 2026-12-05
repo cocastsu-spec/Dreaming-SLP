@@ -109,6 +109,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         store._authorize(principal,"mcp.inspect_assignment",stream)
         from .mcp import ToolFabric
         return ToolFabric(store).task_grant_summary(principal,run_id,body["taskId"])
+    if action == "McpRevokePeerTool":
+        if set(body) != {"taskId","peer","attempt","generation","sequence","server","name","revision"}:
+            raise Rejected("VALIDATION")
+        store._authorize(principal,"mcp.revoke_assignment",stream)
+        from .mcp import ToolFabric
+        return ToolFabric(store).revoke_task_grant(principal,run_id,**body)
     if action == "Snapshot":
         if not body:
             return store.snapshot(principal, stream)
@@ -153,7 +159,7 @@ def main():
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment","mcp.revoke_assignment"})) or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
                                         (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):

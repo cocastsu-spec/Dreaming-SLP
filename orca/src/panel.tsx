@@ -42,6 +42,7 @@ const worktreeChanges = atom<WorktreeChanges | null>(null)
 type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number,
   more:boolean, tools:{server:string, name:string, revision:number, status:string}[]}
 const peerTools = atom<PeerToolView | null>(null)
+const revokeToolDraft = atom<{view:PeerToolView,server:string,name:string,revision:number} | null>(null)
 const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đã hết hạn',
   SCHEMA_CHANGED:'Schema đã đổi', SERVER_DISABLED:'Server đã tắt',
   INVOKE_GRANTED:'Đã cấp quyền gọi', DISCOVERY_ONLY:'Chỉ được tìm'}
@@ -101,6 +102,7 @@ function clearRunSelection() {
   set(goalStatus, null)
   set(worktreeChanges, null)
   set(peerTools, null)
+  set(revokeToolDraft,null)
   set(worktreePage, 0)
   set(attemptTimeline, null)
   // Keep per-Run drafts: a retry must preserve the original request key.
@@ -123,6 +125,7 @@ async function selectRun(run: string) {
   }
   set(offlineRun,null)
   set(peerTools,null)
+  set(revokeToolDraft,null)
   set(lastRunReceipt,{runId:run,sequence:snapshot.sequence,observedAt:Date.now(),
     tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
@@ -367,6 +370,7 @@ function renderRunOverview() {
       {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
         set(peerTools,null)
+        set(revokeToolDraft,null)
         const report = await plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId})
         await selectRun(view.runId)
         const current = read(runOverview)
@@ -413,12 +417,41 @@ function renderRunOverview() {
 function renderPeerTools(run: string, taskId: string) {
   const report = read(peerTools)
   if (!report || report.run !== run || report.taskId !== taskId) return null
+  const confirmation = read(revokeToolDraft)
+  const selection = read(runOverview)
+  const task = selection?.taskRows.find(row => row.taskId === taskId)
+  const canRevoke = selection?.status === 'OPEN' && task &&
+    ['ASSIGNED','IN_PROGRESS','REVIEWING','REVISION_REQUIRED'].includes(task.status)
   return <Stack gap="sm">
     <Text>Quyền MCP đã lưu cho {report.peer} lúc đọc. Chưa xác minh runtime.</Text>
     {!report.tools.length ? <Text>Chưa có bản ghi cấp quyền.</Text> : null}
-    {report.tools.map(tool => <Text key={tool.server + '/' + tool.name}>
-      {tool.server}/{tool.name}: {toolStates[tool.status] ?? 'Chưa rõ'} · phiên bản quyền {tool.revision}
-    </Text>)}
+    {report.tools.map(tool => <Row key={tool.server + '/' + tool.name} gap="sm">
+      <Text>{tool.server}/{tool.name}: {toolStates[tool.status] ?? 'Chưa rõ'} · phiên bản quyền {tool.revision}</Text>
+      {canRevoke && tool.status !== 'REVOKED' ? <Button disabled={read(busy)} onPress={() => {
+        if (!read(busy) && read(peerTools) === report)
+          set(revokeToolDraft,{view:report,server:tool.server,name:tool.name,revision:tool.revision})
+      }}>Thu hồi quyền</Button> : null}
+    </Row>)}
+    {canRevoke && confirmation?.view === report ? <Stack gap="sm">
+      <Text>Thu hồi {confirmation.server}/{confirmation.name} cho {report.peer} trong cả Run này, không chỉ Task đang xem.</Text>
+      <Row gap="sm">
+        <Button disabled={read(busy)} onPress={() => void act(async () => {
+          if (read(revokeToolDraft) !== confirmation || read(peerTools) !== report ||
+              read(selectedRun) !== report.run || read(runOverview) !== selection) return
+          set(revokeToolDraft,null)
+          set(peerTools,null)
+          const {run, taskId, peer, attempt, generation, sequence} = report
+          const {server,name,revision} = confirmation
+          const reply = await plugin.request('dreaming.mcpRevokePeerTool',
+            {run,taskId,peer,attempt,generation,sequence,server,name,revision})
+          if (reply.run !== run || reply.taskId !== taskId || reply.peer !== peer || reply.server !== server ||
+              reply.name !== name || reply.revision !== revision+1 || reply.status !== 'REVOKED')
+            throw new Error('MCP_REVOKE_UNVERIFIED')
+          set(status,'Đã thu hồi quyền MCP. Yêu cầu chưa gửi sẽ bị chặn; chưa xác nhận dừng yêu cầu đã gửi.')
+        })}>Xác nhận thu hồi</Button>
+        <Button disabled={read(busy)} onPress={() => set(revokeToolDraft,null)}>Hủy</Button>
+      </Row>
+    </Stack> : null}
     {report.more ? <Text>Chỉ hiện 50 bản ghi đầu.</Text> : null}
   </Stack>
 }
