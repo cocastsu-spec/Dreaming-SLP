@@ -167,6 +167,35 @@ export function register(orca, cfg) {
     }
     return row;
   }
+  const taskIntentKey = run => 'portable.task-submit.v1.' + run;
+  function taskPayload(input) {
+    if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
+        typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
+        typeof input.run !== 'string' || !ID.test(input.run)) throw new Error('SCOPE_DENIED');
+    const text = (value, max) => typeof value === 'string' && value.trim() && Array.from(value).length <= max;
+    if (![input.goal,input.scope,input.output].every(value => text(value,4096)) ||
+        !Array.isArray(input.criteria) || input.criteria.length !== 1 || !text(input.criteria[0],512) ||
+        !Array.isArray(input.paths) || input.paths.length > 16 ||
+        !input.paths.every(path => text(path,1024) && !/[\x00-\x1f]/.test(path))) throw new Error('INVALID_DRAFT');
+    const task = {requestId:input.requestId,goal:input.goal,scope:input.scope,output:input.output,
+      criteria:[...input.criteria],paths:[...input.paths]};
+    if (Buffer.byteLength(JSON.stringify(task)) > 61 * 1024) throw new Error('TOO_LARGE');
+    return task;
+  }
+  async function taskIntent(run) {
+    const row = await orca.storage.get(taskIntentKey(run));
+    if (row == null) return null;
+    if (row.run !== run) throw new Error('INVALID_TASK_INTENT');
+    return {run,...taskPayload(row)};
+  }
+  function observedTask(snapshot, task) {
+    const requests = snapshot.state.taskRequests ?? {};
+    if (!Object.hasOwn(requests, task.requestId)) return false;
+    const last = requests[task.requestId];
+    if (!['goal','scope','output','criteria','paths'].every(key =>
+      JSON.stringify(last[key]) === JSON.stringify(task[key]))) throw new Error('TASK_INTENT_CONFLICT');
+    return true;
+  }
   const validBotGoal = value => typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 4096;
   const validBotBudget = value => Number.isInteger(value) && value >= 0 && value <= 10000;
   async function pendingBotCreate() {
@@ -312,17 +341,39 @@ export function register(orca, cfg) {
       return rows.map(row=>({type:row.type, sequence:row.sequence, generation:row.generation}));
     }),
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
+    orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const pending = await taskIntent(input.run);
+      if (!pending) return null;
+      const current = await bridge(cfg,input.run,'Snapshot',{},ctx.signal);
+      if (!observedTask(current,pending)) {
+        // A fenced or closed Run cannot later commit the saved submission.
+        if (!current.state.stopped && !current.state.completed &&
+            Object.keys(current.state.taskRequests ?? {}).length < 500) return pending;
+      }
+      await orca.storage.set(taskIntentKey(input.run),null);
+      return null;
+    })),
     orca.panels.handle('dreaming.requestTask', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
-          typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
-          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const task = taskPayload(input);
+      if (!(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const pending = await taskIntent(input.run);
+      if (pending && JSON.stringify(pending) !== JSON.stringify({run:input.run,...task})) {
+        throw new Error('TASK_SUBMISSION_PENDING');
+      }
       const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
-      const id = input.requestId;
-      return (await bridge(cfg, input.run, 'RequestTask',
-        {key: id, version: snapshot.sequence, generation: snapshot.generation,
-         payload: {requestId: id, goal: input.goal, scope: input.scope,
-                   output: input.output, criteria: input.criteria, paths: input.paths}}, ctx.signal)).data;
+      if (!pending) {
+        if (snapshot.state.stopped || snapshot.state.completed) throw new Error('RUN_CLOSED');
+        if (Object.keys(snapshot.state.taskRequests ?? {}).length >= 500 && !observedTask(snapshot,task)) {
+          throw new Error('CAPACITY');
+        }
+        // Preserve the exact payload privately before the request can reach the Kernel.
+        await orca.storage.set(taskIntentKey(input.run),{run:input.run,...task});
+      }
+      return (await bridge(cfg,input.run,'RequestTask',
+        {key:task.requestId,version:snapshot.sequence,generation:snapshot.generation,payload:task},ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
     orca.panels.handle('dreaming.pendingBotCreate', (input, ctx) => serialize(async () => {

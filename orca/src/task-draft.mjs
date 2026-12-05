@@ -61,6 +61,15 @@ export function freezeDraft(drafts, run, requestId) {
   return new Map(drafts).set(run,{...draft,pending});
 }
 
+export function restorePendingDraft(drafts, run, payload) {
+  if (!payload || payload.run !== run) return drafts;
+  const {goal,scope,output,criteria,paths} = payload;
+  const extraPaths = paths.slice(1).map((value,index) => ({id:index + 1,value}));
+  const pending = Object.freeze({...payload,criteria:Object.freeze([...criteria]),paths:Object.freeze([...paths])});
+  return new Map(drafts).set(run,{goal,scope,output,criterion:criteria[0],path:paths[0] ?? '',
+    extraPaths,nextPath:extraPaths.length + 1,pending});
+}
+
 export function ackDraft(drafts, run, requestId) {
   if (draftFor(drafts,run).pending?.requestId!==requestId) return drafts;
   const next=new Map(drafts);

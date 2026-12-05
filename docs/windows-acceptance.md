@@ -242,3 +242,14 @@ may commit exactly one wake. A journaled result can be read again without a
 new Run. For an upgraded legacy claim with no issuance time, verify that it
 cannot dispatch and that reclaim at expiry preserves the same wake ID.
 Record this separately from a real Windows sleep/wake sequence.
+
+### Task submission after reopening Orca
+
+In a disposable Run, interrupt the request before it reaches the Kernel,
+then reopen the installed panel for that Run. If the private worker journal
+already saved the draft, it must offer the exact same request and path list.
+After a durable commit whose acknowledgment was not seen, reopening must
+show the existing request in the same Run, without submitting again. Use a
+second Run as a scope control. A Node restart fixture covers the worker
+contract; keep actual installed storage and renderer restart as separate
+evidence. Keep private paths and the submission journal out of public logs.

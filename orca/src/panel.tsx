@@ -1,4 +1,4 @@
-import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
+import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
@@ -114,6 +114,16 @@ async function selectRun(run: string) {
   if (pending && Object.hasOwn(snapshot.state.taskRequests ?? {}, pending.requestId)) {
     set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
   }
+  // The worker's private submission journal survives renderer and worker restarts.
+  // A missing advisory read never clears an unresolved local payload.
+  try {
+    const saved = await plugin.request('dreaming.pendingTaskRequest',{run})
+    if (saved) set(taskDrafts,restorePendingDraft(read(taskDrafts),run,saved))
+    else if (pending && (snapshot.state.stopped || snapshot.state.completed ||
+        Object.keys(snapshot.state.taskRequests ?? {}).length >= 500)) {
+      set(taskDrafts,ackDraft(read(taskDrafts),run,pending.requestId))
+    }
+  } catch { /* Snapshot still renders; a retry is fenced by the worker. */ }
   set(requests, Object.entries(snapshot.state.taskRequests ?? {}).map(([requestId, row]) => {
     const item = row as {status: string, goal: string}
     return {requestId, status: item.status, goal: item.goal}

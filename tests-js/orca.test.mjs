@@ -459,3 +459,46 @@ test('local Codex diagnostics cannot promote native features from transport', ()
   assert.equal(blocked.capabilities.ephemeralStart.state,'degraded');
   assert.equal(blocked.capabilities.ephemeralStart.reason,'sandbox_unavailable');
 });
+
+test('Task submission survives worker restart before send and after commit without a duplicate', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming Task Journal-'));
+  t.after(() => rm(data,{recursive:true,force:true}));
+  const storage = new Map();
+  const controller = new AbortController();
+  const cfg = {python:process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim(),data,source:process.cwd()};
+  const base = {panel:{surface:'panel',contributionId:'slp-control'}};
+  function worker(failBeforeSend = false) {
+    const routes = new Map();
+    register({panels:{handle:(key,fn) => routes.set(key,fn)},storage:{
+      get:key => storage.get(key), set(key,value) {
+        storage.set(key,value);
+        if (failBeforeSend && key.startsWith('portable.task-submit.v1.')) controller.abort();
+      },
+    }},cfg);
+    return (name,body,context=base) => routes.get('dreaming.'+name)(body,context);
+  }
+  let call = worker(true);
+  const a = await call('create',{objective:'Exact Run'});
+  await call('ackCreate',{run:a});
+  const b = await call('create',{objective:'Neighbor Run'});
+  await call('ackCreate',{run:b});
+  const requestId = await call('requestTaskId',{});
+  const payload = {run:a,requestId,goal:'Gửi lại đúng yêu cầu',scope:'fixture',output:'report',
+    criteria:['check'],paths:[String.raw`D:\Dự án\tệp.md`, '/tmp/tệp.md']};
+  await assert.rejects(call('requestTask',payload,{...base,signal:controller.signal}),/CANCELLED/);
+  call = worker();
+  assert.deepEqual((await call('snapshot',{run:a})).state.taskRequests,{});
+  assert.equal(await call('pendingTaskRequest',{run:b}),null);
+  assert.deepEqual(await call('pendingTaskRequest',{run:a}),payload);
+  await assert.rejects(call('requestTask',{...payload,requestId:await call('requestTaskId',{})}),/TASK_SUBMISSION_PENDING/);
+  await assert.rejects(call('requestTask',{...payload,paths:[]}),/TASK_SUBMISSION_PENDING/);
+  assert.equal((await call('requestTask',payload)).requestId,requestId);
+  // Drop the caller's acknowledgment and start a fresh worker again.
+  call = worker();
+  assert.equal(await call('pendingTaskRequest',{run:a}),null);
+  const saved = (await call('snapshot',{run:a})).state.taskRequests;
+  assert.deepEqual(Object.keys(saved),[requestId]);
+  assert.deepEqual(saved[requestId].paths,payload.paths);
+  assert.deepEqual((await call('snapshot',{run:b})).state.taskRequests,{});
+});
