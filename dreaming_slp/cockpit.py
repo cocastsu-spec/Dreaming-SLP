@@ -33,9 +33,10 @@ class QuotaReceipt:
     windows: tuple[QuotaWindow, ...] = ()
 
     def observation(self, *, models, priority, excluded=False):
+        earliest_reset = min((w.reset_at for w in self.windows if w.reset_at is not None), default=None)
         return Observation(self.alias, "codex", frozenset(models), priority,
                            self.allowance if self.state == "available" else None,
-                           self.observed_at, excluded=excluded)
+                           self.observed_at, excluded=excluded, refresh_at=earliest_reset)
 
     def summary(self, *, now, maximum_age=120):
         """Read only. A reset becomes a refresh hint, never new quota."""
@@ -45,11 +46,12 @@ class QuotaReceipt:
         state = self.state
         if state == "available":
             state = "freshness_unknown" if age is None else "stale" if age > maximum_age else "available"
+            if state == "available" and any(w.reset_at is not None and now >= w.reset_at for w in self.windows):
+                state = "refresh_required"
         return {"alias":self.alias,"source":"cockpit","state":state,"observedAt":self.observed_at,
                 "ageSeconds":age,"windows":[{"name":w.name,"remainingPercent":w.remaining_percent,"resetAt":w.reset_at}
                                            for w in self.windows],
-                "needsRefresh":state != "available" or any(w.reset_at is not None and now >= w.reset_at
-                                                           for w in self.windows)}
+                "needsRefresh":state != "available"}
 
 
 class QuotaCache:

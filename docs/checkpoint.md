@@ -18,7 +18,7 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 
 - Verified the official Linux Orca 1.4.290 distribution SHA-256 and extracted it into an isolated test directory. Its CLI accepted the Dreaming-SLP manifest and rendered the Orca component tree with no reported renderer issues in the CLI stand-in host. This is not installed Desktop evidence.
 - A loopback-only headless startup did not return a ready runtime from the CLI status path. The isolated Xorg test could not establish a listening socket. Neither was counted as a GUI pass. No change was made to OS sandbox settings.
-- The Chromium launcher in the Linux environment did not resolve an installed Chromium binary. Browser policy tests still ran; live cookie isolation remains unverified.
+- A later isolated attempt found a local Chromium executable, but the required sandboxed Playwright launch failed. No sandbox settings were weakened. Live cookie isolation remains unverified.
 - GitHub CLI authentication is absent on the Linux host. The public repo is not initialized here; the first push should target only the dedicated branch. Never put credentials or raw local receipts in the Git history.
 - Windows build and clean-profile acceptance remain required. UTC scheduling is built in; install IANA timezone data for DST/local-zone tests on Windows where not already available.
 

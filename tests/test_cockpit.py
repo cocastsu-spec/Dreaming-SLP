@@ -24,6 +24,20 @@ def payload(status="available", hourly=10, weekly=50, account="private-account",
 
 
 class CockpitTests(unittest.TestCase):
+    def test_an_elapsed_reset_requires_refresh_even_with_a_positive_cached_balance(self):
+        receipt = parse_quota(payload(hourly=10), alias="work", expected_account_id="private-account")
+        decision = lambda observation, now: select([observation], provider="codex", model="model",
+                                                    now=now, maximum_age=60)
+        old = receipt.observation(models=["model"], priority=1)
+        self.assertEqual(decision(old, 109).account, "work")
+        self.assertIsNone(decision(old, 110).account)
+        self.assertEqual(decision(old, 110).reasons, (("work", "REFRESH_REQUIRED"),))
+        self.assertEqual(receipt.summary(now=110)["state"], "refresh_required")
+        data = json.loads(payload(captured=111, hourly=20))
+        data["quota"]["data"]["hourly"]["resetAt"] = 200
+        refreshed = parse_quota(json.dumps(data).encode(), alias="work", expected_account_id="private-account")
+        self.assertEqual(decision(refreshed.observation(models=["model"], priority=1), 111).account, "work")
+
     def test_both_windows_gate_eligibility_and_reset_does_not_imply_allowance(self):
         result = parse_quota(payload(hourly=0),alias="work",expected_account_id="private-account")
         self.assertEqual((result.allowance,result.reset_at),(0,110))
