@@ -63,12 +63,12 @@ class KernelTests(unittest.TestCase):
 
     def test_durable_attempt_timeline_has_no_cross_attempt_review_or_private_payload(self):
         self.assign()
-        self.bind()
+        self.bind(thread="private-provider-thread")
         self.handback("a"*64,1)
         self.send("reviewer","Review",taskId="job",attempt=1,digest="a"*64,
                   checks={"correct":False},findings=["private-finding"])
         self.send("lead","RequestRevision",taskId="job",attempt=1,digest="a"*64)
-        self.bind(2)
+        self.bind(2,thread="private-provider-thread")
         self.handback("b"*64,2)
         self.send("reviewer","Review",taskId="job",attempt=2,digest="b"*64,checks={"correct":True})
         self.send("lead","AcceptTask",taskId="job",attempt=2,digest="b"*64)
@@ -82,7 +82,7 @@ class KernelTests(unittest.TestCase):
         self.assertEqual([r["event"] for r in second["events"]],
                          ["RequestRevision","ConfirmNativeBinding","Handback","Review","AcceptTask"])
         self.assertTrue(second["events"][-2]["passed"])
-        for private in ("private-finding","b"*64,"native"):
+        for private in ("private-finding","b"*64,"private-provider-thread"):
             self.assertNotIn(private,repr(second))
         page=query(2,limit=2)
         self.assertEqual(page["events"]+query(2,after=page["nextAfter"])["events"],second["events"])

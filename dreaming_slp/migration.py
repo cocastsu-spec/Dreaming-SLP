@@ -8,6 +8,27 @@ from .providers import Binding, LeaseReceipt, Leases, continuity
 from .store import Rejected, canonical
 
 
+def attempt_move_summary(db, run, task, attempt):
+    """Summarize stored migration outcomes without exposing provider or account IDs."""
+    result = dict(native=0, logical=0, pendingUnconfirmed=0, fenced=0,
+                  reconciledUnchanged=0, unknown=0, legacyUnattributed=0)
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_moves)")}
+    if not columns:
+        return result
+    if "attempt" not in columns:
+        result["legacyUnattributed"] = db.execute(
+            "SELECT COUNT(*) FROM provider_moves WHERE run=? AND task=?", (run,task)).fetchone()[0]
+        return result
+    classes = {("completed","native_verified"):"native", ("completed","logical_only"):"logical",
+               ("pending",None):"pendingUnconfirmed", ("fenced",None):"fenced",
+               ("reconciled","native_unchanged"):"reconciledUnchanged"}
+    for row in db.execute("""SELECT attempt,state,verdict,COUNT(*) AS count FROM provider_moves
+        WHERE run=? AND task=? AND (attempt=? OR attempt IS NULL) GROUP BY attempt,state,verdict""", (run,task,attempt)):
+        key = "legacyUnattributed" if row["attempt"] is None else classes.get((row["state"],row["verdict"]),"unknown")
+        result[key] += row["count"]
+    return result
+
+
 @dataclass(frozen=True)
 class NativeUnchangedMove:
     migration_id: str

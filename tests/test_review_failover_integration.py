@@ -50,6 +50,10 @@ class ReviewFailoverIntegration(unittest.TestCase):
         self.send("lead","RequestRevision",taskId="task",attempt=1,digest="1"*64)
         self.bind(2)
 
+    def attempt_history(self, attempt):
+        return Kernel(Store(self.store.path)).attempt_timeline(self.actor("human"),"R",
+                                                              {"taskId":"task","attempt":attempt})
+
     def test_reviewer_rework_and_migration_keep_binding_through_final_review(self):
         self.reject_and_revise()
         adapter = self.actor("adapter")
@@ -67,6 +71,12 @@ class ReviewFailoverIntegration(unittest.TestCase):
         self.assertEqual(task["status"],"ACCEPTED")
         self.assertEqual(task["binding"]["thread"],self.native.thread)
         self.assertEqual([item["digest"] for item in task["history"]],["1"*64,"2"*64])
+        first,second = self.attempt_history(1),self.attempt_history(2)
+        self.assertEqual(first["migrationOutcomes"]["native"],0)
+        self.assertEqual(second["migrationOutcomes"]["native"],1)
+        self.assertEqual(second["migrationOutcomes"]["pendingUnconfirmed"],0)
+        for value in (move["migrationId"],self.native.account,self.native.thread,"target"):
+            self.assertNotIn(value,repr(second))
 
     def test_old_attempt_callback_cannot_be_installed_in_rework(self):
         adapter = self.actor("adapter")
@@ -75,3 +85,9 @@ class ReviewFailoverIntegration(unittest.TestCase):
         observed = replace(self.native,account="target",generation=2)
         self.assertEqual(self.migration.commit(adapter,move["migrationId"],observed,
                          marker_equal=True,native_readback=True),{"state":"fenced","verdict":None})
+        self.assertEqual(self.attempt_history(1)["migrationOutcomes"]["fenced"],1)
+        self.assertEqual(self.attempt_history(2)["migrationOutcomes"]["fenced"],0)
+        with self.store.transaction() as db:
+            db.execute("UPDATE provider_moves SET attempt=NULL WHERE id=?", (move["migrationId"],))
+        self.assertEqual(self.attempt_history(1)["migrationOutcomes"]["legacyUnattributed"],1)
+        self.assertEqual(self.attempt_history(2)["migrationOutcomes"]["fenced"],0)

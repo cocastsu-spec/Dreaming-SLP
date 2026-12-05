@@ -31,6 +31,8 @@ type WorktreeChanges = {run: string, taskId: string, sequence: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
+  migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
+    reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
   events:{event:string, sequence:number, passed?:boolean}[]}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
 const attemptLabels: Record<string,string> = {Assign:'Giao Task', ConfirmNativeBinding:'Ghi nhận phiên',
@@ -276,6 +278,12 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
         {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}
       </Text>)}
       {current.legacyUnattributed ? <Text>Bản ghi cũ chưa xác định được lần làm: {current.legacyUnattributed}</Text> : null}
+      {current.migrationOutcomes && Object.values(current.migrationOutcomes).some(n => n>0) ? <Stack gap="sm">
+        <Text>Chuyển tài khoản đã ghi nhận: cùng phiên {current.migrationOutcomes.native},
+          {' '}nối tiếp logic {current.migrationOutcomes.logical}, chưa xác nhận {current.migrationOutcomes.pendingUnconfirmed}.</Text>
+        <Text>Đã chặn {current.migrationOutcomes.fenced}, đối soát không đổi {current.migrationOutcomes.reconciledUnchanged},
+          {' '}chưa phân loại {current.migrationOutcomes.unknown + current.migrationOutcomes.legacyUnattributed}.</Text>
+      </Stack> : null}
       {current.attempt > 1 ? <Button disabled={read(busy)} onPress={() => load(current.attempt-1)}>Xem lần trước</Button> : null}
     </Stack> : null}
   </Stack>

@@ -120,6 +120,8 @@ class Kernel:
             unknown = db.execute(f"""SELECT COUNT(*) FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt') IS NULL""",
                 (stream,task_id)).fetchone()[0]
+            from .migration import attempt_move_summary
+            moves = attempt_move_summary(db,run_id,task_id,attempt)
             rows = db.execute(f"""SELECT event,body FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
@@ -131,7 +133,7 @@ class Kernel:
                 item["passed"] = body["data"]["passed"]
             projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"events":projected,
-                "legacyUnattributed":unknown,
+                "legacyUnattributed":unknown,"migrationOutcomes":moves,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
     def goal_progress(self, principal, run_id):
