@@ -131,6 +131,43 @@ class RunboxTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual((work.parent / "data" / "evidence").read_text(encoding="utf-8"), "proof")
 
+    def test_clean_release_receipt_replays_after_restart_but_an_unknown_reappearance_does_not(self):
+        work = self.box.allocate("replay",self.commit)
+        expected = {"status":"released","dataRetained":True}
+        self.assertEqual(self.box.release_worktree("replay"),expected)
+        reopened = Runbox(self.repo,self.box.root)
+        self.assertEqual(reopened.release_worktree("replay"),expected)
+        work.mkdir()
+        marker = work / "keep"
+        marker.write_text("foreign",encoding="utf-8")
+        with self.assertRaisesRegex(RunboxError,"RELEASE_RECONCILE_REQUIRED"):
+            reopened.release_worktree("replay")
+        self.assertEqual(marker.read_text(encoding="utf-8"),"foreign")
+
+    def test_interrupted_release_never_retries_removal_without_reconciliation(self):
+        work = self.box.allocate("interrupted",self.commit)
+        (work.parent/"release.pending").touch()
+        for call in (lambda:self.box.release_worktree("interrupted"),
+                     lambda:self.box.run_python("interrupted",["-c","raise SystemExit(9)"])):
+            with self.assertRaisesRegex(RunboxError,"RELEASE_RECONCILE_REQUIRED"):
+                call()
+        self.assertTrue(work.is_dir())
+
+    def test_exec_needs_git_registration_and_runtime_dirs(self):
+        work = self.box.allocate("registered",self.commit)
+        program = ["-c","from pathlib import Path; Path('must-not-run').touch()"]
+        (work.parent / "tmp").rmdir()
+        for call in (lambda:self.box.run_python("registered",program),
+                     lambda:self.box.allocate("registered",self.commit)):
+            with self.assertRaisesRegex(RunboxError,"RUNTIME_RECONCILE_REQUIRED"):
+                call()
+        self.assertFalse((work/"must-not-run").exists())
+        (work.parent/"tmp").mkdir()
+        (work.parent/"allocation.json").unlink()
+        with self.assertRaisesRegex(RunboxError,"ALLOCATION_RECONCILE_REQUIRED"):
+            self.box.run_python("registered",program)
+        self.assertFalse((work/"must-not-run").exists())
+
     def test_traversal_and_unpinned_refs_are_rejected(self):
         with self.assertRaisesRegex(RunboxError, "INVALID_KEY"):
             self.box.allocate("../outside", self.commit)

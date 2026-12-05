@@ -117,10 +117,10 @@ class Runbox:
             path.mkdir(mode=0o700)
         return path
 
-    def _registered_allocation(self, location, key):
+    def _allocation_receipt(self, location, key):
         manifest = location / "allocation.json"
-        work = location / "work"
-        if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 8192:
+        info = _optional_lstat(manifest)
+        if info is None or not _plain_file(info) or info.st_size > 8192:
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
         try:
             prior = json.loads(manifest.read_text(encoding="utf-8"))
@@ -131,6 +131,13 @@ class Runbox:
             prior["repo"]!=str(self.repo) or prior["tier"]!="worktree" or
             not isinstance(prior["base"],str) or not _COMMIT.fullmatch(prior["base"])):
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        return prior
+
+    def _registered_allocation(self, location, key):
+        if any(_optional_lstat(location/name) is not None for name in ("release.pending","release.json")):
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+        prior = self._allocation_receipt(location,key)
+        work = location / "work"
         if not work.is_dir() or work.resolve()!=work:
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
         common = _git(work,"rev-parse","--path-format=absolute","--git-common-dir")
@@ -158,6 +165,7 @@ class Runbox:
                 raise RunboxError("FRESH_ALLOCATION_REQUIRED")
             if self._registered_allocation(location,key)["base"]!=commit:
                 raise RunboxError("ALLOCATION_CONFLICT")
+            self._runtime_dirs(location)
             return work
         try:
             for name in ("data", "tmp"):
@@ -180,11 +188,21 @@ class Runbox:
             raise
         return work
 
+    @staticmethod
+    def _runtime_dirs(location):
+        tmp, data = location / "tmp", location / "data"
+        for path in (tmp, data):
+            info = _optional_lstat(path)
+            if (info is None or not stat.S_ISDIR(info.st_mode) or path.resolve() != path or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise RunboxError("RUNTIME_RECONCILE_REQUIRED")
+        return tmp,data
+
     def run_python(self, key, args, *, timeout=60):
         location = self._dir(key)
-        work, tmp, data = (location / name for name in ("work", "tmp", "data"))
-        if not all(p.is_dir() and p.resolve() == p for p in (work, tmp, data)):
-            raise RunboxError("NOT_READY")
+        self._registered_allocation(location,key)
+        tmp,data = self._runtime_dirs(location)
+        work = location / "work"
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "LANG", "LC_ALL") if k in os.environ}
         env.update({"TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),
                     "DREAMING_SLP_DATA_DIR": str(data), "PYTHONUTF8": "1"})
@@ -194,16 +212,38 @@ class Runbox:
     def release_worktree(self, key):
         location = self._dir(key)
         work = location / "work"
-        if not work.is_dir() or work.resolve() != work:
-            raise RunboxError("NOT_READY")
+        receipt = location / "release.json"
+        expected = {"key":key, "allocation":self._allocation_receipt(location,key), "version":1}
+        result = {"status":"released","dataRetained":True}
+        if _optional_lstat(receipt) is not None:
+            if (_optional_lstat(work) is not None or not _plain_file(receipt.lstat()) or
+                receipt.stat().st_size > 8192):
+                raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+            try:
+                prior = json.loads(receipt.read_text(encoding="utf-8"))
+            except (ValueError, OSError) as exc:
+                raise RunboxError("RELEASE_RECONCILE_REQUIRED") from exc
+            if prior != expected:
+                raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+            return result
         allocation = self._registered_allocation(location,key)
         if _git(work,"rev-parse","HEAD")!=allocation["base"]:
             return {"status":"retained","reason":"worktree_head_changed"}
         if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignored"):
-            return {"status": "retained", "reason": "worktree_files_present"}
+            return {"status":"retained","reason":"worktree_files_present"}
+        pending = location / "release.pending"
+        try:
+            with pending.open("x", encoding="utf-8") as handle:
+                json.dump(expected, handle, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED") from exc
+        # Never force a removal. An interrupted or uncertain removal leaves the
+        # pending receipt for the host instead of claiming a successful replay.
         _git(self.repo, "worktree", "remove", str(work))
-        # Runtime data may be evidence. Never remove it in this operation.
-        return {"status": "released", "dataRetained": True}
+        pending.replace(receipt)
+        return result
 
     def changes(self, key, *, maximum_paths=1000):
         """Private file names and Git statuses, not a patch, proof or atomic snapshot."""
