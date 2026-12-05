@@ -275,6 +275,37 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(invoked,[])
         self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]["status"],"STOPPING")
 
+    def test_native_peer_stop_ack_without_owned_handle_quiescence_stays_uncertain(self):
+        dispatcher = Dispatcher(self.store)
+        scoped = Principal(self.host.subject, self.host.grants |
+                           {"native.stop@run/R", "native.bind@run/R", "native.host@host/local"})
+        launch = lambda r: NativeLaunch(r["effectId"], r["peer"], r["worktree"], "codex",
+                                        "thread-" + r["taskId"], True, "local", "paseo",
+                                        "agent-" + r["taskId"])
+        self.assertEqual(dispatcher.launch_once(scoped, "R", launch)["status"], "applied")
+        self.send("lead", "AddTask", 4, taskId="sibling", criteria=["fixture"],
+                  contract={"goal": "run", "scope": "local", "output": "receipt"})
+        self.send("lead", "Assign", 5, taskId="sibling", peer="peer", reviewer="review", worktree="box2")
+        self.assertEqual(dispatcher.launch_once(scoped, "R", launch)["status"], "applied")
+        self.send("human", "StopPeer", 7, taskId="job", peer="peer", attempt=1)
+        observed = []
+
+        def turn_ack_without_handle_proof(target, effect, generation):
+            observed.append((target.task, target.agent, target.thread))
+            return NativeTargetStop(effect, generation, target, False)
+
+        self.assertEqual(dispatcher.stop_registered_peer_once(scoped, "R", turn_ack_without_handle_proof)
+                         ["status"], "uncertain")
+        self.assertEqual(observed, [("job", "agent-job", "thread-job")])
+        state = self.store.snapshot(scoped, "run/R")["state"]
+        self.assertEqual(state["tasks"]["job"]["status"], "STOPPING")
+        self.assertEqual(state["tasks"]["sibling"]["status"], "IN_PROGRESS")
+        self.assertFalse(state["stopped"])
+        reopened = Dispatcher(Store(self.path))
+        self.assertEqual(reopened.stop_registered_peer_once(scoped, "R", turn_ack_without_handle_proof)
+                         ["status"], "idle")
+        self.assertEqual(len(observed), 1)
+
     def test_registered_peer_stop_uses_exact_prior_native_target_for_unsent_revision(self):
         dispatcher,scoped,_=self.prepare_revision()
         scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})

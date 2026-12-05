@@ -119,3 +119,42 @@ A successful receipt says `NATIVE_DISCOVERY_ONLY`. It is not an installed
 Orca check, does not start a thread or execute a skill, and cannot pass M11-T05,
 which requires two real native invocations. Recheck the exact Run pin and
 current grants before that separate test.
+
+### Peer Stop: provider turn versus retained Orca session
+
+Do not count an interrupt request acknowledgment or an idle provider as proof
+that an owned Orca terminal was stopped. In the pinned [Codex interruption
+tests](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/app-server/tests/suite/v2/turn_interrupt.rs),
+an interrupted turn has a completion notification for that exact thread and
+turn. A naturally completed turn is still completed, and pressing Interrupt
+again may be rejected because there is no active turn.
+
+Use the exact installed candidate and two concurrent Runs with separate owned
+terminals, reusing the same Peer profile and synthetic Task label in both.
+Capture the actionable Run generation, Task, attempt, native thread/turn,
+worktree, and Orca terminal identity before each action. Keep raw values
+private. Re-resolve these independently on the owning host after the action.
+
+- **Active turn:** Click Stop Peer in Run A while it streams. Verify only the
+  targeted native turn was interrupted and the exact owned target is quiescent
+  by host readback. Do not infer either result merely from a button response.
+  Independently verify Run B still streams and Run A still accepts unrelated
+  work.
+- **Natural finish before the action:** Wait for the same turn to complete
+  naturally just before acting on its earlier visible control. Preserve the
+  native Completed result. No active turn, timeout, and a mismatched or
+  ambiguous readback are not proof of interruption. Do not retry by handle
+  search, profile name, or a broad cancel operation.
+- **Finished Peer with a retained session:** Treat releasing the exact owned
+  Orca terminal, if that operation is implemented and authorized for the
+  pinned host, as a separate lifecycle result from turn interruption or Task
+  closure. Verify that only the retained terminal is released, the previously
+  completed turn and Task evidence remain intact, and neither Run nor its
+  neighboring session is stopped. If the exact release operation is
+  unavailable, record this case as blocked; do not replace it with Run Stop.
+
+These checks supplement, not replace, the 20-Peer streaming run for M02-T03.
+Measure click-to-acknowledgment and event gaps separately. M01-T04 and M03-T04
+still require the cross-Run authorization and stale-generation negative
+controls on the installed candidate. Nothing in this procedure changes an
+acceptance verdict without evidence from the installed host.
