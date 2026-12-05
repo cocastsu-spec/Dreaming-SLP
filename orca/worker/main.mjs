@@ -110,6 +110,30 @@ export async function probeCodex(cfg, signal) {
   });
 }
 
+const PROVIDER_PROFILES = ['codex','claude','gemini','pi','omp','acp'];
+const PROVIDER_FEATURES = ['transport','ephemeralStart','launch','identity','send','stream','stop','status',
+  'sameThreadResume','crossAccountResume','modelEffort','nativeTools','permission','nativeChild','usage','restart','artifact'];
+
+export function providerDiagnostics(codex, observedAt = null) {
+  const transport = codex?.transport ?? 'unconfigured';
+  return {platform:process.platform,profiles:PROVIDER_PROFILES.map(provider => {
+    const isCodex = provider === 'codex';
+    const configured = isCodex && transport !== 'unconfigured';
+    const state = !isCodex ? 'not_wired_in_panel' : configured ? 'probed_local' : 'unconfigured';
+    const capabilities = Object.fromEntries(PROVIDER_FEATURES.map(feature =>
+      [feature,{state:'unknown',source:null,reason:!isCodex ? 'panel_adapter_not_wired' : 'not_tested'}]));
+    if (configured) {
+      capabilities.transport = {state:transport === 'initialized' ? 'supported' : 'degraded',
+        source:'codex_app_server_probe',reason:transport};
+      if (codex.ephemeralStart !== 'not_tested') {
+        capabilities.ephemeralStart = {state:codex.ephemeralStart === 'verified' ? 'supported' : 'degraded',
+          source:'codex_app_server_probe',reason:codex.ephemeralStart};
+      }
+    }
+    return {provider,state,observedAt:configured ? observedAt : null,capabilities};
+  })};
+}
+
 export function register(orca, cfg) {
   let queue = Promise.resolve();
   const serialize = operation => {
@@ -185,6 +209,12 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).length) throw new Error('VALIDATION');
       return bridge(cfg,'human','QuotaOverview',{},ctx.signal);
     }),
+    orca.panels.handle('dreaming.providerDiagnostics', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length) throw new Error('VALIDATION');
+      const probe = await probeCodex(cfg,ctx.signal);
+      return providerDiagnostics(probe, Math.floor(Date.now()/1000));
+    })),
     orca.panels.handle('dreaming.providerProbe', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'provider' || input.provider !== 'codex') throw new Error('VALIDATION');

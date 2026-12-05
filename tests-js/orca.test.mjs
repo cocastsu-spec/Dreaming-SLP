@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { register } from '../orca/worker/main.mjs';
+import { providerDiagnostics, register } from '../orca/worker/main.mjs';
 import { summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
@@ -44,6 +44,12 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.ok(quota[0].ageSeconds>=600);
   assert.ok(!JSON.stringify(quota).includes('fixture-private-id'));
   assert.deepEqual(await call('providerProbe',{provider:'codex'}),{provider:'codex',transport:'unconfigured'});
+  const providers = await call('providerDiagnostics',{});
+  assert.deepEqual(providers.profiles.map(p=>p.provider),['codex','claude','gemini','pi','omp','acp']);
+  assert.equal(providers.profiles[0].state,'unconfigured');
+  assert.equal(providers.profiles[1].state,'not_wired_in_panel');
+  assert.equal(providers.profiles[1].capabilities.usage.state,'unknown');
+  await assert.rejects(call('providerDiagnostics',{path:'forbidden'}),/VALIDATION/);
   await assert.rejects(call('providerProbe',{provider:'codex',path:'untrusted'}),/VALIDATION/);
   await assert.rejects(call('providerProbe',{provider:'codex'},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
   const run = await call('create', {objective: 'Đọc nội dung thử nghiệm'});
@@ -432,4 +438,18 @@ else:
   execFileSync(cfg.python,['-B','-c',seed,data,'revoke'],{timeout:10000});
   await assert.rejects(open(opening), /NOT_FOUND/);
   assert.equal((await search({bot:'B',query:'nhật ký'})).count,0);
+});
+
+test('local Codex diagnostics cannot promote native features from transport', () => {
+  const now = 1_900_000_000;
+  const supported = providerDiagnostics({transport:'initialized',ephemeralStart:'verified'},now).profiles[0];
+  assert.equal(supported.observedAt,now);
+  assert.equal(supported.capabilities.transport.state,'supported');
+  assert.equal(supported.capabilities.ephemeralStart.state,'supported');
+  for (const k of ['launch','identity','send','stop','nativeChild','usage','sameThreadResume','modelEffort']) {
+    assert.deepEqual(supported.capabilities[k],{state:'unknown',source:null,reason:'not_tested'});
+  }
+  const blocked = providerDiagnostics({transport:'initialized',ephemeralStart:'sandbox_unavailable'},now).profiles[0];
+  assert.equal(blocked.capabilities.ephemeralStart.state,'degraded');
+  assert.equal(blocked.capabilities.ephemeralStart.reason,'sandbox_unavailable');
 });
