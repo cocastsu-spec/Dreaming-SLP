@@ -248,3 +248,47 @@ class CheckpointTests(unittest.TestCase):
                 first.effect_id:"uncertain", second.effect_id:"uncertain"
             })
         self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_restore_fences_bot_epochs_links_and_spent_budget(self):
+        from dreaming_slp.bots import Bots
+
+        bots = Bots(self.store)
+        owner = Principal("human", frozenset(f"bot.{verb}@bot/{bot}"
+                            for verb in ("manage","wake","read") for bot in ("A","B")))
+        for bot in ("A","B"):
+            bots.create(owner, bot, "fixture", budget=3)
+        bots.connect(owner,"A","B")
+        first = bots.wake(owner,"A","original",epoch=1,now=1,expires=10)
+        self.checkpoints.capture(self.actor, "old")
+        bots.wake(owner,"A","after-backup",epoch=1,now=1,expires=10)
+        paused = bots.set_enabled(owner,"A",False,expected_epoch=1)
+        bots.disconnect(owner,"A","B")
+        original = self.store.path.read_bytes()
+
+        dest = self.root/"restored.sqlite"
+        receipt = self.checkpoints.restore(self.actor, "old", destination=dest)
+        recovered_store = Store(dest)
+        recovered = Bots(recovered_store)
+        self.assertEqual(receipt["botsPaused"],2)
+        restored_a = recovered.history(owner,"A")
+        restored_b = recovered.history(owner,"B")
+        self.assertFalse(restored_a["enabled"])
+        self.assertFalse(restored_b["enabled"])
+        self.assertGreater(restored_a["epoch"], paused["epoch"])
+        self.assertEqual(restored_a["consumed"],2)
+        self.assertEqual([row["run"] for row in restored_a["runs"]], [first["runId"]])
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            recovered.set_enabled(owner,"A",True,expected_epoch=paused["epoch"])
+        with self.assertRaisesRegex(Rejected,"^BOT_PAUSED$"):
+            recovered.wake(owner,"A","new",epoch=restored_a["epoch"],now=1,expires=10)
+        for bot, view in (("A",restored_a),("B",restored_b)):
+            recovered.set_enabled(owner,bot,True,expected_epoch=view["epoch"])
+        with self.assertRaisesRegex(Rejected,"^RECOVERY_EVENT_FENCED$"):
+            recovered.wake(owner,"A","after-backup",epoch=restored_a["epoch"]+1,now=1,expires=10)
+        self.assertEqual(recovered.history(owner,"A")["consumed"],2)
+        parent = first["runId"]
+        sender = Principal("A",frozenset({"bot.send@bot/A","bot.wake@bot/B","read@run/"+parent}))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            recovered.wake(sender,"B","blocked-link",epoch=restored_b["epoch"]+1,now=1,expires=10,
+                           sender="A",parent_run=parent,payload_ref="synthetic")
+        self.assertEqual(self.store.path.read_bytes(),original)

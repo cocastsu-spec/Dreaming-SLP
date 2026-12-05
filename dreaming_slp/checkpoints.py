@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
 from .automation import Automation
+from .bots import Bots
 from .effects import Effects
 from .mcp import ToolFabric
 from .memory import Memory
@@ -129,12 +130,14 @@ class Checkpoints:
             restored = Memory(staged_store)
             skills = SkillRegistry(staged_store)
             automation = Automation(staged_store)
+            bots = Bots(staged_store)
             ToolFabric(staged_store).fence_restored_authority(actor)
             uncertain = Effects(staged_store).quarantine_restored(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
                 schedules = automation.fence_restored_schedules(actor,active,now=int(time.time()))
+                paused_bots = bots.fence_restored_bots(actor,active)
                 try:
                     os.link(staged,dest)
                 except FileExistsError as exc:
@@ -142,4 +145,4 @@ class Checkpoints:
                 except OSError as exc:
                     raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
-                "schedulesPaused":schedules,"effectsNeedingReview":uncertain}
+                "schedulesPaused":schedules,"effectsNeedingReview":uncertain,"botsPaused":paused_bots}

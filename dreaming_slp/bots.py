@@ -28,6 +28,8 @@ class Bots:
                 " tools TEXT NOT NULL, budget INTEGER NOT NULL, spent INTEGER NOT NULL, enabled INTEGER NOT NULL, epoch INTEGER NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS bot_wakes (bot TEXT NOT NULL, event TEXT NOT NULL, input_hash TEXT NOT NULL,"
                 " run TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL, PRIMARY KEY(bot,event))",
+                "CREATE TABLE IF NOT EXISTS bot_recovery_fences (bot TEXT, event_hash TEXT,"
+                " PRIMARY KEY(bot,event_hash))",
                 "CREATE TABLE IF NOT EXISTS bot_wake_causes (run TEXT PRIMARY KEY, parent_run TEXT, sender TEXT,"
                 " chain TEXT NOT NULL, payload_ref TEXT)",
                 "CREATE TABLE IF NOT EXISTS bot_links (sender TEXT NOT NULL, recipient TEXT NOT NULL, PRIMARY KEY(sender,recipient))",
@@ -97,6 +99,43 @@ class Bots:
             return bool(db.execute("DELETE FROM bot_links WHERE sender=? AND recipient=?",
                                    (sender, recipient)).rowcount)
 
+    def fence_restored_bots(self, actor, active):
+        """Retain current pause/budget/replay safety without importing newer Runs."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        tables = {row[0] for row in active.execute("""SELECT name FROM sqlite_master
+            WHERE type='table' AND name IN ('bot_profiles','bot_wakes','bot_recovery_fences')""")}
+        with self.store.transaction() as db:
+            rows = db.execute("SELECT id,owner,budget,spent,epoch FROM bot_profiles").fetchall()
+            for row in rows:
+                bot = row["id"]
+                live = active.execute("SELECT owner,budget,spent,epoch FROM bot_profiles WHERE id=?",
+                                      (bot,)).fetchone() if "bot_profiles" in tables else None
+                if live is not None and live["owner"] != row["owner"]:
+                    raise Rejected("BOT_RECOVERY_OWNER_CONFLICT")
+                epoch = max(row["epoch"], live["epoch"] if live else 0) + 1
+                if epoch >= 2**63:
+                    raise Rejected("BOT_RECOVERY_EPOCH_EXHAUSTED")
+                budget = min(live["budget"],row["budget"]) if live else row["budget"]
+                spent = max(live["spent"],row["spent"]) if live else row["spent"]
+                db.execute("UPDATE bot_profiles SET enabled=0,epoch=?,budget=?,spent=? WHERE id=?",
+                           (epoch,budget,spent,bot))
+                if live and "bot_wakes" in tables:
+                    old_events = {entry[0] for entry in db.execute("SELECT event FROM bot_wakes WHERE bot=?", (bot,))}
+                    db.executemany("INSERT OR IGNORE INTO bot_recovery_fences VALUES (?,?)",
+                        ((bot, self._event_hash(bot, entry[0]))
+                         for entry in active.execute("SELECT event FROM bot_wakes WHERE bot=?", (bot,))
+                         if entry[0] not in old_events))
+                if live and "bot_recovery_fences" in tables:
+                    db.executemany("INSERT OR IGNORE INTO bot_recovery_fences VALUES (?,?)",
+                        ((bot, entry[0]) for entry in active.execute(
+                            "SELECT event_hash FROM bot_recovery_fences WHERE bot=?", (bot,))))
+            db.execute("DELETE FROM bot_links")
+        return len(rows)
+
+    @staticmethod
+    def _event_hash(bot, event):
+        return hashlib.sha256(canonical([bot,event]).encode()).hexdigest()
+
     def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=None,
              parent_run=None, payload_ref=None, requested_tools=(), connection=None):
         bot, event = identifier(bot), _key(event)
@@ -118,7 +157,8 @@ class Bots:
             self.store._authorize(actor, "read", "run/" + parent_run)
         elif supplied_chain or parent_run is not None or payload_ref is not None:
             raise Rejected("SCOPE_DENIED")
-        run = "bot-" + hashlib.sha256(canonical([bot, event]).encode()).hexdigest()[:40]
+        event_hash = self._event_hash(bot, event)
+        run = "bot-" + event_hash[:40]
         with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             profile = self._profile(db, bot)
             chain = []
@@ -153,6 +193,8 @@ class Bots:
                 raise Rejected("BOT_PAUSED")
             if profile["epoch"] != epoch:
                 raise Rejected("STALE_GENERATION")
+            if db.execute("SELECT 1 FROM bot_recovery_fences WHERE bot=? AND event_hash=?", (bot,event_hash)).fetchone():
+                raise Rejected("RECOVERY_EVENT_FENCED")
             if profile["spent"] >= profile["budget"]:
                 raise Rejected("BUDGET_EXHAUSTED")
             principal = Principal("system-bot-" + run[4:], frozenset({"CreateRun@run/" + run}))
