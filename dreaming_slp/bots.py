@@ -28,6 +28,8 @@ class Bots:
                 " tools TEXT NOT NULL, budget INTEGER NOT NULL, spent INTEGER NOT NULL, enabled INTEGER NOT NULL, epoch INTEGER NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS bot_wakes (bot TEXT NOT NULL, event TEXT NOT NULL, input_hash TEXT NOT NULL,"
                 " run TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL, PRIMARY KEY(bot,event))",
+                "CREATE TABLE IF NOT EXISTS bot_wake_causes (run TEXT PRIMARY KEY, parent_run TEXT, sender TEXT,"
+                " chain TEXT NOT NULL, payload_ref TEXT)",
                 "CREATE TABLE IF NOT EXISTS bot_links (sender TEXT NOT NULL, recipient TEXT NOT NULL, PRIMARY KEY(sender,recipient))",
                 "CREATE TABLE IF NOT EXISTS bot_run_results (run TEXT PRIMARY KEY, bot TEXT NOT NULL, evidence TEXT NOT NULL)",
             ):
@@ -85,34 +87,51 @@ class Bots:
                 raise Rejected("SCOPE_DENIED")
             db.execute("INSERT OR IGNORE INTO bot_links VALUES(?,?)", (sender, recipient))
 
-    def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=(), requested_tools=(), connection=None):
+    def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=None,
+             parent_run=None, payload_ref=None, requested_tools=(), connection=None):
         bot, event = identifier(bot), _key(event)
         _require(actor, "wake", bot)
         if type(epoch) is not int or type(now) is not int or type(expires) is not int or not 0 <= now < expires:
             raise Rejected("EXPIRED_OR_INVALID")
-        if not isinstance(ancestors, (tuple, list)) or len(ancestors) > 4:
+        if ancestors is not None and (not isinstance(ancestors, (tuple, list)) or len(ancestors) > 4):
             raise Rejected("CAUSE_CHAIN_LIMIT")
-        chain = [identifier(x) for x in ancestors]
-        if bot in chain or len(set(chain)) != len(chain):
-            raise Rejected("CAUSE_CHAIN_LIMIT")
+        supplied_chain = None if ancestors is None else [identifier(x) for x in ancestors]
         needs = sorted({_key(t) for t in requested_tools})
         if sender is not None:
             sender = identifier(sender)
-            if actor.subject != sender or not chain or chain[-1] != sender:
+            if actor.subject != sender:
                 raise Rejected("SCOPE_DENIED")
             _require(actor, "send", sender)
-        elif chain:
+            if parent_run is None or payload_ref is None:
+                raise Rejected("MESSAGE_PROVENANCE_REQUIRED")
+            parent_run, payload_ref = identifier(parent_run), identifier(payload_ref)
+            self.store._authorize(actor, "read", "run/" + parent_run)
+        elif supplied_chain or parent_run is not None or payload_ref is not None:
             raise Rejected("SCOPE_DENIED")
-        packet = {"epoch": epoch, "sender": sender, "chain": chain, "tools": needs, "expires": expires}
-        input_hash = hashlib.sha256(canonical(packet).encode()).hexdigest()
         run = "bot-" + hashlib.sha256(canonical([bot, event]).encode()).hexdigest()[:40]
         with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             profile = self._profile(db, bot)
+            chain = []
             if sender is not None:
                 if not self._profile(db, sender)["enabled"] or not db.execute(
                     "SELECT 1 FROM bot_links WHERE sender=? AND recipient=?", (sender, bot)
                 ).fetchone():
                     raise Rejected("SCOPE_DENIED")
+                parent = db.execute("""SELECT c.chain,a.state FROM bot_wakes w
+                    JOIN bot_wake_causes c ON c.run=w.run
+                    JOIN aggregates a ON a.stream=('run/' || w.run)
+                    WHERE w.bot=? AND w.run=?""", (sender,parent_run)).fetchone()
+                if not parent or json.loads(parent["state"]).get("stopped"):
+                    raise Rejected("MESSAGE_PARENT_UNAVAILABLE")
+                chain = json.loads(parent["chain"])
+                if not chain or chain[-1] != sender or len(chain) > 4 or bot in chain or len(set(chain)) != len(chain):
+                    raise Rejected("CAUSE_CHAIN_LIMIT")
+                if supplied_chain is not None and supplied_chain != chain:
+                    raise Rejected("CAUSE_CHAIN_MISMATCH")
+            packet = {"epoch": epoch, "sender": sender, "chain": chain, "tools": needs, "expires": expires}
+            if sender is not None:
+                packet.update(parent=parent_run, payloadRef=payload_ref)
+            input_hash = hashlib.sha256(canonical(packet).encode()).hexdigest()
             if not set(needs) <= set(json.loads(profile["tools"])):
                 raise Rejected("POLICY_DENIED")
             seen = db.execute("SELECT * FROM bot_wakes WHERE bot=? AND event=?", (bot, event)).fetchone()
@@ -133,6 +152,7 @@ class Bots:
                 }
             }, connection=db)
             db.execute("INSERT INTO bot_wakes VALUES(?,?,?,?,?)", (bot, event, input_hash, run, epoch))
+            db.execute("INSERT INTO bot_wake_causes VALUES(?,?,?,?,?)", (run, parent_run, sender, canonical([*chain, bot]), payload_ref))
             db.execute("UPDATE bot_profiles SET spent=spent+1 WHERE id=?", (bot,))
             return {"botId": bot, "runId": run, "epoch": epoch}
 

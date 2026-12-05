@@ -56,12 +56,35 @@ class BotTests(unittest.TestCase):
 
     def test_message_cannot_inherit_sender_tool_or_cycle(self):
         self.bots.connect(self.owner, "A", "B")
-        sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A"}))
-        with self.assertRaisesRegex(Rejected, "POLICY_DENIED"):
-            self.bots.wake(sender, "B", "message", epoch=1, now=1, expires=10, sender="A", ancestors=["A"], requested_tools=["read"])
-        with self.assertRaisesRegex(Rejected, "CAUSE_CHAIN_LIMIT"):
-            self.bots.wake(sender, "B", "cycle", epoch=1, now=1, expires=10, sender="A", ancestors=["B", "A"])
-        self.assertEqual(self.bots.history(self.owner, "B")["runs"], [])
+        self.bots.connect(self.owner, "B", "A")
+        source = self.wake()["runId"]
+        sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
+        message = {"epoch":1,"now":1,"expires":10,"sender":"A","parent_run":source,"payload_ref":"fixture-ref"}
+        with self.assertRaisesRegex(Rejected, "^POLICY_DENIED$"):
+            self.bots.wake(sender, "B", "outside-policy", **message, requested_tools=["read"])
+        with self.assertRaisesRegex(Rejected, "^CAUSE_CHAIN_MISMATCH$"):
+            self.bots.wake(sender, "B", "wrong-chain", **message, ancestors=["other","A"])
+        result = self.bots.wake(sender, "B", "message", **message)
+        self.bots = Bots(Store(self.path))
+        self.assertEqual(self.bots.wake(sender, "B", "message", **message), result)
+        with self.assertRaisesRegex(Rejected, "^IDEMPOTENCY_CONFLICT$"):
+            self.bots.wake(sender, "B", "message", **{**message,"payload_ref":"different"})
+        run_b = result["runId"]
+        replying = Principal("B", frozenset({"bot.wake@bot/A", "bot.send@bot/B", "read@run/"+run_b}))
+        with self.assertRaisesRegex(Rejected, "^CAUSE_CHAIN_LIMIT$"):
+            self.bots.wake(replying, "A", "reply", **{**message,"sender":"B","parent_run":run_b}, ancestors=["B"])
+        self.assertEqual(self.bots.history(self.owner, "A")["consumed"], 1)
+        self.assertEqual(self.bots.history(self.owner, "B")["consumed"], 1)
+
+    def test_bot_message_requires_exact_parent_run_and_cannot_claim_other_bots_run(self):
+        self.bots.connect(self.owner, "A", "B")
+        source = self.bots.wake(self.owner, "B", "start", epoch=1, now=1, expires=10)["runId"]
+        sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
+        controls = {"epoch":1,"now":1,"expires":10,"sender":"A","payload_ref":"fixture-ref"}
+        with self.assertRaisesRegex(Rejected, "^MESSAGE_PROVENANCE_REQUIRED$"):
+            self.bots.wake(sender, "B", "missing", **controls)
+        with self.assertRaisesRegex(Rejected, "^MESSAGE_PARENT_UNAVAILABLE$"):
+            self.bots.wake(sender, "B", "foreign", **controls, parent_run=source)
 
     def test_pause_and_history_persist_without_restarting_bot(self):
         first = self.wake()
