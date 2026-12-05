@@ -156,3 +156,10 @@ exact trigger and Bot. The worker opens no listener, reads no signing secret,
 uses the actual clock, and reports only the number and statuses of processed
 events. Reopening the worker does not create a second Run for a consumed event.
 This is not installed ingress or an autonomous network worker.
+
+The local runtime now emits a bounded trace after a task launch, revision,
+or Peer Stop receipt. An uncertain adapter result remains unknown. Query with
+the exact Run, Task, attempt, generation, and effect ID; a different generation
+does not substitute for missing evidence. A failing trace writer cannot change
+the durable result or cause replay. These are dispatcher observations, not
+provider-turn receipts or native Stop latency measurements.

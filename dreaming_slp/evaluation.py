@@ -116,13 +116,13 @@ class TraceBuffer:
         Store._authorize(actor, "trace.read", "run/" + run)
 
     def _snapshot(self, actor, run, *, start=0, end=2**63 - 1, task=None,
-                  attempt=None, correlation=None):
+                  attempt=None, generation=None, correlation=None, operation=None):
         self._scope(actor, run)
         if not _integer(start) or not _integer(end) or end < start:
             raise Rejected("VALIDATION")
-        if any(x is not None and not _identifier(x) for x in (task, correlation)):
+        if any(x is not None and not _identifier(x) for x in (task, correlation, operation)):
             raise Rejected("VALIDATION")
-        if attempt is not None and not _integer(attempt, minimum=1):
+        if any(x is not None and not _integer(x, minimum=1) for x in (attempt, generation)):
             raise Rejected("VALIDATION")
         with self._lock:
             rows = tuple(self._rows)
@@ -131,7 +131,9 @@ class TraceBuffer:
             if row.run == run and start <= row.observed_at_ms <= end
             and (task is None or row.task == task)
             and (attempt is None or row.attempt == attempt)
+            and (generation is None or row.generation == generation)
             and (correlation is None or row.correlation == correlation)
+            and (operation is None or row.operation == operation)
         ]
 
     def query(self, actor, run, **filters):

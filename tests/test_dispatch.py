@@ -1,9 +1,11 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
 from dreaming_slp.kernel import Kernel
+from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.bridge import dispatch
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -36,9 +38,31 @@ class DispatcherTests(unittest.TestCase):
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
         self.assertEqual((task["status"],task["binding"]["thread"]),("IN_PROGRESS","thread"))
 
+    def test_local_runtime_correlates_exact_dispatch_effect_and_tolerates_trace_failure(self):
+        runtime = LocalRuntime(self.path)
+        viewer = Principal("viewer",frozenset({"trace.read@run/R"}))
+        reply = runtime.dispatcher.launch_once(self.host,"R",self.launch)
+        receipt, = runtime.telemetry.query(viewer,"R", task="job", attempt=1,
+                                           generation=1, operation=reply["effectId"])
+        self.assertEqual((receipt["kind"],receipt["outcome"]),("effect","confirmed"))
+        self.assertEqual(runtime.telemetry.query(viewer,"R",generation=2,operation=reply["effectId"]),[])
+        self.assertEqual(runtime.telemetry.metrics(viewer,"R")["usage"]["observations"],0)
+        self.assertNotIn("thread",repr(receipt))
+        self.send("lead","StopPeer",4,taskId="job",peer="peer",attempt=1)
+        def readback(req):
+            return NativePeerStop(req["effectId"],req["peer"],req["worktree"],req["attempt"],req["binding"],True)
+        with patch.object(runtime.telemetry,"emit",side_effect=OSError("exporter offline")):
+            stop = runtime.dispatcher.stop_peer_once(self.host,"R",readback)
+        self.assertEqual(stop["status"],"applied")
+        self.assertEqual(runtime.dispatcher.stop_peer_once(self.host,"R",readback)["status"],"idle")
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["status"],"STOPPED")
+
     def test_foreign_readback_is_never_promoted_and_never_replayed(self):
-        result=Dispatcher(self.store).launch_once(self.host,"R",lambda r:self.launch(r,"foreign"))
+        runtime = LocalRuntime(self.path)
+        result=runtime.dispatcher.launch_once(self.host,"R",lambda r:self.launch(r,"foreign"))
         self.assertEqual(result["status"],"uncertain")
+        viewer = Principal("viewer",frozenset({"trace.read@run/R"}))
+        self.assertEqual(runtime.telemetry.query(viewer,"R",operation=result["effectId"])[0]["outcome"],"unknown")
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
         self.assertIsNone(task["binding"])
         self.assertEqual(Dispatcher(Store(self.path)).launch_once(self.host,"R",self.launch)["status"],"idle")

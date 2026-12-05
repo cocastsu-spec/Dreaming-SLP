@@ -31,7 +31,8 @@ class LocalRuntime:
         self.plugins = Plugins(self.store)
         self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
-        self.dispatcher = Dispatcher(self.store)
+        self.telemetry = TraceBuffer()
+        self.dispatcher = Dispatcher(self.store, telemetry=self.telemetry)
         self.native_registry = self.dispatcher.native
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
         self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
@@ -39,7 +40,6 @@ class LocalRuntime:
         self.mcp = ToolFabric(self.store, retain_large_results=retain_mcp_artifacts)
         self.migrations = Migrations(self.store)
         self.provider_leases = Leases(self.store)
-        self.telemetry = TraceBuffer()
 
     def tick(self, actor, trigger_id, *, now, limit=20):
         """Collect and drain a bounded number of local occurrences, without provider inference."""

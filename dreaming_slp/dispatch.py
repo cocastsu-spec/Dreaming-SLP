@@ -6,9 +6,11 @@ fence at the native write and may not treat task text as executable authority.
 """
 from dataclasses import asdict, dataclass
 import json
+import time
 
 from .migration import leased_move_holds_dispatch
 from .effects import Effects
+from .evaluation import Trace
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
 from .skills import SkillRegistry
@@ -55,12 +57,26 @@ class NativeTargetStop:
 
 
 class Dispatcher:
-    def __init__(self, store):
+    def __init__(self, store, *, telemetry=None):
         self.store = store
+        self.telemetry = telemetry
         self.effects = Effects(store)
         self.kernel = Kernel(store)
         self.native = NativeRegistry(store)
         self.skills = SkillRegistry(store)
+
+    def _trace_task_effect(self, run, claim, outcome):
+        # No task text, native target IDs, usage, or native stop latency.
+        # This is a dispatcher observation, not proof of a provider turn.
+        if self.telemetry is not None:
+            try:
+                self.telemetry.emit(Trace(
+                    run, claim.payload["taskId"], claim.payload["attempt"], claim.generation,
+                    claim.effect_id, claim.effect_id, "effect", outcome, time.time_ns() // 1_000_000,
+                ))
+            except Exception:
+                # Telemetry failure cannot change durable receipts or trigger replay.
+                pass
 
     def _intent(self, db, claim):
         row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
@@ -161,6 +177,7 @@ class Dispatcher:
                         thread=native.thread,attempt=claim.payload["attempt"],run_epoch=claim.generation,
                     ),connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
+            self._trace_task_effect(run,claim,"confirmed")
             return {"status":"applied","effectId":claim.effect_id,"sequence":receipt["sequence"]}
         except Exception:
             # Do not leak a prompt, path, account, thread or provider exception.
@@ -168,6 +185,7 @@ class Dispatcher:
                 self.effects.confirm(host,claim,"uncertain")
             except Rejected:
                 pass
+            self._trace_task_effect(run,claim,"unknown")
             return {"status":"uncertain","effectId":claim.effect_id}
 
 
@@ -285,10 +303,12 @@ class Dispatcher:
                     "payload":{key:claim.payload[key] for key in ("taskId","peer","attempt","worktree","binding")},
                 },connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
+            self._trace_task_effect(run,claim,"confirmed")
             return {"status":"applied","effectId":claim.effect_id,"sequence":result["sequence"]}
         except Exception:
             try:
                 self.effects.confirm(host,claim,"uncertain")
             except Rejected:
                 pass
+            self._trace_task_effect(run,claim,"unknown")
             return {"status":"uncertain","effectId":claim.effect_id}
