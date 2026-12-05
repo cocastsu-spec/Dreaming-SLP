@@ -222,6 +222,8 @@ with socket.socket() as listener:
                 self.assertEqual(other.release_worktree("active"),
                                  {"status": "retained", "reason": "worktree_operation_active_or_uncertain"})
                 self.assertTrue(work.is_dir())
+                with self.assertRaisesRegex(RunboxError, "WORKTREE_OPERATION_ACTIVE_OR_UNCERTAIN"):
+                    other.snapshot("active")
                 self.assertEqual(other.release_worktree("unrelated")["status"], "released")
                 with self.assertRaisesRegex(RunboxError, "WORKTREE_OPERATION_ACTIVE_OR_UNCERTAIN"):
                     other.run_python("active", ["-c", "raise AssertionError('must not run')"])
@@ -302,6 +304,21 @@ with socket.socket() as listener:
         self.assertFalse((restored / "seed").exists())
         self.assertEqual((restored / "dữ liệu.bin").read_bytes(), b"\x00\x98")
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_snapshot_rejects_file_inventory_changes_without_a_head_change(self):
+        from dreaming_slp import runbox
+        work = self.box.allocate("unstable", self.commit)
+        listed = runbox._listed_paths
+        def inventory(root, *args):
+            result = listed(root, *args)
+            if "--others" in args and not (work / "late").exists():
+                (work / "late").write_text("late edit", encoding="utf-8")
+            return result
+        with patch.object(runbox, "_listed_paths", side_effect=inventory):
+            with self.assertRaisesRegex(RunboxError, "SNAPSHOT_SOURCE_CHANGED"):
+                self.box.snapshot("unstable")
+        self.assertTrue((work / "late").is_file())
+        self.assertFalse((work.parent / "operation.guard").exists())
 
     def test_wrong_snapshot_digest_is_rejected_before_allocation(self):
         self.box.allocate("source", self.commit)

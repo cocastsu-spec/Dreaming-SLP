@@ -312,12 +312,16 @@ class Runbox:
 
     def snapshot(self, key, *, max_total=8 * 1024 * 1024):
         """Return a private checkout snapshot; never include ignored files or runtime storage."""
-        from base64 import b64encode
-        from hashlib import sha256
-
         if type(max_total) is not int or not 1 <= max_total <= 32 * 1024 * 1024:
             raise RunboxError("SNAPSHOT_LIMIT")
         location = self._dir(key)
+        with self._operation(location):
+            return self._snapshot(location, key, max_total)
+
+    def _snapshot(self, location, key, max_total):
+        from base64 import b64encode
+        from hashlib import sha256
+
         self._registered_allocation(location, key)
         work = location / "work"
         base = _git(work, "rev-parse", "HEAD")
@@ -329,12 +333,14 @@ class Runbox:
         if len(owned) > 10000:
             raise RunboxError("SNAPSHOT_LIMIT")
         entries = []
+        captured = {}
         remaining = max_total
         for name in owned:
             target = _contained(work, name)
             info = _optional_lstat(target)
             if info is None and name in tracked:
                 entries.append({"path": name, "deleted": True})
+                captured[name] = None
                 continue
             if info is None or not _plain_file(info):
                 raise RunboxError("UNSUPPORTED_ENTRY")
@@ -353,6 +359,20 @@ class Runbox:
                 raise RunboxError("SNAPSHOT_LIMIT")
             entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": bool(info.st_mode & 0o100),
                             "data": b64encode(data).decode("ascii")})
+            captured[name] = after
+        live_tracked = _listed_paths(work, "ls-files", "-z", "--cached")
+        live_owned = live_tracked | _listed_paths(work, "ls-files", "-z", "--others", "--exclude-standard")
+        if live_tracked != tracked or live_owned != captured.keys():
+            raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
+        for name, previous in captured.items():
+            current = _optional_lstat(_contained(work, name))
+            if previous is None and current is None:
+                continue
+            if (previous is None or current is None or not _plain_file(current)
+                    or not os.path.samestat(previous, current)
+                    or (previous.st_size, previous.st_mtime_ns, previous.st_ctime_ns, previous.st_mode) !=
+                       (current.st_size, current.st_mtime_ns, current.st_ctime_ns, current.st_mode)):
+                raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
         _check_index(work)
         if _git(work, "rev-parse", "HEAD") != base:
             raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
