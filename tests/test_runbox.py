@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.runbox import Runbox, RunboxError
 
@@ -38,6 +39,43 @@ class RunboxTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.box.release_worktree("a")["status"], "retained")
         self.assertTrue(a.is_dir())
+
+    def test_changes_are_scoped_to_registered_worktrees_including_local_commits(self):
+        a, b = (self.box.allocate(key, self.commit) for key in ("a", "b"))
+
+        def git(work, *args):
+            return subprocess.check_output(["git","-C",str(work),*args])
+
+        (self.repo / "seed").write_text("outside both allocations",encoding="utf-8")
+        (a / "seed").write_text("only A, committed",encoding="utf-8")
+        git(a,"add","seed")
+        git(a,"-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","candidate")
+        (a / "seed").write_text("only A, working tree",encoding="utf-8")
+        (a / "tệp mới").write_text("do not expose contents",encoding="utf-8")
+        (b / "seed").write_text("only B, staged",encoding="utf-8")
+        git(b,"add","seed")
+        (b / "seed").write_text("only B, staged and modified",encoding="utf-8")
+        (a.parent / "data" / "private").write_text("outside worktree",encoding="utf-8")
+        git(a,"config","core.quotePath","true")
+        common=git(a,"rev-parse","--path-format=absolute","--git-common-dir").decode().strip()
+        with patch.dict(os.environ,{"GIT_DIR":common,"GIT_WORK_TREE":str(b)}):
+            left,right=self.box.changes("a"),self.box.changes("b")
+        self.assertEqual(left["base"],self.commit)
+        self.assertNotEqual(left["head"],self.commit)
+        self.assertEqual(left["committed"],[{"path":"seed","status":"M"}])
+        self.assertEqual(left["pending"],[
+            {"path":"seed","index":" ","workingTree":"M"},
+            {"path":"tệp mới","index":"?","workingTree":"?"},
+        ])
+        self.assertEqual(right["head"],self.commit)
+        self.assertEqual(right["committed"],[])
+        self.assertEqual(right["pending"],[{"path":"seed","index":"M","workingTree":"M"}])
+        self.assertNotIn("do not expose",repr(left))
+        self.assertEqual((self.repo/"seed").read_text(encoding="utf-8"),"outside both allocations")
+        with self.assertRaisesRegex(RunboxError,"CHANGE_LIST_LIMIT"):
+            self.box.changes("a",maximum_paths=1)
+        with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
+            self.box.changes("unregistered")
 
     def test_tier_fails_closed_and_clean_release_retains_data(self):
         with self.assertRaisesRegex(RunboxError, "UNSUPPORTED"):

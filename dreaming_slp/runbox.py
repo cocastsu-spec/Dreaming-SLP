@@ -16,9 +16,14 @@ _KEY = re.compile(r"[a-zA-Z0-9_-]{1,60}")
 _COMMIT = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 
 
+def _git_env():
+    # An inherited GIT_DIR, GIT_INDEX_FILE or GIT_CONFIG_* can silently redirect a read.
+    return {key:value for key,value in os.environ.items() if not key.upper().startswith("GIT_")}
+
+
 def _git(cwd, *args):
     done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=45, check=False)
+                          encoding="utf-8", errors="replace", timeout=45, check=False, env=_git_env())
     if done.returncode:
         raise RunboxError(f"git {args[0]} failed (exit {done.returncode})")
     return done.stdout.strip()
@@ -34,6 +39,29 @@ def _listed_paths(work, *args):
     except UnicodeError as exc:
         raise RunboxError("UNSUPPORTED_PATH_ENCODING") from exc
 
+
+
+def _change_fields(work, *args):
+    try:
+        result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
+                                capture_output=True, check=False, timeout=15, env=_git_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RunboxError("CHANGE_LIST_UNAVAILABLE") from exc
+    if result.returncode:
+        raise RunboxError("CHANGE_LIST_UNAVAILABLE")
+    if len(result.stdout)>4*1024*1024:
+        raise RunboxError("CHANGE_LIST_LIMIT")
+    if not result.stdout:
+        return []
+    if not result.stdout.endswith(b"\0"):
+        raise RunboxError("INVALID_GIT_STATUS")
+    try:
+        fields=result.stdout[:-1].decode("utf-8").split("\0")
+    except UnicodeError as exc:
+        raise RunboxError("UNSUPPORTED_PATH_ENCODING") from exc
+    if not all(fields):
+        raise RunboxError("INVALID_GIT_STATUS")
+    return fields
 
 def _check_index(work):
     result = subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet", "--"],
@@ -176,6 +204,33 @@ class Runbox:
         _git(self.repo, "worktree", "remove", str(work))
         # Runtime data may be evidence. Never remove it in this operation.
         return {"status": "released", "dataRetained": True}
+
+    def changes(self, key, *, maximum_paths=1000):
+        """Private file names and Git statuses, not a patch, proof or atomic snapshot."""
+        if type(maximum_paths) is not int or not 1 <= maximum_paths <= 5000:
+            raise RunboxError("CHANGE_LIST_LIMIT")
+        location = self._dir(key)
+        base = self._registered_allocation(location, key)["base"]
+        work = location / "work"
+        head = _git(work, "rev-parse", "HEAD")
+        if not _COMMIT.fullmatch(head):
+            raise RunboxError("CHANGE_LIST_UNAVAILABLE")
+        committed = _change_fields(work, "diff", "--name-status", "-z", "--no-renames", "--no-ext-diff",
+                                   "--no-textconv", "--ignore-submodules=none", base, head, "--")
+        pending = _change_fields(work, "status", "--porcelain=v1", "-z", "--no-renames",
+                                 "--untracked-files=all", "--ignore-submodules=none")
+        if _git(work,"rev-parse","HEAD") != head:
+            raise RunboxError("WORKTREE_HEAD_CHANGED")
+        if len(committed) % 2:
+            raise RunboxError("INVALID_GIT_STATUS")
+        if len(committed)//2 + len(pending) > maximum_paths:
+            raise RunboxError("CHANGE_LIST_LIMIT")
+        if any(row[2:3] != " " or len(row) < 4 for row in pending):
+            raise RunboxError("INVALID_GIT_STATUS")
+        return {"worktreeRef":key, "base":base, "head":head,
+                "committed":[{"path":path,"status":status}
+                             for status,path in zip(committed[::2], committed[1::2])],
+                "pending":[{"path":row[3:],"index":row[0],"workingTree":row[1]} for row in pending]}
 
     def snapshot(self, key, *, max_total=8 * 1024 * 1024):
         """Return a private checkout snapshot; never include ignored files or runtime storage."""
