@@ -33,6 +33,19 @@ class ProbeError(Exception):
     pass
 
 
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value):
+    raise ValueError("invalid JSON constant")
+
+
 class Rpc:
     def __init__(self, process, timeout):
         self.process = process
@@ -77,12 +90,23 @@ class Rpc:
             if raw is None or self.overflow.is_set():
                 raise ProbeError("invalid_transport")
             try:
-                message = json.loads(raw)
+                message = json.loads(raw, object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
             except (ValueError, RecursionError) as exc:
                 raise ProbeError("invalid_transport") from exc
             if not isinstance(message, dict):
                 raise ProbeError("invalid_transport")
-            if message.get("id") == wanted and "method" not in message:
+            response_id = message.get("id")
+            # A server request can reuse our ID in the opposite direction.
+            # Python also considers True and 1.0 equal to 1; neither is our ID.
+            if type(response_id) is int and response_id == wanted and "method" not in message:
+                if (message.get("jsonrpc", "2.0") != "2.0"
+                        or ("result" in message) == ("error" in message)):
+                    raise ProbeError("invalid_transport")
+                if "error" in message:
+                    error = message["error"]
+                    if (not isinstance(error, dict) or type(error.get("code")) is not int
+                            or not isinstance(error.get("message"), str)):
+                        raise ProbeError("invalid_transport")
                 return message
             if time.monotonic() >= deadline:
                 raise ProbeError("timeout")
@@ -116,7 +140,10 @@ def _probe_rpc(rpc, workspace, expected_version):
         return result("sandbox_unavailable" if "sandbox helper" in message or "bubblewrap" in message else "rejected")
     payload = reply.get("result")
     thread = payload.get("thread") if isinstance(payload, dict) else None
-    valid = isinstance(thread, dict) and bool(thread.get("id")) and thread.get("ephemeral") is True
+    identity = thread.get("id") if isinstance(thread, dict) else None
+    valid = (isinstance(identity, str) and 0 < len(identity) <= 256
+             and identity.isascii() and all("!" <= char <= "~" for char in identity)
+             and thread.get("ephemeral") is True)
     return result("verified" if valid else "unconfirmed")
 
 

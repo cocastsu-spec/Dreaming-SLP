@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from dreaming_slp.native_probe import MAX_MESSAGE, ProbeError, Rpc, codex_probe
+from dreaming_slp.native_probe import MAX_MESSAGE, ProbeError, Rpc, _probe_rpc, codex_probe
 
 
 class Wire:
@@ -24,6 +24,38 @@ class NativeProbeTests(unittest.TestCase):
         wire = Wire({"id": 1, "result": "x" * MAX_MESSAGE})
         with self.assertRaisesRegex(ProbeError, "invalid_transport"):
             Rpc(wire, 1).request("initialize", {})
+
+    def test_only_exact_integer_id_matches_response(self):
+        wire = Wire({"id": True, "result": {}}, {"id": 1.0, "result": {}},
+                    {"id": "1", "result": {}}, {"id": 1, "result": {"exact": True}})
+        self.assertEqual(Rpc(wire, 1).request("initialize", {})["result"], {"exact": True})
+
+    def test_invalid_matching_greeting_never_starts_thread(self):
+        for message in ({"id": 1}, {"id": 1, "result": {}, "error": {"code": -1, "message": "bad"}},
+                        {"id": 1, "error": {"code": False, "message": "bad"}},
+                        {"id": 1, "result": {}, "jsonrpc": "1.0"}):
+            with self.subTest(message=message):
+                wire = Wire(message)
+                with self.assertRaisesRegex(ProbeError, "invalid_transport"):
+                    _probe_rpc(Rpc(wire, 1), Path("fixture"), None)
+                self.assertEqual(len(wire.stdin.getvalue().splitlines()), 1)
+
+    def test_ambiguous_or_nonstandard_json_is_not_evidence(self):
+        for frame in (b'{"id":2,"id":1,"result":{}}\n',
+                      b'{"id":1,"result":{"x":NaN}}\n'):
+            with self.subTest(frame=frame):
+                wire = Wire()
+                wire.stdout = io.BytesIO(frame)
+                with self.assertRaisesRegex(ProbeError, "invalid_transport"):
+                    Rpc(wire, 1).request("initialize", {})
+
+    def test_invalid_thread_identity_cannot_prove_ephemeral_start(self):
+        for identity in (True, 123, ["fixture"], " ", "fixture\n"):
+            with self.subTest(identity=identity):
+                wire = Wire({"id": 1, "result": {}},
+                            {"id": 2, "result": {"thread": {"id": identity, "ephemeral": True}}})
+                report = _probe_rpc(Rpc(wire, 1), Path("fixture"), None)
+                self.assertEqual(report.ephemeral_start, "unconfirmed")
 
     def test_relative_provider_executable_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "absolute"):
