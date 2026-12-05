@@ -87,6 +87,16 @@ class Bots:
                 raise Rejected("SCOPE_DENIED")
             db.execute("INSERT OR IGNORE INTO bot_links VALUES(?,?)", (sender, recipient))
 
+    def disconnect(self, actor, sender, recipient):
+        sender, recipient = identifier(sender), identifier(recipient)
+        _require(actor, "manage", sender)
+        _require(actor, "manage", recipient)
+        with self.store.transaction() as db:
+            if any(self._profile(db, who)["owner"] != actor.subject for who in (sender, recipient)):
+                raise Rejected("SCOPE_DENIED")
+            return bool(db.execute("DELETE FROM bot_links WHERE sender=? AND recipient=?",
+                                   (sender, recipient)).rowcount)
+
     def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=None,
              parent_run=None, payload_ref=None, requested_tools=(), connection=None):
         bot, event = identifier(bot), _key(event)
