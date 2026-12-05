@@ -16,6 +16,7 @@ UTC = dt.timezone.utc
 _MAX_DAYS = 3660
 _MAX_BODY = 65536
 _MAX_ATTEMPTS = 5
+_TERMINAL_WAKE_DENIALS = {code.upper():code for code in ("bot_paused","budget_exhausted","recovery_event_fenced")}
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _SIGNATURE = re.compile(r"v1=[0-9a-f]{64}\Z")
@@ -291,6 +292,8 @@ class Automation:
             trigger = self._trigger(db, trigger_id)
             if trigger["kind"] != "webhook":
                 raise Rejected("WRONG_TRIGGER_KIND")
+            if not trigger["enabled"]:
+                raise Rejected("TRIGGER_PAUSED")
             secret = self._secret_resolver(trigger["auth_ref"]) if self._secret_resolver is not None else None
             if not isinstance(secret, bytes) or len(secret) < 32:
                 raise Rejected("AUTH_UNAVAILABLE")
@@ -341,7 +344,7 @@ class Automation:
         if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
             or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
             raise Rejected("STALE_CLAIM")
-        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in {"bot_paused", "budget_exhausted"}):
+        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_DENIALS.values()):
             return trigger, row
         if not trigger["enabled"] or trigger["generation"] != claim.generation:
             raise Rejected("STALE_GENERATION")
@@ -362,16 +365,17 @@ class Automation:
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
             self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
-            if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in {"bot_paused", "budget_exhausted"}):
+            if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_DENIALS.values()):
                 return self._receipt(row)
             intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
             try:
                 run_id = None if create_run is None else _token(create_run(db, intent))
             except Rejected as exc:
-                if str(exc) not in {"BOT_PAUSED", "BUDGET_EXHAUSTED"}:
+                reason = _TERMINAL_WAKE_DENIALS.get(str(exc))
+                if reason is None:
                     raise
                 db.execute("UPDATE automation_occurrences SET state='suppressed',suppress_reason=? "
-                           "WHERE trigger_id=? AND event_key=?", (str(exc).lower(), claim.trigger_id, claim.event_key))
+                           "WHERE trigger_id=? AND event_key=?", (reason, claim.trigger_id, claim.event_key))
                 return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
             db.execute("""UPDATE automation_occurrences SET state='woken',run_id=?
                 WHERE trigger_id=? AND event_key=?""", (run_id, claim.trigger_id, claim.event_key))
@@ -519,19 +523,23 @@ class Automation:
                            (trigger_id, generation, actor.subject, enabled, now))
             return {"triggerId": trigger_id, "generation": generation, "enabled": enabled}
 
-    def fence_restored_schedules(self, actor, active, *, now):
-        """Pause copied schedules, retain receipts, and require current owner resume.
+    def fence_restored_triggers(self, actor, active, *, now):
+        """Pause copied schedules and webhook ingress pending explicit resume.
 
-        The caller holds the active Store transaction until the private copy
-        is published. This does not restore or authorize webhook delivery.
+        The caller holds the active Store lock until the copy is published.
+        No secrets, external data, or provider credentials are imported.
         """
         self.store._authorize(actor, "checkpoint.restore", "system")
         now = _timestamp(now)
         has_triggers = active.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_triggers'").fetchone()
         with self.store.transaction() as db:
-            rows = db.execute("SELECT id,generation,cursor FROM automation_triggers WHERE kind='schedule'").fetchall()
+            counts = {"schedule":0,"webhook":0}
+            rows = db.execute("SELECT id,kind,generation,cursor FROM automation_triggers").fetchall()
             for row in rows:
+                if row["kind"] not in counts:
+                    raise Rejected("AUTOMATION_RECOVERY_UNKNOWN_TRIGGER")
+                counts[row["kind"]] += 1
                 trigger_id = row["id"]
                 current = active.execute("SELECT generation,cursor FROM automation_triggers WHERE id=?",
                                          (trigger_id,)).fetchone() if has_triggers else None
@@ -546,7 +554,7 @@ class Automation:
                               WHERE trigger_id=? AND state IN ('pending','claimed')""", (trigger_id,))
                 db.execute("INSERT INTO automation_state_changes VALUES (?,?,?,0,?)",
                            (trigger_id, generation, actor.subject, now))
-        return len(rows)
+        return counts
 
     def skipped_batches(self, actor, trigger_id, *, limit=10):
         self._authorize(actor, "read", trigger_id)

@@ -136,7 +136,7 @@ class Checkpoints:
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
-                schedules = automation.fence_restored_schedules(actor,active,now=int(time.time()))
+                triggers = automation.fence_restored_triggers(actor,active,now=int(time.time()))
                 paused_bots = bots.fence_restored_bots(actor,active)
                 try:
                     os.link(staged,dest)
@@ -145,4 +145,5 @@ class Checkpoints:
                 except OSError as exc:
                     raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
-                "schedulesPaused":schedules,"effectsNeedingReview":uncertain,"botsPaused":paused_bots}
+                "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
+                "effectsNeedingReview":uncertain,"botsPaused":paused_bots}

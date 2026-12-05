@@ -292,3 +292,67 @@ class CheckpointTests(unittest.TestCase):
             recovered.wake(sender,"B","blocked-link",epoch=restored_b["epoch"]+1,now=1,expires=10,
                            sender="A",parent_run=parent,payload_ref="synthetic")
         self.assertEqual(self.store.path.read_bytes(),original)
+
+    def test_replayed_webhook_after_restore_is_terminal_without_run_or_extra_budget(self):
+        import hashlib
+        import hmac
+        import json
+        from dreaming_slp.runtime import LocalRuntime
+
+        secret = b"synthetic" * 4
+        resolve = lambda ref: secret if ref == "fixture-key" else None
+        live = LocalRuntime(self.store.path, resolve_webhook_secret=resolve)
+        owner = Principal("owner", frozenset({"bot.manage@bot/B","manage@trigger/hook","wake@bot/B"}))
+        worker = Principal("worker", frozenset({"wake@bot/B","bot.wake@bot/B"} | {
+            verb+"@trigger/hook" for verb in ("ingress","claim","dispatch","read")
+        }))
+        live.bots.create(owner,"B","fixture",budget=3)
+        now = 2_000_000_000
+        live.automation.save_webhook(owner,"hook","B","fixture","fixture-key",now=now)
+        self.checkpoints.capture(self.actor,"old-hook")
+
+        def event(runtime, key, instant):
+            body = json.dumps({"id":key,"type":"fixture","version":1}).encode()
+            message = f"dreaming-slp-webhook-v1\nhook\n{instant}\n".encode() + body
+            signature = "v1=" + hmac.new(secret,message,hashlib.sha256).hexdigest()
+            return runtime.automation.receive_webhook(worker,"hook",body,signed_at=instant,signature=signature,now=instant)
+
+        event(live,"old",now+1)
+        claimed = live.automation.claim(worker,"hook",now=now+1)
+        self.assertEqual(live.deliver_wake(worker,claimed,now=now+1)["status"],"woken")
+        original = self.store.path.read_bytes()
+
+        dest = self.root/"hook-restored.sqlite"
+        with patch("dreaming_slp.checkpoints.time.time",return_value=now+2):
+            report = self.checkpoints.restore(self.actor,"old-hook",destination=dest)
+        restored = LocalRuntime(dest,resolve_webhook_secret=resolve)
+        status = restored.automation.trigger_status(worker,"hook")
+        self.assertFalse(status["enabled"])
+        self.assertEqual(report["webhooksPaused"],1)
+        with self.assertRaisesRegex(Rejected,"^TRIGGER_PAUSED$"):
+            event(restored,"fresh",now+2)
+        restored.automation.set_enabled(owner,"hook",True,now=now+2,expected_generation=status["generation"])
+        with restored.store.transaction() as db:
+            epoch = db.execute("SELECT epoch FROM bot_profiles WHERE id='B'").fetchone()[0]
+        restored.bots.set_enabled(owner,"B",True,expected_epoch=epoch)
+
+        def readback():
+            with restored.store.transaction() as db:
+                return (db.execute("SELECT COUNT(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0],
+                        db.execute("SELECT spent FROM bot_profiles WHERE id='B'").fetchone()[0])
+
+        baseline = readback()
+        self.assertEqual(baseline,(0,1))
+        event(restored,"old",now+3)
+        claim = restored.automation.claim(worker,"hook",now=now+3)
+        receipt = restored.deliver_wake(worker,claim,now=now+3)
+        self.assertEqual((receipt["status"],receipt["suppressReason"],receipt["runId"]),
+                         ("suppressed","recovery_event_fenced",None))
+        self.assertEqual(restored.automation.retry(worker,claim,now=now+4),receipt)
+        self.assertIsNone(restored.automation.claim(worker,"hook",now=now+300))
+        self.assertEqual(readback(),baseline)
+        event(restored,"fresh",now+4)
+        new_claim = restored.automation.claim(worker,"hook",now=now+4)
+        self.assertEqual(restored.deliver_wake(worker,new_claim,now=now+4)["status"],"woken")
+        self.assertEqual(readback(),(1,2))
+        self.assertEqual(self.store.path.read_bytes(),original)
