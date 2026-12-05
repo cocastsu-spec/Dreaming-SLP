@@ -222,3 +222,30 @@ class AutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
             self.automation.wake(no_target, claim, now=now, create_run=self.local_run)
         self.assertEqual(self.count_runs(), 0)
+
+    def test_bot_schedule_view_reports_bounded_missed_ticks_and_pending_work_by_generation(self):
+        from dreaming_slp.bots import Bots
+
+        owner = Principal("owner", self.owner.grants | {"bot.manage@bot/B", "bot.read@bot/B"})
+        Bots(self.store).create(owner, "B", "Schedule fixture")
+        first = self.schedule("catch-up", catch_up_limit=2)[0].instant
+        self.automation.save_webhook(owner, "hook", "B", "build.finished", "vault:test", now=self.base)
+        after_sleep = first + 5 * 86400
+        collected = self.automation.collect_due(self.scheduler, "schedule", now=after_sleep)
+        self.assertEqual(len(collected["skipped"]), 4)
+        claim = self.automation.claim(self.worker, "schedule", now=after_sleep)
+        self.assertIsNotNone(claim)
+        reopened = Automation(Store(self.path))
+        view, = reopened.bot_schedules(owner, "B", now=after_sleep)
+        self.assertEqual((view["triggerId"], view["pendingCount"], view["claimedCount"]), ("schedule", 1, 1))
+        self.assertEqual(view["lastSkipped"],
+                         {"count": 4, "latestInstants": collected["skipped"][-3:]})
+        self.assertNotIn(claim.token, str(view))
+        neighbor = Principal("other", frozenset({"bot.read@bot/B"}))
+        self.assertEqual(reopened.bot_schedules(neighbor, "B", now=after_sleep), [])
+        reopened.set_bot_schedule_enabled(owner, "B", "schedule", False, now=after_sleep,
+                                          expected_generation=1)
+        paused, = reopened.bot_schedules(owner, "B", now=after_sleep)
+        self.assertEqual((paused["status"], paused["pendingCount"], paused["claimedCount"]), ("PAUSED", 0, 0))
+        self.assertEqual(paused["lastSkipped"], view["lastSkipped"])
+        self.assertEqual(self.count_runs(), 0)

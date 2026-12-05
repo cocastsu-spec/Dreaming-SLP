@@ -406,9 +406,16 @@ class Automation:
             profile = Bots._profile(db, bot)
             if profile["owner"] != actor.subject:
                 return []
-            rows = db.execute("""SELECT id,rule,generation,enabled,cursor FROM automation_triggers
-                                 WHERE target_bot=? AND owner=? AND kind='schedule'
-                                 ORDER BY id LIMIT 30""", (bot,actor.subject)).fetchall()
+            rows = db.execute("""SELECT t.id,t.rule,t.generation,t.enabled,t.cursor,
+                  (SELECT COUNT(*) FROM automation_occurrences o
+                   WHERE o.trigger_id=t.id AND o.generation=t.generation AND o.state='pending') AS pending,
+                  (SELECT COUNT(*) FROM automation_occurrences o
+                   WHERE o.trigger_id=t.id AND o.generation=t.generation AND o.state='claimed') AS claimed,
+                  (SELECT s.skipped FROM automation_sweeps s WHERE s.trigger_id=t.id
+                   ORDER BY s.new_cursor DESC LIMIT 1) AS last_skipped
+                  FROM automation_triggers t
+                  WHERE t.target_bot=? AND t.owner=? AND t.kind='schedule'
+                  ORDER BY t.id LIMIT 30""", (bot,actor.subject)).fetchall()
         result = []
         for row in rows:
             rule = Daily(**json.loads(row["rule"]))
@@ -420,8 +427,11 @@ class Automation:
                     future = {"instant":tick.instant,"local":tick.local}
                 except Rejected:
                     status = "PREVIEW_UNAVAILABLE"
+            skipped = json.loads(row["last_skipped"]) if row["last_skipped"] else []
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
-                           "timezone":rule.timezone,"missed":rule.missed,"next":future})
+                           "timezone":rule.timezone,"missed":rule.missed,"next":future,
+                           "pendingCount":row["pending"],"claimedCount":row["claimed"],
+                           "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None})
         return result
 
     @staticmethod

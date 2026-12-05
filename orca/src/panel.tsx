@@ -9,7 +9,8 @@ const botBudget = atom('1')
 const pendingBot = atom<{bot: string, objective: string, budget: number} | null>(null)
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
-  timezone: string, next: {instant: number, local: string} | null}
+  timezone: string, next: {instant: number, local: string} | null,
+  pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
   openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
@@ -430,6 +431,12 @@ function renderBot() {
     {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
       <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
         schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>
+      {schedule.pendingCount > 0 || schedule.claimedCount > 0
+        ? <Text>Chờ xử lý: {schedule.pendingCount} · Worker đã nhận: {schedule.claimedCount}</Text> : null}
+      {schedule.lastSkipped ? <Stack gap="sm">
+        <Text>Đợt bỏ qua gần nhất: {schedule.lastSkipped.count} mốc, tối đa 3 mốc gần nhất (UTC).</Text>
+        {schedule.lastSkipped.latestInstants.map(instant => <Text key={instant}>{new Date(instant * 1000).toISOString()}</Text>)}
+      </Stack> : null}
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         const enabled = schedule.status === 'PAUSED'
         try {
