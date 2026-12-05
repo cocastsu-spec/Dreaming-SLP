@@ -93,6 +93,30 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "^TOMBSTONED$"):
             self.write("project/P", "P", "not revived")
 
+    def test_restore_rejects_conflicting_tombstones_even_without_source_records(self):
+        restore = self.path.with_name("pre-ingest.sqlite")
+        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+            source.backup(destination)
+        rid = self.write("project/P", "P", "retained deletion")["record_id"]
+        self.memory.delete(self.owner, record_id=rid, scope="project/P")
+        ledger = self.memory.tombstones(self.owner)
+        restored_store = Store(restore)
+        recovered = Memory(restored_store, restored_tombstones=ledger)
+        first = ledger[0]
+        unrelated = dict(first, record_id="other-deleted", ingest_key="f" * 64)
+        for conflict in (
+            dict(first, ingest_key="e" * 64),
+            dict(first, record_id="wrong-scope", scope="bot/B"),
+        ):
+            with self.subTest(conflict=conflict):
+                with self.assertRaisesRegex(Rejected, "^RESTORE_CONFLICT$"):
+                    Memory(restored_store, restored_tombstones=[unrelated, conflict])
+                # The first addition in the failed batch must roll back too.
+                self.assertEqual(recovered.tombstones(self.owner), ledger)
+        # Safe repeated import and an equivalent record generated on another restore.
+        Memory(restored_store, restored_tombstones=[first, dict(first, record_id="equivalent")])
+        self.assertEqual(recovered.tombstones(self.owner), ledger)
+
     def test_ingest_idempotence_and_revoke_between_query_and_fetch(self):
         first = self.write("project/P", "P", "report")
         self.now += 1

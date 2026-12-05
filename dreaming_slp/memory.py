@@ -272,10 +272,13 @@ class Memory:
                 raise Rejected("VALIDATION")
             rid, scope = _checked(row["record_id"], _ID), _checked(row["scope"], _SCOPE)
             key = _checked(row["ingest_key"], _HASH)
-            if db.execute("""SELECT 1 FROM memory_records WHERE
-                (record_id=? AND (scope<>? OR ingest_key<>?)) OR (ingest_key=? AND scope<>?)""",
-                          (rid, scope, key, key, scope)).fetchone():
-                raise Rejected("RESTORE_CONFLICT")
+            # Older snapshots may not contain the record at all. Its existing
+            # deletion authority must still agree before importing another row.
+            for relation in ("memory_records", "memory_tombstones"):
+                if db.execute(f"""SELECT 1 FROM {relation} WHERE
+                    (record_id=? AND (scope<>? OR ingest_key<>?)) OR (ingest_key=? AND scope<>?)""",
+                              (rid, scope, key, key, scope)).fetchone():
+                    raise Rejected("RESTORE_CONFLICT")
             db.execute("INSERT OR IGNORE INTO memory_tombstones VALUES(?,?,?,?)", (rid, scope, _date(row["deleted_at"]), key))
             db.execute("UPDATE memory_records SET content='' WHERE ingest_key=? AND scope=?", (key, scope))
 
