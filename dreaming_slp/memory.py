@@ -1,4 +1,5 @@
 """Scoped local memory. Content and provenance are data, never instructions."""
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
@@ -79,7 +80,7 @@ class Memory:
     def _now(self):
         return _date(int(self.clock()))
 
-    def source(self, actor, *, source_id, scope, reference, digest, trust="unverified", enabled=True):
+    def source(self, actor, *, source_id, scope, reference, digest, trust="unverified", enabled=True, connection=None):
         """Register a verified source identity or update its revision/readability."""
         _checked(source_id, _ID)
         _checked(scope, _SCOPE)
@@ -89,7 +90,7 @@ class Memory:
         _checked(digest, _HASH)
         if not isinstance(trust, str) or trust not in _TRUST or type(enabled) is not bool:
             raise Rejected("VALIDATION")
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             row = db.execute("SELECT * FROM memory_sources WHERE source_id=?", (source_id,)).fetchone()
             if row and row["scope"] != scope:
                 raise Rejected("SCOPE_DENIED")
@@ -117,7 +118,7 @@ class Memory:
         return source
 
     def ingest(self, actor, *, scope, kind, subject, source_id, content, effective_at=None,
-               expires_at=None, supersedes=None):
+               expires_at=None, supersedes=None, connection=None):
         """Write once per immutable source version/content in this record scope."""
         _checked(scope, _SCOPE)
         _checked(source_id, _ID)
@@ -135,7 +136,7 @@ class Memory:
             _checked(supersedes, _ID)
             _authorize(actor, "manage", scope)
         digest = sha256(content.encode("utf-8")).hexdigest()
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             src = self._source_for(db, actor, source_id)
             ingest_key = sha256(canonical({
                 "scope": scope, "kind": kind, "subject": subject, "source": source_id,
