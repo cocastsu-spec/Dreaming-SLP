@@ -16,7 +16,9 @@ UTC = dt.timezone.utc
 _MAX_DAYS = 3660
 _MAX_BODY = 65536
 _MAX_ATTEMPTS = 5
+_WEBHOOK_MAX_AGE = 300
 _TERMINAL_WAKE_DENIALS = {code.upper():code for code in ("bot_paused","budget_exhausted","recovery_event_fenced")}
+_TERMINAL_WAKE_REASONS = {*_TERMINAL_WAKE_DENIALS.values(), "delivery-expired"}
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _SIGNATURE = re.compile(r"v1=[0-9a-f]{64}\Z")
@@ -289,7 +291,7 @@ class Automation:
         signed_at, now = _timestamp(signed_at), _timestamp(now)
         if not isinstance(body, bytes) or len(body) > _MAX_BODY:
             raise Rejected("INVALID_DELIVERY")
-        if not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not -30 <= now - signed_at <= 300:
+        if not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not -30 <= now - signed_at <= _WEBHOOK_MAX_AGE:
             raise Rejected("AUTH_DENIED")
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
@@ -331,6 +333,10 @@ class Automation:
                     raise Rejected("WEBHOOK_TARGET_MISMATCH")
             if not trigger["enabled"]:
                 return None
+            if trigger["kind"] == "webhook":
+                db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='delivery-expired'
+                    WHERE trigger_id=? AND generation=? AND state IN ('pending','claimed') AND instant<?""",
+                           (trigger_id, trigger["generation"], now - _WEBHOOK_MAX_AGE))
             db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='retry-limit'
                 WHERE trigger_id=? AND state='claimed' AND lease_until<=? AND attempt>=?""",
                        (trigger_id, now, _MAX_ATTEMPTS))
@@ -354,7 +360,7 @@ class Automation:
         if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
             or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
             raise Rejected("STALE_CLAIM")
-        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_DENIALS.values()):
+        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_REASONS):
             return trigger, row
         if not trigger["enabled"] or trigger["generation"] != claim.generation:
             raise Rejected("STALE_GENERATION")
@@ -364,6 +370,13 @@ class Automation:
                 not row["lease_issued_at"] <= now < row["lease_until"]):
             raise Rejected("STALE_CLAIM")
         return trigger, row
+
+    def _expire_webhook(self, db, trigger, row, claim, now):
+        if trigger["kind"] != "webhook" or now - row["instant"] <= _WEBHOOK_MAX_AGE:
+            return None
+        db.execute("UPDATE automation_occurrences SET state='suppressed',suppress_reason='delivery-expired' "
+                   "WHERE trigger_id=? AND event_key=?", (claim.trigger_id, claim.event_key))
+        return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
     def wake(self, actor, claim, *, now, create_run=None):
         """Create a wake exactly once. Adapter callback may only use the passed SQLite transaction.
@@ -378,8 +391,11 @@ class Automation:
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
             self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
-            if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_DENIALS.values()):
+            if row["state"] in {"woken", "suppressed"}:
                 return self._receipt(row)
+            expired = self._expire_webhook(db, trigger, row, claim, now)
+            if expired is not None:
+                return expired
             intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
             # A terminal policy denial still commits the suppression receipt,
             # but must never commit earlier writes made by the wake adapter.
@@ -406,8 +422,11 @@ class Automation:
         self._authorize(actor, "dispatch", claim.trigger_id)
         now = _timestamp(now)
         with self.store.transaction() as db:
-            _, row = self._active_claim(actor, db, claim, now)
+            trigger, row = self._active_claim(actor, db, claim, now)
             if row["state"] not in {"woken", "suppressed"}:
+                expired = self._expire_webhook(db, trigger, row, claim, now)
+                if expired is not None:
+                    return expired
                 exhausted = row["attempt"] >= _MAX_ATTEMPTS
                 db.execute("""UPDATE automation_occurrences SET state=?,next_attempt=?,suppress_reason=?,
                     lease_token=NULL,lease_actor=NULL,lease_until=NULL,lease_issued_at=NULL WHERE trigger_id=? AND event_key=?""",

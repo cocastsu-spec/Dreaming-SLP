@@ -282,3 +282,32 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual((paused["status"], paused["pendingCount"], paused["claimedCount"]), ("PAUSED", 0, 0))
         self.assertEqual(paused["lastSkipped"], view["lastSkipped"])
         self.assertEqual(self.count_runs(), 0)
+
+    def test_signed_webhook_expiry_fences_queued_and_already_claimed_deliveries(self):
+        self.automation.save_webhook(self.owner, "hook", "B", "fixture", "vault:test", now=self.base)
+
+        def deliver(app, key, now):
+            body, signature = self.signed({"id": key, "type": "fixture", "version": 1}, now)
+            return app.receive_webhook(self.scheduler, "hook", body, signed_at=now, signature=signature, now=now)
+
+        for key in ("a-claimed", "b-pending"):
+            self.assertEqual(deliver(self.automation, key, self.base)["status"], "pending")
+        last_valid = self.base + 300
+        claimed = self.automation.claim(self.worker, "hook", now=last_valid)
+        self.assertEqual(claimed.event_key, "event:a-claimed")
+        # Lease still active after restart, but the signed delivery will have expired.
+        reopened = Automation(Store(self.path), secret_resolver=lambda _: self.secret)
+        later = last_valid + 1
+        receipt = reopened.wake(self.worker, claimed, now=later, create_run=self.local_run)
+        self.assertEqual((receipt["status"], receipt["suppressReason"], receipt["runId"]),
+                         ("suppressed", "delivery-expired", None))
+        self.assertIsNone(reopened.claim(self.worker, "hook", now=later))
+        pending = deliver(reopened, "b-pending", later)
+        self.assertEqual((pending["suppressReason"], pending["attempts"]), ("delivery-expired", 0))
+        self.assertEqual(deliver(reopened, "a-claimed", later), receipt)
+        self.assertEqual(reopened.retry(self.worker, claimed, now=later), receipt)
+        self.assertEqual(self.count_runs(), 0)
+        deliver(reopened, "different-event", later)
+        current = reopened.claim(self.worker, "hook", now=later)
+        self.assertEqual(reopened.wake(self.worker, current, now=later, create_run=self.local_run)["status"], "woken")
+        self.assertEqual(self.count_runs(), 1)
