@@ -62,3 +62,10 @@ session using explicit host reads. It does not start an agent, search for
 a replacement after a lost acknowledgement, or accept path-shaped legacy
 workspace IDs. An authenticated, stable Orca runtime identity and the
 durable launch acknowledgement are still prerequisites for production wiring.
+
+The in-process launch journal reserves one send decision before I/O. If the
+process dies before a terminal ID is committed, reopening the journal reports
+an unknown send; it does not issue a second permission to send or scan for
+an apparent replacement. A late exact acknowledgement can be retained but
+cannot give a stopped or restored Run control of that terminal. This journal
+does not call Orca or enable any native launch capability by itself.

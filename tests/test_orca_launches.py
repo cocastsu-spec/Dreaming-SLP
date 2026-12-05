@@ -6,7 +6,7 @@ from threading import Barrier
 import unittest
 
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.orca_launches import OrcaLaunchRegistry, OrcaLeadLaunch
+from dreaming_slp.orca_launches import OrcaLaunchRegistry, OrcaLeadLaunch, OrcaLaunchIntent
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -81,3 +81,61 @@ class OrcaLaunchTests(unittest.TestCase):
             result = list(pool.map(register,(self.a,replace(self.b,terminal_id=self.a.terminal_id))))
         self.assertEqual(result.count("ORCA_PANE_ALREADY_BOUND"),1)
         self.assertEqual(sum(item in ("A","B") for item in result),1)
+
+    def intent(self):
+        return OrcaLaunchIntent(self.a.run,self.a.generation,self.a.lead,self.a.launch_id,
+                                self.a.runtime_id,"project",self.a.workspace_id,"codex")
+
+    def test_intent_is_single_send_after_crash_or_two_simultaneous_workers(self):
+        intent = self.intent()
+        ready = Barrier(2)
+        def begin(_):
+            worker = OrcaLaunchRegistry(Store(self.store.path))
+            ready.wait(timeout=5)
+            return worker.begin(self.host,intent)
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(list(pool.map(begin,range(2))),["SEND_ONCE","SEND_UNCERTAIN"])
+        restarted = OrcaLaunchRegistry(Store(self.store.path))
+        self.assertEqual(restarted.begin(self.host,intent),"SEND_UNCERTAIN")
+        self.assertIsNone(restarted.launch_ack(self.host,intent))
+        self.assertIsNone(restarted.resolve(self.owner,"A","runtime"))
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_ALREADY_CLAIMED$"):
+            restarted.begin(self.host,replace(intent,launch_id="second",runtime_id="another"))
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_ACK_MISMATCH$"):
+            restarted.register(self.host,self.a)
+
+    def test_acknowledged_launch_is_exact_and_retired_once(self):
+        intent = self.intent()
+        self.assertEqual(self.registry.begin(self.host,intent),"SEND_ONCE")
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_CHANGED$"):
+            self.registry.acknowledge(self.host,replace(intent,project_id="neighbor"),self.a.terminal_id)
+        for _ in range(2):
+            self.registry.acknowledge(self.host,intent,self.a.terminal_id)
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_CHANGED$"):
+            self.registry.acknowledge(self.host,intent,"other-terminal")
+        self.assertEqual(self.registry.begin(self.host,intent),"ACKNOWLEDGED")
+        got = self.registry.launch_ack(self.host,intent)
+        self.assertEqual((got["workspaceId"],got["terminalId"]),(self.a.workspace_id,self.a.terminal_id))
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_ACK_MISMATCH$"):
+            self.registry.register(self.host,replace(self.a,terminal_id="other-terminal"))
+        self.registry.register(self.host,self.a)
+        self.assertEqual(self.registry.resolve(self.owner,"A","runtime"),self.a)
+        self.registry.retire(self.host,self.a)
+        self.assertIsNone(self.registry.launch_ack(self.host,intent))
+        self.assertEqual(self.registry.begin(self.host,replace(intent,launch_id="new-launch")),"SEND_ONCE")
+
+    def test_restored_same_runtime_stays_fenced_and_late_stop_ack_is_not_actionable(self):
+        intent = self.intent()
+        self.registry.begin(self.host,intent)
+        self.store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_ALREADY_CLAIMED$"):
+            self.registry.begin(self.host,replace(intent,launch_id="restore-same-runtime"))
+        with self.assertRaisesRegex(Rejected,"^ORCA_LAUNCH_CHANGED$"):
+            self.registry.acknowledge(self.host,intent,self.a.terminal_id)
+        fresh = replace(intent,launch_id="fresh-runtime",runtime_id="new-host-runtime")
+        self.assertEqual(self.registry.begin(self.host,fresh),"SEND_ONCE")
+        Kernel(self.store).command(self.owner,"A","StopRun",{"version":1,"generation":1,"key":"stop","payload":{}})
+        self.registry.acknowledge(self.host,fresh,"terminal-after-stop")
+        with self.assertRaisesRegex(Rejected,"^ORCA_LEAD_CHANGED$"):
+            self.registry.launch_ack(self.host,fresh)
+        self.assertIsNone(self.registry.resolve(self.owner,"A","new-host-runtime"))

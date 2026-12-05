@@ -3,11 +3,11 @@
 The caller must obtain IDs from a trusted launch receipt, not from panel
 parameters, titles, or a provider thread ID. No panel route creates records.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import re
 
-from .store import Rejected
+from .store import Rejected, canonical
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
 
@@ -42,6 +42,31 @@ class OrcaLeadLaunch:
                 "workspaceId":self.workspace_id,"terminalId":self.terminal_id,"sessionId":self.session_id}
 
 
+@dataclass(frozen=True)
+class OrcaLaunchIntent:
+    """Trusted planned launch identity. Contains no prompt, command or account."""
+    run: str
+    generation: int
+    lead: str
+    launch_id: str
+    runtime_id: str
+    project_id: str
+    workspace_id: str
+    agent: str
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if name != "generation":
+                _check_id(value)
+        if type(self.generation) is not int or not 1 <= self.generation <= 2**31-1:
+            raise Rejected("ORCA_LAUNCH_INVALID")
+
+    def acknowledged(self, terminal_id):
+        return {"run":self.run,"generation":self.generation,"lead":self.lead,
+                "launchId":self.launch_id,"runtimeId":self.runtime_id,"projectId":self.project_id,
+                "workspaceId":self.workspace_id,"terminalId":terminal_id,"hostId":"local","agent":self.agent}
+
+
 class OrcaLaunchRegistry:
     def __init__(self, store):
         self.store = store
@@ -55,6 +80,13 @@ class OrcaLaunchRegistry:
             )""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS orca_lead_active
                 ON orca_lead_launches(run,instance) WHERE active=1""")
+            db.execute("""CREATE TABLE IF NOT EXISTS orca_lead_launch_intents (
+                launch_id TEXT PRIMARY KEY, run TEXT NOT NULL, instance TEXT NOT NULL, runtime_id TEXT NOT NULL,
+                payload TEXT NOT NULL, terminal_id TEXT, released INTEGER NOT NULL CHECK(released IN (0,1))
+            )""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS orca_lead_open_intent
+                ON orca_lead_launch_intents(run,instance) WHERE released=0""")
+
 
     @staticmethod
     def _current(db, run):
@@ -69,17 +101,89 @@ class OrcaLaunchRegistry:
             "run","generation","lead","launch_id","runtime_id","workspace_id","terminal_id","session_id"
         )))
 
+    def _require_current(self, db, target):
+        generation, state = self._current(db,target.run)
+        if (generation != target.generation or state.get("lead") != target.lead or
+                state.get("stopped") or state.get("completed")):
+            raise Rejected("ORCA_LEAD_CHANGED")
+
+    def _authorize_record(self, actor, run):
+        self.store._authorize(actor,"orca.launch.record","run/"+run)
+        self.store._authorize(actor,"orca.launch.record","host/local")
+
+    def begin(self, actor, intent):
+        """Return a one-use send decision. An unknown send is never replayed."""
+        if not isinstance(intent,OrcaLaunchIntent):
+            raise Rejected("ORCA_LAUNCH_INVALID")
+        self._authorize_record(actor,intent.run)
+        encoded = canonical(asdict(intent))
+        with self.store.transaction() as db:
+            self._require_current(db,intent)
+            instance = self.store.instance(db)
+            saved = db.execute("SELECT * FROM orca_lead_launch_intents WHERE launch_id=?",
+                               (intent.launch_id,)).fetchone()
+            if saved:
+                if saved["payload"] != encoded or saved["instance"] != instance or saved["released"]:
+                    raise Rejected("ORCA_LAUNCH_CHANGED")
+                return "ACKNOWLEDGED" if saved["terminal_id"] else "SEND_UNCERTAIN"
+            if db.execute("""SELECT 1 FROM orca_lead_launch_intents WHERE run=? AND released=0
+                             AND (instance=? OR runtime_id=?)""",(intent.run,instance,intent.runtime_id)).fetchone():
+                raise Rejected("ORCA_LAUNCH_ALREADY_CLAIMED")
+            if db.execute("""SELECT 1 FROM orca_lead_launches WHERE run=? AND active=1
+                             AND (instance=? OR runtime_id=?)""",(intent.run,instance,intent.runtime_id)).fetchone():
+                raise Rejected("ORCA_LAUNCH_ALREADY_ACTIVE")
+            db.execute("INSERT INTO orca_lead_launch_intents VALUES(?,?,?,?,?,NULL,0)",
+                       (intent.launch_id,intent.run,instance,intent.runtime_id,encoded))
+            return "SEND_ONCE"
+
+    def acknowledge(self, actor, intent, terminal_id):
+        if not isinstance(intent,OrcaLaunchIntent):
+            raise Rejected("ORCA_LAUNCH_INVALID")
+        _check_id(terminal_id)
+        self._authorize_record(actor,intent.run)
+        with self.store.transaction() as db:
+            saved = db.execute("SELECT * FROM orca_lead_launch_intents WHERE launch_id=?",
+                               (intent.launch_id,)).fetchone()
+            if (not saved or saved["payload"] != canonical(asdict(intent)) or saved["released"] or
+                    saved["instance"] != self.store.instance(db) or saved["terminal_id"] not in (None,terminal_id)):
+                raise Rejected("ORCA_LAUNCH_CHANGED")
+            # Preserve a genuinely late ACK for review, but require a current
+            # Run again before anybody can resolve it or activate a pane.
+            db.execute("UPDATE orca_lead_launch_intents SET terminal_id=? WHERE launch_id=?",
+                       (terminal_id,intent.launch_id))
+
+    def launch_ack(self, actor, intent):
+        if not isinstance(intent,OrcaLaunchIntent):
+            raise Rejected("ORCA_LAUNCH_INVALID")
+        self._authorize_record(actor,intent.run)
+        with self.store.transaction() as db:
+            self._require_current(db,intent)
+            saved = db.execute("SELECT * FROM orca_lead_launch_intents WHERE launch_id=?",
+                               (intent.launch_id,)).fetchone()
+            if (not saved or saved["payload"] != canonical(asdict(intent)) or saved["released"] or
+                    saved["instance"] != self.store.instance(db) or not saved["terminal_id"]):
+                return None
+            return intent.acknowledged(saved["terminal_id"])
+
     def register(self, actor, launch):
         if not isinstance(launch, OrcaLeadLaunch):
             raise Rejected("ORCA_LAUNCH_INVALID")
-        self.store._authorize(actor,"orca.launch.record","run/"+launch.run)
-        self.store._authorize(actor,"orca.launch.record","host/local")
+        self._authorize_record(actor,launch.run)
         with self.store.transaction() as db:
             instance = self.store.instance(db)
-            generation, state = self._current(db,launch.run)
-            if (generation != launch.generation or state.get("lead") != launch.lead or
-                    state.get("stopped") or state.get("completed")):
-                raise Rejected("ORCA_LEAD_CHANGED")
+            self._require_current(db,launch)
+            planned = db.execute("""SELECT * FROM orca_lead_launch_intents WHERE launch_id=? OR
+                                    (run=? AND (instance=? OR runtime_id=?) AND released=0)""",
+                                 (launch.launch_id,launch.run,instance,launch.runtime_id)).fetchall()
+            if planned:
+                expected = {key:getattr(launch,key) for key in (
+                    "run","generation","lead","launch_id","runtime_id","workspace_id")}
+                receipt = planned[0]
+                intent_body = json.loads(receipt["payload"])
+                if (len(planned)!=1 or receipt["released"] or receipt["instance"]!=instance or
+                        receipt["terminal_id"]!=launch.terminal_id or
+                        any(intent_body.get(key)!=value for key,value in expected.items())):
+                    raise Rejected("ORCA_LAUNCH_ACK_MISMATCH")
             same = db.execute("SELECT * FROM orca_lead_launches WHERE launch_id=?", (launch.launch_id,)).fetchone()
             if same and same["active"] and same["instance"] == instance and self._record(same) == launch:
                 return
@@ -95,15 +199,17 @@ class OrcaLaunchRegistry:
                         launch.workspace_id,launch.terminal_id,launch.session_id,instance))
 
     def retire(self, actor, launch):
+        """Trusted host only: retire after independent closure readback."""
         if not isinstance(launch, OrcaLeadLaunch):
             raise Rejected("ORCA_LAUNCH_INVALID")
-        self.store._authorize(actor,"orca.launch.record","run/"+launch.run)
-        self.store._authorize(actor,"orca.launch.record","host/local")
+        self._authorize_record(actor,launch.run)
         with self.store.transaction() as db:
             row = db.execute("SELECT * FROM orca_lead_launches WHERE launch_id=?", (launch.launch_id,)).fetchone()
             if not row or row["instance"] != self.store.instance(db) or self._record(row) != launch:
                 raise Rejected("ORCA_LAUNCH_CHANGED")
             db.execute("UPDATE orca_lead_launches SET active=0 WHERE launch_id=?", (launch.launch_id,))
+            db.execute("UPDATE orca_lead_launch_intents SET released=1 WHERE launch_id=? AND instance=?",
+                       (launch.launch_id,self.store.instance(db)))
 
     def resolve(self, actor, run, runtime_id):
         run, runtime_id = _check_id(run), _check_id(runtime_id)
