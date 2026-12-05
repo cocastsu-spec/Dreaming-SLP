@@ -257,3 +257,26 @@ verify the same pending journal cannot open or submit into the copy. The
 supported restore command gives the copy a different store identity; do not
 use a manual database file copy as a replacement for that command. Keep
 private paths and the submission journal out of public logs.
+
+### One-click Lead pane focus (M02-T01)
+
+The [Orca terminal focus contract](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#terminalfocus)
+accepts a terminal ID and can report that it did not focus it. The
+preparatory adapter is fixture-only and is not wired or granted the extra
+capability. A product button needs the current owner-bound Lead launch
+receipt, with exact local workspace, terminal and Orca session. Do not select
+by title, profile, or whichever workspace is already in front.
+
+In the installed candidate with two disposable active Leads, start from
+Lead A's window and click Jump for Lead B once. Observe the actual focused
+pane and keyboard focus independently. Reopen with B's old session replaced
+and confirm a stale control cannot focus the replacement. A successful
+vendor ACK plus matching active workspace is still not a readback of the
+exact pane. If another focus request wins, leave the selection alone and do
+not retry automatically.
+
+For the Task journal check, separately exercise worker restart and full app
+restart. If two views of the same Run are supported, use the same recovered
+request from both and count one Lead inbox entry. Do not infer conditional
+writes across independently running Orca instances from the shared
+plugin-storage interface. Keep the restored data-copy test separate.
