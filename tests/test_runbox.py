@@ -209,6 +209,13 @@ with socket.socket() as listener:
         self.assertEqual([row["path"] for row in result["pending"]],["left-private"])
         self.assertNotIn(str(self.repo.parent),repr(result))
         self.assertEqual([r["path"] for r in request("B","lead-right")["pending"]],["right-private"])
+        subprocess.check_call(["git","-C",str(self.box.root/"left"/"work"),
+                               "update-index","--assume-unchanged","seed"])
+        with self.assertRaisesRegex(Rejected,"^WORKTREE_INDEX_STATE_UNVERIFIED$"):
+            request("A")
+        self.assertEqual([r["path"] for r in request("B","lead-right")["pending"]],["right-private"])
+        subprocess.check_call(["git","-C",str(self.box.root/"left"/"work"),
+                               "update-index","--no-assume-unchanged","seed"])
         original = self.box.changes
         def concurrent_stop(ref):
             selected = original(ref)
@@ -545,9 +552,15 @@ with socket.socket() as listener:
                 subprocess.check_call(["git","-C",str(work),"update-index",option,"seed"])
                 (work / "seed").write_text("keep private edit",encoding="utf-8")
                 self.assertEqual(subprocess.check_output(["git","-C",str(work),"status","--porcelain"]), b"")
+                with self.assertRaisesRegex(RunboxError,"^WORKTREE_INDEX_STATE_UNVERIFIED$"):
+                    self.box.changes(key)
                 self.assertEqual(self.box.release_worktree(key),
                                  {"status":"retained","reason":"worktree_index_state_unverified"})
                 self.assertEqual((work / "seed").read_text(encoding="utf-8"), "keep private edit")
                 self.assertEqual(self.git("worktree", "list", "--porcelain"), original_worktree)
                 self.assertFalse((work.parent / "release.pending").exists())
                 self.assertFalse((work.parent / "release.json").exists())
+                subprocess.check_call(["git","-C",str(work),"update-index",
+                                       option.replace("--","--no-",1),"seed"])
+                self.assertEqual(self.box.changes(key)["pending"],
+                                 [{"path":"seed","index":" ","workingTree":"M"}])

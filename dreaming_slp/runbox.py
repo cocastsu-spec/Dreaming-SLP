@@ -78,6 +78,14 @@ def _check_index(work):
         raise RunboxError("SPECIAL_INDEX_STATE_UNSUPPORTED")
 
 
+def _check_change_index(work):
+    # Uppercase M (unmerged) is visible to status. Lowercase entries
+    # (assume-unchanged) and S (skip-worktree) can hide real pending edits.
+    fields = _change_fields(work, "ls-files", "-z", "-v", "--cached", "--")
+    if any(field[:2] not in {"H ", "M "} for field in fields):
+        raise RunboxError("WORKTREE_INDEX_STATE_UNVERIFIED")
+
+
 def _portable_casing(paths):
     spellings = {}
     for path in paths:
@@ -323,6 +331,7 @@ class Runbox:
         location = self._dir(key)
         base = self._registered_allocation(location, key)["base"]
         work = location / "work"
+        _check_change_index(work)
         head = _git(work, "rev-parse", "HEAD")
         if not _COMMIT.fullmatch(head):
             raise RunboxError("CHANGE_LIST_UNAVAILABLE")
@@ -330,6 +339,7 @@ class Runbox:
                                    "--no-textconv", "--ignore-submodules=none", base, head, "--")
         pending = _change_fields(work, "status", "--porcelain=v1", "-z", "--no-renames",
                                  "--untracked-files=all", "--ignore-submodules=none")
+        _check_change_index(work)
         if _git(work,"rev-parse","HEAD") != head:
             raise RunboxError("WORKTREE_HEAD_CHANGED")
         if len(committed) % 2:

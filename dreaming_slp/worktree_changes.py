@@ -36,8 +36,8 @@ def task_changes(store, viewer, run_id, task_id, runbox):
     try:
         result = runbox.changes(ref)
     except RunboxError as error:
-        if str(error) == "CHANGE_LIST_LIMIT":
-            raise Rejected("CHANGE_LIST_LIMIT") from None
+        if str(error) in {"CHANGE_LIST_LIMIT", "WORKTREE_INDEX_STATE_UNVERIFIED"}:
+            raise Rejected(str(error)) from None
         raise Rejected("WORKTREE_UNAVAILABLE") from None
     # Git observation is outside the transaction. A concurrent state change invalidates
     # this advisory read; don't show even filenames from a superseded assignment.

@@ -373,8 +373,10 @@ function renderRunOverview() {
             throw new Error('STALE_WORKTREE_READ')
           }
           set(worktreeChanges,result)
-        } catch {
-          set(status,'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
+        } catch (error) {
+          set(status,error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
+            ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
+            : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
         }
       })}>Xem file thay đổi</Button>
       {renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
