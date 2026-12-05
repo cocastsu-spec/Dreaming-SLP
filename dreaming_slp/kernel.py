@@ -267,6 +267,76 @@ class Kernel:
         return {"lead": lead, "supervisor": supervisor, "createdBy": actor, "objective": p["objective"],
                 "stopped": False, "completed": False, "requiredGates": ["integration"], "tasks": {}, "taskRequests": {}}, {"lead": lead, "supervisor": supervisor}, None, False
 
+    def _task_submission_context(self, db, principal, stream, instance):
+        if instance != self.store.instance(db):
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?",(stream,)).fetchone()
+        if row is None:
+            raise Rejected("NOT_FOUND")
+        state = json.loads(row["state"])
+        if principal.subject != state["createdBy"]:
+            raise Rejected("SCOPE_DENIED")
+        return row,state
+
+    def reserve_task_submission(self, principal, run, instance, payload):
+        """Reserve the exact payload before dispatch, across worker registrations."""
+        stream = "run/" + identifier(run)
+        self.store._authorize(principal,"RequestTask",stream)
+        if not isinstance(payload,dict):
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            row,state = self._task_submission_context(db,principal,stream,instance)
+            if state.get("completed") or state.get("stopped"):
+                raise Rejected("RUN_CLOSED")
+            # Validation mutates only the in-memory copy, not the Lead's inbox.
+            self._request_task(principal.subject,state,payload)
+            encoded = canonical(payload)
+            try:
+                size = len(encoded.encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise Rejected("VALIDATION") from exc
+            if size > 60*1024:
+                raise Rejected("TOO_LARGE")
+            existing = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
+                                  (stream,)).fetchone()
+            if existing and (existing["generation"] != row["generation"] or existing["payload"] != encoded):
+                raise Rejected("TASK_SUBMISSION_PENDING")
+            db.execute("INSERT OR IGNORE INTO task_submission_intents VALUES(?,?,?)",
+                       (stream,row["generation"],encoded))
+            return {"status":"PENDING","requestId":payload["requestId"],"generation":row["generation"]}
+
+    def pending_task_submission(self, principal, run, instance):
+        stream = "run/" + identifier(run)
+        self.store._authorize(principal,"RequestTask",stream)
+        with self.store.transaction() as db:
+            row,state = self._task_submission_context(db,principal,stream,instance)
+            pending = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
+                                 (stream,)).fetchone()
+            if not pending:
+                return None
+            if state.get("completed") or state.get("stopped") or pending["generation"] != row["generation"]:
+                db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
+                return None
+            return json.loads(pending["payload"])
+
+    def commit_task_submission(self, principal, run, instance, request_id):
+        stream = "run/" + identifier(run)
+        self.store._authorize(principal,"RequestTask",stream)
+        request_id = identifier(request_id)
+        with self.store.transaction() as db:
+            row,state = self._task_submission_context(db,principal,stream,instance)
+            pending = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
+                                 (stream,)).fetchone()
+            if state.get("completed") or state.get("stopped") or not pending or pending["generation"] != row["generation"]:
+                raise Rejected("TASK_SUBMISSION_UNAVAILABLE")
+            payload = json.loads(pending["payload"])
+            if payload["requestId"] != request_id:
+                raise Rejected("TASK_SUBMISSION_PENDING")
+            reply = self.command(principal,run,"RequestTask",{"key":request_id,"payload":payload,
+                                 "version":row["version"],"generation":row["generation"]},connection=db)
+            db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
+            return reply
+
     def _request_task(self, actor, state, p):
         if actor != state["createdBy"]:
             raise Rejected("SCOPE_DENIED")

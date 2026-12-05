@@ -146,3 +146,5 @@ The Orca Task view can read stored MCP grants for the exact Run, Task and curren
 When a Task's Run/Peer grant is revoked, the same transaction marks matching, unclaimed calls denied and returns the count. It leaves already claimed or uncertain work untouched. A real local stdio regression verifies the revoked server receives zero tool calls while the same-named tool on the other server still completes once.
 
 If an MCP response arrives after revocation, expiry, server revision change or a cancellation request, completion can still be recorded, but the payload is omitted from both inline storage and the artifact store. This does not certify that a write was prevented and never authorizes automatic replay.
+
+The Kernel also has a SQLite task-submission reservation primitive. Independent workers can stage only one exact unresolved payload for the same Run; committing it writes the Lead inbox and removes the reservation atomically. Supported restore drops reservations from the copy and rotates its store identity. The Orca routes still use their existing private journal; this primitive is not yet wired into the installed panel.
