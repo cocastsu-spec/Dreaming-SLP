@@ -121,3 +121,11 @@ Run the same credential-free probe with a fully qualified executable path:
     python -m dreaming_slp.native_probe /absolute/path/to/codex
 
 On Windows pass the absolute Codex executable path, quoted if it contains spaces.
+
+A leased account switch whose native outcome is unresolved keeps the exact target
+unavailable to other Runs even after lease expiry. The quota planner may reserve
+an unrelated eligible alternate for a different Run, but cannot give the held
+assignment another alternate. Lease expiry can fence the request; it cannot
+prove a native cancellation. Only exact trusted readback establishing that the
+specific switch was neither pending nor applied clears this kind of hold on a
+live, matching Run. The SQLite fixtures do not exercise a real provider switch.

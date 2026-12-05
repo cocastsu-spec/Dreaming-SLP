@@ -11,6 +11,7 @@ import subprocess
 from threading import Thread
 
 from .accounts import Observation, select
+from .migration import leased_move_holds_account, leased_move_holds_dispatch
 from .providers import Binding, Leases
 from .store import Rejected, canonical
 
@@ -280,6 +281,10 @@ class QuotaCache:
                 raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
             pinned = owned[0]["account"] if owned else None
             blocked = {row["account"] for row in live if row["account"]!=pinned}
+            if not pinned and leased_move_holds_dispatch(db,current.run,current.task,current.peer):
+                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+            blocked.update(alias for alias in aliases if alias!=pinned and
+                           leased_move_holds_account(db,current.provider,alias))
             if pinned:
                 # Never reserve a second alternate on retry. An invalidated
                 # reservation must be released through its exact receipt.

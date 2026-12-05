@@ -29,6 +29,17 @@ def attempt_move_summary(db, run, task, attempt):
     return result
 
 
+def leased_move_holds_account(db, provider, account):
+    """Fail closed for a target with a pending, fenced or forked native move."""
+    columns = {column["name"] for column in db.execute("PRAGMA table_info(provider_moves)")}
+    if "lease_id" not in columns:
+        return False
+    return db.execute("""SELECT 1 FROM provider_moves WHERE account=? AND lease_id IS NOT NULL
+        AND json_extract(original,'$.provider')=?
+        AND (state IN ('pending','fenced') OR (state='completed' AND verdict='logical_only')) LIMIT 1""",
+        (account,provider)).fetchone() is not None
+
+
 def leased_move_holds_dispatch(db, run, task, peer):
     """Block only native work for the exact assignment; Stop is never held."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_moves'").fetchone():
@@ -117,14 +128,14 @@ class Migrations:
     def _view(row):
         return {"migrationId":row["id"],"state":row["state"],"verdict":row["verdict"]}
 
-    def reconcile(self, actor, run, migration_id):
+    def reconcile(self, actor, run, migration_id, *, now=None):
         """Inspect a known request and persist the fence, without contacting the provider."""
         identifier(run)
         try:
             valid_id = isinstance(migration_id,str) and str(UUID(migration_id)) == migration_id
         except ValueError:
             valid_id = False
-        if not valid_id:
+        if not valid_id or (now is not None and (type(now) is not int or now < 0)):
             raise Rejected("VALIDATION")
         self.store._authorize(actor,"migration.manage","run/"+run)
         with self.store.transaction() as db:
@@ -139,7 +150,8 @@ class Migrations:
                 if str(err) not in {"STOPPED","NOT_FOUND"}:
                     raise
                 generation, state = None,{}
-            if self._matches(row,generation,state):
+            expired = row["lease_id"] is not None and now is not None and now >= row["lease_expiry"]
+            if self._matches(row,generation,state) and not expired:
                 return self._view(row)
             db.execute("UPDATE provider_moves SET state='fenced' WHERE id=? AND state='pending'",(migration_id,))
             return {"migrationId":migration_id,"state":"fenced","verdict":None}

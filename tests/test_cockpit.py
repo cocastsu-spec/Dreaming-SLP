@@ -248,6 +248,7 @@ class CockpitTests(unittest.TestCase):
     def test_quota_selection_and_last_slot_reservation_share_one_transaction(self):
         from dreaming_slp.effects import Effects
         from dreaming_slp.kernel import Kernel
+        from dreaming_slp.migration import Migrations
         from dreaming_slp.providers import Binding, Leases
 
         with tempfile.TemporaryDirectory() as path:
@@ -260,7 +261,7 @@ class CockpitTests(unittest.TestCase):
             cache.record(writer,"human",capture,now=100,started_ns=100)
             def setup(run):
                 actor = Principal("planner",frozenset({"quota.plan@quota/human",*(f"{name}@run/{run}"
-                                                       for name in ("CreateRun","account.lease","StopRun","dispatch"))}))
+                                                       for name in ("CreateRun","account.lease","StopRun","dispatch","migration.manage"))}))
                 kernel = Kernel(store)
                 for version,(subject,command,body) in enumerate((
                     ("planner","CreateRun",{"lead":"lead","supervisor":"supervisor","objective":"fixture"}),
@@ -297,4 +298,19 @@ class CockpitTests(unittest.TestCase):
             with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
                 reserve(scopes[1-winner])
             Effects(store).confirm(actor,claim,"not_applied")
-            self.assertIsNotNone(reserve(scopes[1-winner])[1])
+            _, ticket = reserve(scopes[1-winner])
+            self.assertIsNotNone(ticket)
+            Migrations(store).begin(actor,binding,target_account="target",session_epoch=2,
+                                    operation_key="one",reservation=ticket,now=106)
+            alternate = CockpitCandidate("alternate","other-account",frozenset({"model"}),2,True)
+            cache.record(writer,"human",parse_quota(payload(captured=100,account="other-account"),
+                alias="alternate",expected_account_id="other-account"),now=100,started_ns=101)
+            with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
+                cache.reserve_selection(actor,"human",binding,(candidate,alternate),
+                                        expected_attempt=1,model="model",now=109,expires=112)
+            third,third_binding = setup("C")
+            decision, receipt = cache.reserve_selection(third,"human",third_binding,(candidate,alternate),
+                                        expected_attempt=1,model="model",now=109,expires=112)
+            self.assertEqual(dict(decision.reasons)["target"],"LEASE_UNAVAILABLE")
+            self.assertEqual(decision.account,"alternate")
+            self.assertIsNotNone(receipt)

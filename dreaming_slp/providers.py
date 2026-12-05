@@ -141,6 +141,12 @@ class Leases:
                     (current["holder"], current["worktree"], current["thread"])):
                     raise Rejected("LEASE_UNAVAILABLE")
                 return LeaseReceipt(current["lease_id"], current["expires"])
+            # Lease expiry is not proof that an in-flight account switch
+            # never took effect. Do not allocate the target to a second Run
+            # until the migration ledger has resolved that exact effect.
+            from .migration import leased_move_holds_account
+            if leased_move_holds_account(db, binding.provider, binding.account):
+                raise Rejected("LEASE_UNAVAILABLE")
             receipt = LeaseReceipt(uuid4().hex, expires)
             db.execute("INSERT INTO provider_leases(provider,account,run,task,peer,generation,expires,"
                        "lease_id,holder,worktree,thread,issued_at) "

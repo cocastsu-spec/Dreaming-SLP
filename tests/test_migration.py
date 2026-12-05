@@ -176,6 +176,30 @@ class MigrationTests(unittest.TestCase):
             self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=5)
         self.assertEqual(self.api.reconcile(self.actor,"R",move["migrationId"])["state"],"pending")
 
+    def test_expired_move_keeps_target_exclusive_until_native_unchanged_readback(self):
+        self.check(self.target)
+        lease = self.api.leases.acquire(self.actor,self.current,now=1,expires=5)
+        mid = self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                             operation_key="expire",reservation=lease,now=2)["migrationId"]
+        other = Principal("other",frozenset({"CreateRun@run/Second","account.lease@run/Second"}))
+        Kernel(self.store).command(other,"Second","CreateRun",{"version":0,"generation":1,"key":"create",
+            "payload":{"lead":"L","supervisor":"S","objective":"Isolated capacity test"}})
+        target = replace(self.current,run="Second")
+        self.api = Migrations(Store(self.path))
+        self.assertEqual(self.api.reconcile(self.actor,"R",mid,now=4)["state"],"pending")
+        with self.assertRaisesRegex(Rejected,"^LEASE_UNAVAILABLE$"):
+            self.api.leases.acquire(other,target,now=5,expires=9)
+        self.assertEqual(self.api.reconcile(self.actor,"R",mid,now=5)["state"],"fenced")
+        # Clock expiry and provider fencing are not as strong as native unchanged proof.
+        with self.assertRaisesRegex(Rejected,"^LEASE_UNAVAILABLE$"):
+            self.api.leases.acquire(other,target,now=6,expires=9)
+        self.api.leases.acquire(other,replace(target,account="unrelated"),now=6,expires=9)
+        self.assertEqual(self.api.commit(self.actor,mid,replace(self.current,generation=3),
+                                       marker_equal=True,native_readback=True,now=6)["state"],"fenced")
+        self.api.reconcile_unchanged(self.actor,"R",mid,
+            lambda request, original: NativeUnchangedMove(request, original, False, False))
+        self.assertEqual(self.api.leases.acquire(other,target,now=6,expires=9).expires,9)
+
     def test_active_reserved_move_can_commit_after_restart(self):
         self.check(self.target)
         lease=self.api.leases.acquire(self.actor,self.current,now=1,expires=8)
