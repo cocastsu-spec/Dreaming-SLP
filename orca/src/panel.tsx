@@ -12,7 +12,8 @@ type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' 
   timezone: string, next: {instant: number, local: string} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
-  runs: {run: string, wakeOrigin?: string}[], schedules: ScheduleSummary[]} | null>(null)
+  openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
+  runs: {run: string, wakeOrigin?: string, phase: string}[], schedules: ScheduleSummary[]} | null>(null)
 const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
 type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
 const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
@@ -376,6 +377,9 @@ function renderGoalStatus(run: string) {
 const wakeOriginLabels: Record<string,string> = {schedule:'Theo lịch', webhook:'Tín hiệu webhook',
   handoff:'Bot khác bàn giao', local:'Kích hoạt cục bộ', unknown:'Chưa rõ nguồn kích hoạt'}
 
+const botRunLabels: Record<string,string> = {OPEN:'Run đang mở', STOPPING:'Chờ xác nhận dừng',
+  STOPPED:'Đã dừng', COMPLETED:'Đã hoàn thành', UNVERIFIED:'Chưa rõ trạng thái'}
+
 function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
@@ -383,7 +387,10 @@ function renderBot() {
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'}</Text>
     <Text>Ngân sách Run: đã dùng {bot.consumed}/{bot.budget} · Còn {bot.remaining}</Text>
     <Text>Đang xem {bot.runs.length} trong {bot.runCount} Run lưu được.</Text>
-    {bot.runs.map(r => <Text key={r.run}>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}</Text>)}
+    <Text>Đang mở: {bot.openRunCount} · Chờ dừng: {bot.stoppingRunCount}
+      {bot.unverifiedRunCount ? ' · Chưa rõ: ' + bot.unverifiedRunCount : ''}</Text>
+    {bot.runs.map(r => <Text key={r.run}>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}
+      {' · '}{botRunLabels[r.phase] ?? botRunLabels.UNVERIFIED}</Text>)}
     {bot.nextBefore ? <Button disabled={read(busy)} onPress={() => void act(async () => {
       const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore})
       if (view.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
@@ -407,8 +414,13 @@ function renderBot() {
       })}>{schedule.status === 'PAUSED' ? 'Bật lịch ' + schedule.triggerId : 'Tạm dừng lịch ' + schedule.triggerId}</Button>
     </Stack>)}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
-      await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
-      set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
+      const enabled = !bot.enabled
+      const reply = await plugin.request('dreaming.botPause', {bot: bot.botId, enabled, epoch: bot.epoch})
+      if (reply.botId !== bot.botId || reply.state !== (enabled ? 'SLEEPING' : 'PAUSED')) throw new Error('UNVERIFIED_BOT')
+      const view = await plugin.request('dreaming.botHistory', {bot: bot.botId})
+      if (view.botId !== bot.botId || view.enabled !== enabled || view.epoch !== reply.epoch) throw new Error('UNVERIFIED_BOT')
+      set(selectedBot, view)
+      set(status, enabled ? 'Đã bật lại Bot.' : 'Đã Pause Bot. Thao tác này không dừng các Run đã mở.')
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
     {renderBotMemory(bot.botId)}
     {renderScheduleDraft(bot.botId)}

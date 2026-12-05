@@ -139,7 +139,9 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   await assert.rejects(call('botScheduleSetEnabled',{...pause,enabled:true}),/STALE_GENERATION/);
   assert.equal((await call('botScheduleSetEnabled',{...pause,enabled:true,generation:2})).generation,3);
   assert.equal((await call('botHistory',{bot:bot.botId})).schedules[0].status,'SCHEDULED');
-  await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
+  const pausedBot = await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
+  assert.equal(pausedBot.state, 'PAUSED');
+  assert.equal(pausedBot.openRunCount, 0);
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
 });

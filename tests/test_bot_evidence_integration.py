@@ -129,4 +129,7 @@ class BotEvidenceIntegration(unittest.TestCase):
             final=issue(lead_id,"CompleteRun",candidate=candidate)
             self.assertEqual(final["data"]["status"],"COMPLETED")
             self.assertEqual(progress()["status"],"COMPLETED")
+            closed = runtime.bots.history(viewer, "B", panel_summary=True)
+            self.assertEqual(closed["openRunCount"], 0)
+            self.assertEqual(closed["runs"][0]["phase"], "COMPLETED")
             runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])

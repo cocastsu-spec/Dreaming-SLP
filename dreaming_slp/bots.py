@@ -18,6 +18,16 @@ def _key(value):
     return value
 
 
+# Only public lifecycle labels cross the Bot-history boundary, never Run state.
+_RUN_LIFECYCLE = """CASE
+    WHEN json_type(a.state,'$.completed')='true' AND json_type(a.state,'$.stopped')='false' THEN 'COMPLETED'
+    WHEN json_type(a.state,'$.stopped')='true' AND json_type(a.state,'$.completed')='false'
+      THEN CASE json_extract(a.state,'$.stopReceipt.status')
+        WHEN 'STOPPED' THEN 'STOPPED' WHEN 'STOPPING' THEN 'STOPPING' ELSE 'UNVERIFIED' END
+    WHEN json_type(a.state,'$.completed')='false' AND json_type(a.state,'$.stopped')='false' THEN 'OPEN'
+    ELSE 'UNVERIFIED' END"""
+
+
 class Bots:
     def __init__(self, store):
         self.store = store
@@ -63,6 +73,14 @@ class Bots:
         # Always the creation receipt; it does not assert the Bot's current state.
         return {"botId": bot, "epoch": 1, "state": "SLEEPING"}
 
+    @staticmethod
+    def _run_totals(db, bot):
+        counts = dict(db.execute(f"""SELECT {_RUN_LIFECYCLE} AS phase, COUNT(*)
+            FROM bot_wakes w LEFT JOIN aggregates a ON a.stream=('run/' || w.run)
+            WHERE w.bot=? GROUP BY phase""", (bot,)))
+        return {"openRunCount": counts.get("OPEN", 0), "stoppingRunCount": counts.get("STOPPING", 0),
+                "unverifiedRunCount": counts.get("UNVERIFIED", 0)}, sum(counts.values())
+
     def set_enabled(self, actor, bot, enabled, *, expected_epoch):
         bot = identifier(bot)
         _require(actor, "manage", bot)
@@ -76,7 +94,8 @@ class Bots:
                 raise Rejected("STALE_GENERATION")
             epoch = expected_epoch + int(bool(current["enabled"]) != enabled)
             db.execute("UPDATE bot_profiles SET enabled=?,epoch=? WHERE id=?", (int(enabled), epoch, bot))
-            return {"botId": bot, "epoch": epoch, "state": "SLEEPING" if enabled else "PAUSED"}
+            counts, _ = self._run_totals(db, bot)
+            return {"botId": bot, "epoch": epoch, "state": "SLEEPING" if enabled else "PAUSED", **counts}
 
     def connect(self, actor, sender, recipient):
         sender, recipient = identifier(sender), identifier(recipient)
@@ -239,8 +258,10 @@ class Bots:
                                         (bot, identifier(before))).fetchone()
                     if cursor is None:
                         raise Rejected("HISTORY_CURSOR_NOT_FOUND")
-                rows = db.execute("""SELECT w.run,w.epoch,c.run AS known,c.parent_run FROM bot_wakes w
+                rows = db.execute(f"""SELECT w.run,w.epoch,c.run AS known,c.parent_run,
+                                  {_RUN_LIFECYCLE} AS phase FROM bot_wakes w
                            LEFT JOIN bot_wake_causes c ON c.run=w.run
+                           LEFT JOIN aggregates a ON a.stream=('run/' || w.run)
                            WHERE w.bot=? AND (? IS NULL OR w.rowid<?) ORDER BY w.rowid DESC LIMIT 41""",
                                   (bot, cursor[0] if cursor else None, cursor[0] if cursor else None)).fetchall()
                 next_before = rows[39]["run"] if len(rows) > 40 else None
@@ -251,8 +272,7 @@ class Bots:
                 rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
                            FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
                            LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
-            total = (db.execute("SELECT COUNT(*) FROM bot_wakes WHERE bot=?", (bot,)).fetchone()[0]
-                     if panel_summary else len(rows))
+            counts, total = self._run_totals(db, bot) if panel_summary else ({}, len(rows))
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
                 AND name IN ('automation_occurrences','automation_triggers')""")}
             automated = {}
@@ -267,7 +287,9 @@ class Bots:
                 origin = (automated[row["run"]] if row["run"] in automated else
                           "handoff" if row["parent_run"] else "local" if row["known"] else "unknown")
                 item = {"run":row["run"], "epoch":row["epoch"], "wakeOrigin":origin}
-                if not panel_summary:
+                if panel_summary:
+                    item["phase"] = row["phase"]
+                else:
                     item["evidence"] = json.loads(row["evidence"]) if row["evidence"] else []
                     if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
                         item["parentRun"] = row["parent_run"]
@@ -277,5 +299,5 @@ class Bots:
                     "remaining": max(0, profile["budget"] - profile["spent"]),
                     "runCount": total, "runs":history}
             if panel_summary:
-                result["nextBefore"] = next_before
+                result.update(counts, nextBefore=next_before)
             return result

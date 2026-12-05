@@ -79,6 +79,26 @@ class BotTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "^HISTORY_CURSOR_NOT_FOUND$"):
             dispatch(self.store, owner, {**request,"body":{"before":foreign}})
 
+    def test_pause_reports_existing_run_states_without_stopping_or_counting_a_neighbor(self):
+        run_open = self.wake("open")["runId"]
+        run_stop = self.wake("stopping")["runId"]
+        other = self.bots.wake(self.owner, "B", "different-bot", epoch=1, now=1, expires=10)["runId"]
+        lead = Principal("lead-" + run_stop, frozenset({"StopRun@run/" + run_stop}))
+        self.bots.kernel.command(lead, run_stop, "StopRun",
+                                 {"version": 1, "generation": 1, "key": "stop", "payload": {}})
+        receipt = self.bots.set_enabled(self.owner, "A", False, expected_epoch=1)
+        self.assertEqual([receipt[k] for k in ("state", "openRunCount", "stoppingRunCount", "unverifiedRunCount")],
+                         ["PAUSED", 1, 1, 0])
+        reopened = Bots(Store(self.path))
+        history = reopened.history(self.owner, "A", panel_summary=True)
+        self.assertFalse(history["enabled"])
+        self.assertEqual({row["run"]: row["phase"] for row in history["runs"]},
+                         {run_open: "OPEN", run_stop: "STOPPING"})
+        self.assertNotIn(other, str(history))
+        with self.assertRaisesRegex(Rejected, "BOT_PAUSED"):
+            reopened.wake(self.owner, "A", "should-not-run", epoch=2, now=1, expires=10)
+        self.assertEqual(reopened.history(self.owner, "B", panel_summary=True)["openRunCount"], 1)
+
     def test_message_cannot_inherit_sender_tool_or_cycle(self):
         self.bots.connect(self.owner, "A", "B")
         self.bots.connect(self.owner, "B", "A")
