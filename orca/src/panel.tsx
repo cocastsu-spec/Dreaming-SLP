@@ -51,6 +51,16 @@ type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: nu
   ageSeconds: number | null, needsRefresh: boolean,
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
 const quota = atom<QuotaRow[] | null>(null)
+type MemoryPreview = {record_id: string, subject: string, source_id: string, snippet: string, conflict: boolean}
+const memoryQuery = atom('')
+const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[]} | null>(null)
+const memoryRecord = atom<{bot:string, subject:string, source_id:string, content:string} | null>(null)
+
+function clearMemory() {
+  set(memoryResults, null)
+  set(memoryRecord, null)
+}
+
 
 async function act(action: () => Promise<void>) {
   if (read(busy)) return
@@ -182,6 +192,8 @@ export default function Panel() {
         set(status, 'Đã lưu Bot ' + bot + '.')
       })}>{read(pendingBot) ? 'Xác nhận lại Bot' : 'Tạo Bot'}</Button>
     {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
+      clearMemory()
+      set(memoryQuery, '')
       const view = await plugin.request('dreaming.botHistory', {bot})
       if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
       if (read(selectedBot)?.botId !== bot) set(schedulePreview, null)
@@ -338,7 +350,57 @@ function renderBot() {
       await plugin.request('dreaming.botPause', {bot: bot.botId, enabled: !bot.enabled, epoch: bot.epoch})
       set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
+    {renderBotMemory(bot.botId)}
     {renderScheduleDraft(bot.botId)}
+  </Stack>
+}
+
+function renderBotMemory(bot: string) {
+  const query = read(memoryQuery)
+  const results = read(memoryResults)
+  const record = read(memoryRecord)
+  return <Stack gap="sm">
+    <Heading>Bộ nhớ riêng của Bot</Heading>
+    <Text>Chỉ đọc nguồn đã cấp quyền. Ghi chú không phải lệnh cho Bot.</Text>
+    <Input label="Từ khóa" value={query} onChange={value => {
+      if (read(busy)) return
+      clearMemory()
+      set(memoryQuery, value)
+    }} />
+    <Button disabled={read(busy) || !query.trim() || query.length > 1024}
+      onPress={() => void act(async () => {
+        clearMemory()
+        try {
+          const view = await plugin.request('dreaming.botMemorySearch', {bot, query})
+          if (!Array.isArray(view.items) || !Number.isSafeInteger(view.count)) throw new Error('UNVERIFIED_MEMORY')
+          if (read(selectedBot)?.botId === bot) set(memoryResults, {bot,count:view.count,items:view.items})
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('MEMORY_HOST_UNCONFIGURED')) {
+            set(status, 'Bot này chưa được cấp nguồn bộ nhớ trên máy chạy Orca.')
+          } else throw err
+        }
+      })}>Tìm trong bộ nhớ</Button>
+    {results?.bot === bot ? <Stack gap="sm">
+      <Text>Kết quả: {results.count}{results.count > results.items.length ? ' · Hiển thị tối đa 20 mục' : ''}</Text>
+      {results.items.map(item => <Stack key={item.record_id} gap="sm">
+        <Text>{item.subject} · Nguồn: {item.source_id}{item.conflict ? ' · Chưa thống nhất' : ''}</Text>
+        <Text>{item.snippet}</Text>
+        <Button disabled={read(busy)} onPress={() => void act(async () => {
+          clearMemory()
+          const opened = await plugin.request('dreaming.botMemoryOpen', {bot,recordId:item.record_id})
+          if (opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
+              opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
+          if (read(selectedBot)?.botId === bot) set(memoryRecord, {
+            bot, subject:opened.subject, source_id:opened.source_id, content:opened.content,
+          })
+        })}>Mở và kiểm lại quyền</Button>
+      </Stack>)}
+    </Stack> : null}
+    {record?.bot === bot ? <Stack gap="sm">
+      <Text>{record.subject} · Nguồn: {record.source_id}</Text>
+      <Text>{record.content}</Text>
+      <Button disabled={read(busy)} onPress={clearMemory}>Đóng ghi chú</Button>
+    </Stack> : null}
   </Stack>
 }
 

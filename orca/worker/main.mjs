@@ -18,12 +18,25 @@ function checkContext(context) {
       context.panel.contributionId !== PANEL) throw new Error('SCOPE_DENIED');
 }
 
+function botMemorySources(cfg, bot) {
+  const raw = cfg.botMemorySources;
+  if (typeof raw !== 'string' || raw.length > 8192) throw new Error('MEMORY_HOST_UNCONFIGURED');
+  let map;
+  try { map = JSON.parse(raw); } catch { throw new Error('MEMORY_HOST_UNCONFIGURED'); }
+  const sources = map && !Array.isArray(map) && Object.hasOwn(map, bot) ? map[bot] : null;
+  if (!Array.isArray(sources) || !sources.length || sources.length > 32 ||
+      !sources.every(id => typeof id === 'string' && ID.test(id)) ||
+      new Set(sources).size !== sources.length) throw new Error('MEMORY_HOST_UNCONFIGURED');
+  return sources;
+}
+
 export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'AttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
+    'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
@@ -34,6 +47,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
+  if (operation === 'BotMemorySearch' || operation === 'BotMemoryOpen') {
+    args.push('--grant', 'memory.read@' + stream);
+    for (const source of botMemorySources(cfg, run)) args.push('--grant', 'memory.source.read@source/' + source);
+  }
   const readsChanges = operation === 'WorktreeChanges';
   if (readsChanges) {
     if (![cfg.runboxRepo,cfg.runboxRoot].every(p => typeof p === 'string' && isAbsolute(p))) {
@@ -304,6 +321,19 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).join() !== 'bot' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.bot, 'BotHistory', {}, ctx.signal);
     }),
+    orca.panels.handle('dreaming.botMemorySearch', async (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,query' || typeof input.query !== 'string' ||
+          !input.query.trim() || Buffer.byteLength(input.query) > 1024 ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotMemorySearch', {query: input.query}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.botMemoryOpen', async (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,recordId' || typeof input.recordId !== 'string' ||
+          !ID.test(input.recordId) || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotMemoryOpen', {recordId: input.recordId}, ctx.signal);
+    }),
     orca.panels.handle('dreaming.botPause', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
@@ -348,7 +378,8 @@ let handles = [];
 export default function activate(orca) {
   handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
     source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX,
-    runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT});
+    runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT,
+    botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES});
 }
 export function deactivate() {
   for (const handle of handles.splice(0)) handle.dispose();

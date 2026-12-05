@@ -386,3 +386,50 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   await assert.rejects(read({...good,worktreeRef:'second'}),/SCOPE_DENIED/);
   await assert.rejects(read(good,{panel:{surface:'panel',contributionId:'foreign'}}),/SCOPE_DENIED/);
 });
+
+test('Bot memory routes honor fixed host source grants and recheck open', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP memory-'));
+  t.after(() => rm(data, {recursive: true, force: true}));
+  const routes = new Map();
+  const cfg = {python: process.env.TEST_PYTHON ?? execFileSync('python', ['-c', 'import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim(), data, source: process.cwd()};
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+    storage:{get:key=>key==='portable.bots.v1' ? ['B','C'] : undefined, set:()=>assert.fail('unexpected write')}},cfg);
+  const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
+  const search = input => routes.get('dreaming.botMemorySearch')(input,ctx);
+  const open = input => routes.get('dreaming.botMemoryOpen')(input,ctx);
+  await assert.rejects(search({bot:'B',query:'nhật ký'}), /MEMORY_HOST_UNCONFIGURED/);
+  cfg.botMemorySources = JSON.stringify({B:['chosen'], foreign:['other']});
+  const seed = `
+import sys
+from pathlib import Path
+from dreaming_slp.bots import Bots
+from dreaming_slp.memory import Memory
+from dreaming_slp.store import Principal, Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+bot='bot/B'
+owner=Principal('human',frozenset({'bot.manage@'+bot} |
+  {'memory.'+verb+'@'+bot for verb in ('read','write','manage')} |
+  {'memory.source.'+verb+'@source/'+sid for verb in ('read','manage') for sid in ('chosen','other')}))
+memory=Memory(store)
+if sys.argv[2]=='seed':
+    Bots(store).create(owner,'B','fixtures')
+    for sid in ('chosen','other'):
+        memory.source(owner,scope=bot,source_id=sid,reference='fixture:'+sid,digest='e'*64)
+        memory.ingest(owner,scope=bot,source_id=sid,subject='nhật ký',kind='semantic',content='nhật ký '+sid)
+else:
+    memory.source(owner,scope=bot,source_id='chosen',reference='fixture:chosen',digest='e'*64,enabled=False)
+`;
+  execFileSync(cfg.python,['-B','-c',seed,data,'seed'],{timeout:10000});
+  await assert.rejects(search({bot:'foreign',query:'nhật ký'}), /SCOPE_DENIED/);
+  await assert.rejects(search({bot:'C',query:'nhật ký'}), /MEMORY_HOST_UNCONFIGURED/);
+  await assert.rejects(search({bot:'B',query:'nhật ký',sources:['other']}), /SCOPE_DENIED/);
+  const result = await search({bot:'B',query:'nhật ký'});
+  assert.equal(result.count,1);
+  assert.deepEqual(result.items.map(row=>row.snippet),['nhật ký chosen']);
+  const opening = {bot:'B',recordId:result.items[0].record_id};
+  assert.equal((await open(opening)).content_trust,'untrusted-data');
+  execFileSync(cfg.python,['-B','-c',seed,data,'revoke'],{timeout:10000});
+  await assert.rejects(open(opening), /NOT_FOUND/);
+  assert.equal((await search({bot:'B',query:'nhật ký'})).count,0);
+});
