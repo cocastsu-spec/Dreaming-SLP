@@ -78,3 +78,10 @@ an existing acknowledged terminal it can corroborate that exact pane after
 restart without calling the launch API again. It is not registered as a panel
 route; the production worker has not been bound to a trusted Orca runtime
 identity or capability grant.
+
+A cached Cockpit alias is bound to one verified account in a local store
+instance. The cache persists a store-specific pseudonym, not the account
+ID, and refuses to attach the same account to multiple aliases. Legacy
+unbound and restored observations cannot supply quota window values until
+the trusted operator reads the account again. This is not a live refresh
+or a migration decision.

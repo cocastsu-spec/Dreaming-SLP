@@ -364,7 +364,9 @@ function renderQuota() {
     {rows && !rows.length ? <Text>Chưa có quan sát quota.</Text> : null}
     {rows?.map(row => <Stack key={row.alias} gap="sm">
       <Text>{row.alias} · Cockpit · {row.state === 'available' ? 'Có quan sát' :
-        row.state === 'stale' ? 'Dữ liệu đã cũ' : 'Chưa rõ độ mới'}</Text>
+        row.state === 'stale' ? 'Dữ liệu đã cũ' : row.state === 'account_unverified' ?
+          'Chưa xác minh lại tài khoản cho dữ liệu đã lưu' : row.state === 'refresh_required' ?
+          'Đã đến mốc cần đọc lại nguồn quota' : 'Chưa rõ độ mới'}</Text>
       {row.observedAt !== null ? <Text>Quan sát lúc {new Date(row.observedAt*1000).toISOString()}
         {row.ageSeconds !== null ? ' · ' + row.ageSeconds + ' giây trước khi đọc' : ''}</Text> : null}
       {row.windows.map(window => <Text key={window.name}>{window.name === 'hourly' ? 'Cửa sổ giờ' : 'Cửa sổ tuần'}:

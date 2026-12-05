@@ -135,3 +135,42 @@ class CockpitTests(unittest.TestCase):
             self.assertEqual((later["state"],later["observedAt"],later["windows"][0]["remainingPercent"]),
                              ("stale",100,10))
             self.assertNotIn("private-account",repr(later))
+
+    def test_quota_alias_cannot_change_accounts_or_duplicate_one_account(self):
+        with tempfile.TemporaryDirectory() as path:
+            db = Path(path)/"fixture.sqlite"
+            owner = Principal("human",frozenset({"quota.read@quota/human"}))
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            cache = QuotaCache(Store(db))
+            def get(alias, account, captured):
+                return parse_quota(payload(account=account,captured=captured),alias=alias,expected_account_id=account)
+            cache.record(writer,"human",get("work","private-first-account",100),now=100)
+            with self.assertRaisesRegex(Rejected,"^QUOTA_ALIAS_ACCOUNT_MISMATCH$"):
+                cache.record(writer,"human",get("work","private-second-account",110),now=110)
+            with self.assertRaisesRegex(Rejected,"^QUOTA_ACCOUNT_ALIAS_CONFLICT$"):
+                cache.record(writer,"human",get("copy","private-first-account",110),now=110)
+            cache.record(writer,"human",get("other","private-second-account",110),now=110)
+            self.assertEqual([(r["alias"],r["observedAt"]) for r in cache.overview(owner,"human",now=111)],
+                             [("other",110),("work",100)])
+            self.assertNotIn(b"private-first-account",db.read_bytes())
+            self.assertNotIn(b"private-second-account",db.read_bytes())
+
+    def test_legacy_and_restored_rows_hide_unverified_account_windows(self):
+        with tempfile.TemporaryDirectory() as path:
+            db = Path(path)/"fixture.sqlite"
+            owner = Principal("human",frozenset({"quota.read@quota/human"}))
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            store = Store(db)
+            with store.transaction() as conn:
+                conn.execute("""CREATE TABLE cockpit_quota_view (viewer TEXT,alias TEXT,
+                             observed_at INTEGER,windows TEXT,PRIMARY KEY(viewer,alias))""")
+                conn.execute("INSERT INTO cockpit_quota_view VALUES(?,?,?,?)",
+                             ("human","work",100,'[["hourly",95,null]]'))
+            cache = QuotaCache(store)
+            obs = cache.overview(owner,"human",now=110)[0]
+            self.assertEqual((obs["state"],obs["windows"],obs["needsRefresh"]),("account_unverified",[],True))
+            capture = parse_quota(payload(captured=100),alias="work",expected_account_id="private-account")
+            cache.record(writer,"human",capture,now=110)
+            self.assertEqual(cache.overview(owner,"human",now=110)[0]["state"],"refresh_required")
+            store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
+            self.assertEqual(cache.overview(owner,"human",now=110)[0],obs)

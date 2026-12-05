@@ -1,5 +1,6 @@
 """Read-only Cockpit CLI interoperability; no vendor code or credential access."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hmac
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ class QuotaReceipt:
     observed_at: int | None = None
     reset_at: int | None = None
     windows: tuple[QuotaWindow, ...] = ()
+    _account_id: str | None = field(default=None, repr=False, compare=False)
 
     def observation(self, *, models, priority, excluded=False):
         earliest_reset = min((w.reset_at for w in self.windows if w.reset_at is not None), default=None)
@@ -62,6 +64,10 @@ class QuotaCache:
             db.execute("""CREATE TABLE IF NOT EXISTS cockpit_quota_view (
                 viewer TEXT NOT NULL, alias TEXT NOT NULL, observed_at INTEGER NOT NULL,
                 windows TEXT NOT NULL, PRIMARY KEY(viewer,alias))""")
+            fields = {row["name"] for row in db.execute("PRAGMA table_info(cockpit_quota_view)")}
+            for name in ("source_instance", "account_tag"):
+                if name not in fields:
+                    db.execute(f"ALTER TABLE cockpit_quota_view ADD COLUMN {name} TEXT")
 
     @staticmethod
     def _scope(viewer):
@@ -72,7 +78,9 @@ class QuotaCache:
     def record(self, actor, viewer, receipt, *, now):
         self.store._authorize(actor,"quota.write",self._scope(viewer))
         if (type(receipt) is not QuotaReceipt or not isinstance(receipt.alias,str) or not _LABEL.fullmatch(receipt.alias) or
-            receipt.state!="available" or type(now) is not int or type(receipt.observed_at) is not int or
+            receipt.state!="available" or not isinstance(receipt._account_id,str) or
+            not _ACCOUNT.fullmatch(receipt._account_id) or receipt._account_id.startswith("-") or
+            type(now) is not int or type(receipt.observed_at) is not int or
             not 0<=receipt.observed_at<=now<=253402300799 or type(receipt.windows) is not tuple or
             not 1<=len(receipt.windows)<=2):
             raise Rejected("QUOTA_OBSERVATION_UNVERIFIED")
@@ -86,31 +94,43 @@ class QuotaCache:
             names.add(window.name)
         windows=canonical([[w.name,w.remaining_percent,w.reset_at] for w in sorted(receipt.windows,key=lambda w:w.name)])
         with self.store.transaction() as db:
-            prior=db.execute("SELECT observed_at,windows FROM cockpit_quota_view WHERE viewer=? AND alias=?",
-                             (viewer,receipt.alias)).fetchone()
-            if prior:
+            instance = self.store.instance(db)
+            tag = hmac.digest(bytes.fromhex(instance), receipt._account_id.encode("ascii"), "sha256").hex()
+            prior=db.execute("""SELECT observed_at,windows,account_tag,source_instance FROM cockpit_quota_view
+                                WHERE viewer=? AND alias=?""",(viewer,receipt.alias)).fetchone()
+            if prior and prior["source_instance"] == instance:
+                if prior["account_tag"] != tag:
+                    raise Rejected("QUOTA_ALIAS_ACCOUNT_MISMATCH")
                 if receipt.observed_at < prior["observed_at"]:
                     raise Rejected("STALE_OBSERVATION")
                 if receipt.observed_at == prior["observed_at"]:
                     if windows!=prior["windows"]:
                         raise Rejected("QUOTA_OBSERVATION_CONFLICT")
                     return
-            elif db.execute("SELECT COUNT(*) FROM cockpit_quota_view WHERE viewer=?",(viewer,)).fetchone()[0]>=30:
+            elif not prior and db.execute("SELECT COUNT(*) FROM cockpit_quota_view WHERE viewer=?",
+                                         (viewer,)).fetchone()[0]>=30:
                 raise Rejected("CAPACITY")
-            db.execute("""INSERT INTO cockpit_quota_view VALUES(?,?,?,?)
-                ON CONFLICT(viewer,alias) DO UPDATE SET observed_at=excluded.observed_at,windows=excluded.windows""",
-                       (viewer,receipt.alias,receipt.observed_at,windows))
+            other = db.execute("""SELECT 1 FROM cockpit_quota_view WHERE viewer=? AND account_tag=? AND
+                                  source_instance=? AND alias<>?""",(viewer,tag,instance,receipt.alias)).fetchone()
+            if other:
+                raise Rejected("QUOTA_ACCOUNT_ALIAS_CONFLICT")
+            db.execute("""INSERT INTO cockpit_quota_view(viewer,alias,observed_at,windows,source_instance,account_tag)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(viewer,alias) DO UPDATE SET observed_at=excluded.observed_at,
+                windows=excluded.windows,source_instance=excluded.source_instance,account_tag=excluded.account_tag""",
+                       (viewer,receipt.alias,receipt.observed_at,windows,instance,tag))
 
     def overview(self, actor, viewer, *, now):
         self.store._authorize(actor,"quota.read",self._scope(viewer))
         if actor.subject!=viewer:
             raise Rejected("SCOPE_DENIED")
         with self.store.transaction() as db:
-            rows=db.execute("SELECT alias,observed_at,windows FROM cockpit_quota_view WHERE viewer=? ORDER BY alias",
-                            (viewer,)).fetchall()
-        return [QuotaReceipt(row["alias"],"available",observed_at=row["observed_at"],
-                             windows=tuple(QuotaWindow(*w) for w in json.loads(row["windows"]))).summary(now=now)
-                for row in rows]
+            instance = self.store.instance(db)
+            rows=db.execute("""SELECT alias,observed_at,windows,source_instance,account_tag
+                               FROM cockpit_quota_view WHERE viewer=? ORDER BY alias""",(viewer,)).fetchall()
+        return [(QuotaReceipt(row["alias"],"available",observed_at=row["observed_at"],
+                              windows=tuple(QuotaWindow(*w) for w in json.loads(row["windows"])))
+                 if row["source_instance"] == instance and row["account_tag"] else
+                 QuotaReceipt(row["alias"],"account_unverified")).summary(now=now) for row in rows]
 
 
 def _unique_pairs(pairs):
@@ -171,7 +191,7 @@ def parse_quota(raw, *, alias, expected_account_id):
         return QuotaReceipt(alias, "quota_unknown")
     # Reset is a wake hint only; the next observation must confirm positive quota.
     return QuotaReceipt(alias, "available", min(w.remaining_percent for w in windows), observed_at,
-                        max(resets) if resets else None,tuple(windows))
+                        max(resets) if resets else None,tuple(windows),_account_id=expected_account_id)
 
 
 class CockpitQuota:
