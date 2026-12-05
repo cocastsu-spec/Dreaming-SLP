@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, fromKernelSnapshot,
+import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
   observeTimelineHead, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
@@ -207,4 +207,22 @@ test('File Changes can page past thirty without keeping files from a prior Run, 
   }
   assert.equal(fileChangesPage(receipt, scope, 2),null);
   assert.equal(fileChangesPage({...scope, committed:[], pending:[]}, scope, 0).pages,1);
+});
+
+test('Peer display filter never returns rows from another Run or generation', () => {
+  const selection = {runId:'run-A',generation:2,status:'OPEN',taskRows:[
+    {taskId:'A',peer:'pA',status:'IN_PROGRESS',attempt:2},
+    {taskId:'B',peer:'pB',status:'ACCEPTED',attempt:1},
+  ]};
+  const active = {id:'pA',runId:'run-A',generation:2,taskId:'A',peer:'pA',attempt:2,
+    execution:'RUNNING',connectivity:'CONNECTED'};
+  const stopped = {...active,id:'pB',taskId:'B',peer:'pB',attempt:1,execution:'ACCEPTED',
+    connectivity:'DISCONNECTED'};
+  const rows = Object.freeze([Object.freeze(active),Object.freeze(stopped),
+    {...active,id:'foreign',runId:'run-B'}, {...active,id:'old-generation',generation:1}]);
+  assert.deepEqual(filterActivityRows(rows,selection,'all').map(row => row.id),['pA','pB']);
+  assert.deepEqual(filterActivityRows(rows,selection,'stoppable'),[active]);
+  assert.deepEqual(filterActivityRows(rows,selection,'attention'),[stopped]);
+  assert.deepEqual(filterActivityRows(rows,{...selection,status:'STOP_FENCED'},'stoppable'),[]);
+  assert.deepEqual(filterActivityRows(rows,null,'all'),[]);
 });

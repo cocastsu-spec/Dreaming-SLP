@@ -519,3 +519,28 @@ cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
   assert.deepEqual(saved[requestId].paths,payload.paths);
   assert.deepEqual((await call('snapshot',{run:b})).state.taskRequests,{});
 });
+
+test('Peer filter persists across worker registration without changing Run storage', async () => {
+  const storage = new Map([['portable.runs.v1',['keep-run']]]);
+  const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
+  const open = () => {
+    const routes = new Map();
+    register({panels:{handle:(key, fn) => routes.set(key,fn)},
+      storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},{});
+    return (route,input,context=ctx) => routes.get('dreaming.'+route)(input,context);
+  };
+  const call = open();
+  assert.deepEqual(await call('activityFilter',{}),{mode:'all'});
+  await assert.rejects(call('setActivityFilter',{mode:'stoppable',run:'keep-run'}),/VALIDATION/);
+  await assert.rejects(call('setActivityFilter',{mode:'other'}),/VALIDATION/);
+  await assert.rejects(call('setActivityFilter',{mode:'stoppable'},
+    {panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
+  assert.equal(storage.size,1);
+  assert.deepEqual(await call('setActivityFilter',{mode:'stoppable'}),{mode:'stoppable'});
+  assert.deepEqual(await open()('activityFilter',{}),{mode:'stoppable'});
+  assert.deepEqual(storage.get('portable.runs.v1'),['keep-run']);
+  const key = [...storage.keys()].find(key => key !== 'portable.runs.v1');
+  storage.set(key,{legacy:true});
+  assert.deepEqual(await open()('activityFilter',{}),{mode:'all'});
+  assert.deepEqual(storage.get(key),{legacy:true});
+});

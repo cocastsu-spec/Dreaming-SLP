@@ -11,6 +11,8 @@ const KEY = 'portable.runs.v1';
 const CREATE_KEY = 'portable.run-create.v1';
 const BOTS_KEY = 'portable.bots.v1';
 const BOT_CREATE_KEY = 'portable.bot-create.v1';
+const ACTIVITY_PREF_KEY = 'portable.activity-filter.v1';
+const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
 const LIMIT = 1024 * 1024;
 const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
 
@@ -251,6 +253,24 @@ export function register(orca, cfg) {
     } catch {return {registered: true, backend: 'unavailable'};}
   }
   return [
+    orca.panels.handle('dreaming.activityFilter', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length)
+        throw new Error('VALIDATION');
+      const saved = await orca.storage.get(ACTIVITY_PREF_KEY);
+      checkContext(ctx);
+      return {mode:ACTIVITY_FILTERS.has(saved) ? saved : 'all'};
+    }),
+    orca.panels.handle('dreaming.setActivityFilter', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'mode' || !ACTIVITY_FILTERS.has(input.mode))
+        throw new Error('VALIDATION');
+      await orca.storage.set(ACTIVITY_PREF_KEY,input.mode);
+      checkContext(ctx);
+      if (await orca.storage.get(ACTIVITY_PREF_KEY) !== input.mode) throw new Error('PREFERENCE_NOT_CONFIRMED');
+      checkContext(ctx);
+      return {mode:input.mode};
+    })),
     orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
     orca.panels.handle('dreaming.quotaOverview', async (input, ctx) => {
       checkContext(ctx);

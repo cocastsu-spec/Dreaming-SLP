@@ -68,6 +68,14 @@ export function peerStopInput(row, selection) {
   return {run: row.runId, generation: row.generation, taskId: row.taskId, peer: row.peer, attempt: row.attempt};
 }
 
+export function filterActivityRows(rows, selection, mode) {
+  if (!selection) return [];
+  return rows.filter(row => row.runId === selection.runId && row.generation === selection.generation &&
+    (mode === 'stoppable' ? peerStopInput(row, selection) !== null :
+      mode === 'attention' ? !!row.attention || row.connectivity !== 'CONNECTED' ||
+        ['WAITING','REVISION_REQUIRED','STOPPING','RECOVERING'].includes(row.execution) : true));
+}
+
 export function fromKernelSnapshot(snapshot) {
   const runId = snapshot.stream.slice('run/'.length);
   const projected = Object.entries(snapshot.state.tasks).flatMap(([taskId, task]) => {

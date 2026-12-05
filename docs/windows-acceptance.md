@@ -300,3 +300,7 @@ worker uses actual wall time per sweep and rejects `--at`; one-shot
 `tick` is for injected times. Verify the stored occurrence and the Bot's
 Run ledger after restarting the worker. For the installed Windows sleep
 case, use real Windows sleep/resume and collect separate timestamps.
+
+### Peer filter persistence
+
+In the installed panel, choose a Run with an active and a non-stoppable Peer. Use the keyboard to cycle the Peer filter buttons and confirm the written filter label and rendered Peer list agree. Reopen the panel and verify the choice remains; select a second Run and confirm none of the first Run's Peer rows or Stop controls remain. Restore **Tất cả Peer** and verify the task/Run states did not change. The portable worker tests cover preference readback and selection scoping, not native keyboard focus, rendering, or live Stop.

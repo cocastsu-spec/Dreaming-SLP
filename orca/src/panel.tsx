@@ -1,5 +1,5 @@
 import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -26,6 +26,9 @@ const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
 const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
+const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', attention:'Peer cần chú ý'} as const
+type ActivityFilter = keyof typeof filters
+const activityFilter = atom<ActivityFilter>('all')
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
@@ -149,6 +152,10 @@ async function refresh() {
   }
   set(runs, available)
   await refreshRunSelection(read(selectedRun), available, {select: selectRun, clear: clearRunSelection})
+  try {
+    const preference = await plugin.request('dreaming.activityFilter', {})
+    if (Object.hasOwn(filters,preference.mode)) set(activityFilter, preference.mode)
+  } catch { /* Preferences must not block loading or modify Run state. */ }
   set(bots, await plugin.request('dreaming.bots', {}))
   const pending = await plugin.request('dreaming.pendingCreate', {})
   set(pendingCreate, pending)
@@ -166,10 +173,23 @@ async function refreshPendingBot() {
 export function setup() { void act(refresh) }
 
 export default function Panel() {
+  const overview = read(runOverview)
+  const mode = read(activityFilter)
+  const visibleActivity = filterActivityRows(read(activity),overview,mode)
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
-    {read(activity).map(row => <Row key={row.runId + ":" + row.id} gap="sm">
+    {overview ? <Stack gap="sm">
+      <Text>Bộ lọc Peer của Run đang chọn: {filters[mode]}</Text>
+      <Row gap="sm">{(Object.keys(filters) as ActivityFilter[]).map(value =>
+        <Button key={value} disabled={read(busy) || value === mode} onPress={() => void act(async () => {
+          const reply = await plugin.request('dreaming.setActivityFilter',{mode:value})
+          if (reply.mode !== value) throw new Error('PREFERENCE_NOT_CONFIRMED')
+          set(activityFilter,value)
+        })}>{filters[value]}</Button>)}</Row>
+      {!visibleActivity.length ? <Text>Không có Peer trong bộ lọc này.</Text> : null}
+    </Stack> : null}
+    {visibleActivity.map(row => <Row key={row.runId + ":" + row.id} gap="sm">
       <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
       {peerStopInput(row, read(runOverview))
         ? <Button disabled={read(busy)} onPress={() => void act(async () => {
