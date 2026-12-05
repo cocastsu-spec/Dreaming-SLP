@@ -445,9 +445,11 @@ function renderPeerTools(run: string, taskId: string) {
           const reply = await plugin.request('dreaming.mcpRevokePeerTool',
             {run,taskId,peer,attempt,generation,sequence,server,name,revision})
           if (reply.run !== run || reply.taskId !== taskId || reply.peer !== peer || reply.server !== server ||
-              reply.name !== name || reply.revision !== revision+1 || reply.status !== 'REVOKED')
+              reply.name !== name || reply.revision !== revision+1 || reply.status !== 'REVOKED' ||
+              !Number.isSafeInteger(reply.queuedDenied) || reply.queuedDenied < 0)
             throw new Error('MCP_REVOKE_UNVERIFIED')
-          set(status,'Đã thu hồi quyền MCP. Yêu cầu chưa gửi sẽ bị chặn; chưa xác nhận dừng yêu cầu đã gửi.')
+          set(status,'Đã thu hồi quyền MCP và chặn ' + reply.queuedDenied +
+            ' yêu cầu còn trong hàng đợi. Không xác nhận dừng yêu cầu đã gửi.')
         })}>Xác nhận thu hồi</Button>
         <Button disabled={read(busy)} onPress={() => set(revokeToolDraft,null)}>Hủy</Button>
       </Row>

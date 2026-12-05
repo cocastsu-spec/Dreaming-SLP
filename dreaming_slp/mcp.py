@@ -428,9 +428,15 @@ class ToolFabric:
                 """,(scope,peer,server,name,revision)).fetchone()
             if result is None:
                 raise Rejected("STALE_MCP_GRANT")
+            # Calls not yet claimed are safe to close now. An in-flight or
+            # uncertain call may already have had an effect; leave it alone.
+            denied = db.execute("""
+                UPDATE mcp_calls SET status='denied'
+                 WHERE scope=? AND actor=? AND server=? AND name=? AND status='queued'
+                """,(scope,peer,server,name)).rowcount
             self._audit(db,scope,actor,"revoke",peer+"/"+server+"/"+name,result["revision"])
             return {"run":run,"taskId":task_id,"peer":peer,"server":server,"name":name,
-                    "revision":result["revision"],"status":"REVOKED"}
+                    "revision":result["revision"],"status":"REVOKED","queuedDenied":denied}
 
     def schema(self, actor, scope, ref):
         self._scope(actor, "discover", scope)

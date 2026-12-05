@@ -324,3 +324,43 @@ for line in sys.stdin:
         done=self.fabric.finish(self.worker,self.scope,call,token,outcome="completed",result="x"*(81*1024))
         self.assertEqual(done["status"],"result_omitted")
         self.assertIsNone(self.fabric.claim(self.peer,self.scope,call,self.args)[1])
+
+    def test_assignment_revocation_fences_only_queued_calls_before_real_stdio(self):
+        from dreaming_slp.bridge import dispatch
+        from dreaming_slp.kernel import Kernel
+
+        kernel = Kernel(self.fabric.store)
+
+        def apply(subject, action, sequence, **payload):
+            actor = Principal(subject, frozenset({action+"@"+self.scope}))
+            return kernel.command(actor,"R",action,{"version":sequence,"generation":1,
+                                  "key":action,"payload":payload})
+
+        apply("owner","CreateRun",0,lead="lead",supervisor="supervisor",objective="Fixture")
+        apply("lead","AddTask",1,taskId="T",criteria=["review"],dependencies=[],
+              contract={"goal":"fixture","scope":"local","output":"receipt"})
+        apply("lead","Assign",2,taskId="T",peer="peer",reviewer="reviewer",worktree="work")
+        a_log, a = self.connect("A")
+        b_log, b = self.connect("B")
+        with a, b:
+            ref_a, = self.fabric.register(self.lead,self.scope,"A",a.catalog(),version="1")
+            ref_b, = self.fabric.register(self.lead,self.scope,"B",b.catalog(),version="1")
+            self.grant(ref_a)
+            revision = self.grant(ref_b)
+            unaffected = self.fabric.enqueue(self.peer,self.scope,ref_a,"unaffected",self.args)["callId"]
+            queued = self.fabric.enqueue(self.peer,self.scope,ref_b,"queued",self.args)["callId"]
+            started = self.fabric.enqueue(self.peer,self.scope,ref_b,"started",self.args)["callId"]
+            _, held = self.fabric.claim(self.peer,self.scope,started,self.args)
+            self.assertIsNotNone(held)
+            owner = Principal("owner",frozenset({"mcp.revoke_assignment@"+self.scope}))
+            result = dispatch(self.fabric.store,owner,{"schemaVersion":1,"stream":self.scope,
+                "operation":"McpRevokePeerTool","body":{"taskId":"T","peer":"peer","attempt":1,"sequence":3,
+                "generation":1,"server":"B","name":"read","revision":revision}})
+            self.assertEqual(result["queuedDenied"],1)
+            reopened = ToolFabric(Store(self.path))
+            self.assertEqual(reopened.status(self.peer,self.scope,started)["status"],"in_flight")
+            self.assertEqual(reopened.status(self.peer,self.scope,queued)["status"],"denied")
+            self.assertEqual(reopened.dispatch_local(self.peer,self.worker,self.scope,queued,self.args,b)["status"],"denied")
+            self.assertEqual(reopened.dispatch_local(self.peer,self.worker,self.scope,unaffected,self.args,a)["status"],"completed")
+        self.assertFalse(b_log.exists())
+        self.assertEqual(a_log.read_text(encoding="utf-8").splitlines(),["A"])

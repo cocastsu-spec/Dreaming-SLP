@@ -337,7 +337,7 @@ for scope, subject, server in [('run/'+sys.argv[2],'peer1','A'),('run/'+sys.argv
   const {run:_run, ...body} = revoke;
   assert.equal(role('foreign',first,['mcp.revoke_assignment'],'McpRevokePeerTool',body).error,'SCOPE_DENIED');
   const revoked=await human('mcpRevokePeerTool',revoke);
-  assert.deepEqual(revoked,{run,taskId,peer,server:'B',name:'read',revision:2,status:'REVOKED'});
+  assert.deepEqual(revoked,{run,taskId,peer,server:'B',name:'read',revision:2,status:'REVOKED',queuedDenied:1});
   await assert.rejects(human('mcpRevokePeerTool',revoke),/STALE_MCP_GRANT/);
   assert.deepEqual((await human('mcpPeerTools',{run,taskId})).tools,
     [{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},{server:'B',name:'read',revision:2,status:'REVOKED'}]);
@@ -349,6 +349,7 @@ from dreaming_slp.store import Principal, Store
 fabric = ToolFabric(Store(Path(sys.argv[1]) / 'dreaming-slp.sqlite'))
 scope = 'run/' + sys.argv[2]
 caller = Principal('peer1',frozenset({'mcp.invoke@'+scope}))
+assert fabric.status(caller,scope,sys.argv[3])['status'] == 'denied'
 receipt, token = fabric.claim(caller,scope,sys.argv[3],{})
 assert token is None
 print(receipt['status'])
