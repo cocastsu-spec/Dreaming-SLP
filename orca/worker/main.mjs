@@ -167,7 +167,13 @@ export function register(orca, cfg) {
     }
     return row;
   }
-  const taskIntentKey = run => 'portable.task-submit.v1.' + run;
+  const taskIntentKey = run => 'portable.task-submit.v2.' + run;
+  async function taskContext(run, signal) {
+    const value = await bridge(cfg,run,'Snapshot',{taskSubmission:true},signal);
+    if (value.stream !== 'run/' + run || typeof value.storeInstance !== 'string' ||
+        !/^[a-f0-9]{32}$/.test(value.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
+    return value;
+  }
   function taskPayload(input) {
     if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
         typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
@@ -182,11 +188,12 @@ export function register(orca, cfg) {
     if (Buffer.byteLength(JSON.stringify(task)) > 61 * 1024) throw new Error('TOO_LARGE');
     return task;
   }
-  async function taskIntent(run) {
+  async function taskIntent(run,instance) {
     const row = await orca.storage.get(taskIntentKey(run));
     if (row == null) return null;
-    if (row.run !== run) throw new Error('INVALID_TASK_INTENT');
-    return {run,...taskPayload(row)};
+    if (row.storeInstance !== instance) throw new Error('STORE_INSTANCE_CHANGED');
+    if (row.intent?.run !== run) throw new Error('INVALID_TASK_INTENT');
+    return {run,...taskPayload(row.intent)};
   }
   function observedTask(snapshot, task) {
     const requests = snapshot.state.taskRequests ?? {};
@@ -344,9 +351,9 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const pending = await taskIntent(input.run);
+      const current = await taskContext(input.run,ctx.signal);
+      const pending = await taskIntent(input.run,current.storeInstance);
       if (!pending) return null;
-      const current = await bridge(cfg,input.run,'Snapshot',{},ctx.signal);
       if (!observedTask(current,pending)) {
         // A fenced or closed Run cannot later commit the saved submission.
         if (!current.state.stopped && !current.state.completed &&
@@ -359,21 +366,21 @@ export function register(orca, cfg) {
       checkContext(ctx);
       const task = taskPayload(input);
       if (!(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const pending = await taskIntent(input.run);
+      const snapshot = await taskContext(input.run,ctx.signal);
+      const pending = await taskIntent(input.run,snapshot.storeInstance);
       if (pending && JSON.stringify(pending) !== JSON.stringify({run:input.run,...task})) {
         throw new Error('TASK_SUBMISSION_PENDING');
       }
-      const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
       if (!pending) {
         if (snapshot.state.stopped || snapshot.state.completed) throw new Error('RUN_CLOSED');
         if (Object.keys(snapshot.state.taskRequests ?? {}).length >= 500 && !observedTask(snapshot,task)) {
           throw new Error('CAPACITY');
         }
         // Preserve the exact payload privately before the request can reach the Kernel.
-        await orca.storage.set(taskIntentKey(input.run),{run:input.run,...task});
+        await orca.storage.set(taskIntentKey(input.run),{storeInstance:snapshot.storeInstance,intent:{run:input.run,...task}});
       }
       return (await bridge(cfg,input.run,'RequestTask',
-        {key:task.requestId,version:snapshot.sequence,generation:snapshot.generation,payload:task},ctx.signal)).data;
+        {key:task.requestId,version:snapshot.sequence,generation:snapshot.generation,payload:task,storeInstance:snapshot.storeInstance},ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
     orca.panels.handle('dreaming.pendingBotCreate', (input, ctx) => serialize(async () => {

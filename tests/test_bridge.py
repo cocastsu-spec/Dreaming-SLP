@@ -28,6 +28,23 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("Snapshot", {})["result"]["state"]["objective"], "Kiểm thử")
         self.assertEqual(len(self.request("Events", {"after": 0})["result"]), 1)
 
+    def test_task_submission_context_is_checked_inside_transaction_and_hidden_from_default_snapshot(self):
+        self.command.extend(["--grant", "RequestTask@run/R"])
+        create = {"key":"create","version":0,"generation":1,
+                  "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}}
+        self.assertTrue(self.request("CreateRun",create)["ok"])
+        self.assertNotIn("storeInstance", self.request("Snapshot",{})["result"])
+        before = self.request("Snapshot",{"taskSubmission":True})["result"]
+        body = {"key":"task","version":1,"generation":1,"storeInstance":"not-this-store",
+                "payload":{"requestId":"task","goal":"fixture","scope":"local","output":"receipt",
+                           "criteria":["one"],"paths":[]}}
+        self.assertEqual(self.request("RequestTask",body)["error"],"STORE_INSTANCE_CHANGED")
+        self.assertEqual(self.request("Snapshot",{"taskSubmission":True})["result"],before)
+        body["storeInstance"] = before["storeInstance"]
+        committed = self.request("RequestTask",body)
+        self.assertTrue(committed["ok"])
+        self.assertEqual(self.request("RequestTask",body),committed)
+
     def test_panel_can_neither_forge_principal_nor_read_another_run(self):
         self.assertEqual(self.request("Snapshot", {}, principal={"subject": "lead"})["error"], "VALIDATION")
         self.assertEqual(self.request("Snapshot", {}, stream="run/other")["error"], "SCOPE_DENIED")

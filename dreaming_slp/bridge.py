@@ -103,8 +103,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             raise Rejected("WORKTREE_HOST_UNCONFIGURED")
         from .worktree_changes import task_changes
         return task_changes(store,principal,run_id,body["taskId"],runbox_host)
-    if action == "Snapshot" and not body:
-        return store.snapshot(principal, stream)
+    if action == "Snapshot":
+        if not body:
+            return store.snapshot(principal, stream)
+        if set(body) == {"taskSubmission"} and body["taskSubmission"] is True:
+            return store.snapshot(principal, stream, include_instance=True)
+        raise Rejected("VALIDATION")
     if action == "AttemptTimeline":
         return Kernel(store).attempt_timeline(principal,run_id,body)
     if action == "GoalStatus":
@@ -115,6 +119,14 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         return store.events(principal, stream, **body)
     if action not in OPERATIONS or action == "read":
         raise Rejected("UNSUPPORTED")
+    if action == "RequestTask" and "storeInstance" in body:
+        store._authorize(principal, action, stream)
+        expected = body["storeInstance"]
+        body = {key:value for key,value in body.items() if key != "storeInstance"}
+        with store.transaction() as db:
+            if expected != store.instance(db):
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            return Kernel(store).command(principal,run_id,action,body,connection=db)
     return Kernel(store).command(principal, run_id, action, body,
                                  settle_unsent_stop=action in {"StopRun","StopPeer"})
 

@@ -30,6 +30,7 @@ class Store:
             if schema not in (0, 1, 2):
                 raise Rejected("UNSUPPORTED_SCHEMA")
             for sql in (
+                "CREATE TABLE IF NOT EXISTS store_identity (slot INTEGER PRIMARY KEY CHECK(slot=1), nonce TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS aggregates (stream TEXT PRIMARY KEY, version INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS receipts (actor TEXT, stream TEXT, action TEXT, key TEXT, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor, stream, action, key))",
                 "CREATE TABLE IF NOT EXISTS events (stream TEXT, seq INTEGER, event TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(stream, seq))",
@@ -37,6 +38,8 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS effects (id TEXT PRIMARY KEY, stream TEXT NOT NULL, generation INTEGER NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, claim TEXT)",
             ):
                 db.execute(sql)
+            if not db.execute("SELECT 1 FROM store_identity WHERE slot=1").fetchone():
+                db.execute("INSERT INTO store_identity VALUES(1,?)", (uuid4().hex,))
             if schema == 1:
                 for row in db.execute("SELECT stream,state FROM aggregates WHERE stream LIKE 'run/%'"):
                     state = json.loads(row["state"])
@@ -116,10 +119,22 @@ class Store:
             rows = db.execute("SELECT event,body FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT ?", (stream, after, limit))
             return [{"type": row["event"], **json.loads(row["body"])} for row in rows]
 
-    def snapshot(self, actor, stream):
+    @staticmethod
+    def instance(db):
+        return db.execute("SELECT nonce FROM store_identity WHERE slot=1").fetchone()[0]
+
+    def rotate_restored_instance(self, actor):
+        self._authorize(actor,"checkpoint.restore","system")
+        with self.transaction() as db:
+            db.execute("UPDATE store_identity SET nonce=? WHERE slot=1", (uuid4().hex,))
+
+    def snapshot(self, actor, stream, *, include_instance=False):
         self._authorize(actor, "read", stream)
         with self.transaction() as db:
             row = db.execute("SELECT * FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if row is None:
                 raise Rejected("NOT_FOUND")
-            return {"stream": stream, "sequence": row["version"], "generation": row["generation"], "state": json.loads(row["state"])}
+            result = {"stream": stream, "sequence": row["version"], "generation": row["generation"], "state": json.loads(row["state"])}
+            if include_instance:
+                result["storeInstance"] = self.instance(db)
+            return result

@@ -468,14 +468,14 @@ test('Task submission survives worker restart before send and after commit witho
   const cfg = {python:process.env.TEST_PYTHON ??
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim(),data,source:process.cwd()};
   const base = {panel:{surface:'panel',contributionId:'slp-control'}};
-  function worker(failBeforeSend = false) {
+  function worker(failBeforeSend = false, overrideCfg = cfg) {
     const routes = new Map();
     register({panels:{handle:(key,fn) => routes.set(key,fn)},storage:{
       get:key => storage.get(key), set(key,value) {
         storage.set(key,value);
-        if (failBeforeSend && key.startsWith('portable.task-submit.v1.')) controller.abort();
+        if (failBeforeSend && key.startsWith('portable.task-submit.v2.')) controller.abort();
       },
-    }},cfg);
+    }},overrideCfg);
     return (name,body,context=base) => routes.get('dreaming.'+name)(body,context);
   }
   let call = worker(true);
@@ -491,6 +491,23 @@ test('Task submission survives worker restart before send and after commit witho
   assert.deepEqual((await call('snapshot',{run:a})).state.taskRequests,{});
   assert.equal(await call('pendingTaskRequest',{run:b}),null);
   assert.deepEqual(await call('pendingTaskRequest',{run:a}),payload);
+  const clonedData = join(data,'copy');
+  await mkdir(clonedData);
+  execFileSync(cfg.python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.store import Principal,Store
+from dreaming_slp.checkpoints import Checkpoints
+source, dest = map(Path,sys.argv[1:])
+actor = Principal("fixture",frozenset({"checkpoint.capture@system","checkpoint.restore@system","memory.backup@system"}))
+cp = Checkpoints(Store(source/"dreaming-slp.sqlite"),source/"checkpoints")
+cp.capture(actor,"snapshot")
+cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
+`,data,clonedData],{timeout:10000});
+  const clone = worker(false,{...cfg,data:clonedData});
+  await assert.rejects(clone('pendingTaskRequest',{run:a}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(clone('requestTask',payload),/STORE_INSTANCE_CHANGED/);
+  assert.deepEqual((await clone('snapshot',{run:a})).state.taskRequests,{});
   await assert.rejects(call('requestTask',{...payload,requestId:await call('requestTaskId',{})}),/TASK_SUBMISSION_PENDING/);
   await assert.rejects(call('requestTask',{...payload,paths:[]}),/TASK_SUBMISSION_PENDING/);
   assert.equal((await call('requestTask',payload)).requestId,requestId);

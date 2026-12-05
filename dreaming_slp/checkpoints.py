@@ -169,6 +169,7 @@ class Checkpoints:
             with closing(sqlite3.connect(staged)) as audit:
                 audited = _audit(audit)
             staged_store = Store(staged)
+            staged_store.rotate_restored_instance(actor)
             restored = Memory(staged_store)
             skills = SkillRegistry(staged_store)
             automation = Automation(staged_store)

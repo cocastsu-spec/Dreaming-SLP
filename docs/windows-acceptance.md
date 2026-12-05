@@ -252,4 +252,8 @@ After a durable commit whose acknowledgment was not seen, reopening must
 show the existing request in the same Run, without submitting again. Use a
 second Run as a scope control. A Node restart fixture covers the worker
 contract; keep actual installed storage and renderer restart as separate
-evidence. Keep private paths and the submission journal out of public logs.
+evidence. Restore a copy of the exact Run in a separate data directory and
+verify the same pending journal cannot open or submit into the copy. The
+supported restore command gives the copy a different store identity; do not
+use a manual database file copy as a replacement for that command. Keep
+private paths and the submission journal out of public logs.
