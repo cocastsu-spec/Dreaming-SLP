@@ -174,3 +174,25 @@ class CockpitTests(unittest.TestCase):
             self.assertEqual(cache.overview(owner,"human",now=110)[0]["state"],"refresh_required")
             store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
             self.assertEqual(cache.overview(owner,"human",now=110)[0],obs)
+
+    def test_failed_capture_does_not_refresh_data_or_override_newer_confirmation(self):
+        with tempfile.TemporaryDirectory() as path:
+            store = Store(Path(path)/"fixture.sqlite")
+            owner = Principal("human",frozenset({"quota.read@quota/human"}))
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            cache = QuotaCache(store)
+            receipt = parse_quota(payload(captured=100),alias="work",expected_account_id="private-account")
+            cache.record(writer,"human",receipt,now=105,started_ns=100)
+            def fail(when, account="private-account", alias="work"):
+                cache.record_check_failure(writer,"human",alias=alias,account_id=account,
+                                           started_ns=when,state="timeout")
+            fail(300,"neighbor-account")
+            fail(300,alias="unknown")
+            self.assertNotIn("lastCheckFailure",cache.overview(owner,"human",now=105)[0])
+            fail(200)
+            old = cache.overview(owner,"human",now=105)[0]
+            self.assertEqual((old["observedAt"],old["lastCheckFailure"],old["needsRefresh"]),(100,"timeout",True))
+            cache.record(writer,"human",receipt,now=106,started_ns=300)
+            fail(250)
+            self.assertNotIn("lastCheckFailure",cache.overview(owner,"human",now=106)[0])
+            self.assertEqual(cache.overview(owner,"human",now=106)[0]["ageSeconds"],6)

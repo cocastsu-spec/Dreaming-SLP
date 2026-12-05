@@ -14,6 +14,8 @@ from .store import Rejected, canonical
 
 _MAX = 64 * 1024
 _LABEL = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
+_CAPTURE_FAILURES = frozenset({"stale","failed","unavailable","invalid_response","account_mismatch",
+                              "freshness_unknown","quota_unknown","cli_unavailable","timeout","refresh_required"})
 _ACCOUNT = re.compile(r"[a-zA-Z0-9_.@:-]{1,180}\Z")
 
 
@@ -65,9 +67,10 @@ class QuotaCache:
                 viewer TEXT NOT NULL, alias TEXT NOT NULL, observed_at INTEGER NOT NULL,
                 windows TEXT NOT NULL, PRIMARY KEY(viewer,alias))""")
             fields = {row["name"] for row in db.execute("PRAGMA table_info(cockpit_quota_view)")}
-            for name in ("source_instance", "account_tag"):
+            for name,sql_type in (("source_instance","TEXT"),("account_tag","TEXT"),
+                                  ("check_started_ns","INTEGER"),("check_state","TEXT")):
                 if name not in fields:
-                    db.execute(f"ALTER TABLE cockpit_quota_view ADD COLUMN {name} TEXT")
+                    db.execute(f"ALTER TABLE cockpit_quota_view ADD COLUMN {name} {sql_type}")
 
     @staticmethod
     def _scope(viewer):
@@ -75,7 +78,38 @@ class QuotaCache:
             raise Rejected("VALIDATION")
         return "quota/"+viewer
 
-    def record(self, actor, viewer, receipt, *, now):
+    @staticmethod
+    def _tag(instance, account_id):
+        return hmac.digest(bytes.fromhex(instance), account_id.encode("ascii"), "sha256").hex()
+
+    @staticmethod
+    def _check_capture_stamp(started_ns):
+        if type(started_ns) is not int or not 0 < started_ns <= 2**63-1:
+            raise Rejected("VALIDATION")
+
+    @staticmethod
+    def _mark_check(db, viewer, alias, started_ns, state):
+        # If two timestamps ever tie, prefer successful confirmation.
+        db.execute("""UPDATE cockpit_quota_view SET check_started_ns=?,check_state=? WHERE viewer=? AND alias=?
+            AND (check_started_ns IS NULL OR check_started_ns<? OR (check_started_ns=? AND ?='confirmed'))""",
+            (started_ns,state,viewer,alias,started_ns,started_ns,state))
+
+    def record_check_failure(self, actor, viewer, *, alias, account_id, started_ns, state):
+        self.store._authorize(actor,"quota.write",self._scope(viewer))
+        if (not isinstance(alias,str) or not _LABEL.fullmatch(alias) or
+                not isinstance(account_id,str) or not _ACCOUNT.fullmatch(account_id) or account_id.startswith("-") or
+                not isinstance(state,str) or state not in _CAPTURE_FAILURES):
+            raise Rejected("VALIDATION")
+        self._check_capture_stamp(started_ns)
+        with self.store.transaction() as db:
+            instance = self.store.instance(db)
+            exact = db.execute("""SELECT 1 FROM cockpit_quota_view
+                                  WHERE viewer=? AND alias=? AND account_tag=? AND source_instance=?""",
+                               (viewer,alias,self._tag(instance,account_id),instance)).fetchone()
+            if exact:
+                self._mark_check(db,viewer,alias,started_ns,state)
+
+    def record(self, actor, viewer, receipt, *, now, started_ns=None):
         self.store._authorize(actor,"quota.write",self._scope(viewer))
         if (type(receipt) is not QuotaReceipt or not isinstance(receipt.alias,str) or not _LABEL.fullmatch(receipt.alias) or
             receipt.state!="available" or not isinstance(receipt._account_id,str) or
@@ -84,6 +118,8 @@ class QuotaCache:
             not 0<=receipt.observed_at<=now<=253402300799 or type(receipt.windows) is not tuple or
             not 1<=len(receipt.windows)<=2):
             raise Rejected("QUOTA_OBSERVATION_UNVERIFIED")
+        if started_ns is not None:
+            self._check_capture_stamp(started_ns)
         names=set()
         for window in receipt.windows:
             if (type(window) is not QuotaWindow or window.name not in ("hourly","weekly") or window.name in names or
@@ -95,7 +131,7 @@ class QuotaCache:
         windows=canonical([[w.name,w.remaining_percent,w.reset_at] for w in sorted(receipt.windows,key=lambda w:w.name)])
         with self.store.transaction() as db:
             instance = self.store.instance(db)
-            tag = hmac.digest(bytes.fromhex(instance), receipt._account_id.encode("ascii"), "sha256").hex()
+            tag = self._tag(instance,receipt._account_id)
             prior=db.execute("""SELECT observed_at,windows,account_tag,source_instance FROM cockpit_quota_view
                                 WHERE viewer=? AND alias=?""",(viewer,receipt.alias)).fetchone()
             if prior and prior["source_instance"] == instance:
@@ -106,6 +142,8 @@ class QuotaCache:
                 if receipt.observed_at == prior["observed_at"]:
                     if windows!=prior["windows"]:
                         raise Rejected("QUOTA_OBSERVATION_CONFLICT")
+                    if started_ns is not None:
+                        self._mark_check(db,viewer,receipt.alias,started_ns,"confirmed")
                     return
             elif not prior and db.execute("SELECT COUNT(*) FROM cockpit_quota_view WHERE viewer=?",
                                          (viewer,)).fetchone()[0]>=30:
@@ -116,8 +154,13 @@ class QuotaCache:
                 raise Rejected("QUOTA_ACCOUNT_ALIAS_CONFLICT")
             db.execute("""INSERT INTO cockpit_quota_view(viewer,alias,observed_at,windows,source_instance,account_tag)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(viewer,alias) DO UPDATE SET observed_at=excluded.observed_at,
-                windows=excluded.windows,source_instance=excluded.source_instance,account_tag=excluded.account_tag""",
+                windows=excluded.windows,
+                check_started_ns=CASE WHEN source_instance=excluded.source_instance THEN check_started_ns END,
+                check_state=CASE WHEN source_instance=excluded.source_instance THEN check_state END,
+                source_instance=excluded.source_instance,account_tag=excluded.account_tag""",
                        (viewer,receipt.alias,receipt.observed_at,windows,instance,tag))
+            if started_ns is not None:
+                self._mark_check(db,viewer,receipt.alias,started_ns,"confirmed")
 
     def overview(self, actor, viewer, *, now):
         self.store._authorize(actor,"quota.read",self._scope(viewer))
@@ -125,12 +168,21 @@ class QuotaCache:
             raise Rejected("SCOPE_DENIED")
         with self.store.transaction() as db:
             instance = self.store.instance(db)
-            rows=db.execute("""SELECT alias,observed_at,windows,source_instance,account_tag
+            rows=db.execute("""SELECT alias,observed_at,windows,source_instance,account_tag,check_state
                                FROM cockpit_quota_view WHERE viewer=? ORDER BY alias""",(viewer,)).fetchall()
-        return [(QuotaReceipt(row["alias"],"available",observed_at=row["observed_at"],
-                              windows=tuple(QuotaWindow(*w) for w in json.loads(row["windows"])))
-                 if row["source_instance"] == instance and row["account_tag"] else
-                 QuotaReceipt(row["alias"],"account_unverified")).summary(now=now) for row in rows]
+        result = []
+        for row in rows:
+            current = row["source_instance"] == instance and row["account_tag"]
+            receipt = (QuotaReceipt(row["alias"],"available",observed_at=row["observed_at"],
+                        windows=tuple(QuotaWindow(*w) for w in json.loads(row["windows"])))
+                       if current else QuotaReceipt(row["alias"],"account_unverified"))
+            summary = receipt.summary(now=now)
+            failure = row["check_state"] if current and row["check_state"] in _CAPTURE_FAILURES else None
+            if failure:
+                summary["lastCheckFailure"] = failure
+                summary["needsRefresh"] = True
+            result.append(summary)
+        return result
 
 
 def _unique_pairs(pairs):

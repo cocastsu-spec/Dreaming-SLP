@@ -72,7 +72,7 @@ const goalLabels: Record<string,string> = {
   STOPPED: 'Run đã dừng, không phải hoàn thành',
 }
 type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: number | null,
-  ageSeconds: number | null, needsRefresh: boolean,
+  ageSeconds: number | null, needsRefresh: boolean, lastCheckFailure?: string,
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
 const quota = atom<QuotaRow[] | null>(null)
 type ProviderCell = {state:string, source:string | null, reason:string}
@@ -372,6 +372,8 @@ function renderQuota() {
       {row.windows.map(window => <Text key={window.name}>{window.name === 'hourly' ? 'Cửa sổ giờ' : 'Cửa sổ tuần'}:
         {' '}{window.remainingPercent}% còn lại tại lúc quan sát
         {window.resetAt !== null ? ' · mốc reset ' + new Date(window.resetAt*1000).toISOString() : ''}</Text>)}
+      {row.lastCheckFailure ? <Text>Lần đọc gần nhất không xác nhận được quota: {row.lastCheckFailure}.
+        Các số trên là quan sát đã lưu trước đó.</Text> : null}
       {row.needsRefresh ? <Text>Cần quan sát mới từ nguồn. Không tự đặt lại quota.</Text> : null}
     </Stack>)}
   </Stack>

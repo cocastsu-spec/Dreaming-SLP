@@ -33,14 +33,18 @@ def main():
         except UnicodeError:
             raise Rejected("VALIDATION") from None
         probe = CockpitQuota((str(args.cockpit),), directory=args.data, home=args.home)
+        started_ns = time.time_ns()
         receipt = probe.read(account_ref, alias=args.alias)
         now = int(time.time())
         result = receipt.summary(now=now)
+        writer = Principal("cockpit-quota-cli", frozenset({"quota.write@quota/human"}))
+        cache = QuotaCache(Store(db_path))
         if result["state"] != "available":
+            cache.record_check_failure(writer,"human",alias=args.alias,account_id=account_ref,
+                                       started_ns=started_ns,state=result["state"])
             print(json.dumps({"ok":False, "result":result}))
             return 2
-        writer = Principal("cockpit-quota-cli", frozenset({"quota.write@quota/human"}))
-        QuotaCache(Store(db_path)).record(writer, "human", receipt, now=now)
+        cache.record(writer, "human", receipt, now=now, started_ns=started_ns)
         print(json.dumps({"ok":True, "result":result}))
         return 0
     except Rejected as error:

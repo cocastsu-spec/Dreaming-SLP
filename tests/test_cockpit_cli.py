@@ -69,3 +69,14 @@ class CockpitCLITest(unittest.TestCase):
         self.assertEqual(self.read(data=missing)[1]["error"], "QUOTA_STORE_UNAVAILABLE")
         self.assertFalse(missing.exists())
         self.assertEqual(self.overview()[0]["observedAt"], self.at)
+
+    def test_operator_failure_is_visible_but_cannot_refresh_last_observation(self):
+        self.assertEqual(self.read()[0],0)
+        self.assertEqual(self.read(status="failed")[0],2)
+        reported = self.overview()[0]
+        self.assertEqual((reported["lastCheckFailure"],reported["observedAt"],reported["needsRefresh"]),
+                         ("failed",self.at,True))
+        self.assertEqual(reported["windows"][0]["remainingPercent"],35)
+        self.assertEqual(self.read()[0],0)
+        self.assertNotIn("lastCheckFailure",self.overview()[0])
+        self.assertEqual(self.overview()[0]["observedAt"],self.at)

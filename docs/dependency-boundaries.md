@@ -85,3 +85,9 @@ ID, and refuses to attach the same account to multiple aliases. Legacy
 unbound and restored observations cannot supply quota window values until
 the trusted operator reads the account again. This is not a live refresh
 or a migration decision.
+
+When a local operator check for a previously bound account fails, the panel
+marks that failure separately and preserves the source timestamp of the
+last known observation. A late check must not overwrite a more recent
+confirmation, a failure cannot create or rebind an account row, and the
+cached numbers are never presented as the latest check's result.
