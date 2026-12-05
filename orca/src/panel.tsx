@@ -79,9 +79,11 @@ type ProviderCell = {state:string, source:string | null, reason:string}
 const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
   observedVersion: string | null, versionPin: string}[]>([])
 
-type MemoryPreview = {record_id: string, subject: string, source_id: string, snippet: string, conflict: boolean}
+type MemoryPreview = {record_id: string, subject: string, source_id: string, source_revision: number,
+  effective_at: number, snippet: string, conflict: boolean}
 const memoryQuery = atom('')
-const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[]} | null>(null)
+const memoryDate = atom('')
+const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
 const memoryRecord = atom<{bot:string, subject:string, source_id:string, content:string} | null>(null)
 
 function clearMemory() {
@@ -342,6 +344,7 @@ export default function Panel() {
     {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
       clearMemory()
       set(memoryQuery, '')
+      set(memoryDate, '')
       const view = await plugin.request('dreaming.botHistory', {bot})
       if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
       if (read(selectedBot)?.botId !== bot) set(schedulePreview, null)
@@ -621,6 +624,10 @@ function renderBot() {
 
 function renderBotMemory(bot: string) {
   const query = read(memoryQuery)
+  const date = read(memoryDate).trim()
+  const dateMs = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date + 'T23:59:59Z') : NaN
+  const validDate = Number.isFinite(dateMs) && dateMs >= 0 && new Date(dateMs).toISOString().slice(0,10) === date
+  const asOf = validDate ? dateMs / 1000 : undefined
   const results = read(memoryResults)
   const record = read(memoryRecord)
   return <Stack gap="sm">
@@ -631,13 +638,20 @@ function renderBotMemory(bot: string) {
       clearMemory()
       set(memoryQuery, value)
     }} />
-    <Button disabled={read(busy) || !query.trim() || query.length > 1024}
+    <Input label="Xem đến cuối ngày (UTC, YYYY-MM-DD; bỏ trống để xem hiện tại)" value={read(memoryDate)} onChange={value => {
+      if (read(busy)) return
+      clearMemory()
+      set(memoryDate, value)
+    }} />
+    {date && !validDate ? <Text>Ngày không hợp lệ. Ví dụ: 2026-12-05.</Text> : null}
+    <Button disabled={read(busy) || !query.trim() || query.length > 1024 || (!!date && !validDate)}
       onPress={() => void act(async () => {
         clearMemory()
         try {
-          const view = await plugin.request('dreaming.botMemorySearch', {bot, query})
-          if (!Array.isArray(view.items) || !Number.isSafeInteger(view.count)) throw new Error('UNVERIFIED_MEMORY')
-          if (read(selectedBot)?.botId === bot) set(memoryResults, {bot,count:view.count,items:view.items})
+          const view = await plugin.request('dreaming.botMemorySearch', asOf === undefined ? {bot, query} : {bot, query, asOf})
+          if (!Array.isArray(view.items) || !Number.isSafeInteger(view.count) ||
+              (asOf !== undefined && view.as_of !== asOf)) throw new Error('UNVERIFIED_MEMORY')
+          if (read(selectedBot)?.botId === bot) set(memoryResults, {bot,count:view.count,items:view.items,asOf})
         } catch (err) {
           if (err instanceof Error && err.message.includes('MEMORY_HOST_UNCONFIGURED')) {
             set(status, 'Bot này chưa được cấp nguồn bộ nhớ trên máy chạy Orca.')
@@ -647,11 +661,15 @@ function renderBotMemory(bot: string) {
     {results?.bot === bot ? <Stack gap="sm">
       <Text>Kết quả: {results.count}{results.count > results.items.length ? ' · Hiển thị tối đa 20 mục' : ''}</Text>
       {results.items.map(item => <Stack key={item.record_id} gap="sm">
-        <Text>{item.subject} · Nguồn: {item.source_id}{item.conflict ? ' · Chưa thống nhất' : ''}</Text>
+        <Text>{item.subject} · Nguồn: {item.source_id} · Phiên bản {item.source_revision}{item.conflict ? ' · Chưa thống nhất' : ''}</Text>
+        {Number.isSafeInteger(item.effective_at) && item.effective_at >= 0 && item.effective_at <= 253402300799
+          ? <Text>Có hiệu lực từ {new Date(item.effective_at * 1000).toISOString().slice(0,10)} UTC</Text> : null}
         <Text>{item.snippet}</Text>
         <Button disabled={read(busy)} onPress={() => void act(async () => {
           clearMemory()
-          const opened = await plugin.request('dreaming.botMemoryOpen', {bot,recordId:item.record_id})
+          const input = {bot,recordId:item.record_id}
+          const opened = await plugin.request('dreaming.botMemoryOpen',
+            results.asOf === undefined ? input : {...input,asOf:results.asOf})
           if (opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
               opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
           if (read(selectedBot)?.botId === bot) set(memoryRecord, {

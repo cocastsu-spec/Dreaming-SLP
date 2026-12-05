@@ -478,7 +478,12 @@ if sys.argv[2]=='seed':
     Bots(store).create(owner,'B','fixtures')
     for sid in ('chosen','other'):
         memory.source(owner,scope=bot,source_id=sid,reference='fixture:'+sid,digest='e'*64)
-        memory.ingest(owner,scope=bot,source_id=sid,subject='nhật ký',kind='semantic',content='nhật ký '+sid)
+        row=memory.ingest(owner,scope=bot,source_id=sid,subject='nhật ký',kind='semantic',
+                          content='nhật ký '+sid,effective_at=100)
+        if sid=='chosen':
+            memory.source(owner,scope=bot,source_id=sid,reference='fixture:'+sid,digest='f'*64)
+            memory.ingest(owner,scope=bot,source_id=sid,subject='nhật ký',kind='semantic',
+                          content='nhật ký chosen v2',effective_at=200,supersedes=row['record_id'])
 else:
     memory.source(owner,scope=bot,source_id='chosen',reference='fixture:chosen',digest='e'*64,enabled=False)
 `;
@@ -488,11 +493,20 @@ else:
   await assert.rejects(search({bot:'B',query:'nhật ký',sources:['other']}), /SCOPE_DENIED/);
   const result = await search({bot:'B',query:'nhật ký'});
   assert.equal(result.count,1);
-  assert.deepEqual(result.items.map(row=>row.snippet),['nhật ký chosen']);
+  assert.deepEqual(result.items.map(row=>row.snippet),['nhật ký chosen v2']);
   const opening = {bot:'B',recordId:result.items[0].record_id};
   assert.equal((await open(opening)).content_trust,'untrusted-data');
+  const historical = await search({bot:'B',query:'nhật ký',asOf:199});
+  assert.equal(historical.as_of,199);
+  assert.deepEqual(historical.items.map(row=>[row.snippet,row.source_revision]),[['nhật ký chosen',1]]);
+  const old = {bot:'B',recordId:historical.items[0].record_id,asOf:199};
+  assert.equal((await open(old)).effective_at,100);
+  await assert.rejects(open({...opening,asOf:199}), /NOT_FOUND/);
+  await assert.rejects(search({bot:'B',query:'nhật ký',asOf:null}), /SCOPE_DENIED/);
   execFileSync(cfg.python,['-B','-c',seed,data,'revoke'],{timeout:10000});
   await assert.rejects(open(opening), /NOT_FOUND/);
+  await assert.rejects(open(old), /NOT_FOUND/);
+  assert.equal((await search({bot:'B',query:'nhật ký',asOf:199})).count,0);
   assert.equal((await search({bot:'B',query:'nhật ký'})).count,0);
 });
 

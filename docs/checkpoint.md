@@ -163,3 +163,10 @@ the exact Run, Task, attempt, generation, and effect ID; a different generation
 does not substitute for missing evidence. A failing trace writer cannot change
 the durable result or cause replay. These are dispatcher observations, not
 provider-turn receipts or native Stop latency measurements.
+
+The Bot memory panel can request the effective view at the end of a chosen UTC
+day. Opening a result repeats that date but checks the *current* source grants,
+revocation and tombstones. A historical query never restores permission or
+expiry. The worker/SQLite fixture sees version 1 before a replacement, version
+2 at the current time, and no historical result after revocation. The panel has
+not been exercised in an installed Orca window.

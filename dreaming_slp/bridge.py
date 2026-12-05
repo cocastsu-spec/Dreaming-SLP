@@ -63,10 +63,14 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             memory_actor = Principal(principal.subject, frozenset(
                 grant for grant in principal.grants
                 if grant == "memory.read@" + stream or grant.startswith("memory.source.read@source/")))
-            if action == "BotMemorySearch" and set(body) == {"query"}:
-                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], limit=20)
-            if action == "BotMemoryOpen" and set(body) == {"recordId"}:
-                return Memory(store).fetch(memory_actor, record_id=body["recordId"], scopes=[stream])
+            as_of = body.get("asOf")
+            if "asOf" in body and type(as_of) is not int:
+                raise Rejected("VALIDATION")
+            fields = set(body) - {"asOf"}
+            if action == "BotMemorySearch" and fields == {"query"}:
+                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], as_of=as_of, limit=20)
+            if action == "BotMemoryOpen" and fields == {"recordId"}:
+                return Memory(store).fetch(memory_actor, record_id=body["recordId"], scopes=[stream], as_of=as_of)
             raise Rejected("VALIDATION")
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
