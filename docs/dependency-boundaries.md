@@ -54,3 +54,11 @@ database cannot reactivate an old record. No trusted production source for
 these launch receipts is wired yet, so neither this registry nor the helper
 is exposed as a Jump button. Orca workspace readback after a future focus
 request still cannot establish exact keyboard focus.
+
+The companion `readLeadLaunch` helper accepts only a terminal ID obtained
+from the exact persisted `agent.launch` acknowledgement. It verifies the
+registered local project/worktree and one unambiguous matching Orca agent
+session using explicit host reads. It does not start an agent, search for
+a replacement after a lost acknowledgement, or accept path-shaped legacy
+workspace IDs. An authenticated, stable Orca runtime identity and the
+durable launch acknowledgement are still prerequisites for production wiring.
