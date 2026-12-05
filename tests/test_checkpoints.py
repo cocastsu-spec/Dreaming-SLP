@@ -2,6 +2,7 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.memory import Memory
@@ -115,3 +116,48 @@ class CheckpointTests(unittest.TestCase):
         with Store(unknown_dest).transaction() as db:
             restored = dict(db.execute("SELECT scope,revoked FROM skill_versions WHERE digest=?", (digest,)))
             self.assertEqual(restored, {"project": 1, "other": 1})
+
+    def test_restore_pauses_schedules_and_fences_copied_claims(self):
+        from dreaming_slp.automation import Automation, Daily
+
+        owner = Principal("owner", frozenset({"manage@trigger/once-daily", "wake@bot/B"}))
+        worker = Principal("worker", frozenset({"wake@bot/B"} | {
+            f"{verb}@trigger/once-daily" for verb in ("read","collect","claim","dispatch")
+        }))
+        automation = Automation(self.store)
+        start = 2_000_000_000
+        first, second, third, fourth = [
+            tick.instant for tick in automation.save_schedule(owner, "once-daily", "B", Daily("UTC", 12, 0), now=start)
+        ][:4]
+        automation.collect_due(worker, "once-daily", now=first)
+        completed = automation.claim(worker, "once-daily", now=first)
+        receipt = automation.wake(worker, completed, now=first, create_run=lambda db, wake: "finished")
+        automation.collect_due(worker, "once-daily", now=second)
+        copied_claim = automation.claim(worker, "once-daily", now=second)
+        self.checkpoints.capture(self.actor, "old")
+        automation.collect_due(worker, "once-daily", now=third)
+        live_pause = automation.set_enabled(owner, "once-daily", False, now=third)
+        original = self.store.path.read_bytes()
+
+        dest = self.root/"restored.sqlite"
+        with patch("dreaming_slp.checkpoints.time.time", return_value=second):
+            result = self.checkpoints.restore(self.actor, "old", destination=dest)
+        recovered = Automation(Store(dest))
+        status = recovered.trigger_status(worker, "once-daily")
+        self.assertFalse(status["enabled"])
+        self.assertEqual(result["schedulesPaused"], 1)
+        self.assertGreater(status["generation"], live_pause["generation"])
+        self.assertEqual(status["cursor"], third)
+        with self.assertRaisesRegex(Rejected, "^STALE_GENERATION$"):
+            recovered.set_enabled(owner, "once-daily", True, now=second, expected_generation=live_pause["generation"])
+        self.assertIsNone(recovered.claim(worker, "once-daily", now=second))
+        self.assertEqual(recovered.occurrence(worker, "once-daily", copied_claim.event_key)["suppressReason"],
+                         "restore-fenced")
+        self.assertEqual(recovered.occurrence(worker, "once-daily", completed.event_key), receipt)
+        with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+            recovered.wake(worker, copied_claim, now=second, create_run=lambda *args: self.fail("replayed wake"))
+        recovered.set_enabled(owner, "once-daily", True, now=second, expected_generation=status["generation"])
+        self.assertIsNone(recovered.claim(worker, "once-daily", now=second))
+        self.assertEqual(recovered.collect_due(worker, "once-daily", now=third)["occurrences"], [])
+        self.assertEqual(len(recovered.collect_due(worker, "once-daily", now=fourth)["occurrences"]), 1)
+        self.assertEqual(self.store.path.read_bytes(), original)

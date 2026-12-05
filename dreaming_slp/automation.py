@@ -517,6 +517,35 @@ class Automation:
                            (trigger_id, generation, actor.subject, enabled, now))
             return {"triggerId": trigger_id, "generation": generation, "enabled": enabled}
 
+    def fence_restored_schedules(self, actor, active, *, now):
+        """Pause copied schedules, retain receipts, and require current owner resume.
+
+        The caller holds the active Store transaction until the private copy
+        is published. This does not restore or authorize webhook delivery.
+        """
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        now = _timestamp(now)
+        has_triggers = active.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_triggers'").fetchone()
+        with self.store.transaction() as db:
+            rows = db.execute("SELECT id,generation,cursor FROM automation_triggers WHERE kind='schedule'").fetchall()
+            for row in rows:
+                trigger_id = row["id"]
+                current = active.execute("SELECT generation,cursor FROM automation_triggers WHERE id=?",
+                                         (trigger_id,)).fetchone() if has_triggers else None
+                generation = max(row["generation"], current["generation"] if current else 0) + 1
+                if generation >= 2**63:
+                    raise Rejected("AUTOMATION_RECOVERY_GENERATION_EXHAUSTED")
+                cursor = max(now, row["cursor"], current["cursor"] if current else 0)
+                db.execute("UPDATE automation_triggers SET enabled=0,generation=?,cursor=? WHERE id=?",
+                           (generation, cursor, trigger_id))
+                db.execute("""UPDATE automation_occurrences SET state='suppressed',suppress_reason='restore-fenced',
+                              lease_token=NULL,lease_actor=NULL,lease_until=NULL
+                              WHERE trigger_id=? AND state IN ('pending','claimed')""", (trigger_id,))
+                db.execute("INSERT INTO automation_state_changes VALUES (?,?,?,0,?)",
+                           (trigger_id, generation, actor.subject, now))
+        return len(rows)
+
     def skipped_batches(self, actor, trigger_id, *, limit=10):
         self._authorize(actor, "read", trigger_id)
         _integer(limit, 1, 100)

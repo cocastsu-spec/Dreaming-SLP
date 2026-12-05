@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
+from .automation import Automation
 from .memory import Memory
 from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
@@ -124,13 +126,16 @@ class Checkpoints:
             staged_store = Store(staged)
             restored = Memory(staged_store)
             skills = SkillRegistry(staged_store)
+            automation = Automation(staged_store)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
+                schedules = automation.fence_restored_schedules(actor,active,now=int(time.time()))
                 try:
                     os.link(staged,dest)
                 except FileExistsError as exc:
                     raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
                 except OSError as exc:
                     raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
-        return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited}
+        return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
+                "schedulesPaused":schedules}
