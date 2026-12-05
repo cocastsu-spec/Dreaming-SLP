@@ -4,6 +4,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from dreaming_slp.skills import SkillRegistry, package_digest
 from dreaming_slp.store import Principal, Rejected, Store
@@ -252,6 +253,30 @@ class SkillTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"SKILL_REVOKED"):
             with self.registry.stage_document_skill(self.runner,binding,scratch=scratch):
                 self.fail("revoked skill staged")
+
+    def test_document_staging_rechecks_dependency_digest_after_copy(self):
+        dependency = self.put(make_manifest(skill="library"))
+        self.activate(self.put(make_manifest(deps={"library": dependency})))
+        binding = self.pin("r1")
+        scratch = self.store.path.parent
+        original_open = Path.open
+        changed = False
+
+        def open_after_fixture_corruption(path, mode="r", *args, **kwargs):
+            nonlocal changed
+            if mode == "xb" and not changed:
+                changed = True
+                with self.store.transaction() as db:
+                    db.execute("UPDATE skill_files SET content=? WHERE scope=? AND digest=? AND path=?",
+                               (b"invalid fixture bytes", self.scope, dependency, "docs/sample.txt"))
+            return original_open(path, mode, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_after_fixture_corruption):
+            with self.assertRaisesRegex(Rejected, "SKILL_INTEGRITY"):
+                with self.registry.stage_document_skill(self.runner, binding, scratch=scratch):
+                    self.fail("stale graph reached the host reader")
+        self.assertTrue(changed)
+        self.assertEqual(list(scratch.glob("slp-document-skill-*")), [])
 
     def test_document_paths_reject_windows_prefix_case_and_short_alias(self):
         for name in ("DOCS/other.txt","docs/CONIN$.txt","docs/AUX .txt","docs/FOLDER~1/data.txt"):

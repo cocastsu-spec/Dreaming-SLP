@@ -476,28 +476,32 @@ class SkillRegistry:
                 raise Rejected("SKILL_RESOURCE_NOT_FOUND")
             return files[resource]
 
+    def _document_binding_graph(self, db, actor, binding):
+        saved = db.execute("SELECT * FROM skill_pins WHERE scope=? AND run=? AND skill=?",
+                           (binding.scope, binding.run, binding.skill)).fetchone()
+        if saved is None or (saved["digest"], saved["runtime"], saved["revision"]) != (
+            binding.digest, binding.runtime, binding.grant_revision
+        ):
+            raise Rejected("SKILL_BINDING_CONFLICT")
+        artifacts = self._graph(db, binding.scope, binding.digest, binding.skill)
+        if artifacts[binding.digest][0]["entry"] != binding.entry:
+            raise Rejected("SKILL_BINDING_CONFLICT")
+        self._verify_runtime(actor, binding.scope, binding.runtime, artifacts)
+        return artifacts
+
     @contextmanager
     def stage_document_skill(self, actor, binding, *, scratch):
         """Yield an ephemeral text-only copy for a trusted host; never run or install it."""
         if type(binding) is not SkillBinding:
             raise Rejected("SKILL_BINDING_CONFLICT")
-        self._auth(actor,binding.scope,"skill.load")
-        self.store._authorize(actor,"skill.use","run/" + _name(binding.run))
+        self._auth(actor, binding.scope, "skill.load")
+        self.store._authorize(actor, "skill.use", "run/" + _name(binding.run))
         _name(binding.skill)
         scratch = Path(scratch)
         if not scratch.is_absolute() or not scratch.is_dir() or scratch.resolve() != scratch:
             raise Rejected("SKILL_STAGING_ROOT_INVALID")
         with self.store.transaction() as db:
-            saved = db.execute("SELECT * FROM skill_pins WHERE scope=? AND run=? AND skill=?",
-                               (binding.scope,binding.run,binding.skill)).fetchone()
-            if saved is None or (saved["digest"],saved["runtime"],saved["revision"]) != (
-                binding.digest,binding.runtime,binding.grant_revision
-            ):
-                raise Rejected("SKILL_BINDING_CONFLICT")
-            artifacts = self._graph(db,binding.scope,binding.digest,binding.skill)
-            if artifacts[binding.digest][0]["entry"] != binding.entry:
-                raise Rejected("SKILL_BINDING_CONFLICT")
-            self._verify_runtime(actor,binding.scope,binding.runtime,artifacts)
+            artifacts = self._document_binding_graph(db, actor, binding)
         for manifest, files in artifacts.values():
             if Path(manifest["entry"]).suffix.casefold() != ".md":
                 raise Rejected("SKILL_DOCUMENT_ONLY")
@@ -520,12 +524,9 @@ class SkillRegistry:
                         output.write(raw)
             dependencies = tuple(sorted((manifest["id"],root/digest/manifest["entry"])
                                         for digest,(manifest,_) in artifacts.items() if digest != binding.digest))
-            # Copying is outside the DB transaction. A revoked package must
-            # not be handed off if revocation happened while files were copied.
+            # Copy outside the transaction, then recheck the exact pin and
+            # every dependency's digest/revocation before handing off the copy.
+            # This is a point-in-time check, not a lease for future use.
             with self.store.transaction() as db:
-                for digest in artifacts:
-                    row = db.execute("SELECT revoked FROM skill_versions WHERE scope=? AND digest=?",
-                                     (binding.scope,digest)).fetchone()
-                    if row is None or row["revoked"]:
-                        raise Rejected("SKILL_REVOKED")
+                self._document_binding_graph(db, actor, binding)
             yield StagedSkill(binding,root,root/binding.digest/binding.entry,dependencies)
