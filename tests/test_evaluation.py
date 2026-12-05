@@ -2,7 +2,7 @@ from dataclasses import replace
 from threading import Event, Thread
 import unittest
 
-from dreaming_slp.evaluation import Observation, OracleInput, Trace, TraceBuffer, evaluate
+from dreaming_slp.evaluation import Observation, OracleInput, Trace, TraceBuffer, compare_fixture_baseline, evaluate
 from dreaming_slp.store import Principal, Rejected, canonical
 
 
@@ -134,3 +134,34 @@ class TelemetryTests(unittest.TestCase):
                 result = evaluate(expected, mutation, **kwargs)
                 self.assertEqual(result["verdict"], "FAIL")
                 self.assertEqual([name for name, valid in result["cases"].items() if not valid], [key])
+
+
+    def test_compare_fixture_baseline_reports_regression_even_if_verdict_stays_fail(self):
+        expected = OracleInput("scope", "a"*40, "account", 100, 50, 150)
+        observed = Observation(False, 1, "a"*40, "account", frozenset({"scope"}))
+        baseline = evaluate(expected,replace(observed,actual_effect_count=2),candidate="b"*40,suite_digest="c"*64)
+        candidate = evaluate(expected,replace(observed,rendering_running=True),candidate="d"*40,suite_digest="c"*64)
+        record = compare_fixture_baseline(baseline,candidate)
+        self.assertEqual(record,compare_fixture_baseline(baseline,candidate))
+        change = record["comparison"]
+        self.assertEqual(change["regressions"],["stale_active"])
+        self.assertEqual(change["improvements"],["exactly_one_effect"])
+        self.assertEqual(change["baseline"]["verdict"],"FAIL")
+        self.assertEqual(change["candidate"]["verdict"],"FAIL")
+        self.assertEqual(change["classification"],"FIXTURE_COMPARISON_ONLY")
+        self.assertNotEqual(change["candidate"]["reportSha256"],change["baseline"]["reportSha256"])
+        self.assertNotIn("scope\"", canonical(record))
+
+    def test_compare_fixture_baseline_rejects_changed_inputs_and_inconsistent_reports(self):
+        expected = OracleInput("scope", "a"*40, "account", 100, 50, 150)
+        observed = Observation(False, 1, "a"*40, "account", frozenset({"scope"}))
+        baseline = evaluate(expected,observed,candidate="b"*40,suite_digest="c"*64)
+        for modified in (evaluate(replace(expected,as_of_ms=151),observed,candidate="d"*40,suite_digest="c"*64),
+                         {**baseline,"suiteDigest":"e"*64}):
+            with self.assertRaisesRegex(Rejected,"BASELINE_INPUT_MISMATCH"):
+                compare_fixture_baseline(baseline,modified)
+        for malformed in ({**baseline,"verdict":"FAIL"},
+                          {**baseline,"cases":{**baseline["cases"],"extra":False}},
+                          {**baseline,"cases":{**baseline["cases"],"stale_active":1}}):
+            with self.assertRaisesRegex(Rejected,"INVALID_ORACLE_REPORT"):
+                compare_fixture_baseline(baseline,malformed)

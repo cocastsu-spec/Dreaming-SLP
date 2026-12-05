@@ -21,6 +21,8 @@ _HASH = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _KINDS = frozenset({"review", "turn", "migration", "effect", "recovery", "stop", "pulse"})
 _OUTCOMES = frozenset({"confirmed", "denied", "unknown", "failed"})
 _MODES = frozenset({"native", "logical", "unknown"})
+_ORACLE_CASES = frozenset({"stale_active", "exactly_one_effect", "review_bound_to_digest",
+                           "account_bound_to_receipt", "scope_containment"})
 
 
 def _identifier(value):
@@ -266,3 +268,30 @@ def evaluate(expected, observed, *, candidate, suite_digest):
     }
     return {"candidate": candidate, "suiteDigest": suite_digest, "inputDigest": _sha(asdict(expected)),
             "verdict": "PASS" if all(cases.values()) else "FAIL", "cases": cases}
+
+
+def compare_fixture_baseline(baseline, candidate):
+    """Compare evaluated fixtures under the exact same suite and frozen inputs."""
+    fields = {"candidate","suiteDigest","inputDigest","verdict","cases"}
+    for report in (baseline,candidate):
+        if (type(report) is not dict or set(report)!=fields or
+            not all(_is_hash(report[k]) for k in ("candidate","suiteDigest","inputDigest")) or
+            len(report["inputDigest"])!=64 or type(report["cases"]) is not dict or
+            set(report["cases"])!=_ORACLE_CASES or
+            not all(type(value) is bool for value in report["cases"].values()) or
+            report["verdict"] != ("PASS" if all(report["cases"].values()) else "FAIL")):
+            raise Rejected("INVALID_ORACLE_REPORT")
+    if (baseline["suiteDigest"],baseline["inputDigest"]) != (candidate["suiteDigest"],candidate["inputDigest"]):
+        raise Rejected("BASELINE_INPUT_MISMATCH")
+    old,new = baseline["cases"],candidate["cases"]
+    changes = {"regressions":[], "improvements":[], "stillFailing":[], "stillPassing":[]}
+    mapping = {(True,False):"regressions", (False,True):"improvements",
+               (False,False):"stillFailing", (True,True):"stillPassing"}
+    for case in sorted(_ORACLE_CASES):
+        changes[mapping[old[case],new[case]]].append(case)
+    result = {"classification":"FIXTURE_COMPARISON_ONLY","suiteDigest":candidate["suiteDigest"],
+              "inputDigest":candidate["inputDigest"],
+              "baseline":{"commit":baseline["candidate"],"verdict":baseline["verdict"],"reportSha256":_sha(baseline)},
+              "candidate":{"commit":candidate["candidate"],"verdict":candidate["verdict"],"reportSha256":_sha(candidate)},
+              **changes}
+    return {"comparison":result,"sha256":_sha(result)}
