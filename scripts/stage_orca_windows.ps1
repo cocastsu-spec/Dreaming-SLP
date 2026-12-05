@@ -303,13 +303,31 @@ try {
         $phase = 'pythonSuite'
         $unit = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
         $receipt.pythonExitCode = $unit.Code
-        if ($unit.Code -ne 0) { throw 'Python suite failed.' }
+        $ran = [regex]::Match($unit.Text, '(?m)^Ran (?<count>[1-9][0-9]*) tests? in ')
+        if ($unit.Code -ne 0 -or -not $ran.Success) {
+            throw 'Python suite failed or produced no test summary.'
+        }
+        $receipt.pythonTests = [int]$ran.Groups['count'].Value
+        $receipt.pythonTestsSkipped = 0
+        if ($unit.Text -match '(?m)^OK \(skipped=(?<count>[0-9]+)\)\r?$') {
+            $receipt.pythonTestsSkipped = [int]$Matches.count
+        }
+        if ($receipt.pythonTestsSkipped -ge $receipt.pythonTests -or
+            $unit.Text -notmatch '(?m)^OK( \(skipped=[0-9]+\))?\r?$') {
+            throw 'Python suite did not run any unskipped tests or had an incomplete summary.'
+        }
         $receipt.evidence.pythonSuite = 'PASS'
 
         $phase = 'nodeSuite'
-        $nodeSuite = Invoke-Tool $nodeExe @('--test', 'tests-js/orca.test.mjs', 'tests-js/activity.test.mjs', 'tests-js/paseo-native.test.mjs', 'tests-js/packaged-worker.test.mjs')
-        $receipt.nodeExitCode = $nodeSuite.Code
-        if ($nodeSuite.Code -ne 0) { throw 'Node worker suite failed.' }
+        $nodeSuite = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_node_suite', '--node', $nodeExe)
+        $nodeResult = $nodeSuite.Text | ConvertFrom-Json
+        $receipt.nodeExitCode = $nodeResult.exitCode
+        $receipt.nodeTestFiles = $nodeResult.testFiles
+        $receipt.nodeTests = $nodeResult.passedTests
+        if ($nodeSuite.Code -ne 0 -or $nodeResult.status -cne 'PASS' -or
+            $nodeResult.exitCode -ne 0 -or $nodeResult.testFiles -lt 1 -or $nodeResult.passedTests -lt 1) {
+            throw 'Node worker suite failed or did not run all discovered tests.'
+        }
         $receipt.evidence.nodeSuite = 'PASS'
     } finally { Pop-Location }
     $receipt.outcome = 'STAGING_TESTS_PASS'

@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests-js/orca.test.mjs tests-js/activity.test.mjs tests-js/paseo-native.test.mjs tests-js/packaged-worker.test.mjs
+      - run: python -m scripts.run_node_suite
       - name: Verify Windows staging from clean source
         if: runner.os == 'Windows'
         shell: pwsh
@@ -37,6 +37,8 @@ jobs:
           $receipt = ($raw -join "`n") | ConvertFrom-Json
           if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
               $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or
+              $receipt.nodeTests -lt 1 -or $receipt.nodeTestFiles -lt 1 -or
+              $receipt.pythonTests -le $receipt.pythonTestsSkipped -or
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
             throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }

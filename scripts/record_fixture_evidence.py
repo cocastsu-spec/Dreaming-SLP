@@ -49,6 +49,17 @@ _NOT_EXECUTED = re.compile(r"(?:skipped|expected failures)[= ]([0-9]+)")
 _NODE_TOTALS = re.compile(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]{1,8})$")
 
 
+def node_pass_count(stdout):
+    """Return the positive count only for one complete, all-passed TAP footer."""
+    fields = _NODE_TOTALS.findall(stdout)
+    totals = {key: int(value) for key, value in fields}
+    if len(fields) != 6 or len(totals) != 6 or not totals["tests"]:
+        return None
+    if totals["tests"] != totals["pass"] or any(totals[k] for k in ("fail", "cancelled", "skipped", "todo")):
+        return None
+    return totals["tests"]
+
+
 def _run(argv, is_python):
     try:
         outcome = subprocess.run(argv,cwd=CHECKOUT,stdin=subprocess.DEVNULL,capture_output=True,
@@ -62,13 +73,8 @@ def _run(argv, is_python):
         count = _RAN.search(log)
         if not count or int(count[1]) == 0 or any(int(n) > 0 for n in _NOT_EXECUTED.findall(log)):
             return "NOT_RUN"
-    else:
-        fields = _NODE_TOTALS.findall(outcome.stdout)
-        totals = {key:int(value) for key,value in fields}
-        if len(fields) != 6 or len(totals) != 6 or not totals["tests"]:
-            return "NOT_RUN"
-        if totals["tests"] != totals["pass"] or any(totals[k] for k in ("fail","cancelled","skipped","todo")):
-            return "NOT_RUN"
+    elif node_pass_count(outcome.stdout) is None:
+        return "NOT_RUN"
     return "PASS"
 
 
