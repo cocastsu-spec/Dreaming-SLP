@@ -1,4 +1,4 @@
-"""Authenticated local SQLite snapshots. Restore always creates a fresh database."""
+"""Checksummed local SQLite snapshots. Restore always creates a fresh database."""
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -84,6 +84,27 @@ def _preflight_publication(leaf):
         raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
     for path in (linked, other, source):
         path.unlink()
+
+
+def _seal_for_publication(staged):
+    """Publish a standalone main database, never a database needing sidecars."""
+    try:
+        with closing(sqlite3.connect(staged, timeout=5, isolation_level=None)) as db:
+            if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                raise Rejected("RESTORE_STORAGE_NOT_SEALED")
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise Rejected("RESTORE_STORAGE_NOT_SEALED")
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                staged.with_name(staged.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            raise Rejected("RESTORE_STORAGE_NOT_SEALED")
+        # A fresh name cannot repair a main file that was never flushed.
+        with staged.open("r+b") as handle:
+            os.fsync(handle.fileno())
+    except (OSError, sqlite3.DatabaseError) as exc:
+        raise Rejected("RESTORE_STORAGE_NOT_SEALED") from exc
 
 
 def _audit(db):
@@ -183,6 +204,7 @@ class Checkpoints:
                 skills.apply_recovery_authority(actor,active)
                 triggers = automation.fence_restored_triggers(actor,active,now=int(time.time()))
                 paused_bots = bots.fence_restored_bots(actor,active)
+                _seal_for_publication(staged)
                 # Publish in an isolated owner-controlled directory. The hard
                 # link prevents replacing a peer publisher's database file.
                 _require_fresh_destination(dest)

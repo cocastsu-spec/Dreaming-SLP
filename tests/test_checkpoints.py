@@ -1,5 +1,7 @@
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -89,6 +91,39 @@ class CheckpointTests(unittest.TestCase):
             with self.assertRaisesRegex(Rejected, "^ATOMIC_INSTALL_UNAVAILABLE$"):
                 self.checkpoints.restore(self.actor, "old", destination=destination)
         self.assertEqual(list(parent.iterdir()), [])
+
+    def test_restore_publishes_standalone_file_after_staged_wal_changes(self):
+        self.checkpoints.capture(self.actor, "old")
+        original = self.store.path.read_bytes()
+        dest = self.root/"Phục hồi.sqlite"
+        real_apply = Memory.apply_recovery_authority
+
+        def finish_in_wal(memory, actor, active):
+            real_apply(memory,actor,active)
+            with closing(sqlite3.connect(memory.store.path)) as stage:
+                self.assertEqual(stage.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+                stage.execute("CREATE TABLE local_seal_fixture(value TEXT)")
+                stage.execute("INSERT INTO local_seal_fixture VALUES ('committed')")
+                stage.commit()
+
+        with patch.object(Memory,"apply_recovery_authority",finish_in_wal):
+            self.assertEqual(self.checkpoints.restore(self.actor,"old",destination=dest)["status"],"restored")
+        self.assertEqual(self.store.path.read_bytes(), original)
+        self.assertEqual([p.name for p in self.root.glob("Phục hồi.sqlite*")],[dest.name])
+        with closing(sqlite3.connect(dest)) as reopened:
+            self.assertEqual(reopened.execute("PRAGMA journal_mode").fetchone()[0],"delete")
+            self.assertEqual(reopened.execute("SELECT value FROM local_seal_fixture").fetchone()[0],"committed")
+
+    def test_restore_does_not_publish_if_flushing_main_file_fails(self):
+        self.checkpoints.capture(self.actor,"old")
+        original = self.store.path.read_bytes()
+        dest = self.root/"not-published.sqlite"
+        with patch("dreaming_slp.checkpoints.os.fsync",side_effect=OSError("synthetic disk failure")):
+            with self.assertRaisesRegex(Rejected,"^RESTORE_STORAGE_NOT_SEALED$"):
+                self.checkpoints.restore(self.actor,"old",destination=dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.store.path.read_bytes(),original)
+        self.assertEqual(list(self.root.glob(".dreaming-restore-*")),[])
 
     def test_bad_hash_does_not_install_a_database(self):
         self.checkpoints.capture(self.actor,"old")

@@ -170,3 +170,10 @@ revocation and tombstones. A historical query never restores permission or
 expiry. The worker/SQLite fixture sees version 1 before a replacement, version
 2 at the current time, and no historical result after revocation. The panel has
 not been exercised in an installed Orca window.
+
+Before publishing a restored database, the recovery worker closes out the
+SQLite journal, checks the staged database, confirms there are no required
+sidecar files, and flushes the staged main file. If any of those steps fails,
+no restored file is published. The Linux test reopens the single published
+file after a staged WAL write and separately tests a failed flush. This is
+not a power-loss guarantee or proof of Windows filesystem behavior.
