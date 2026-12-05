@@ -14,6 +14,7 @@ class Observation:
     authenticated: bool = True
     excluded: bool = False
     refresh_at: int | None = None
+    refresh_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,10 +47,11 @@ def select(accounts, *, provider, model, now, maximum_age, reserved=frozenset())
             reason = "OBSERVATION_STALE"
         elif type(obs.allowance) is not int or obs.allowance < 0:
             reason = "ALLOWANCE_UNKNOWN"
+        elif obs.refresh_failed or (obs.refresh_at is not None and
+                                    (type(obs.refresh_at) is not int or now >= obs.refresh_at)):
+            reason = "REFRESH_REQUIRED"
         elif obs.allowance == 0:
             reason = "DEPLETED"
-        elif obs.refresh_at is not None and (type(obs.refresh_at) is not int or now >= obs.refresh_at):
-            reason = "REFRESH_REQUIRED"
         else:
             reason = "ELIGIBLE"
             if selected is None:

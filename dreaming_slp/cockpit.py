@@ -9,7 +9,7 @@ import re
 import subprocess
 from threading import Thread
 
-from .accounts import Observation
+from .accounts import Observation, select
 from .store import Rejected, canonical
 
 _MAX = 64 * 1024
@@ -56,6 +56,26 @@ class QuotaReceipt:
                 "ageSeconds":age,"windows":[{"name":w.name,"remainingPercent":w.remaining_percent,"resetAt":w.reset_at}
                                            for w in self.windows],
                 "needsRefresh":state != "available"}
+
+
+@dataclass(frozen=True)
+class CockpitCandidate:
+    """Current policy plus an independently established account login verdict."""
+    alias: str
+    account_id: str = field(repr=False)
+    models: frozenset[str]
+    priority: int
+    authenticated: bool
+    excluded: bool = False
+
+    def __post_init__(self):
+        if (not isinstance(self.alias,str) or not _LABEL.fullmatch(self.alias) or
+                not isinstance(self.account_id,str) or not _ACCOUNT.fullmatch(self.account_id) or
+                self.account_id.startswith("-") or not isinstance(self.models,frozenset) or
+                len(self.models)>80 or any(not isinstance(model,str) or not model or len(model)>120 for model in self.models) or
+                type(self.priority) is not int or not 0<=self.priority<=10000 or
+                type(self.authenticated) is not bool or type(self.excluded) is not bool):
+            raise Rejected("VALIDATION")
 
 
 class QuotaCache:
@@ -183,6 +203,39 @@ class QuotaCache:
                 summary["needsRefresh"] = True
             result.append(summary)
         return result
+
+
+    def preview_selection(self, actor, viewer, candidates, *, model, now, maximum_age=120, reserved=frozenset()):
+        """Read-only planner input. No lease, login, migration, or provider turn."""
+        self.store._authorize(actor,"quota.plan",self._scope(viewer))
+        if (not isinstance(candidates,(tuple,list)) or len(candidates)>30 or
+                not all(type(item) is CockpitCandidate for item in candidates) or
+                len({item.alias for item in candidates})!=len(candidates) or
+                len({item.account_id for item in candidates})!=len(candidates) or
+                not isinstance(model,str) or not 0<len(model)<=120 or
+                type(now) is not int or not 0<=now<=253402300799 or
+                type(maximum_age) is not int or not 0<=maximum_age<=86400 or
+                not isinstance(reserved,frozenset) or not reserved<={item.alias for item in candidates}):
+            raise Rejected("VALIDATION")
+        candidates = tuple(candidates)
+        with self.store.transaction() as db:
+            instance = self.store.instance(db)
+            rows = {row["alias"]:row for row in db.execute("""SELECT alias,source_instance,account_tag,
+                windows,observed_at,check_state FROM cockpit_quota_view WHERE viewer=?""",(viewer,))}
+        observed = []
+        for candidate in candidates:
+            row = rows.get(candidate.alias)
+            verified = (row and row["source_instance"]==instance and
+                        row["account_tag"]==self._tag(instance,candidate.account_id))
+            windows = tuple(QuotaWindow(*w) for w in json.loads(row["windows"])) if verified else ()
+            # A partial measurement cannot establish overall remaining quota.
+            allowance = min(w.remaining_percent for w in windows) if {w.name for w in windows}=={"hourly","weekly"} else None
+            earliest = min((w.reset_at for w in windows if w.reset_at is not None),default=None)
+            observed.append(Observation(candidate.alias,"codex",candidate.models,candidate.priority,
+                allowance,row["observed_at"] if verified else None, authenticated=candidate.authenticated,
+                excluded=candidate.excluded,refresh_at=earliest,
+                refresh_failed=bool(verified and row["check_state"]!="confirmed")))
+        return select(observed,provider="codex",model=model,now=now,maximum_age=maximum_age,reserved=reserved)
 
 
 def _unique_pairs(pairs):

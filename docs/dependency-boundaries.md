@@ -91,3 +91,10 @@ marks that failure separately and preserves the source timestamp of the
 last known observation. A late check must not overwrite a more recent
 confirmation, a failure cannot create or rebind an account row, and the
 cached numbers are never presented as the latest check's result.
+
+The trusted quota policy preview requires an exact bound local account, a
+separate login verdict, both quota windows and a confirmed recent capture.
+The reset time is a recheck signal, not extra quota. Exclusions, missing
+model support and reserved aliases remain ineligible. Its result lists
+aliases and reasons only; the preview does not acquire a lease, authorize
+migration or change accounts.

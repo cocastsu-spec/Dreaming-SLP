@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from dreaming_slp.accounts import select
-from dreaming_slp.cockpit import CockpitQuota, QuotaCache, parse_quota
+from dreaming_slp.cockpit import CockpitCandidate, CockpitQuota, QuotaCache, parse_quota
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -196,3 +196,48 @@ class CockpitTests(unittest.TestCase):
             fail(250)
             self.assertNotIn("lastCheckFailure",cache.overview(owner,"human",now=106)[0])
             self.assertEqual(cache.overview(owner,"human",now=106)[0]["ageSeconds"],6)
+
+    def test_policy_preview_requires_exact_current_account_and_fresh_quota_after_reset(self):
+        with tempfile.TemporaryDirectory() as path:
+            store = Store(Path(path)/"fixture.sqlite")
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            planner = Principal("planner",frozenset({"quota.plan@quota/human"}))
+            cache = QuotaCache(store)
+            models = frozenset({"model"})
+            plus = CockpitCandidate("plus","private-plus",models,1,True)
+            business = CockpitCandidate("business","private-business",models,2,True)
+            excluded = CockpitCandidate("excluded","private-excluded",models,0,True,excluded=True)
+            def save(account, stamp, percent, reset, *, weekly=50):
+                raw = json.loads(payload(account=account.account_id,captured=stamp,hourly=percent,weekly=weekly))
+                raw["quota"]["data"]["hourly"]["resetAt"] = reset
+                observation = parse_quota(json.dumps(raw).encode(),alias=account.alias,expected_account_id=account.account_id)
+                cache.record(writer,"human",observation,now=stamp,started_ns=stamp)
+            def choice(now, candidates=(plus,business,excluded), **args):
+                return cache.preview_selection(planner,"human",candidates,model="model",now=now,**args)
+            save(plus,100,0,110)
+            save(business,100,25,140)
+            save(excluded,100,100,140)
+            self.assertEqual(choice(105).account,"business")
+            self.assertEqual(dict(choice(110).reasons)["plus"],"REFRESH_REQUIRED")
+            self.assertIsNone(choice(110,reserved=frozenset({"business"})).account)
+            save(plus,111,0,120)
+            self.assertEqual(dict(choice(111).reasons)["plus"],"DEPLETED")
+            save(plus,112,30,120,weekly=None)
+            self.assertEqual(dict(choice(112).reasons)["plus"],"ALLOWANCE_UNKNOWN")
+            save(plus,113,30,120)
+            self.assertEqual(choice(113).account,"plus")
+            cache.record_check_failure(writer,"human",alias="plus",account_id=plus.account_id,
+                                       started_ns=114,state="timeout")
+            self.assertEqual(choice(114).account,"business")
+            self.assertEqual(dict(choice(114).reasons)["plus"],"REFRESH_REQUIRED")
+            save(plus,115,30,125)
+            self.assertEqual(choice(115).account,"plus")
+            wrong = CockpitCandidate("plus","private-wrong-account",models,1,True)
+            self.assertIsNone(choice(115,(wrong,)).account)
+            logged_out = CockpitCandidate("plus",plus.account_id,models,1,False)
+            self.assertEqual(dict(choice(115,(logged_out,)).reasons)["plus"],"AUTH_REQUIRED")
+            with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                cache.preview_selection(writer,"human",(plus,),model="model",now=115)
+            store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            self.assertIsNone(choice(115).account)
+            self.assertNotIn("private-plus",repr(choice(115)))
