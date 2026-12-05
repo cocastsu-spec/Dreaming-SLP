@@ -172,6 +172,8 @@ class Automation:
                 PRIMARY KEY(trigger_id,event_key))""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_due
                 ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_run
+                ON automation_occurrences(run_id) WHERE state='woken'""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_bot_schedules
                 ON automation_triggers(target_bot,owner,kind,id)""")
             db.execute("""CREATE TABLE IF NOT EXISTS automation_sweeps (

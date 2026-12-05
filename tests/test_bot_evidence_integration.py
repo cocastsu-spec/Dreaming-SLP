@@ -26,6 +26,9 @@ class BotEvidenceIntegration(unittest.TestCase):
             run = runtime.tick(actor,"timer",now=aim)["receipts"][0]["runId"]
             self.assertEqual(runtime.tick(actor,"timer",now=aim)["receipts"],[])
             scope = "run/"+run
+            viewer = Principal("operator", frozenset({"bot.read@bot/B"}))
+            wake_row, = runtime.bots.history(viewer, "B")["runs"]
+            self.assertEqual(wake_row, {"run":run, "epoch":1, "wakeOrigin":"schedule", "evidence":[]})
 
             memory_owner = Principal("curator",frozenset(f"memory.{x}@{s}" for s in ("bot/B","bot/Other")
                        for x in ("manage","read","write")) | frozenset(f"memory.source.{x}@source/{s}"

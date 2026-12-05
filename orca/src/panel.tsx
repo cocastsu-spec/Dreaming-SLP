@@ -11,7 +11,7 @@ const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
-  runs: {run: string}[], schedules: ScheduleSummary[]} | null>(null)
+  runs: {run: string, wakeOrigin?: string}[], schedules: ScheduleSummary[]} | null>(null)
 const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
 type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
 const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
@@ -323,12 +323,15 @@ function renderGoalStatus(run: string) {
   </Stack>
 }
 
+const wakeOriginLabels: Record<string,string> = {schedule:'Theo lịch', webhook:'Tín hiệu webhook',
+  handoff:'Bot khác bàn giao', local:'Kích hoạt cục bộ', unknown:'Chưa rõ nguồn kích hoạt'}
+
 function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
   return <Stack gap="sm">
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'} · {bot.consumed} Run</Text>
-    {bot.runs.map(r => <Text key={r.run}>{r.run}</Text>)}
+    {bot.runs.map(r => <Text key={r.run}>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}</Text>)}
     {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
       <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
         schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>

@@ -180,8 +180,27 @@ class Bots:
         _require(actor, "read", bot)
         with self.store.transaction() as db:
             profile = self._profile(db, bot)
-            result = db.execute("SELECT w.run,w.epoch,r.evidence FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run"
-                                " WHERE w.bot=? ORDER BY w.rowid", (bot,))
-            return {"botId": bot, "epoch": profile["epoch"], "enabled": bool(profile["enabled"]), "consumed": profile["spent"],
-                    "runs": [{"run": row["run"], "epoch": row["epoch"],
-                              "evidence": json.loads(row["evidence"]) if row["evidence"] else []} for row in result]}
+            rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
+                                FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
+                                LEFT JOIN bot_wake_causes c ON c.run=w.run
+                                WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
+            tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('automation_occurrences','automation_triggers')""")}
+            automated = {}
+            if len(tables) == 2:
+                automated = dict(db.execute("""SELECT w.run,
+                    CASE WHEN COUNT(*)=1 THEN MIN(t.kind) ELSE 'unknown' END
+                    FROM bot_wakes w JOIN automation_occurrences o ON o.run_id=w.run
+                    JOIN automation_triggers t ON t.id=o.trigger_id AND t.target_bot=w.bot
+                    WHERE w.bot=? AND o.state='woken' GROUP BY w.run""", (bot,)))
+            history = []
+            for row in rows:
+                origin = (automated[row["run"]] if row["run"] in automated else
+                          "handoff" if row["parent_run"] else "local" if row["known"] else "unknown")
+                item = {"run":row["run"], "epoch":row["epoch"], "wakeOrigin":origin,
+                        "evidence":json.loads(row["evidence"]) if row["evidence"] else []}
+                if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
+                    item["parentRun"] = row["parent_run"]
+                history.append(item)
+            return {"botId": bot, "epoch": profile["epoch"], "enabled": bool(profile["enabled"]),
+                    "consumed": profile["spent"], "runs":history}

@@ -75,6 +75,13 @@ class BotTests(unittest.TestCase):
             self.bots.wake(replying, "A", "reply", **{**message,"sender":"B","parent_run":run_b}, ancestors=["B"])
         self.assertEqual(self.bots.history(self.owner, "A")["consumed"], 1)
         self.assertEqual(self.bots.history(self.owner, "B")["consumed"], 1)
+        result_row, = self.bots.history(self.owner, "B")["runs"]
+        self.assertEqual(result_row["wakeOrigin"], "handoff")
+        self.assertNotIn("parentRun", result_row)
+        self.assertNotIn("fixture-ref", str(result_row))
+        grant = Principal(self.owner.subject, self.owner.grants | {"read@run/"+source})
+        self.assertEqual(self.bots.history(grant, "B")["runs"][0]["parentRun"], source)
+        self.assertEqual(self.bots.history(self.owner, "A")["runs"][0]["wakeOrigin"], "local")
 
     def test_bot_message_requires_exact_parent_run_and_cannot_claim_other_bots_run(self):
         self.bots.connect(self.owner, "A", "B")
@@ -97,3 +104,11 @@ class BotTests(unittest.TestCase):
         history = self.bots.history(self.owner, "A")
         self.assertEqual([row["run"] for row in history["runs"]], [first["runId"], second["runId"]])
         self.assertFalse(history["enabled"])
+
+    def test_trigger_like_event_and_missing_legacy_lineage_are_not_automation_proof(self):
+        local = self.wake("automation:synthetic")["runId"]
+        legacy = self.wake("old")["runId"]
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM bot_wake_causes WHERE run=?", (legacy,))
+        rows = self.bots.history(self.owner, "A")["runs"]
+        self.assertEqual([(row["run"],row["wakeOrigin"]) for row in rows], [(local,"local"),(legacy,"unknown")])
