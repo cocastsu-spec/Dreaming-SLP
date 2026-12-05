@@ -337,6 +337,33 @@ with socket.socket() as listener:
             self.box.restore("target",self.box.snapshot("source"))
         self.assertEqual((target/"seed").read_text(encoding="utf-8"),"keep existing edits")
 
+    def test_restore_rejects_incomplete_snapshot_instead_of_silently_using_base_bytes(self):
+        source = self.box.allocate("source", self.commit)
+        (source / "seed").write_text("uncommitted", encoding="utf-8")
+        manifest = self.box.snapshot("source")
+        manifest["entries"] = []
+        with self.assertRaisesRegex(RunboxError, "SNAPSHOT_COVERAGE_MISMATCH"):
+            self.box.restore("target", manifest)
+        self.assertFalse((self.box.root / "target").exists())
+
+    def test_restore_cannot_publish_an_allocation_before_all_files_apply(self):
+        self.box.allocate("source", self.commit)
+        manifest = self.box.snapshot("source")
+        another = Runbox(self.repo, self.box.root)
+        def interrupted(work, _prepared):
+            (work / "seed").write_text("partial restore", encoding="utf-8")
+            with self.assertRaisesRegex(RunboxError, "ALLOCATION_RECONCILE_REQUIRED"):
+                another.run_python("target", ["-c", "raise AssertionError('never start')"])
+            raise OSError("fixture write failure")
+        with patch.object(self.box, "_apply_restore", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "fixture write failure"):
+                self.box.restore("target", manifest)
+        pending = self.box.root / "target"
+        self.assertFalse((pending / "allocation.json").exists())
+        self.assertEqual((pending / "work" / "seed").read_text(encoding="utf-8"), "partial restore")
+        with self.assertRaisesRegex(RunboxError, "ALLOCATION_RECONCILE_REQUIRED"):
+            another.allocate("target", self.commit)
+
     def test_restore_rejects_file_directory_collision_before_allocating(self):
         self.box.allocate("source",self.commit)
         manifest=self.box.snapshot("source")

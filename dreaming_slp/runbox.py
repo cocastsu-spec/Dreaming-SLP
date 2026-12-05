@@ -155,6 +155,11 @@ class Runbox:
         return prior
 
     def allocate(self, key, commit, *, tier="worktree", reuse=True):
+        return self._allocate(key, commit, tier=tier, reuse=reuse)
+
+    def _allocate(self, key, commit, *, tier="worktree", reuse=True, prepare=None):
+        if prepare is not None and reuse:
+            raise RunboxError("FRESH_ALLOCATION_REQUIRED")
         if tier not in self.tiers:
             raise RunboxError("UNSUPPORTED_ISOLATION_TIER")
         if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
@@ -176,6 +181,8 @@ class Runbox:
             for name in ("data", "tmp"):
                 (location/name).mkdir(mode=0o700)
             _git(self.repo,"worktree","add","--detach",str(work),commit)
+            if prepare is not None:
+                prepare(work)
             # Publish the allocation receipt only after the Git registration succeeds.
             pending=location/"allocation.pending"
             with pending.open("x",encoding="utf-8") as f:
@@ -428,7 +435,12 @@ class Runbox:
         base = _git(self.repo, "rev-parse", "--verify", base + "^{commit}")
         tracked = _listed_paths(self.repo, "ls-tree", "-r", "--name-only", "-z", base)
         _portable_casing([*names, *tracked])
-        work = self.allocate(key, base, reuse=False)
+        if not tracked.issubset(names) or any(data is None and name not in tracked for name, data, _ in prepared):
+            raise RunboxError("SNAPSHOT_COVERAGE_MISMATCH")
+        return self._allocate(key, base, reuse=False, prepare=lambda work: self._apply_restore(work, prepared))
+
+    @staticmethod
+    def _apply_restore(work, prepared):
         # Check actual base paths again: a real checkout can introduce a symlink/submodule.
         changes = [(_contained(work, name), data, mode) for name, data, mode in prepared]
         for target, _, _ in changes:
@@ -443,7 +455,6 @@ class Runbox:
                 target.write_bytes(data)
                 if os.name != "nt":
                     target.chmod(0o755 if executable else 0o644)
-        return work
 
 
 def _contained(root, name):
