@@ -397,14 +397,19 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.botScheduleSave', (input, ctx) => serialize(() => schedulePlan(input, ctx, true))),
     orca.panels.handle('dreaming.stopPeer', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'attempt,peer,run,taskId' ||
-          !(await list()).includes(input.run) || !Number.isSafeInteger(input.attempt)) throw new Error('SCOPE_DENIED');
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,peer,run,taskId' ||
+          !(await list()).includes(input.run) || !Number.isSafeInteger(input.attempt) || input.attempt < 1 ||
+          !Number.isSafeInteger(input.generation) || input.generation < 1 ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          typeof input.peer !== 'string' || !ID.test(input.peer)) throw new Error('SCOPE_DENIED');
       const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
-      const task = snapshot.state.tasks[input.taskId];
-      if (!task || task.peer !== input.peer || task.attempt !== input.attempt) throw new Error('STALE_PEER_TARGET');
+      const tasks = snapshot.state.tasks;
+      const task = Object.hasOwn(tasks, input.taskId) ? tasks[input.taskId] : null;
+      if (snapshot.stream !== 'run/' + input.run || snapshot.generation !== input.generation ||
+          !task || task.peer !== input.peer || task.attempt !== input.attempt) throw new Error('STALE_PEER_TARGET');
       if (['STOPPING','STOPPED'].includes(task.status)) return {status:task.status,proof:task.stopProof};
       const payload = {taskId:input.taskId,peer:input.peer,attempt:input.attempt};
-      return (await bridge(cfg,input.run,'StopPeer',{key:'peer-stop-'+input.taskId+'-'+input.attempt,
+      return (await bridge(cfg,input.run,'StopPeer',{key:'peer-stop-'+input.generation+'-'+input.taskId+'-'+input.attempt,
         version:snapshot.sequence,generation:snapshot.generation,payload},ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {

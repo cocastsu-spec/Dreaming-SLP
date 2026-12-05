@@ -129,3 +129,16 @@ test('Run overview refuses a late snapshot within the same selection, not a lowe
   assert.throws(()=>summarizeRun({...form,sequence:4},'A',view),/RUN_SNAPSHOT_STALE/);
   assert.equal(summarizeRun({...form,stream:'run/B',sequence:1},'B',view).sequence,1);
 });
+
+test('stale Peer Stop controls cannot retarget an identical Task on another Run or generation', async () => {
+  const {peerStopInput} = await import('../orca/src/activity.mjs');
+  const form = {stream:'run/A',sequence:5,generation:7,state:{lead:'L',supervisor:'S',tasks:{
+    task:{dependencies:[],peer:'peer-same',attempt:1,status:'ASSIGNED'},
+  }}};
+  const rows = activityRows(fromKernelSnapshot(form), 100);
+  assert.deepEqual(peerStopInput(rows[0], summarizeRun(form,'A')),
+    {run:'A',generation:7,taskId:'task',peer:'peer-same',attempt:1});
+  assert.equal(peerStopInput(rows[0], summarizeRun({...form,stream:'run/B'},'B')), null);
+  assert.equal(peerStopInput(rows[0], summarizeRun({...form,generation:8},'A')), null);
+  assert.equal(peerStopInput({...rows[0],execution:'STOPPED'}, summarizeRun(form,'A')), null);
+});

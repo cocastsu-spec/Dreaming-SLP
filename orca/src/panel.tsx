@@ -1,5 +1,5 @@
 import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, refreshRunSelection, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -150,14 +150,17 @@ export default function Panel() {
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
-    {read(activity).map(row => <Row key={row.id} gap="sm">
+    {read(activity).map(row => <Row key={row.runId + ":" + row.id} gap="sm">
       <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
-      {row.peer && row.taskId && row.attempt && !['STOPPING','STOPPED','COMPLETED','ACCEPTED'].includes(row.execution)
+      {peerStopInput(row, read(runOverview))
         ? <Button disabled={read(busy)} onPress={() => void act(async () => {
-            const run = read(selectedRun)
-            if (!run) return
-            const reply = await plugin.request('dreaming.stopPeer', {run, taskId: row.taskId, peer: row.peer, attempt: row.attempt})
-            await selectRun(run)
+            const target = peerStopInput(row, read(runOverview))
+            if (!target || target.run !== read(selectedRun)) {
+              set(status, 'Run hoặc phiên đã đổi. Tải lại rồi chọn đúng Peer.')
+              return
+            }
+            const reply = await plugin.request('dreaming.stopPeer', target)
+            await selectRun(target.run)
             set(status, reply.proof === 'UNSENT_LAUNCH' ? 'Đã chặn Peer trước khi gửi lệnh khởi chạy.' :
               reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
           })}>Stop Peer</Button> : null}

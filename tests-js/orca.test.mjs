@@ -312,7 +312,10 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:2}),/NOT_FOUND/);
   await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:0}),/SCOPE_DENIED/);
   await assert.rejects(human('attemptTimeline',{...attemptTarget,includeArtifacts:true}),/SCOPE_DENIED/);
-  const canceled=await human('stopPeer',{run:first,taskId:'reviewed-task',peer:'peer1',attempt:1});
+  const stopTarget={run:first,generation:beforePeer.generation,taskId:'reviewed-task',peer:'peer1',attempt:1};
+  await assert.rejects(human('stopPeer',{...stopTarget,generation:stopTarget.generation+1}),/STALE_PEER_TARGET/);
+  assert.equal((await human('snapshot',{run:first})).state.tasks['reviewed-task'].status,'ASSIGNED');
+  const canceled=await human('stopPeer',stopTarget);
   assert.equal(canceled.status,'STOPPED');
   assert.equal(canceled.proof,'UNSENT_LAUNCH');
   const beforeUnknown=await human('snapshot',{run:first});

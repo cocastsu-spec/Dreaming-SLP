@@ -1,4 +1,6 @@
 /** View-only, per-Run sequencing. This module cannot start or stop an agent. */
+const STOP_INELIGIBLE = new Set(['STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED']);
+
 const VALID = new Set(['RUNNING', 'WAITING', 'IDLE', 'RECOVERING', 'STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'STOPPING', 'STOPPED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'ACCEPTED']);
 
 function validSequence(x) { return Number.isSafeInteger(x) && x >= 0; }
@@ -44,11 +46,22 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
     const fresh = age !== null && age >= 0 && age <= maxAge;
     const connected = state.live && !state.gap && agent.connected === true && fresh;
     const execution = VALID.has(agent.execution) ? agent.execution : 'UNKNOWN';
-    return {id: agent.id, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
+    return {id: agent.id, runId: state.runId, generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
             connectivity: connected ? 'CONNECTED' : seenAt === null ? 'UNVERIFIED' : 'DISCONNECTED',
             attention: typeof agent.attention === 'string' ? agent.attention : null,
             lastSeen: seenAt, pulse: connected && execution === 'RUNNING' && !reducedMotion};
   });
+}
+
+export function peerStopInput(row, selection) {
+  // The control carries its render-time Run/Task/attempt, never whichever
+  // Run happens to be selected later when the click arrives.
+  if (!row || !selection || row.runId !== selection.runId || row.generation !== selection.generation ||
+      !Number.isSafeInteger(row.generation) || row.generation < 1 ||
+      !Number.isSafeInteger(row.attempt) || row.attempt < 1 ||
+      typeof row.taskId !== 'string' || !row.taskId || typeof row.peer !== 'string' || !row.peer ||
+      STOP_INELIGIBLE.has(row.execution)) return null;
+  return {run: row.runId, generation: row.generation, taskId: row.taskId, peer: row.peer, attempt: row.attempt};
 }
 
 export function fromKernelSnapshot(snapshot) {
@@ -89,7 +102,7 @@ export function summarizeRun(snapshot, runId, previous = null) {
     return {taskId, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
-  return {runId, sequence: snapshot.sequence, lead, supervisor, taskRows,
+  return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows,
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 
