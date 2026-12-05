@@ -293,7 +293,19 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
       key:'assign-'+taskId,version,generation:1,payload:{taskId,peer,reviewer:'reviewer',worktree},
     });
   }
-  assert.equal(assign('reviewed-task','peer1','box1',beforePeer.sequence).ok,true);
+  const assignment=assign('reviewed-task','peer1','box1',beforePeer.sequence);
+  assert.equal(assignment.ok,true);
+  const attemptTarget={run:first,taskId:'reviewed-task',attempt:1};
+  const trace=await human('attemptTimeline',attemptTarget);
+  assert.deepEqual(trace.events,[{event:'Assign',sequence:assignment.result.sequence,generation:1}]);
+  assert.equal(trace.through,assignment.result.sequence);
+  assert.equal(trace.legacyUnattributed,0);
+  assert.ok(!JSON.stringify(trace).includes('box1'));
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,run:second}),/NOT_FOUND/);
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,run:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:2}),/NOT_FOUND/);
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:0}),/SCOPE_DENIED/);
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,includeArtifacts:true}),/SCOPE_DENIED/);
   const canceled=await human('stopPeer',{run:first,taskId:'reviewed-task',peer:'peer1',attempt:1});
   assert.equal(canceled.status,'STOPPED');
   assert.equal(canceled.proof,'UNSENT_LAUNCH');

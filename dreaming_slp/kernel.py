@@ -114,7 +114,8 @@ class Kernel:
         events = "event IN ('Assign','ConfirmNativeBinding','Handback','Review','RequestRevision','AcceptTask')"
         with self.store.transaction() as db:
             row = db.execute("SELECT version,state FROM aggregates WHERE stream=?", (stream,)).fetchone()
-            if row is None or task_id not in json.loads(row["state"])["tasks"]:
+            task = None if row is None else json.loads(row["state"])["tasks"].get(task_id)
+            if task is None or attempt>task.get("attempt",0):
                 raise Rejected("NOT_FOUND")
             unknown = db.execute(f"""SELECT COUNT(*) FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt') IS NULL""",

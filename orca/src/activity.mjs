@@ -83,7 +83,7 @@ export function summarizeRun(snapshot, runId) {
       (VALID.has(task.status) || ['READY', 'IN_PROGRESS'].includes(task.status) ? task.status : 'UNKNOWN');
     const latest = Array.isArray(task.history) ? task.history.at(-1) : null;
     const review = latest?.attempt === task.attempt ? latest?.review : null;
-    return {taskId, status, dependencies: [...task.dependencies], waitingOn,
+    return {taskId, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
   return {runId, sequence: snapshot.sequence, lead, supervisor, taskRows,

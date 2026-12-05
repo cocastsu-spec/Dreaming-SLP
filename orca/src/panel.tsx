@@ -30,6 +30,11 @@ const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
+type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
+  events:{event:string, sequence:number, passed?:boolean}[]}
+const attemptTimeline = atom<AttemptTimeline | null>(null)
+const attemptLabels: Record<string,string> = {Assign:'Giao Task', ConfirmNativeBinding:'Ghi nhận phiên',
+  Handback:'Nộp bằng chứng', Review:'Review', RequestRevision:'Yêu cầu sửa', AcceptTask:'Nghiệm thu Task'}
 const goalLabels: Record<string,string> = {
   WAITING_TASKS: 'Còn Task chưa được Lead nghiệm thu',
   WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
@@ -57,6 +62,7 @@ async function selectRun(run: string) {
   const overview = summarizeRun(snapshot, run)
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   if (read(worktreeChanges)?.run !== run || read(worktreeChanges)?.sequence !== snapshot.sequence) set(worktreeChanges,null)
+  if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence) set(attemptTimeline,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
@@ -232,6 +238,7 @@ function renderRunOverview() {
         }
       })}>Xem file thay đổi</Button>
       {renderWorktreeChanges(view.runId,row.taskId)}
+      {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
     </Stack>)}
@@ -247,6 +254,30 @@ function renderWorktreeChanges(run: string, taskId: string) {
     {current.pending.slice(0,30).map(row => <Text key={'pending:'+row.path}>
       {row.index.trim() || '–'}/{row.workingTree.trim() || '–'} · {row.path}</Text>)}
     {current.committed.length > 30 || current.pending.length > 30 ? <Text>Hiển thị tối đa 30 file mỗi nhóm.</Text> : null}
+  </Stack>
+}
+
+function renderAttemptTimeline(run:string, taskId:string, latest:number) {
+  const loaded = read(attemptTimeline)
+  const current = loaded?.run === run && loaded.taskId === taskId ? loaded : null
+  const load = (attempt:number) => void act(async () => {
+    set(attemptTimeline,null)
+    const result = await plugin.request('dreaming.attemptTimeline',{run,taskId,attempt})
+    await selectRun(run)
+    if (read(runOverview)?.sequence !== result.through) throw new Error('STALE_ATTEMPT_TIMELINE')
+    set(attemptTimeline,result)
+  })
+  return <Stack gap="sm">
+    <Button disabled={read(busy)} onPress={() => load(latest)}>Xem lịch sử lần làm {latest}</Button>
+    {current ? <Stack gap="sm">
+      <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
+      {current.events.map(row => <Text key={row.sequence}>
+        #{row.sequence} · {attemptLabels[row.event] ?? row.event}
+        {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}
+      </Text>)}
+      {current.legacyUnattributed ? <Text>Bản ghi cũ chưa xác định được lần làm: {current.legacyUnattributed}</Text> : null}
+      {current.attempt > 1 ? <Button disabled={read(busy)} onPress={() => load(current.attempt-1)}>Xem lần trước</Button> : null}
+    </Stack> : null}
   </Stack>
 }
 

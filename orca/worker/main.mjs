@@ -22,7 +22,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'Events': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'AttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges'};
@@ -219,6 +219,18 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return bridge(cfg,input.run,'GoalStatus',{},ctx.signal);
+    }),
+    orca.panels.handle('dreaming.attemptTimeline', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'attempt,run,taskId' ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          !Number.isSafeInteger(input.attempt) || input.attempt < 1 ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const result = await bridge(cfg,input.run,'AttemptTimeline',
+        {taskId:input.taskId,attempt:input.attempt},ctx.signal);
+      if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
+          !Number.isSafeInteger(result.through) || !Array.isArray(result.events)) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
     }),
     orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
       checkContext(ctx);
