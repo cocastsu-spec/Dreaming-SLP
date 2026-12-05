@@ -290,7 +290,17 @@ class Runbox:
         allocation = self._registered_allocation(location,key)
         if _git(work,"rev-parse","HEAD")!=allocation["base"]:
             return {"status":"retained","reason":"worktree_head_changed"}
-        if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignored"):
+        # Git's normal status can hide files marked skip-worktree or
+        # assume-unchanged. Do not remove work whose index cannot prove clean.
+        try:
+            _check_index(work)
+        except RunboxError as exc:
+            if str(exc) == "STAGED_STATE_UNSUPPORTED":
+                return {"status":"retained","reason":"worktree_files_present"}
+            if str(exc) == "SPECIAL_INDEX_STATE_UNSUPPORTED":
+                return {"status":"retained","reason":"worktree_index_state_unverified"}
+            raise
+        if _change_fields(work, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"):
             return {"status":"retained","reason":"worktree_files_present"}
         pending = location / "release.pending"
         try:

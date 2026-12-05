@@ -138,3 +138,5 @@ A terminal policy denial during wake saves the suppression receipt but rolls bac
 A signed webhook is eligible to wake a Bot through the original signature window (five minutes from its signed timestamp). After that, a claim sweep or an active worker records an expired delivery without creating a Run. A fresh signature for the same event ID returns the old receipt rather than reactivating an expired event. Schedule ticks use their separate missed-tick policy.
 
 Runbox snapshots stop before reading checkout bytes if the Git inventory contains common credential paths such as `.env`, `.netrc`, `.ssh/` or a provider auth file. Restore rejects those paths before allocating a worktree. Ignored, untracked files still stay out of the snapshot. A path check is not a content scanner: keep real credentials outside the checkout and do not publish a private worktree snapshot.
+
+Runbox cleanup retains allocations with Git index flags such as `skip-worktree` or `assume-unchanged`. A blank Git status is not sufficient for cleanup when either flag can hide edits. The test verifies the worktree stays registered, the hidden edits remain, and no removal intent is written.

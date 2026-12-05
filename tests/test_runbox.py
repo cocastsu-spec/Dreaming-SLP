@@ -536,3 +536,18 @@ with socket.socket() as listener:
         with self.assertRaisesRegex(RunboxError,"^SNAPSHOT_CREDENTIAL_PATH$"):
             self.box.restore("target",manifest)
         self.assertFalse((self.box.root / "target").exists())
+
+    def test_release_retains_dirty_files_hidden_by_special_index_flags(self):
+        for key, option in (("assume", "--assume-unchanged"), ("skip", "--skip-worktree")):
+            with self.subTest(flag=option):
+                work = self.box.allocate(key, self.commit)
+                original_worktree = self.git("worktree", "list", "--porcelain")
+                subprocess.check_call(["git","-C",str(work),"update-index",option,"seed"])
+                (work / "seed").write_text("keep private edit",encoding="utf-8")
+                self.assertEqual(subprocess.check_output(["git","-C",str(work),"status","--porcelain"]), b"")
+                self.assertEqual(self.box.release_worktree(key),
+                                 {"status":"retained","reason":"worktree_index_state_unverified"})
+                self.assertEqual((work / "seed").read_text(encoding="utf-8"), "keep private edit")
+                self.assertEqual(self.git("worktree", "list", "--porcelain"), original_worktree)
+                self.assertFalse((work.parent / "release.pending").exists())
+                self.assertFalse((work.parent / "release.json").exists())
