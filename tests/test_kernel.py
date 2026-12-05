@@ -2,6 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from dreaming_slp.bridge import dispatch
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -59,6 +60,41 @@ class KernelTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
             self.send("engineer", "AcceptTask", taskId="job", attempt=2, digest="b" * 64)
         self.assertEqual(self.send("lead", "AcceptTask", taskId="job", attempt=2, digest="b" * 64)["data"]["status"], "ACCEPTED")
+
+    def test_durable_attempt_timeline_has_no_cross_attempt_review_or_private_payload(self):
+        self.assign()
+        self.bind()
+        self.handback("a"*64,1)
+        self.send("reviewer","Review",taskId="job",attempt=1,digest="a"*64,
+                  checks={"correct":False},findings=["private-finding"])
+        self.send("lead","RequestRevision",taskId="job",attempt=1,digest="a"*64)
+        self.bind(2)
+        self.handback("b"*64,2)
+        self.send("reviewer","Review",taskId="job",attempt=2,digest="b"*64,checks={"correct":True})
+        self.send("lead","AcceptTask",taskId="job",attempt=2,digest="b"*64)
+        def query(attempt, *, run="R", **filters):
+            return dispatch(Store(self.store.path),Principal("reader",frozenset({"read@run/R"})),
+                            {"schemaVersion":1,"stream":"run/"+run,"operation":"AttemptTimeline",
+                             "body":{"taskId":"job","attempt":attempt,**filters}})
+        first,second = query(1),query(2)
+        self.assertEqual([r["event"] for r in first["events"]],["Assign","ConfirmNativeBinding","Handback","Review"])
+        self.assertFalse(first["events"][-1]["passed"])
+        self.assertEqual([r["event"] for r in second["events"]],
+                         ["RequestRevision","ConfirmNativeBinding","Handback","Review","AcceptTask"])
+        self.assertTrue(second["events"][-2]["passed"])
+        for private in ("private-finding","b"*64,"native"):
+            self.assertNotIn(private,repr(second))
+        page=query(2,limit=2)
+        self.assertEqual(page["events"]+query(2,after=page["nextAfter"])["events"],second["events"])
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            query(2,run="other")
+        # Simulate an older stored Review receipt with no explicit attempt.
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET body=json_remove(body,'$.data.attempt') WHERE stream='run/R' AND seq=?",
+                       (first["events"][-1]["sequence"],))
+        self.assertEqual(query(1)["legacyUnattributed"],1)
+        self.assertNotIn("Review",[r["event"] for r in query(1)["events"]])
+        self.assertEqual(query(2)["events"],second["events"])
 
     def test_dependency_requires_acceptance(self):
         self.add("downstream", ["job"])

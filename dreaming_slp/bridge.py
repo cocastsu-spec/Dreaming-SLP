@@ -88,6 +88,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         return task_changes(store,principal,run_id,body["taskId"],runbox_host)
     if action == "Snapshot" and not body:
         return store.snapshot(principal, stream)
+    if action == "AttemptTimeline":
+        return Kernel(store).attempt_timeline(principal,run_id,body)
     if action == "GoalStatus":
         if body:
             raise Rejected("VALIDATION")

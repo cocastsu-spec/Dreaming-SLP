@@ -99,6 +99,40 @@ class Kernel:
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 
+    def attempt_timeline(self, principal, run_id, options):
+        """Read exact attempt receipts without inferring ownership from time or current state."""
+        stream = "run/" + identifier(run_id)
+        self.store._authorize(principal,"read",stream)
+        if (not isinstance(options,dict) or not {"taskId","attempt"}<=set(options) or
+            not set(options)<={"taskId","attempt","after","limit"}):
+            raise Rejected("VALIDATION")
+        task_id = identifier(options["taskId"])
+        attempt,after,limit = options["attempt"],options.get("after",0),options.get("limit",40)
+        if not (type(attempt) is int and 1<=attempt<=2**63-1 and type(after) is int and 0<=after<=2**63-1 and
+                type(limit) is int and 1<=limit<=80):
+            raise Rejected("VALIDATION")
+        events = "event IN ('Assign','ConfirmNativeBinding','Handback','Review','RequestRevision','AcceptTask')"
+        with self.store.transaction() as db:
+            row = db.execute("SELECT version,state FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            if row is None or task_id not in json.loads(row["state"])["tasks"]:
+                raise Rejected("NOT_FOUND")
+            unknown = db.execute(f"""SELECT COUNT(*) FROM events WHERE stream=? AND {events}
+                AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt') IS NULL""",
+                (stream,task_id)).fetchone()[0]
+            rows = db.execute(f"""SELECT event,body FROM events WHERE stream=? AND {events}
+                AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
+                AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
+        projected = []
+        for event in rows[:limit]:
+            body = json.loads(event["body"])
+            item = {"event":event["event"],"sequence":body["sequence"],"generation":body["generation"]}
+            if event["event"]=="Review":
+                item["passed"] = body["data"]["passed"]
+            projected.append(item)
+        return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"events":projected,
+                "legacyUnattributed":unknown,
+                "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
+
     def goal_progress(self, principal, run_id):
         """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
         stream = "run/" + identifier(run_id)
@@ -358,7 +392,7 @@ class Kernel:
         task["history"][-1]["review"] = review
         if not passed:
             task["status"] = "REVISION_REQUIRED"
-        return state, {"taskId": tid, "passed": passed}, None, False
+        return state, {"taskId": tid, "attempt": task["attempt"], "passed": passed}, None, False
 
     def _revise(self, actor, state, p):
         self._lead(actor, state)
@@ -379,7 +413,7 @@ class Kernel:
         if not task.get("review") or not task["review"]["passed"]:
             raise Rejected("INSUFFICIENT_EVIDENCE")
         task["status"] = "ACCEPTED"
-        return state, {"taskId": tid, "digest": task["digest"], "status": "ACCEPTED"}, None, False
+        return state, {"taskId": tid, "attempt": task["attempt"], "digest": task["digest"], "status": "ACCEPTED"}, None, False
 
     @staticmethod
     def _accepted_digest(state):
