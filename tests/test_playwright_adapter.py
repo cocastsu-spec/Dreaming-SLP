@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.browser import Browser
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
@@ -250,6 +251,52 @@ class PlaywrightAdapterTests(unittest.TestCase):
             adapter.open_profile(self.owner, profile=self.pid)
         self.assertEqual(calls, [True])
         self.open()  # A verified driver stop releases a pre-context launch failure.
+
+    def test_only_current_owner_can_close_exact_tab_and_release_its_slot(self):
+        self.adapter = PlaywrightBrowser(self.policy, HostConfig("H", Path(sys.executable), max_tabs=2),
+                                         launch=self.adapter.launch)
+        state = self.open()
+        first = self.adapter.open_tab(self.agent, profile=self.pid, run="A", url=self.url)
+        page_a = state.pages[-1]
+        second = self.adapter.open_tab(self.agent, profile=self.pid, run="B", url=self.url)
+        page_b = state.pages[-1]
+        taken = self.adapter.take_over(self.owner, profile=self.pid, lease=first)
+        with self.assertRaisesRegex(Rejected, "STALE_INPUT_LEASE"):
+            self.adapter.close_tab(self.agent, profile=self.pid, lease=first)
+        self.assertFalse(page_a.closed or page_b.closed)
+        self.assertEqual(self.adapter.close_tab(self.owner, profile=self.pid, lease=taken), {"status":"closed"})
+        self.assertTrue(page_a.closed)
+        self.assertFalse(page_b.closed)
+        self.assertEqual(state.simulate(page_a, self.url).aborted, "blockedbyclient")
+        with self.policy.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM browser_tabs WHERE id=?", (first.tab_id,)).fetchone()[0], "closed")
+            self.assertEqual(db.execute("SELECT state FROM browser_tabs WHERE id=?", (second.tab_id,)).fetchone()[0], "open")
+        self.adapter.open_tab(self.agent, profile=self.pid, run="C", url=self.url)
+
+    def test_unconfirmed_native_close_retains_tab_until_confirmed(self):
+        state = self.open()
+        lease = self.adapter.open_tab(self.agent, profile=self.pid, run="A", url=self.url)
+        page = state.pages[-1]
+        with patch.object(page, "close", return_value=None):
+            with self.assertRaisesRegex(Rejected, "BROWSER_TAB_EXIT_UNCONFIRMED"):
+                self.adapter.close_tab(self.agent, profile=self.pid, lease=lease)
+        with self.assertRaisesRegex(Rejected, "BROWSER_TAB_EXIT_UNCONFIRMED"):
+            self.adapter.act(self.agent, profile=self.pid, lease=lease, action="click", element="submit")
+        self.assertFalse(page.clicks)
+        self.assertEqual(state.simulate(page, self.url).aborted, "blockedbyclient")
+        with self.policy.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM browser_tabs WHERE id=?", (lease.tab_id,)).fetchone()[0], "open")
+        page.close()
+        self.assertEqual(self.adapter.close_tab(self.agent, profile=self.pid, lease=lease), {"status":"closed"})
+
+    def test_denied_initial_navigation_closes_durable_tab(self):
+        self.fixtures[self.url + "/bad"] = (302, {"location": "https://outside.example/"})
+        state = self.open()
+        with self.assertRaisesRegex(Rejected, "ORIGIN_DENIED"):
+            self.adapter.open_tab(self.agent, profile=self.pid, run="A", url=self.url + "/bad")
+        self.assertTrue(state.pages[-1].closed)
+        with self.policy.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM browser_tabs").fetchone()[0], "closed")
 
 
 if __name__ == "__main__":

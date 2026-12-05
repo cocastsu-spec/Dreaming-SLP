@@ -271,6 +271,22 @@ class Browser:
                 raise Rejected("ROUTE_NOT_OBSERVED")
             return dispatch(tab["native_target"])
 
+    def close_tab(self, actor, *, profile_lease, tab_lease, close_native):
+        """Fence the exact tab only after the trusted driver confirms closure."""
+        self._auth(actor, "input", profile_lease.profile_id)
+        if not callable(close_native):
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            profile = self._matching_profile(db, profile_lease)
+            tab = self._tab(db, profile, tab_lease)
+            if tab["owner"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            if close_native(tab["native_target"]) is not True:
+                raise Rejected("BROWSER_TAB_EXIT_UNCONFIRMED")
+            db.execute("UPDATE browser_tabs SET state='closed',generation=generation+1 WHERE id=?", (tab["id"],))
+            db.execute("UPDATE browser_downloads SET state='interrupted' WHERE tab=? AND state='pending'", (tab["id"],))
+            return {"status": "closed"}
+
     def _control(self, actor, profile_lease, tab_lease, action):
         self._auth(actor, "control", profile_lease.profile_id)
         with self.store.transaction() as db:

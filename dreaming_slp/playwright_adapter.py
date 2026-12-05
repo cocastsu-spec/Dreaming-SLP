@@ -52,6 +52,7 @@ class _Tab:
     failure: str | None = None
     explicit_navigation: bool = False
     opened: bool = False
+    closing: bool = False
 
 
 @dataclass
@@ -221,6 +222,8 @@ class PlaywrightBrowser:
         tab = profile.tabs.get(lease.tab_id)
         if tab is None or tab.page.is_closed():
             raise Rejected("TAB_NOT_OPEN")
+        if tab.closing:
+            raise Rejected("BROWSER_TAB_EXIT_UNCONFIRMED")
         return tab
 
     def open_tab(self, actor, *, profile, run, url):
@@ -241,13 +244,41 @@ class PlaywrightBrowser:
             return lease
         except Exception:
             state.pages.pop(page, None)
-            if "lease" in locals():
-                state.tabs.pop(lease.tab_id, None)
             try:
-                page.close()
+                if "lease" in locals() and lease.tab_id in state.tabs:
+                    self.close_tab(actor, profile=profile, lease=lease)
+                else:
+                    page.close()
             except Exception:
+                # An uncertain close remains counted under this profile.
+                # The page was unbound above, so its network requests are denied.
                 pass
             raise
+
+    def close_tab(self, actor, *, profile, lease):
+        state = self._read_profile_for_action(actor, profile)
+        if not isinstance(lease, TabLease):
+            raise Rejected("VALIDATION")
+        tab = state.tabs.get(lease.tab_id)
+        if tab is None:
+            raise Rejected("TAB_NOT_OPEN")
+
+        def close_native(native):
+            if native != tab.native:
+                raise Rejected("NATIVE_TARGET_MISMATCH")
+            tab.closing = True
+            state.pages.pop(tab.page, None)
+            try:
+                if not tab.page.is_closed():
+                    tab.page.close()
+                return tab.page.is_closed()
+            except Exception:
+                raise Rejected("BROWSER_TAB_EXIT_UNCONFIRMED") from None
+
+        outcome = self.policy.close_tab(actor, profile_lease=state.lease, tab_lease=lease, close_native=close_native)
+        state.pages.pop(tab.page, None)
+        state.tabs.pop(lease.tab_id, None)
+        return outcome
 
     def _read_profile_for_action(self, actor, profile):
         self._assert_thread()

@@ -40,6 +40,7 @@ Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b3156
 For an installed host preflight, run `python scripts/native_preflight.py` (passing `--orca` with an absolute executable path if not on PATH). The report distinguishes absent programs, loopback/Unix socket availability, a validated manifest, and an unverified release. Program presence alone is not proof that the executable can start.
 
 - The local Playwright transport now supports bounded, policy-checked actions in a persistent profile, with Chromium's sandbox required. The executable must be configured by the host and the transport defaults to off. Injected driver tests do not prove real cookie isolation or actual Chromium launch; POST, WebSockets and native downloads remain outside this transport.
+- Local tab close requires the current input lease and closes only the bound native page. An unconfirmed close blocks new input and page requests without releasing the slot. A confirmed close fences the durable tab and marks pending downloads interrupted. This is injected-driver evidence, not an installed Desktop result.
 - The worker now submits a durable human Task request with its literal source path and a stable retry key. Only the assigned Lead may turn it into a schedulable Task; the worker fixture proves a request is not itself a dispatch.
 - Windows has a staging-only validator in `scripts/stage_orca_windows.ps1`; run on the isolated Windows checkout and retain its JSON receipt separately from native desktop acceptance.
 
