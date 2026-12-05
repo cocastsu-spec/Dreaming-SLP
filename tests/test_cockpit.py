@@ -9,16 +9,23 @@ from dreaming_slp.cockpit import CockpitQuota, QuotaCache, parse_quota
 from dreaming_slp.store import Principal, Rejected, Store
 
 
-def payload(status="available", hourly=10, weekly=50, account="private-account"):
-    return json.dumps({"accountId":account,"quota":{"status":status,"data":{
-        "hourly_percentage":hourly,"weekly_percentage":weekly,"hourly_reset_time":110,
-        "raw_data":{"credential":"must-not-escape"}
-    }}}).encode()
+def payload(status="available", hourly=10, weekly=50, account="private-account",
+            captured=100, platform="codex"):
+    data = {"hourly":{"remainingPercent":hourly,"resetAt":110,"windowMinutes":300},
+            "weekly":{"remainingPercent":weekly},
+            "providerUsage":{"privateMetadata":"must-not-escape"}}
+    if hourly is None:
+        del data["hourly"]
+    if weekly is None:
+        del data["weekly"]
+    return json.dumps({"platform":platform,"accountId":account,
+                       "quota":{"status":status,"updatedAt":captured,"data":data}}).encode()
+
 
 
 class CockpitTests(unittest.TestCase):
     def test_both_windows_gate_eligibility_and_reset_does_not_imply_allowance(self):
-        result = parse_quota(payload(hourly=0),alias="work",observed_at=100)
+        result = parse_quota(payload(hourly=0),alias="work",expected_account_id="private-account")
         self.assertEqual((result.allowance,result.reset_at),(0,110))
         self.assertIsNone(select([result.observation(models=["model"],priority=1)],
                                  provider="codex",model="model",now=111,maximum_age=60).account)
@@ -26,11 +33,12 @@ class CockpitTests(unittest.TestCase):
         self.assertNotIn("must-not-escape",repr(result))
 
     def test_cached_or_invalid_status_never_claims_available_quota(self):
-        cases = [(payload(status="stale"),100,"stale"),(payload(),None,"freshness_unknown"),
-                 (payload(weekly=True),100,"quota_unknown")]
-        for raw,time,status in cases:
+        cases = [(payload(status="stale"),"stale"),(payload(captured=None),"freshness_unknown"),
+                 (payload(captured=True),"freshness_unknown"),(payload(weekly=True),"quota_unknown"),
+                 (payload(platform="claude"),"invalid_response")]
+        for raw,status in cases:
             with self.subTest(state=status):
-                result = parse_quota(raw,alias="work",observed_at=time)
+                result = parse_quota(raw,alias="work",expected_account_id="private-account")
                 self.assertEqual(result.state,status)
                 self.assertIsNone(result.allowance)
 
@@ -39,22 +47,22 @@ class CockpitTests(unittest.TestCase):
             fixture = ("import sys; assert sys.argv[1:]==['account','quota','codex','local-reference','--json'];"
                        f"sys.stdout.buffer.write({payload(account='local-reference')!r})")
             probe = CockpitQuota((sys.executable, "-c", fixture),directory=Path(path),home=Path(path))
-            self.assertEqual(probe.read("local-reference",alias="fixture",observed_at=1).allowance,10)
+            self.assertEqual(probe.read("local-reference",alias="fixture").observed_at,100)
             with self.assertRaisesRegex(Rejected,"VALIDATION"):
-                probe.read("--refresh",alias="fixture",observed_at=1)
+                probe.read("--refresh",alias="fixture")
 
     def test_cli_rejects_output_for_other_account_even_if_quota_is_positive(self):
         with tempfile.TemporaryDirectory() as path:
             fixture=f"import sys; sys.stdout.buffer.write({payload()!r})"
             probe=CockpitQuota((sys.executable,"-c",fixture),directory=Path(path),home=Path(path))
-            receipt=probe.read("exact-local-account",alias="work",observed_at=100)
+            receipt=probe.read("exact-local-account",alias="work")
             self.assertEqual(receipt.state,"account_mismatch")
             self.assertIsNone(receipt.allowance)
             self.assertEqual(receipt.windows,())
             self.assertNotIn("private-account",repr(receipt))
 
     def test_summary_preserves_each_window_and_ages_without_resetting_observation(self):
-        receipt=parse_quota(payload(hourly=0),alias="work",observed_at=100,expected_account_id="private-account")
+        receipt=parse_quota(payload(hourly=0),alias="work",expected_account_id="private-account")
         first=receipt.summary(now=105,maximum_age=15)
         self.assertEqual(first["observedAt"],100)
         self.assertEqual(first["ageSeconds"],5)
@@ -71,8 +79,22 @@ class CockpitTests(unittest.TestCase):
 
     def test_ambiguous_json_cannot_override_account_id(self):
         raw=payload().replace(b'"accountId":',b'"accountId": "other", "accountId":',1)
-        self.assertEqual(parse_quota(raw,alias="fixture",observed_at=1,
+        self.assertEqual(parse_quota(raw,alias="fixture",
                                      expected_account_id="private-account").state,"invalid_response")
+
+    def test_independently_optional_windows_and_metadata_only(self):
+        for hourly,weekly,names in ((10,None,["hourly"]),(None,50,["weekly"]),(None,None,[])):
+            with self.subTest(names=names):
+                receipt=parse_quota(payload(hourly=hourly,weekly=weekly),alias="work",
+                                    expected_account_id="private-account")
+                self.assertEqual([window.name for window in receipt.windows],names)
+                self.assertEqual(receipt.allowance,hourly if hourly is not None else weekly)
+
+    def test_legacy_internal_storage_shape_does_not_make_account_eligible(self):
+        raw=json.loads(payload())
+        raw["quota"]["data"]={"hourly_percentage":100,"weekly_percentage":100}
+        receipt=parse_quota(json.dumps(raw).encode(),alias="work",expected_account_id="private-account")
+        self.assertEqual((receipt.state,receipt.allowance),("quota_unknown",None))
 
     def test_quota_projection_scope_replay_and_monotonic_observation_time(self):
         with tempfile.TemporaryDirectory() as path:
@@ -81,7 +103,7 @@ class CockpitTests(unittest.TestCase):
             owner=Principal("human",frozenset({"quota.read@quota/human"}))
             cache=QuotaCache(Store(db))
             def observation(at,hourly):
-                return parse_quota(payload(hourly=hourly),alias="work",observed_at=at,
+                return parse_quota(payload(hourly=hourly,captured=at),alias="work",
                                    expected_account_id="private-account")
             cache.record(writer,"human",observation(100,10),now=101)
             cache.record(writer,"human",observation(100,10),now=104)

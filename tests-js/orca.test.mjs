@@ -32,9 +32,10 @@ cache=QuotaCache(Store(Path(sys.argv[1])/'dreaming-slp.sqlite'))
 now=int(time.time())
 for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
     actor=Principal('quota-host',frozenset({'quota.write@quota/'+viewer}))
-    raw=json.dumps({"accountId":"fixture-private-id","quota":{"status":"available",
-        "data":{"hourly_percentage":0,"weekly_percentage":40}}}).encode()
-    receipt=parse_quota(raw,alias=alias,observed_at=now-600,expected_account_id="fixture-private-id")
+    raw=json.dumps({"platform":"codex","accountId":"fixture-private-id",
+        "quota":{"status":"available","updatedAt":now-600,
+        "data":{"hourly":{"remainingPercent":0},"weekly":{"remainingPercent":40}}}}).encode()
+    receipt=parse_quota(raw,alias=alias,expected_account_id="fixture-private-id")
     cache.record(actor,viewer,receipt,now=now)
 `,data],{timeout:10000});
   const quota=await call('quotaOverview',{});

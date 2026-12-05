@@ -120,12 +120,12 @@ def _unique_pairs(pairs):
     return result
 
 
-def parse_quota(raw, *, alias, observed_at, expected_account_id=None):
-    """Caller gives provider-observed time, never the time of a cached CLI read."""
+def parse_quota(raw, *, alias, expected_account_id):
+    """Use the pinned Cockpit automation envelope and its capture timestamp."""
     if not isinstance(alias, str) or not _LABEL.fullmatch(alias):
         raise Rejected("VALIDATION")
-    if expected_account_id is not None and (not isinstance(expected_account_id,str) or
-                                             not _ACCOUNT.fullmatch(expected_account_id) or expected_account_id.startswith("-")):
+    if (not isinstance(expected_account_id,str) or not _ACCOUNT.fullmatch(expected_account_id) or
+        expected_account_id.startswith("-")):
         raise Rejected("VALIDATION")
     if not isinstance(raw, bytes) or len(raw) > _MAX:
         return QuotaReceipt(alias, "invalid_response")
@@ -134,14 +134,17 @@ def parse_quota(raw, *, alias, observed_at, expected_account_id=None):
     except (ValueError, RecursionError):
         return QuotaReceipt(alias, "invalid_response")
     quota = message.get("quota") if isinstance(message, dict) else None
-    if not isinstance(quota, dict):
+    if not isinstance(quota, dict) or message.get("platform") != "codex":
         return QuotaReceipt(alias, "invalid_response")
-    if expected_account_id is not None and message.get("accountId") != expected_account_id:
+    if message.get("accountId") != expected_account_id:
         return QuotaReceipt(alias,"account_mismatch")
     status = quota.get("status")
     if status in ("stale", "failed", "unavailable"):
         return QuotaReceipt(alias, status)
-    if status != "available" or type(observed_at) is not int or observed_at < 0:
+    if status != "available":
+        return QuotaReceipt(alias, "invalid_response")
+    observed_at = quota.get("updatedAt")
+    if type(observed_at) is not int or not 0 < observed_at <= 253402300799:
         return QuotaReceipt(alias, "freshness_unknown")
     data = quota.get("data")
     if not isinstance(data, dict):
@@ -149,10 +152,13 @@ def parse_quota(raw, *, alias, observed_at, expected_account_id=None):
     windows = []
     resets = []
     for window in ("hourly", "weekly"):
-        if data.get(window + "_window_present") is False:
+        if window not in data:
             continue
-        pct = data.get(window + "_percentage")
-        reset_at = data.get(window + "_reset_time")
+        limits = data[window]
+        if not isinstance(limits, dict):
+            return QuotaReceipt(alias, "quota_unknown")
+        pct = limits.get("remainingPercent")
+        reset_at = limits.get("resetAt")
         if type(pct) is not int or not 0 <= pct <= 100:
             return QuotaReceipt(alias, "quota_unknown")
         reset_at = reset_at if type(reset_at) is int and observed_at <= reset_at <= 253402300799 else None
@@ -176,7 +182,7 @@ class CockpitQuota:
         if not all(p.is_absolute() and p.is_dir() for p in (self.directory,self.home)):
             raise Rejected("INVALID_COCKPIT_CONFIG")
 
-    def read(self, account_ref, *, alias, observed_at=None):
+    def read(self, account_ref, *, alias):
         if (not isinstance(account_ref,str) or not _ACCOUNT.fullmatch(account_ref) or account_ref.startswith("-") or
             not isinstance(alias, str) or not _LABEL.fullmatch(alias)):
             raise Rejected("VALIDATION")
@@ -201,7 +207,7 @@ class CockpitQuota:
                 return QuotaReceipt(alias,"invalid_response")
             if process.wait(timeout=self.timeout):
                 return QuotaReceipt(alias,"cli_unavailable")
-            return parse_quota(raw,alias=alias,observed_at=observed_at,expected_account_id=account_ref)
+            return parse_quota(raw,alias=alias,expected_account_id=account_ref)
         except (Empty,subprocess.TimeoutExpired):
             return QuotaReceipt(alias,"timeout")
         finally:

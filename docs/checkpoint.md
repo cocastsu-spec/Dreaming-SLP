@@ -34,7 +34,7 @@ Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b3156
 ## Latest cross-module checks
 
 - The review/failover fixture exercises the real Kernel and migration database across rejected artifact, same-Peer revision, migration readback, and final review. A callback from the old attempt now fences even if it returns the original thread ID. No real account was used.
-- Cockpit interoperability uses read-only `account quota ... --json`, checked against public documentation at `cb3ba41e28a6f113e59d873c8fec7b248fbffee7` and a local child fixture. Unconfirmed freshness or a depleted window cannot trigger launch. No Cockpit credential, switch, or copied implementation is included.
+- Cockpit interoperability uses read-only `account quota ... --json`, checked against the public CLI and desktop serializer at `cb3ba41e28a6f113e59d873c8fec7b248fbffee7` and a local child fixture. The fixture does not replace the same-user running Cockpit desktop required for live readback. Unconfirmed freshness or a depleted window cannot trigger launch. No Cockpit credential, switch, or copied implementation is included.
 - The Linux sandbox rejected AF_UNIX socket creation with EPERM while TCP loopback bind succeeded. Native Orca Desktop and Codex ephemeral gates still require a compatible authorized test host. No security controls were disabled to obtain passing results.
 
 For an installed host preflight, run `python scripts/native_preflight.py` (passing `--orca` with an absolute executable path if not on PATH). The report distinguishes absent programs, loopback/Unix socket availability, a validated manifest, and an unverified release. Program presence alone is not proof that the executable can start.
