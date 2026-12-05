@@ -69,12 +69,13 @@ class Leases:
             db.execute("""CREATE TABLE IF NOT EXISTS provider_leases(
                 provider TEXT NOT NULL, account TEXT NOT NULL, run TEXT NOT NULL,
                 task TEXT NOT NULL, peer TEXT NOT NULL, generation INTEGER NOT NULL,
-                expires INTEGER NOT NULL, lease_id TEXT, holder TEXT, worktree TEXT, thread TEXT,
+                expires INTEGER NOT NULL, lease_id TEXT, holder TEXT, worktree TEXT, thread TEXT, issued_at INTEGER,
                 PRIMARY KEY(provider,account))""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_leases)")}
-            for name in ("lease_id", "holder", "worktree", "thread"):
+            for name, kind in (("lease_id", "TEXT"), ("holder", "TEXT"), ("worktree", "TEXT"),
+                               ("thread", "TEXT"), ("issued_at", "INTEGER")):
                 if name not in columns:
-                    db.execute(f"ALTER TABLE provider_leases ADD COLUMN {name} TEXT")
+                    db.execute(f"ALTER TABLE provider_leases ADD COLUMN {name} {kind}")
 
     @staticmethod
     def _tuple(binding):
@@ -117,7 +118,8 @@ class Leases:
         self.store._authorize(actor, "account.lease", "run/" + binding.run)
         self._check_run(connection, binding)
         if now >= receipt.expires or not connection.execute(
-            "SELECT 1 FROM provider_leases WHERE " + self._MATCH,self._claim_args(actor,binding,receipt)
+            "SELECT 1 FROM provider_leases WHERE " + self._MATCH + " AND issued_at<=?",
+            (*self._claim_args(actor, binding, receipt), now)
         ).fetchone():
             raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
 
@@ -129,18 +131,23 @@ class Leases:
             current = db.execute("SELECT * FROM provider_leases WHERE provider=? AND account=?",
                                  (binding.provider, binding.account)).fetchone()
             if current and current["expires"] > now:
-                if (not current["lease_id"] or self._tuple(binding)[2:] !=
+                # A legacy live slot is still exclusive, but cannot authorize
+                # a continuation before its issuance time is known.
+                if (not current["lease_id"] or current["issued_at"] is None or now < current["issued_at"]
+                    or self._tuple(binding)[2:] !=
                     (current["run"], current["task"], current["peer"], current["generation"]) or
                     (actor.subject, binding.worktree, binding.thread) !=
                     (current["holder"], current["worktree"], current["thread"])):
                     raise Rejected("LEASE_UNAVAILABLE")
                 return LeaseReceipt(current["lease_id"], current["expires"])
             receipt = LeaseReceipt(uuid4().hex, expires)
-            db.execute("INSERT INTO provider_leases(provider,account,run,task,peer,generation,expires,lease_id,holder,worktree,thread) "
-                       "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,account) DO UPDATE SET "
+            db.execute("INSERT INTO provider_leases(provider,account,run,task,peer,generation,expires,"
+                       "lease_id,holder,worktree,thread,issued_at) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,account) DO UPDATE SET "
                        "run=excluded.run,task=excluded.task,peer=excluded.peer,generation=excluded.generation,expires=excluded.expires,"
-                       "lease_id=excluded.lease_id,holder=excluded.holder,worktree=excluded.worktree,thread=excluded.thread",
-                       (*self._tuple(binding), expires, receipt.lease_id, actor.subject, binding.worktree, binding.thread))
+                       "lease_id=excluded.lease_id,holder=excluded.holder,worktree=excluded.worktree,"
+                       "thread=excluded.thread,issued_at=excluded.issued_at",
+                       (*self._tuple(binding), expires, receipt.lease_id, actor.subject, binding.worktree, binding.thread, now))
             return receipt
 
     def renew(self, actor, binding, receipt, *, now, expires):
@@ -152,8 +159,10 @@ class Leases:
         with self.store.transaction() as db:
             self._check_run(db, binding)
             updated = LeaseReceipt(uuid4().hex, expires)
-            changed = db.execute("UPDATE provider_leases SET lease_id=?,expires=? WHERE " + self._MATCH,
-                                 (updated.lease_id, updated.expires, *self._claim_args(actor, binding, receipt)))
+            changed = db.execute("UPDATE provider_leases SET lease_id=?,expires=?,issued_at=? WHERE " +
+                                 self._MATCH + " AND issued_at<=?",
+                                 (updated.lease_id, updated.expires, now,
+                                  *self._claim_args(actor, binding, receipt), now))
             if changed.rowcount != 1:
                 raise Rejected("STALE_LEASE_RECEIPT")
             return updated

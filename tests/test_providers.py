@@ -122,3 +122,41 @@ class ProviderTests(unittest.TestCase):
                 leases.renew(actor,self.initial,latest,now=3,expires=20)
             # Release is allowed after stop only for cleanup of the exact old slot.
             self.assertTrue(leases.release(actor,self.initial,latest))
+
+    def test_acquisition_and_rotation_are_not_valid_before_their_persisted_issue_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "db.sqlite"
+            store = Store(path)
+            actor = Principal("holder", frozenset({"create@run/R", "account.lease@run/R"}))
+            store.execute(actor, stream="run/R", action="create", key="a", expected_version=0,
+                          generation=1, payload={}, apply=lambda db, s, p: ({}, {}, None, False))
+            leases = Leases(store)
+            original = leases.acquire(actor, self.initial, now=20, expires=40)
+            with self.assertRaisesRegex(Rejected, "LEASE_UNAVAILABLE"):
+                leases.acquire(actor, self.initial, now=19, expires=40)
+            with self.assertRaisesRegex(Rejected, "STALE_LEASE_RECEIPT"):
+                leases.renew(actor, self.initial, original, now=19, expires=50)
+            rotated = leases.renew(actor, self.initial, original, now=25, expires=50)
+            reopened = Leases(Store(path))
+            for invalid, time in ((original, 25), (rotated, 24), (rotated, 50)):
+                with self.assertRaisesRegex(Rejected, "MIGRATION_LEASE_UNAVAILABLE"), store.transaction() as db:
+                    reopened.assert_active(actor, self.initial, invalid, now=time, connection=db)
+            with store.transaction() as db:
+                reopened.assert_active(actor, self.initial, rotated, now=25, connection=db)
+
+    def test_live_lease_without_a_known_issue_time_is_not_automatically_reactivated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "db.sqlite")
+            actor = Principal("holder", frozenset({"create@run/R", "account.lease@run/R"}))
+            store.execute(actor, stream="run/R", action="create", key="a", expected_version=0,
+                          generation=1, payload={}, apply=lambda db, s, p: ({}, {}, None, False))
+            leases = Leases(store)
+            old = leases.acquire(actor, self.initial, now=20, expires=40)
+            with store.transaction() as db:
+                db.execute("UPDATE provider_leases SET issued_at=NULL")
+            with self.assertRaisesRegex(Rejected, "MIGRATION_LEASE_UNAVAILABLE"), store.transaction() as db:
+                leases.assert_active(actor, self.initial, old, now=30, connection=db)
+            with self.assertRaisesRegex(Rejected, "LEASE_UNAVAILABLE"):
+                leases.acquire(actor, self.initial, now=30, expires=50)
+            fresh = leases.acquire(actor, self.initial, now=40, expires=50)
+            self.assertNotEqual(fresh.lease_id, old.lease_id)

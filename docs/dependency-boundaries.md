@@ -33,3 +33,12 @@ Use the reserved migration path when integrating a provider: begin with the exac
 A trusted Runbox host can inspect one registered allocation with `Runbox.changes(worktree_ref)`. It reports committed changes between the pinned allocation base and HEAD separately from staged, unstaged and non-ignored untracked changes. It does not read a repository's default checkout as a substitute, return patches or file contents, or certify which process authored a change. Renames are reported as add/delete. The trusted in-process bridge can accept a Run ID and Task ID with the exact `WorktreeChanges` grant. It resolves the registered worktree from Kernel state and rechecks the Run generation and sequence after the Git read. Only the Run creator or Lead with that grant may read; the request cannot supply a filesystem path or worktree override. The local panel can use this read-only view only when its trusted worker starts with both `DREAMING_SLP_RUNBOX_REPO` and `DREAMING_SLP_RUNBOX_ROOT` set to existing, resolved absolute directories. Leave both unset to disable it. The panel does not save the list; filenames can be private. The observation is advisory while writes are in progress, not a consistent checkpoint or an installation verdict.
 
 Runbox test execution requires matching Git registration and existing private runtime and temp directories. Allocation retry does not recreate missing runtime directories. Clean release retains runtime data and a local receipt, so an exact retry after restart does not repeat deletion. An interrupted release blocks new execution and removal until reconciliation, and a reappearing checkout is never removed from a cached receipt. This is worktree lifecycle handling, not process-tree cancellation or an OS sandbox.
+
+### Account lease clock boundary
+
+An active reservation is bounded by its persisted issue time (inclusive)
+and expiry (exclusive). Renewal rotates the receipt and records a new issue
+time. After upgrade, an earlier lease with no stored issue time keeps its
+slot until the prior expiry, but cannot authorize use or renewal. A fresh
+exact lease can then be issued. This protects the pre-issuance boundary; it
+is not an authority to assume quota recovered after a clock or reset event.
