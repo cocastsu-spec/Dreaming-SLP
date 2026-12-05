@@ -35,8 +35,8 @@ def _git(cwd, *args):
 
 
 def _listed_paths(work, *args):
-    result = subprocess.run(["git", "-C", str(work), *args],
-                            capture_output=True, check=False, timeout=15)
+    result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
+                            capture_output=True, check=False, timeout=15, env=_git_env())
     if result.returncode:
         raise RunboxError("LIST_FAILED")
     try:
@@ -69,8 +69,9 @@ def _change_fields(work, *args):
     return fields
 
 def _check_index(work):
-    result = subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet", "--"],
-                            capture_output=True, timeout=15, check=False)
+    result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false",
+                             "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--"],
+                            capture_output=True, timeout=15, check=False, env=_git_env())
     if result.returncode:
         raise RunboxError("STAGED_STATE_UNSUPPORTED" if result.returncode == 1 else "INDEX_CHECK_FAILED")
     if any(not name.startswith("H ") for name in _listed_paths(work, "ls-files", "-z", "-v", "--cached")):

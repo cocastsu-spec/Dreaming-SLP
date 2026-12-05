@@ -149,6 +149,34 @@ with socket.socket() as listener:
         with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
             self.box.changes("unregistered")
 
+    def test_changes_keep_allocated_base_and_pending_reversal_separate(self):
+        name = "bản nháp"
+        (self.repo / name).write_bytes(b"allocated base")
+        self.git("add", "--", name)
+        self.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "anchor")
+        anchor = self.git("rev-parse", "HEAD")
+        a, b = (self.box.allocate(key, anchor) for key in ("left", "right"))
+
+        def commit(work, label):
+            subprocess.check_call(["git", "-C", str(work), "add", "--", name])
+            subprocess.check_call(["git", "-C", str(work), "-c", "user.name=fixture",
+                                   "-c", "user.email=fixture@example.invalid", "commit", "-qm", label])
+
+        (a / name).write_bytes(b"committed change")
+        commit(a, "left")
+        (a / name).write_bytes(b"allocated base")
+        (b / name).write_bytes(b"neighbor")
+        (self.repo / name).write_bytes(b"advanced default")
+        commit(self.repo, "default")
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), anchor)
+        self.assertEqual(subprocess.check_output(["git", "-C", str(a), "diff", anchor, "--", name]), b"")
+        left, right = self.box.changes("left"), self.box.changes("right")
+        self.assertEqual((left["base"], right["base"], right["head"]), (anchor, anchor, anchor))
+        self.assertEqual(left["committed"], [{"path": name, "status": "M"}])
+        self.assertEqual(left["pending"], [{"path": name, "index": " ", "workingTree": "M"}])
+        self.assertEqual(right["committed"], [])
+        self.assertEqual(right["pending"], [{"path": name, "index": " ", "workingTree": "M"}])
+
     def test_bridge_resolves_changes_from_run_task_and_rechecks_after_git(self):
         store = Store(self.repo.parent / "test.sqlite")
         kernel = Kernel(store)
@@ -304,6 +332,31 @@ with socket.socket() as listener:
         self.assertFalse((restored / "seed").exists())
         self.assertEqual((restored / "dữ liệu.bin").read_bytes(), b"\x00\x98")
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_snapshot_ignores_inherited_git_worktree_and_index(self):
+        selected = self.box.allocate("selected", self.commit)
+        foreign = self.box.allocate("neighbor", self.commit)
+
+        def git(work, *argv):
+            return subprocess.check_output(["git", "-C", str(work), *argv], encoding="utf-8").strip()
+
+        (selected / "tệp được chọn").write_bytes(b"local")
+        (foreign / "sibling-only").write_bytes(b"foreign")
+        git(foreign, "add", "--", "sibling-only")
+        ambient = {"GIT_DIR": git(foreign, "rev-parse", "--absolute-git-dir"),
+                   "GIT_WORK_TREE": str(foreign),
+                   "GIT_INDEX_FILE": git(foreign, "rev-parse", "--path-format=absolute", "--git-path", "index")}
+        with patch.dict(os.environ, ambient):
+            report = self.box.snapshot("selected")
+            self.assertEqual({row["path"] for row in report["entries"]}, {"seed", "tệp được chọn"})
+            restored = self.box.restore("restored", report)
+            self.assertFalse((restored / "sibling-only").exists())
+            self.assertEqual((restored / "tệp được chọn").read_bytes(), b"local")
+        self.assertEqual(git(foreign, "diff", "--cached", "--name-only"), "sibling-only")
+        git(foreign, "reset", "--quiet", "--", "sibling-only")
+        git(selected, "add", "--", "tệp được chọn")
+        with patch.dict(os.environ, ambient), self.assertRaisesRegex(RunboxError, "STAGED_STATE_UNSUPPORTED"):
+            self.box.snapshot("selected")
 
     def test_snapshot_rejects_file_inventory_changes_without_a_head_change(self):
         from dreaming_slp import runbox
