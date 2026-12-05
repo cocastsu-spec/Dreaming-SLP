@@ -151,6 +151,24 @@ export function providerDiagnostics(codex, observedAt = null) {
   })};
 }
 
+export function orcaHostReadiness(orca) {
+  const methods = {'workspaceList':'workspace.list','agentList':'agents.list',
+    'agentLaunch':'agent.launch','terminalFocus':'terminal.focus','workspaceContext':'workspace.readContext'};
+  const supported = orca?.api?.major === 1 && Number.isSafeInteger(orca.api.minor) && orca.api.minor >= 10;
+  const report = {api:supported ? 'COMPATIBLE_VERSION' : 'UNKNOWN_OR_TOO_OLD',scope:'DECLARATIONS_ONLY',
+    desktop:'NOT_VERIFIED',runtimeIdentity:'NOT_VERIFIED',leadLaunch:'NOT_WIRED',leadFocus:'NOT_WIRED'};
+  report.methods = Object.fromEntries(Object.entries(methods).map(([key,method]) => {
+    if (!supported || typeof orca?.host?.has !== 'function') return [key,'UNKNOWN'];
+    try {
+      const available = orca.host.has(method);
+      return [key,available === true ? 'EXPOSED' : available === false ? 'NOT_EXPOSED' : 'UNKNOWN'];
+    } catch {
+      return [key,'UNKNOWN'];
+    }
+  }));
+  return report;
+}
+
 export function register(orca, cfg) {
   let queue = Promise.resolve();
   const serialize = operation => {
@@ -275,6 +293,12 @@ export function register(orca, cfg) {
       return {mode:input.mode};
     })),
     orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
+    orca.panels.handle('dreaming.orcaHostReadiness', (input, ctx) => {
+      checkContext(ctx);
+      if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length)
+        throw new Error('VALIDATION');
+      return orcaHostReadiness(orca);
+    }),
     orca.panels.handle('dreaming.quotaOverview', async (input, ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).length) throw new Error('VALIDATION');

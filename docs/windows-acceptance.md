@@ -312,3 +312,12 @@ As a File Changes negative control on a disposable worktree only, hide a changed
 For M07-T02, enqueue one harmless local fixture tool call and hold it before claim. In the Task view read the selected Peer’s stored MCP permissions, choose **Thu hồi quyền** for the exact server/tool, and confirm the affected Peer and Run. Verify the stored revision increases once, the same-named tool on another server is unchanged, and the queued call never reaches the fixture. A previously dispatched call needs independent cancellation or reconciliation; do not count revocation as cancellation. The portable stdio fixture proves denial before claim, not native Orca input or outbound transport.
 
 An unresolved Task submission can be unlocked for editing by abandoning its exact pending request. Verify the abandoned request cannot arrive later from a stale worker and the edited submission receives a new ID. If the Lead already received the request, cancellation is rejected and the UI reads the submitted state instead. This is not a withdrawal of an already submitted Task.
+
+### Separate Orca API availability from execution
+
+From the installed candidate's panel, press **Kiểm tra khả năng của Orca**.
+The report only checks whether that worker surface advertises the five named
+APIs. Confirm it does not launch an agent, move keyboard focus, or display
+native IDs. Even if every method is exposed, verify its actual authorization,
+the same-profile local runtime identity, and the exact Lead pane in separate
+steps. This output cannot pass M02-T01.

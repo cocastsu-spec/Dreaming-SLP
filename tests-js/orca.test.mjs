@@ -635,3 +635,30 @@ test('Peer filter persists across worker registration without changing Run stora
   assert.deepEqual(await open()('activityFilter',{}),{mode:'all'});
   assert.deepEqual(storage.get(key),{legacy:true});
 });
+
+test('Orca host readiness reports only declared APIs and exposes no action or endpoint', async () => {
+  const routes=new Map();
+  const probes=[];
+  const orca = {api:{major:1,minor:10},panels:{handle:(key,fn)=>routes.set(key,fn)},
+    host:{has(method){
+      probes.push(method);
+      if (method==='agents.list') throw new Error('private details');
+      return method==='workspace.list';
+    },call(){assert.fail('capability report must not call the host');}}};
+  register(orca,{});
+  const check=routes.get('dreaming.orcaHostReadiness');
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  assert.deepEqual(check({},ctx),{
+    api:'COMPATIBLE_VERSION',scope:'DECLARATIONS_ONLY',desktop:'NOT_VERIFIED',runtimeIdentity:'NOT_VERIFIED',
+    leadLaunch:'NOT_WIRED',leadFocus:'NOT_WIRED',methods:{workspaceList:'EXPOSED',agentList:'UNKNOWN',
+      agentLaunch:'NOT_EXPOSED',terminalFocus:'NOT_EXPOSED',workspaceContext:'NOT_EXPOSED'}
+  });
+  assert.equal(probes.length,5);
+  assert.throws(()=>check({run:'other'},ctx),/VALIDATION/);
+  assert.throws(()=>check({},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
+  orca.api.minor=9;
+  const old=check({},ctx);
+  assert.equal(old.api,'UNKNOWN_OR_TOO_OLD');
+  assert.ok(Object.values(old.methods).every(state=>state==='UNKNOWN'));
+  assert.equal(probes.length,5);
+});

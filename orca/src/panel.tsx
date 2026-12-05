@@ -21,6 +21,12 @@ const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instan
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const busy = atom(false)
+const orcaHostMethods = {workspaceList:'Danh sách workspace', agentList:'Danh sách agent',
+  agentLaunch:'Khởi chạy agent', terminalFocus:'Chuyển đến terminal', workspaceContext:'Đọc workspace đang mở'} as const
+type OrcaHostCheck = {api: 'COMPATIBLE_VERSION' | 'UNKNOWN_OR_TOO_OLD',
+  methods: Record<keyof typeof orcaHostMethods, 'EXPOSED' | 'NOT_EXPOSED' | 'UNKNOWN'>}
+const orcaHostCheck = atom<OrcaHostCheck | null>(null)
+const orcaMethodLabels = {EXPOSED:'có trong API', NOT_EXPOSED:'worker không thấy', UNKNOWN:'chưa xác minh'} as const
 const selectedRun = atom<string | null>(null)
 const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
@@ -284,6 +290,16 @@ export default function Panel() {
     {renderTaskRequest()}
     {renderTimeline()}
     <Heading>Kiểm tra runtime cục bộ</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      set(orcaHostCheck, null)
+      const info = await plugin.request('dreaming.orcaHostReadiness', {})
+      if (info?.scope !== 'DECLARATIONS_ONLY' ||
+          !['COMPATIBLE_VERSION','UNKNOWN_OR_TOO_OLD'].includes(info.api) ||
+          Object.keys(orcaHostMethods).some(id => !Object.hasOwn(orcaMethodLabels,info.methods?.[id])))
+        throw new Error('UNVERIFIED_ORCA_HOST')
+      set(orcaHostCheck, {api:info.api,methods:info.methods})
+    })}>Kiểm tra khả năng của Orca</Button>
+    {renderOrcaHostCheck()}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       set(providerProfiles, [])
       const report = await plugin.request('dreaming.providerDiagnostics', {})
@@ -698,6 +714,17 @@ function renderScheduleDraft(bot: string) {
         set(status, 'Đã lưu lịch cho Bot.')
       })}>Lưu lịch đã xem trước</Button>
     </Stack> : null}
+  </Stack>
+}
+
+function renderOrcaHostCheck() {
+  const report = read(orcaHostCheck)
+  if (!report) return null
+  return <Stack gap="sm">
+    <Text>{report.api === 'COMPATIBLE_VERSION' ? 'Phiên bản API phù hợp.' : 'Chưa xác minh phiên bản API cần thiết.'}</Text>
+    {(Object.keys(orcaHostMethods) as (keyof typeof orcaHostMethods)[]).map(id =>
+      <Text key={id}>{orcaHostMethods[id]}: {orcaMethodLabels[report.methods[id]]}</Text>)}
+    <Text>Chỉ kiểm tra API khả dụng. Chưa xác minh runtime và chưa bật khởi chạy hay Jump to Lead.</Text>
   </Stack>
 }
 
