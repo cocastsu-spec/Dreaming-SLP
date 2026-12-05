@@ -176,3 +176,22 @@ sidecar, or changing the original. Then restore to a distinct unused path and
 check artifact and recovery receipts. A filesystem without atomic no-replace
 hard links must report `ATOMIC_INSTALL_UNAVAILABLE`, not fall back to
 overwriting or publishing a partially staged database.
+
+### Orca activity observations (M02-T02)
+
+The [Orca 1.4.290 host contract](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#agentslist)
+supports an explicit workspace on `agents.list` starting with API 1.10 and
+requires `agent:read`. The read-only adapter has fixture coverage but is not
+connected to the panel: current provider receipts do not establish the exact
+Orca terminal, workspace and session together. This build has not requested
+the additional capability. Do not use the focused workspace as a fallback.
+
+Once the host supplies the exact owner-bound launch receipt, qualify two
+same-profile agents in separate local workspaces, changing the focused Orca
+workspace between observations. A late or incomplete state notification must
+not retarget the selected Run or reset a heartbeat clock. After dropping a
+notification, compare a new explicit read with the exact native identity.
+Confirm the original state-start time is unchanged by repeated reads,
+replacing or disconnecting the exact instance invalidates old observations,
+and reduced motion preserves the status text. An Orca state or transition is
+not a native provider heartbeat, completion receipt, or Stop acknowledgment.
