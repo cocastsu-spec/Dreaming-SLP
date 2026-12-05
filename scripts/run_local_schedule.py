@@ -36,6 +36,25 @@ def tick_exact(runtime, trigger, bot, now, limit):
     return runtime.tick(actor,trigger,now=now,limit=limit)
 
 
+def batch_sweep(runtime, targets, now, limit, *, private_output=False):
+    results = []
+    for index, (trigger,bot) in enumerate(targets, 1):
+        key = {"target":index} if private_output else {"triggerId":trigger}
+        try:
+            outcome = tick_exact(runtime,trigger,bot,now,limit)
+        except Rejected as error:
+            results.append({**key,"ok":False,"error":str(error)})
+            continue
+        run_ids = [row["runId"] for row in outcome["receipts"] if row["runId"] is not None]
+        result = {**key,"ok":True,"statuses":[row["status"] for row in outcome["receipts"]]}
+        if private_output:
+            result["wokenCount"] = len(run_ids)
+        else:
+            result.update(collected=outcome["collected"],runIds=run_ids)
+        results.append(result)
+    return {"ok":all(row["ok"] for row in results),"result":{"targets":results}}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path)
@@ -60,6 +79,11 @@ def main():
     batch = sub.add_parser("tick-many",help="one bounded sweep over explicitly listed local schedules")
     batch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
     batch.add_argument("--limit",default=10,type=int,help="maximum claims per schedule, 1 to 20")
+    watch = sub.add_parser("watch",help="foreground loop over explicitly listed local schedules")
+    watch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
+    watch.add_argument("--limit",default=10,type=int)
+    watch.add_argument("--interval",type=int,default=30,help="seconds between sweeps, 1 to 300")
+    watch.add_argument("--cycles",type=int,default=0,help="0 runs until interrupted; 1 to 1000 is a bounded check")
     args = parser.parse_args()
     now = int(time.time()) if args.at is None else args.at
     try:
@@ -78,7 +102,7 @@ def main():
             raise Rejected("SCHEDULE_STORE_UNAVAILABLE")
         store = Store(db_path)
         automation = Automation(store)
-        if args.command == "tick-many":
+        if args.command in ("tick-many","watch"):
             targets = args.target
             if args.bot is not None or args.trigger is not None or not 1 <= len(targets) <= 20 or not 1 <= args.limit <= 20:
                 raise Rejected("VALIDATION")
@@ -88,20 +112,25 @@ def main():
                 identifier(bot)
             if len({trigger for trigger, _ in targets}) != len(targets):
                 raise Rejected("DUPLICATE_TARGET")
+            if args.command == "tick-many":
+                report = batch_sweep(LocalRuntime(db_path),targets,now,args.limit)
+                print(json.dumps(report,ensure_ascii=False))
+                return 0 if report["ok"] else 2
+            if args.at is not None or not 1 <= args.interval <= 300 or not 0 <= args.cycles <= 1000:
+                raise Rejected("VALIDATION")
             runtime = LocalRuntime(db_path)
-            results = []
-            for trigger,bot in targets:
-                try:
-                    outcome = tick_exact(runtime,trigger,bot,now,args.limit)
-                except Rejected as error:
-                    results.append({"triggerId":trigger,"ok":False,"error":str(error)})
-                    continue
-                results.append({"triggerId":trigger,"ok":True,"collected":outcome["collected"],
-                    "runIds":[r["runId"] for r in outcome["receipts"] if r["runId"] is not None],
-                    "statuses":[r["status"] for r in outcome["receipts"]]})
-            ok = all(row["ok"] for row in results)
-            print(json.dumps({"ok":ok,"result":{"targets":results}},ensure_ascii=False))
-            return 0 if ok else 2
+            cycle, all_ok = 0, True
+            try:
+                while not args.cycles or cycle < args.cycles:
+                    cycle += 1
+                    report = batch_sweep(runtime,targets,int(time.time()),args.limit,private_output=True)
+                    all_ok = all_ok and report["ok"]
+                    print(json.dumps({**report,"cycle":cycle},ensure_ascii=False),flush=True)
+                    if not args.cycles or cycle < args.cycles:
+                        time.sleep(args.interval)
+            except KeyboardInterrupt:
+                return 130
+            return 0 if all_ok else 2
         trigger, bot = args.trigger, identifier(args.bot)
         if not isinstance(trigger,str):
             raise Rejected("VALIDATION")

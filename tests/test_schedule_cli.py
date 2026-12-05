@@ -4,11 +4,13 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from dreaming_slp.bots import Bots
 from dreaming_slp.automation import Automation, Daily
 from dreaming_slp.store import Principal, Store
+from scripts.stage_orca import stage
 
 
 class ScheduleCLITest(unittest.TestCase):
@@ -46,6 +48,46 @@ class ScheduleCLITest(unittest.TestCase):
             with store.transaction() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM bot_wakes").fetchone()[0],2)
                 self.assertEqual(db.execute("SELECT cursor FROM automation_triggers WHERE id='foreign'").fetchone()[0],start)
+
+    def test_foreground_worker_restart_reports_local_catchup_once(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:
+            data = Path(folder).absolute()
+            store = Store(data/"dreaming-slp.sqlite")
+            automation = Automation(store)
+            owner = Principal("human",frozenset({"bot.manage@bot/fixture"}))
+            Bots(store).create(owner,"fixture","private objective",budget=2)
+            start = int(time.time()) - 2 * 86400
+            rule = Daily("UTC",12,0,"coalesce")
+            preview = automation.plan_bot_schedule(owner,"fixture","private-trigger",rule,now=start)
+            automation.plan_bot_schedule(owner,"fixture","private-trigger",rule,now=start,expected_plan=preview["plan"])
+            stage_path = data / "Staged mặt"
+            private_data = data / "Private state"
+            private_data.mkdir()
+            # The production package keeps owner state outside the plugin.
+            (data/"dreaming-slp.sqlite").rename(private_data/"dreaming-slp.sqlite")
+            store = Store(private_data/"dreaming-slp.sqlite")
+            stage(stage_path, private_data, Path(sys.executable))
+            entry = [sys.executable,"-B","-E","-s","-X","utf8",
+                     str(stage_path/"runtime"/"scripts"/"run_local_schedule.py"),"--data",str(private_data),
+                     "watch","--target","private-trigger","fixture","--interval","1"]
+            def watch(cycles):
+                result = subprocess.run([*entry,"--cycles",str(cycles)],check=True,capture_output=True,timeout=10)
+                self.assertNotIn(b"private",result.stdout)
+                self.assertNotIn(b"runIds",result.stdout)
+                return [json.loads(line) for line in result.stdout.splitlines()]
+            first = watch(2)
+            self.assertEqual([row["cycle"] for row in first],[1,2])
+            self.assertEqual([r["result"]["targets"][0]["wokenCount"] for r in first],[1,0])
+            restarted = watch(1)
+            self.assertEqual(restarted[0]["result"]["targets"][0]["wokenCount"],0)
+            split = entry.index("watch")
+            denied = subprocess.run([*entry[:split],"--at",str(start),*entry[split:],"--cycles","1"],
+                                    capture_output=True,timeout=10)
+            self.assertEqual(json.loads(denied.stdout),{"ok":False,"error":"VALIDATION"})
+            self.assertEqual(denied.returncode,2)
+            with store.transaction() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0],1)
 
     def test_clean_process_schedule_and_tick_use_same_persistent_bot(self):
         tmp = tempfile.TemporaryDirectory()

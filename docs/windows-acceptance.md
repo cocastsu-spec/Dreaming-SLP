@@ -280,3 +280,23 @@ restart. If two views of the same Run are supported, use the same recovered
 request from both and count one Lead inbox entry. Do not infer conditional
 writes across independently running Orca instances from the shared
 plugin-storage interface. Keep the restored data-copy test separate.
+
+### Foreground local scheduler (M12)
+
+The staged package includes `runtime/scripts/run_local_schedule.py`. On the
+installed test host, point the approved Python executable at this helper and
+the isolated data directory. It does not install a service, ask for network
+access, or start a model. An example from the staged directory:
+
+```powershell
+python -B -E -s -X utf8 .\runtime\scripts\run_local_schedule.py --data 'D:\Isolated SLP data' watch --target 'fixture.daily' 'fixture' --interval 5 --cycles 2
+```
+
+Create the synthetic Bot and saved Schedule first. Use the actual approved
+data directory rather than the example path. Each line reports one sweep,
+target ordinal, receipt status and count of Run IDs, not their values. Omit
+`--cycles` only for a foreground run you intend to stop with Ctrl+C. The
+worker uses actual wall time per sweep and rejects `--at`; one-shot
+`tick` is for injected times. Verify the stored occurrence and the Bot's
+Run ledger after restarting the worker. For the installed Windows sleep
+case, use real Windows sleep/resume and collect separate timestamps.

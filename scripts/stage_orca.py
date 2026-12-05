@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+HOST_TOOLS = ('run_local_schedule.py',)
 PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "worker/paseo-native.mjs", "src/panel.tsx", "src/activity.mjs", "src/task-draft.mjs")
 RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bot_handoff.py", "bots.py", "bridge.py", "browser.py", "checkpoints.py", "cockpit.py", "connectors.py", "dispatch.py", "effects.py",
                  "evaluation.py", "kernel.py", "legacy.py", "mcp.py", "memory.py", "memory_admin.py", "migration.py", "native_probe.py", "native_registry.py", "paseo.py", "playwright_adapter.py", "plugins.py",
@@ -35,6 +36,7 @@ def stage(destination, data, python):
         for src, relative in [
             *((ROOT / "orca" / name, name) for name in PLUGIN_FILES),
             *((ROOT / "dreaming_slp" / name, "runtime/dreaming_slp/" + name) for name in RUNTIME_FILES),
+            *((ROOT / "scripts" / name, "runtime/scripts/" + name) for name in HOST_TOOLS),
         ]:
             target = plugin / relative
             target.parent.mkdir(exist_ok=True, parents=True)

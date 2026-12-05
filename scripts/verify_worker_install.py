@@ -15,15 +15,16 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 if __package__:
-    from .stage_orca import PLUGIN_FILES, RUNTIME_FILES
+    from .stage_orca import HOST_TOOLS, PLUGIN_FILES, RUNTIME_FILES
 else:
-    from stage_orca import PLUGIN_FILES, RUNTIME_FILES
+    from stage_orca import HOST_TOOLS, PLUGIN_FILES, RUNTIME_FILES
 
 _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _CHECKSUMS = "package-sha256.json"
 _ITEM_LIMIT = 2 * 1024 * 1024
 _TOTAL_LIMIT = 16 * 1024 * 1024
-_EXPECT = frozenset(PLUGIN_FILES) | frozenset("runtime/dreaming_slp/" + name for name in RUNTIME_FILES)
+_EXPECT = (frozenset(PLUGIN_FILES) | frozenset("runtime/dreaming_slp/" + name for name in RUNTIME_FILES)
+           | frozenset("runtime/scripts/" + name for name in HOST_TOOLS))
 _EXPECT_DIRS = frozenset(parent.as_posix() for rel in _EXPECT
                          for parent in Path(rel).parents if parent != Path("."))
 
