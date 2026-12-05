@@ -39,6 +39,12 @@ const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
+type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number,
+  more:boolean, tools:{server:string, name:string, revision:number, status:string}[]}
+const peerTools = atom<PeerToolView | null>(null)
+const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đã hết hạn',
+  SCHEMA_CHANGED:'Schema đã đổi', SERVER_DISABLED:'Server đã tắt',
+  INVOKE_GRANTED:'Đã cấp quyền gọi', DISCOVERY_ONLY:'Chỉ được tìm'}
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
@@ -94,6 +100,7 @@ function clearRunSelection() {
   set(timeline, emptyTimeline(null))
   set(goalStatus, null)
   set(worktreeChanges, null)
+  set(peerTools, null)
   set(worktreePage, 0)
   set(attemptTimeline, null)
   // Keep per-Run drafts: a retry must preserve the original request key.
@@ -115,6 +122,7 @@ async function selectRun(run: string) {
     throw err
   }
   set(offlineRun,null)
+  set(peerTools,null)
   set(lastRunReceipt,{runId:run,sequence:snapshot.sequence,observedAt:Date.now(),
     tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
@@ -356,6 +364,20 @@ function renderRunOverview() {
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
+      {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+        if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
+        set(peerTools,null)
+        const report = await plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId})
+        await selectRun(view.runId)
+        const current = read(runOverview)
+        const assigned = current?.taskRows.find(task => task.taskId === row.taskId)
+        if (!current || !assigned || report.run !== current.runId || report.taskId !== assigned.taskId ||
+            report.peer !== assigned.peer || report.attempt !== assigned.attempt ||
+            report.generation !== current.generation || report.sequence !== current.sequence ||
+            !Array.isArray(report.tools)) throw new Error('MCP_ASSIGNMENT_UNVERIFIED')
+        set(peerTools,report)
+      })}>Xem quyền MCP đã lưu</Button> : null}
+      {renderPeerTools(view.runId,row.taskId)}
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         const selected = read(runOverview)
         if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
@@ -385,6 +407,19 @@ function renderRunOverview() {
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
     </Stack>)}
+  </Stack>
+}
+
+function renderPeerTools(run: string, taskId: string) {
+  const report = read(peerTools)
+  if (!report || report.run !== run || report.taskId !== taskId) return null
+  return <Stack gap="sm">
+    <Text>Quyền MCP đã lưu cho {report.peer} lúc đọc. Chưa xác minh runtime.</Text>
+    {!report.tools.length ? <Text>Chưa có bản ghi cấp quyền.</Text> : null}
+    {report.tools.map(tool => <Text key={tool.server + '/' + tool.name}>
+      {tool.server}/{tool.name}: {toolStates[tool.status] ?? 'Chưa rõ'} · phiên bản quyền {tool.revision}
+    </Text>)}
+    {report.more ? <Text>Chỉ hiện 50 bản ghi đầu.</Text> : null}
   </Stack>
 }
 

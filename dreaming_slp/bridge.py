@@ -103,6 +103,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             raise Rejected("WORKTREE_HOST_UNCONFIGURED")
         from .worktree_changes import task_changes
         return task_changes(store,principal,run_id,body["taskId"],runbox_host)
+    if action == "McpPeerTools":
+        if set(body) != {"taskId"}:
+            raise Rejected("VALIDATION")
+        store._authorize(principal,"mcp.inspect_assignment",stream)
+        from .mcp import ToolFabric
+        return ToolFabric(store).task_grant_summary(principal,run_id,body["taskId"])
     if action == "Snapshot":
         if not body:
             return store.snapshot(principal, stream)
@@ -147,7 +153,7 @@ def main():
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action == "WorktreeChanges")) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment"})) or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
                                         (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):

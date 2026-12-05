@@ -304,6 +304,30 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   }
   const assignment=assign('reviewed-task','peer1','box1',beforePeer.sequence);
   assert.equal(assignment.ok,true);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.mcp import Tool, ToolFabric
+from dreaming_slp.store import Principal, Store
+fabric = ToolFabric(Store(Path(sys.argv[1]) / 'dreaming-slp.sqlite'))
+tool = Tool('read','untrusted fixture description',{'type':'object','properties':{},'additionalProperties':False},'read')
+for scope, subject, server in [('run/'+sys.argv[2],'peer1','A'),('run/'+sys.argv[2],'peer1','B'),
+    ('run/'+sys.argv[2],'different-peer','not-this-peer'),('run/'+sys.argv[3],'peer1','not-this-run')]:
+    lead = Principal('fixture',frozenset({'mcp.manage@'+scope}))
+    ref, = fabric.register(lead,scope,server,[tool],version='1')
+    fabric.grant(lead,scope,subject,ref,invoke=(server=='B'))
+    if server=='B':
+        fabric.revoke(lead,scope,subject,server,'read')
+`,data,first,second],{timeout:10000});
+  const mcp = await human('mcpPeerTools',{run:first,taskId:'reviewed-task'});
+  assert.deepEqual(mcp.tools,[{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},
+    {server:'B',name:'read',revision:2,status:'REVOKED'}]);
+  assert.equal(mcp.peer,'peer1');
+  assert.ok(!JSON.stringify(mcp).includes('untrusted fixture description'));
+  await assert.rejects(human('mcpPeerTools',{run:first,taskId:'reviewed-task',subject:'different-peer'}),/SCOPE_DENIED/);
+  await assert.rejects(human('mcpPeerTools',{run:second,taskId:'reviewed-task'}),/MCP_TASK_UNASSIGNED/);
+  const deniedMcp = role('foreign',first,['mcp.inspect_assignment'],'McpPeerTools',{taskId:'reviewed-task'});
+  assert.equal(deniedMcp.error,'SCOPE_DENIED');
   const attemptTarget={run:first,taskId:'reviewed-task',attempt:1};
   const trace=await human('attemptTimeline',attemptTarget);
   assert.deepEqual(trace.events,[{event:'Assign',sequence:assignment.result.sequence,generation:1}]);

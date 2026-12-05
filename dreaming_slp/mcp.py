@@ -352,6 +352,49 @@ class ToolFabric:
                                   "invoke": bool(row["invokable"]) and f"mcp.invoke@{scope}" in actor.grants})
             return items
 
+    def task_grant_summary(self, actor, run, task_id):
+        """Read stored grants for one current assignment, never runtime permissions."""
+        from .kernel import identifier
+
+        scope = "run/" + identifier(run)
+        task_id = identifier(task_id)
+        self._scope(actor, "inspect_assignment", scope)
+        with self.store.transaction() as db:
+            aggregate = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?",
+                                   (scope,)).fetchone()
+            if aggregate is None:
+                raise Rejected("NOT_FOUND")
+            state = json.loads(aggregate["state"])
+            if actor.subject not in {state["createdBy"],state["lead"]}:
+                raise Rejected("SCOPE_DENIED")
+            task = state["tasks"].get(task_id)
+            if not task or not task.get("peer"):
+                raise Rejected("MCP_TASK_UNASSIGNED")
+            now = self.now()
+            rows = db.execute("""
+                SELECT g.server,g.name,g.schema,g.revision,g.enabled,g.invokable,g.expires,
+                       s.enabled AS server_enabled,t.schema AS current_schema
+                FROM mcp_grants g
+                LEFT JOIN mcp_servers s ON g.scope=s.scope AND g.server=s.server
+                LEFT JOIN mcp_tools t ON g.scope=t.scope AND g.server=t.server AND g.name=t.name
+                WHERE g.scope=? AND g.subject=?
+                ORDER BY g.server,g.name LIMIT 51
+                """,(scope,task["peer"])).fetchall()
+            def status(row):
+                if not row["enabled"]:
+                    return "REVOKED"
+                if row["expires"] is not None and row["expires"] <= now:
+                    return "EXPIRED"
+                if row["schema"] != row["current_schema"]:
+                    return "SCHEMA_CHANGED"
+                if not row["server_enabled"]:
+                    return "SERVER_DISABLED"
+                return "INVOKE_GRANTED" if row["invokable"] else "DISCOVERY_ONLY"
+            return {"run":run,"taskId":task_id,"peer":task["peer"],"attempt":task["attempt"],
+                    "sequence":aggregate["version"],"generation":aggregate["generation"],
+                    "more":len(rows)>50,"tools":[{"server":row["server"],"name":row["name"],
+                    "revision":row["revision"],"status":status(row)} for row in rows[:50]]}
+
     def schema(self, actor, scope, ref):
         self._scope(actor, "discover", scope)
         with self.store.transaction() as db:

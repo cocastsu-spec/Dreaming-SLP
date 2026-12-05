@@ -42,7 +42,8 @@ export async function bridge(cfg, run, operation, body, signal) {
     'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
-    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges'};
+    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
+    'McpPeerTools':'mcp.inspect_assignment'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
   const stream = realm + run;
@@ -366,6 +367,13 @@ export function register(orca, cfg) {
       const rows = await bridge(cfg,input.run,'Events',{after:input.after,limit:50},ctx.signal);
       if (!Array.isArray(rows)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return rows.map(row=>({type:row.type, sequence:row.sequence, generation:row.generation}));
+    }),
+    orca.panels.handle('dreaming.mcpPeerTools', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg,input.run,'McpPeerTools',{taskId:input.taskId},ctx.signal);
     }),
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
     orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
