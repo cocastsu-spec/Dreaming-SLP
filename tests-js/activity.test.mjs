@@ -110,6 +110,32 @@ test('panel freezes the exact task draft for each Run across navigation and lost
   assert.equal(draftFor(after,'B').goal,'For B only');
 });
 
+test('task path rows preserve literal Windows and Linux refs and never edit a replacement row', async () => {
+  const {changePath,draftFor,draftReady,editDraft,freezeDraft} = await import('../orca/src/task-draft.mjs');
+  let drafts = new Map();
+  const win = String.raw`D:\Dự án thử\đầu vào.md`;
+  const linux = '/tmp/Dự án thử/đầu ra.md';
+  for (const [field,value] of Object.entries({goal:'A',scope:'local',output:'report',criterion:'correct',path:win})) {
+    drafts = editDraft(drafts,'A',field,value);
+  }
+  drafts = changePath(drafts,'A','add');
+  const removed = draftFor(drafts,'A').extraPaths[0].id;
+  drafts = changePath(drafts,'A','remove',removed);
+  drafts = changePath(drafts,'A','add');
+  const current = draftFor(drafts,'A').extraPaths[0].id;
+  assert.notEqual(current,removed);
+  assert.equal(changePath(drafts,'A','edit',removed,'late edit'),drafts);
+  drafts = changePath(drafts,'A','edit',current,linux + '\n');
+  assert.equal(draftReady(draftFor(drafts,'A')),false);
+  drafts = changePath(drafts,'A','edit',current,linux);
+  for (let i=0; i<15; i++) drafts = changePath(drafts,'A','add');
+  assert.equal(draftFor(drafts,'A').extraPaths.length,15);
+  const frozen = freezeDraft(drafts,'A','12345678-1234-1234-1234-123456789abc');
+  assert.deepEqual(draftFor(frozen,'A').pending.paths,[win,linux]);
+  assert.equal(changePath(frozen,'A','remove',current),frozen);
+  assert.deepEqual(draftFor(frozen,'B').extraPaths,[]);
+});
+
 test('refresh reloads only the selected Run, clearing a removed selection without falling back to a neighbor', async () => {
   const {refreshRunSelection} = await import('../orca/src/activity.mjs');
   const calls = [];

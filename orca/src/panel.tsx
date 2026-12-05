@@ -1,4 +1,4 @@
-import { ackDraft, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
+import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
@@ -571,19 +571,35 @@ function renderTaskRequest() {
   const run = read(selectedRun)
   if (!run) return null
   const draft = draftFor(read(taskDrafts), run)
-  const edit = (field: string, value: string) => set(taskDrafts, editDraft(read(taskDrafts), run, field, value))
+  const canEdit = () => read(selectedRun) === run && !read(busy)
+  const edit = (field: string, value: string) => {
+    if (canEdit()) set(taskDrafts, editDraft(read(taskDrafts), run, field, value))
+  }
+  const pathAction = (action: string, id?: number, value?: string) => {
+    if (canEdit()) set(taskDrafts, changePath(read(taskDrafts), run, action, id, value))
+  }
   return <Stack gap="sm">
     <Heading>Gửi yêu cầu Task cho Lead</Heading>
     <Input label="Mục tiêu Task" value={draft.goal} onChange={v => edit('goal', v)} />
     <Input label="Phạm vi" value={draft.scope} onChange={v => edit('scope', v)} />
     <Input label="Đầu ra" value={draft.output} onChange={v => edit('output', v)} />
     <Input label="Tiêu chí" value={draft.criterion} onChange={v => edit('criterion', v)} />
-    <Input label="Đường dẫn tài liệu (tùy chọn)" value={draft.path} onChange={v => edit('path', v)} />
+    <Input label="Đường dẫn tài liệu 1 (tùy chọn)" value={draft.path} onChange={v => edit('path', v)} />
+    {draft.extraPaths.map((row: {id:number,value:string}, index:number) => <Row key={row.id} gap="sm">
+      <Input label={'Đường dẫn tài liệu ' + (index + 2)} value={row.value}
+        onChange={v => pathAction('edit', row.id, v)} />
+      <Button disabled={read(busy) || !!draft.pending}
+        onPress={() => pathAction('remove', row.id)}>{'Bỏ đường dẫn ' + (index + 2)}</Button>
+    </Row>)}
+    <Button disabled={read(busy) || !!draft.pending || draft.extraPaths.length >= 15}
+      onPress={() => pathAction('add')}>Thêm đường dẫn</Button>
     {draft.pending ? <Text>Đang chờ xác nhận. Gửi lại sẽ dùng đúng yêu cầu đã lưu của Run này.</Text> : null}
     <Button disabled={read(busy) || (!draft.pending && !draftReady(draft))}
       onPress={() => void act(async () => {
+        if (read(selectedRun) !== run) return
         if (!draftFor(read(taskDrafts), run).pending) {
           const requestId = await plugin.request('dreaming.requestTaskId', {})
+          if (read(selectedRun) !== run) return
           set(taskDrafts, freezeDraft(read(taskDrafts), run, requestId))
         }
         const pending = draftFor(read(taskDrafts), run).pending
