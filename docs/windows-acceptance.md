@@ -163,3 +163,16 @@ Measure click-to-acknowledgment and event gaps separately. M01-T04 and M03-T04
 still require the cross-Run authorization and stale-generation negative
 controls on the installed candidate. Nothing in this procedure changes an
 acceptance verdict without evidence from the installed host.
+
+### Restore destination freshness (M13-T05)
+
+Use a new owner-controlled directory on the local test volume, with no other
+SQLite writer or backup application using that destination. Before the valid
+restore, place each synthetic orphaned sidecar (`-wal`, `-shm`, `-journal`)
+next to a separate absent destination database, including a path with spaces
+and Vietnamese text. Each restore must return
+`RESTORE_DESTINATION_NOT_FRESH` without publishing a database, deleting the
+sidecar, or changing the original. Then restore to a distinct unused path and
+check artifact and recovery receipts. A filesystem without atomic no-replace
+hard links must report `ATOMIC_INSTALL_UNAVAILABLE`, not fall back to
+overwriting or publishing a partially staged database.

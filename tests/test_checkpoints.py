@@ -35,6 +35,37 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"RESTORE_DESTINATION_NOT_FRESH"):
             self.checkpoints.restore(self.actor,"old",destination=dest)
 
+    def test_restore_refuses_orphaned_sqlite_sidecars_without_overwriting(self):
+        self.checkpoints.capture(self.actor, "old")
+        original = self.store.path.read_bytes()
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                dest = self.root / ("restore " + suffix[1:] + " tiếng Việt.sqlite")
+                sidecar = dest.with_name(dest.name + suffix)
+                sidecar.write_bytes(b"unrelated fixture bytes")
+                with self.assertRaisesRegex(Rejected, "^RESTORE_DESTINATION_NOT_FRESH$"):
+                    self.checkpoints.restore(self.actor, "old", destination=dest)
+                self.assertFalse(dest.exists())
+                self.assertEqual(sidecar.read_bytes(), b"unrelated fixture bytes")
+        self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_restore_rechecks_sidecars_at_publication(self):
+        self.checkpoints.capture(self.actor, "old")
+        dest = self.root / "fresh.sqlite"
+        sidecar = self.root / "fresh.sqlite-wal"
+        apply = Memory.apply_recovery_authority
+
+        def stage_and_observe_neighbor(memory, actor, active):
+            apply(memory, actor, active)
+            sidecar.write_bytes(b"arrived during staging")
+
+        with patch.object(Memory, "apply_recovery_authority", stage_and_observe_neighbor):
+            with self.assertRaisesRegex(Rejected, "^RESTORE_DESTINATION_NOT_FRESH$"):
+                self.checkpoints.restore(self.actor, "old", destination=dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(sidecar.read_bytes(), b"arrived during staging")
+        self.assertEqual(list(self.root.glob(".dreaming-restore-*")), [])
+
     def test_bad_hash_does_not_install_a_database(self):
         self.checkpoints.capture(self.actor,"old")
         source = self.root/"backups"/"old"/"state.sqlite"

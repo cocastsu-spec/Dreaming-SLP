@@ -45,6 +45,21 @@ def _safe(root, name):
     return entry
 
 
+def _require_fresh_destination(dest):
+    if dest.resolve() != dest or not dest.parent.is_dir():
+        raise Rejected("RESTORE_DESTINATION_NOT_FRESH")
+    # SQLite can consume adjacent sidecars by filename on first open, even
+    # when the main file was absent. lstat also rejects dangling links.
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            dest.with_name(dest.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
+        raise Rejected("RESTORE_DESTINATION_NOT_FRESH")
+
+
 def _audit(db):
     try:
         return audit_stored_artifacts(db)
@@ -106,8 +121,7 @@ class Checkpoints:
             type(manifest["size"]) is not int or type(manifest["schema"]) is not int):
             raise Rejected("CHECKPOINT_INVALID")
         dest = Path(destination).absolute()
-        if dest.resolve()!=dest or not dest.parent.is_dir() or dest.exists():
-            raise Rejected("RESTORE_DESTINATION_NOT_FRESH")
+        _require_fresh_destination(dest)
         with TemporaryDirectory(prefix=".dreaming-restore-",dir=dest.parent) as leaf:
             staged=Path(leaf)/"state.sqlite"
             fd=os.open(staged,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -138,6 +152,9 @@ class Checkpoints:
                 skills.apply_recovery_authority(actor,active)
                 triggers = automation.fence_restored_triggers(actor,active,now=int(time.time()))
                 paused_bots = bots.fence_restored_bots(actor,active)
+                # Publish in an isolated owner-controlled directory. The hard
+                # link prevents replacing a peer publisher's database file.
+                _require_fresh_destination(dest)
                 try:
                     os.link(staged,dest)
                 except FileExistsError as exc:
