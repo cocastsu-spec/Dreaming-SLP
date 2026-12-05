@@ -24,7 +24,7 @@ class MigrationTests(unittest.TestCase):
         lead = Principal("L",frozenset({"AddTask@run/R","Assign@run/R"}))
         worker = Principal("worker",frozenset({"ConfirmNativeBinding@run/R"}))
         def command(actor, action, version, payload):
-            kernel.command(actor,"R",action,{"version":version,"generation":1,"key":action,"payload":payload})
+            kernel.command(actor,"R",action,{"version":version,"generation":1,"key":f"{action}-{version}","payload":payload})
         command(lead, "AddTask", 1, {"taskId":"T","criteria":["fixture"],
                  "contract":{"goal":"target","scope":"local","output":"receipt"}})
         command(lead, "Assign", 2, {"taskId":"T","peer":"E","reviewer":"reviewer","worktree":"W"})
@@ -198,3 +198,56 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"IDEMPOTENCY_CONFLICT"):
             self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
                            operation_key="reserved",reservation=updated,now=4)
+
+    def test_leased_move_holds_same_task_revision_but_not_neighbor_or_stop(self):
+        from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop
+
+        self.check(self.target)
+        lease = self.api.leases.acquire(self.actor,self.current,now=1,expires=8)
+        move = self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                              operation_key="hold",reservation=lease,now=2)
+        kernel = Kernel(self.store)
+        def send(subject, action, version, **payload):
+            principal = Principal(subject,frozenset({action+"@run/R"}))
+            return kernel.command(principal,"R",action,{"version":version,"generation":1,"key":f"{action}-{version}","payload":payload})
+        proof = "b"*64
+        send("E","Handback",4,taskId="T",attempt=1,digest=proof,evidence=["candidate"])
+        send("reviewer","Review",5,taskId="T",attempt=1,digest=proof,checks={"fixture":False},findings=["fix"])
+        with self.assertRaisesRegex(Rejected,"^MIGRATION_DISPATCH_HELD$"):
+            send("L","RequestRevision",6,taskId="T",attempt=1,digest=proof)
+        send("L","AddTask",6,taskId="T2",criteria=["test"],
+             contract={"goal":"independent","scope":"local","output":"report"})
+        send("L","Assign",7,taskId="T2",peer="neighbor",reviewer="reviewer",worktree="W2")
+        host = Principal("host",frozenset({"dispatch@run/R","ConfirmNativeBinding@run/R","ConfirmPeerStop@run/R"}))
+        called = []
+        def start(req):
+            called.append(req["taskId"])
+            return NativeLaunch(req["effectId"],req["peer"],req["worktree"],"codex","neighbor-thread",True)
+        dispatcher = Dispatcher(Store(self.path))
+        self.assertEqual(dispatcher.launch_once(host,"R",start)["status"],"applied")
+        self.assertEqual(called,["T2"])
+        send("L","StopPeer",9,taskId="T",peer="E",attempt=1)
+        stopped = []
+        def stop(req):
+            stopped.append(req["peer"])
+            return NativePeerStop(req["effectId"],req["peer"],req["worktree"],req["attempt"],req["binding"],True)
+        self.assertEqual(dispatcher.stop_peer_once(host,"R",stop)["status"],"applied")
+        self.assertEqual(stopped,["E"])
+        observed = replace(self.current,generation=3)
+        self.assertEqual(self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=4),
+                         {"state":"fenced","verdict":None})
+
+    def test_leased_move_cannot_start_during_an_unresolved_native_effect(self):
+        from dreaming_slp.effects import Effects
+
+        self.check(self.target)
+        host = Principal("host",frozenset({"dispatch@run/R"}))
+        active = Effects(self.store).claim(host,"run/R")
+        self.assertIsNotNone(active)
+        lease = self.api.leases.acquire(self.actor,self.current,now=1,expires=8)
+        with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
+            self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                           operation_key="blocked",reservation=lease,now=2)
+        Effects(self.store).confirm(host,active,"not_applied")
+        self.assertEqual(self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
+                                       operation_key="blocked",reservation=lease,now=3)["state"],"pending")

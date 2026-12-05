@@ -217,6 +217,12 @@ class Kernel:
                     raise Rejected("SCOPE_DENIED")
                 if self._task_submission_cancelled(db,stream,identifier(payload.get("requestId"))):
                     raise Rejected("TASK_SUBMISSION_CANCELLED")
+            if name == "RequestRevision":
+                from .migration import leased_move_holds_dispatch
+                tid = identifier(payload.get("taskId"))
+                current = state.get("tasks",{}).get(tid,{})
+                if principal.subject == state.get("lead") and leased_move_holds_dispatch(db,run_id,tid,current.get("peer")):
+                    raise Rejected("MIGRATION_DISPATCH_HELD")
             result = actions[name](principal.subject, state, payload)
             if name == "StopPeer":
                 db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"

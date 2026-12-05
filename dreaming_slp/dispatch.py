@@ -7,6 +7,7 @@ fence at the native write and may not treat task text as executable authority.
 from dataclasses import asdict, dataclass
 import json
 
+from .migration import leased_move_holds_dispatch
 from .effects import Effects
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
@@ -74,6 +75,8 @@ class Dispatcher:
         if (state.get("stopped") or not task or task.get("status")!="ASSIGNED" or
             any(task.get(k)!=claim.payload.get(k) for k in ("peer","worktree","attempt"))):
             raise Rejected("DISPATCH_FENCED")
+        if leased_move_holds_dispatch(db,claim.stream.removeprefix("run/"),claim.payload.get("taskId"),task["peer"]):
+            raise Rejected("MIGRATION_DISPATCH_HELD")
         return aggregate, task
 
     def launch_once(self, host, run, adapter, *, skill_scope=None, skill_runtime=None):
@@ -90,12 +93,16 @@ class Dispatcher:
 
         tasks = None
         blocked_reason = None
+        move_held = False
         def eligible(db,payload):
-            nonlocal tasks, blocked_reason
+            nonlocal tasks, blocked_reason, move_held
             if tasks is None:
                 state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
                 tasks = json.loads(state["state"]).get("tasks",{})
             task = tasks.get(payload.get("taskId"),{})
+            if leased_move_holds_dispatch(db,run,payload.get("taskId"),task.get("peer")):
+                move_held = True
+                return False
             try:
                 skills_for(db,task)
             except Rejected as exc:
@@ -107,6 +114,8 @@ class Dispatcher:
 
         claim = self.effects.claim(host,stream,kinds=("launch","revise"),eligible=eligible)
         if claim is None:
+            if move_held:
+                return {"status":"migration_held"}
             if blocked_reason is not None:
                 return {"status":"skill_blocked","reason":blocked_reason}
             return {"status":"idle"}

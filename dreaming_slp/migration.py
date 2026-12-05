@@ -29,6 +29,18 @@ def attempt_move_summary(db, run, task, attempt):
     return result
 
 
+def leased_move_holds_dispatch(db, run, task, peer):
+    """Block only native work for the exact assignment; Stop is never held."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_moves'").fetchone():
+        return False
+    # Old schemas and legacy fixture-only moves did not carry lease identity.
+    if "lease_id" not in {column["name"] for column in db.execute("PRAGMA table_info(provider_moves)")}:
+        return False
+    return db.execute("""SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND lease_id IS NOT NULL
+        AND (state IN ('pending','fenced') OR (state='completed' AND verdict='logical_only')) LIMIT 1""",
+        (run,task,peer)).fetchone() is not None
+
+
 @dataclass(frozen=True)
 class NativeUnchangedMove:
     migration_id: str
@@ -213,6 +225,11 @@ class Migrations:
                     lease_binding = replace(current,account=target_account,generation=run_epoch)
                     self.leases.assert_active(actor,lease_binding,reservation,now=now,connection=db)
                 return self._view(existing)
+            if reservation is not None and db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=?
+                    AND state IN ('claimed','uncertain') AND
+                    (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
+                    ("run/"+current.run,run_epoch,current.task)).fetchone():
+                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
             live = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='pending'",
                               (current.run,current.task,current.peer)).fetchone()
             if live:

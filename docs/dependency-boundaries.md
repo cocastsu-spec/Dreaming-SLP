@@ -107,3 +107,11 @@ existing slot is replayed only if it still qualifies. Active or uncertain
 dispatch for that assignment blocks preparation. Reservation does not
 freeze future dispatch, authorize a provider turn, or change login state;
 the migration controller still owns those checks and actions.
+
+When a lease-backed migration is pending or unresolved, the dispatcher
+holds native work for that exact Task and Peer; the Lead cannot start a
+revision for that assignment during the hold. An in-flight or uncertain
+native effect prevents creating the migration. The hold does not affect
+Stop or unrelated assignments. A logical-only result stays held pending
+explicit session handoff; it is not permission to reuse the old thread.
+These guards do not implement or verify a live vendor account switch.
