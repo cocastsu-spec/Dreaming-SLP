@@ -39,7 +39,8 @@ export async function bridge(cfg, run, operation, body, signal) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'AttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
-    'RequestTask': 'RequestTask', 'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
+    'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
+    'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
@@ -387,12 +388,19 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const current = await taskContext(input.run,ctx.signal);
-      const pending = await taskIntent(input.run,current.storeInstance);
-      if (!pending) return null;
-      if (!observedTask(current,pending)) {
+      const local = await taskIntent(input.run,current.storeInstance);
+      const pending = await bridge(cfg,input.run,'PendingTaskSubmission',{storeInstance:current.storeInstance},ctx.signal);
+      if (pending) {
+        const durable = {run:input.run,...taskPayload({run:input.run,...pending})};
+        if (local && !observedTask(current,local) && JSON.stringify(local) !== JSON.stringify(durable))
+          throw new Error('TASK_INTENT_CONFLICT');
+        return durable;
+      }
+      if (!local) return null;
+      if (!observedTask(current,local)) {
         // A fenced or closed Run cannot later commit the saved submission.
         if (!current.state.stopped && !current.state.completed &&
-            Object.keys(current.state.taskRequests ?? {}).length < 500) return pending;
+            Object.keys(current.state.taskRequests ?? {}).length < 500) return local;
       }
       await orca.storage.set(taskIntentKey(input.run),null);
       return null;
@@ -402,20 +410,29 @@ export function register(orca, cfg) {
       const task = taskPayload(input);
       if (!(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const snapshot = await taskContext(input.run,ctx.signal);
-      const pending = await taskIntent(input.run,snapshot.storeInstance);
-      if (pending && JSON.stringify(pending) !== JSON.stringify({run:input.run,...task})) {
+      const local = await taskIntent(input.run,snapshot.storeInstance);
+      const acknowledged = current => ({requestId:task.requestId,status:current.state.taskRequests[task.requestId].status,
+        lead:current.state.lead});
+      if (local && !observedTask(snapshot,local) && JSON.stringify(local) !== JSON.stringify({run:input.run,...task})) {
         throw new Error('TASK_SUBMISSION_PENDING');
       }
-      if (!pending) {
-        if (snapshot.state.stopped || snapshot.state.completed) throw new Error('RUN_CLOSED');
-        if (Object.keys(snapshot.state.taskRequests ?? {}).length >= 500 && !observedTask(snapshot,task)) {
-          throw new Error('CAPACITY');
-        }
-        // Preserve the exact payload privately before the request can reach the Kernel.
+      if (observedTask(snapshot,task)) return acknowledged(snapshot);
+      const storeInstance = snapshot.storeInstance;
+      try {
+        const receipt = await bridge(cfg,input.run,'ReserveTaskSubmission',{storeInstance,payload:task},ctx.signal);
+        if (receipt?.status !== 'PENDING' || receipt.requestId !== task.requestId) throw new Error('UNVERIFIED_TASK_RESERVATION');
+        // Retain compatibility with the private journal; the durable store
+        // has already locked the exact payload across worker processes.
         await orca.storage.set(taskIntentKey(input.run),{storeInstance:snapshot.storeInstance,intent:{run:input.run,...task}});
+        const result = await bridge(cfg,input.run,'CommitTaskSubmission',{storeInstance,requestId:task.requestId},ctx.signal);
+        return result.data;
+      } catch (err) {
+        // A missing acknowledgement is not proof of failure. Verify exact
+        // payload in the same store before reporting success; never resend here.
+        const current = await taskContext(input.run,ctx.signal).catch(() => null);
+        if (current?.storeInstance === storeInstance && observedTask(current,task)) return acknowledged(current);
+        throw err;
       }
-      return (await bridge(cfg,input.run,'RequestTask',
-        {key:task.requestId,version:snapshot.sequence,generation:snapshot.generation,payload:task,storeInstance:snapshot.storeInstance},ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.bots', (_, ctx) => {checkContext(ctx); return list(BOTS_KEY);}),
     orca.panels.handle('dreaming.pendingBotCreate', (input, ctx) => serialize(async () => {

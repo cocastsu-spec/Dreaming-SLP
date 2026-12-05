@@ -518,11 +518,11 @@ test('Task submission survives worker restart before send and after commit witho
   const cfg = {python:process.env.TEST_PYTHON ??
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim(),data,source:process.cwd()};
   const base = {panel:{surface:'panel',contributionId:'slp-control'}};
-  function worker(failBeforeSend = false, overrideCfg = cfg) {
+  function worker(failBeforeSend = false, overrideCfg = cfg, workerStorage = storage) {
     const routes = new Map();
     register({panels:{handle:(key,fn) => routes.set(key,fn)},storage:{
-      get:key => storage.get(key), set(key,value) {
-        storage.set(key,value);
+      get:key => workerStorage.get(key), set(key,value) {
+        workerStorage.set(key,value);
         if (failBeforeSend && key.startsWith('portable.task-submit.v2.')) controller.abort();
       },
     }},overrideCfg);
@@ -541,6 +541,12 @@ test('Task submission survives worker restart before send and after commit witho
   assert.deepEqual((await call('snapshot',{run:a})).state.taskRequests,{});
   assert.equal(await call('pendingTaskRequest',{run:b}),null);
   assert.deepEqual(await call('pendingTaskRequest',{run:a}),payload);
+  // A separate worker does not share the private Orca journal. It sees the
+  // exact reservation via stdio, and cannot substitute a different draft.
+  const independent = worker(false,cfg,new Map([['portable.runs.v1',[a,b]]]));
+  assert.deepEqual(await independent('pendingTaskRequest',{run:a}),payload);
+  await assert.rejects(independent('requestTask',{...payload,requestId:await independent('requestTaskId',{})}),
+    /TASK_SUBMISSION_PENDING/);
   const clonedData = join(data,'copy');
   await mkdir(clonedData);
   execFileSync(cfg.python,['-B','-c',`
@@ -560,10 +566,11 @@ cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
   assert.deepEqual((await clone('snapshot',{run:a})).state.taskRequests,{});
   await assert.rejects(call('requestTask',{...payload,requestId:await call('requestTaskId',{})}),/TASK_SUBMISSION_PENDING/);
   await assert.rejects(call('requestTask',{...payload,paths:[]}),/TASK_SUBMISSION_PENDING/);
-  assert.equal((await call('requestTask',payload)).requestId,requestId);
+  assert.equal((await independent('requestTask',payload)).requestId,requestId);
   // Drop the caller's acknowledgment and start a fresh worker again.
   call = worker();
   assert.equal(await call('pendingTaskRequest',{run:a}),null);
+  assert.equal((await call('requestTask',payload)).requestId,requestId);
   const saved = (await call('snapshot',{run:a})).state.taskRequests;
   assert.deepEqual(Object.keys(saved),[requestId]);
   assert.deepEqual(saved[requestId].paths,payload.paths);

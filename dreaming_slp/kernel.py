@@ -295,7 +295,7 @@ class Kernel:
                 size = len(encoded.encode("utf-8"))
             except UnicodeEncodeError as exc:
                 raise Rejected("VALIDATION") from exc
-            if size > 60*1024:
+            if size > 61*1024:
                 raise Rejected("TOO_LARGE")
             existing = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
                                   (stream,)).fetchone()

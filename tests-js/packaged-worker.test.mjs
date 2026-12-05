@@ -41,6 +41,13 @@ test('staged worker and bridge round-trip on a fresh Unicode package and reopen 
   const reopened=boot();
   assert.deepEqual(await reopened('runs',{}),[run]);
   assert.equal((await reopened('snapshot',{run})).state.objective,objective);
+  const requestId=await reopened('requestTaskId',{});
+  const path=String.raw`D:\Dự án thử\tệp.md`;
+  const submission={run,requestId,goal:'Thử gói đóng',scope:'fixture',output:'receipt',criteria:['check'],paths:[path]};
+  assert.equal((await reopened('requestTask',submission)).requestId,requestId);
+  const recovered=boot();
+  assert.equal(await recovered('pendingTaskRequest',{run}),null);
+  assert.deepEqual((await recovered('snapshot',{run})).state.taskRequests[requestId].paths,[path]);
   assert.deepEqual(await readdir(config.data),['dreaming-slp.sqlite']);
   await assert.rejects(reopened('snapshot',{run:'not-this-run'}),/SCOPE_DENIED/);
 });
