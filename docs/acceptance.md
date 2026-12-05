@@ -129,3 +129,8 @@ assignment another alternate. Lease expiry can fence the request; it cannot
 prove a native cancellation. Only exact trusted readback establishing that the
 specific switch was neither pending nor applied clears this kind of hold on a
 live, matching Run. The SQLite fixtures do not exercise a real provider switch.
+
+Runbox allocation keys reject reserved Windows device names on both platforms
+before calling Git. The allocation directory must not be a file or reparse
+point. Linux tests cover the rejection and an injected reparse attribute;
+they do not establish Windows junction handling in the installed product.

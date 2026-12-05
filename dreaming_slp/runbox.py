@@ -19,6 +19,10 @@ class _OperationBusy(RunboxError):
 
 _KEY = re.compile(r"[a-zA-Z0-9_-]{1,60}")
 _COMMIT = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+_WINDOWS_DEVICE_NAMES = frozenset({
+    "con", "prn", "aux", "nul", "conin$", "conout$",
+    *(f"{port}{n}" for port in ("com", "lpt") for n in "123456789¹²³"),
+})
 
 
 def _git_env():
@@ -137,9 +141,13 @@ class Runbox:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _dir(self, key, *, create=False):
-        if not isinstance(key, str) or not _KEY.fullmatch(key):
+        if not isinstance(key, str) or not _KEY.fullmatch(key) or key.casefold() in _WINDOWS_DEVICE_NAMES:
             raise RunboxError("INVALID_KEY")
         path = self.root / key
+        info = _optional_lstat(path)
+        if info is not None and (not stat.S_ISDIR(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise RunboxError("UNSAFE_PATH")
         if path.resolve() != path:
             raise RunboxError("UNSAFE_PATH")
         if create:
@@ -188,8 +196,8 @@ class Runbox:
             raise RunboxError("UNSUPPORTED_ISOLATION_TIER")
         if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
             raise RunboxError("PINNED_COMMIT_REQUIRED")
-        commit = _git(self.repo, "rev-parse", "--verify", commit + "^{commit}")
         location = self._dir(key)
+        commit = _git(self.repo, "rev-parse", "--verify", commit + "^{commit}")
         work = location / "work"
         manifest = location / "allocation.json"
         try:
@@ -501,9 +509,7 @@ def _contained(root, name):
     parts = name.split("/")
     if any(not p or p in {".", ".."} or p.casefold() == ".git" or p.endswith((".", " ")) or
            re.search(r"~[0-9]+(?:\.|$)", p) or
-           any(c in ':*?"<>|' for c in p) or p.split(".", 1)[0].rstrip(" ").casefold() in {
-              "con", "prn", "aux", "nul", "conin$", "conout$",
-              *(f"{port}{n}" for port in ("com", "lpt") for n in "123456789¹²³")}
+           any(c in ':*?"<>|' for c in p) or p.split(".", 1)[0].rstrip(" ").casefold() in _WINDOWS_DEVICE_NAMES
            for p in parts):
         raise RunboxError("UNSAFE_PATH")
     target = root.joinpath(*parts)

@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dreaming_slp.bridge import dispatch
 from dreaming_slp.kernel import Kernel
@@ -33,6 +34,32 @@ class RunboxTests(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True).strip()
+
+    def test_allocations_reject_device_keys_without_touching_git_or_files(self):
+        before = self.git("worktree", "list", "--porcelain")
+        with patch("dreaming_slp.runbox._git", side_effect=AssertionError("must not query Git")):
+            for key in ("CoN", "NuL", "COM9", "lPt1", "aux", "prn"):
+                with self.subTest(key=key), self.assertRaisesRegex(RunboxError, "^INVALID_KEY$"):
+                    self.box.allocate(key, self.commit)
+        self.assertEqual(list(self.box.root.iterdir()), [])
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertTrue(self.box.allocate("con-fixture", self.commit).is_dir())
+
+    def test_existing_non_directory_runbox_key_cannot_be_used(self):
+        candidate = self.box.root / "existing"
+        candidate.write_text("untouched", encoding="utf-8")
+        with self.assertRaisesRegex(RunboxError, "^UNSAFE_PATH$"):
+            self.box.allocate("existing", self.commit)
+        with self.assertRaisesRegex(RunboxError, "^UNSAFE_PATH$"):
+            self.box.release_worktree("existing")
+        self.assertEqual(candidate.read_text(encoding="utf-8"), "untouched")
+
+    def test_reparse_directory_metadata_is_rejected_before_resolution(self):
+        flags = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch("dreaming_slp.runbox._optional_lstat", return_value=flags), \
+             patch.object(Path, "resolve", side_effect=AssertionError("must not resolve a reparse point")):
+            with self.assertRaisesRegex(RunboxError, "^UNSAFE_PATH$"):
+                self.box.allocate("junction", self.commit)
 
     def test_isolated_worktree_dataset_and_environment(self):
         a, b = (self.box.allocate(key, self.commit) for key in ("a", "b"))
