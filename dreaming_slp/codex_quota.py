@@ -25,6 +25,7 @@ class QuotaRead:
     request_id: int
     requested_at: int
     runtime_version: str
+    attempt: int
 
 
 def recovery_gate(leases, actor, *, current, reservation, read, raw, wait_started_at, received_at, now, connection):
@@ -36,11 +37,19 @@ def recovery_gate(leases, actor, *, current, reservation, read, raw, wait_starte
     """
     if (not isinstance(leases, Leases) or not isinstance(current, Binding) or current.provider != "codex"
             or type(read) is not QuotaRead or type(read.request_id) is not int or read.request_id < 1
+            or type(read.attempt) is not int or read.attempt < 1
             or type(read.verified_account_id) is not str or not 1 <= len(read.verified_account_id) <= 256
             or any(type(x) is not int for x in (wait_started_at, read.requested_at, received_at, now))):
         raise Rejected("VALIDATION")
     leases.assert_active(actor, current, reservation, now=now, connection=connection)
     if read.binding != current or read.lease != reservation:
+        return "WAIT_CONTEXT_CHANGED"
+    snapshot = connection.execute("SELECT state FROM aggregates WHERE stream=?", ("run/" + current.run,)).fetchone()
+    task = json.loads(snapshot["state"]).get("tasks", {}).get(current.task, {})
+    if task.get("status") != "IN_PROGRESS":
+        return "WAIT_TASK_NOT_ACTIVE"
+    identity = {key: getattr(current, key) for key in ("provider", "peer", "thread", "worktree")}
+    if task.get("attempt") != read.attempt or task.get("binding") != identity:
         return "WAIT_CONTEXT_CHANGED"
     if read.runtime_version != CODEX_VERSION:
         return "WAIT_UNSUPPORTED_VERSION"

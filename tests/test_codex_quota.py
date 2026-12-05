@@ -15,14 +15,26 @@ class CodexQuotaTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = Store(Path(tmp.name) / "state.sqlite")
-        self.actor = Principal("owner", frozenset({"CreateRun@run/R", "StopRun@run/R", "account.lease@run/R"}))
+        self.actor = Principal("owner", frozenset(f"{x}@run/R" for x in
+                               ("CreateRun","StopRun","StopPeer","account.lease")))
         self.kernel = Kernel(self.store)
         self.kernel.command(self.actor, "R", "CreateRun", {"version": 0, "generation": 1, "key": "create",
                             "payload": {"lead": "L", "supervisor": "S", "objective": "quota fixture"}})
         self.leases = Leases(self.store)
         self.binding = Binding("R", "T", "P", "W", "codex", "provider-thread", "alias-a", 1)
+        lead = Principal("L", frozenset({"AddTask@run/R","Assign@run/R"}))
+        worker = Principal("worker", frozenset({"ConfirmNativeBinding@run/R"}))
+        self.command(lead, "AddTask", 1, {"taskId":"T","criteria":["fixture"],
+                     "contract":{"goal":"target","scope":"local","output":"receipt"}})
+        self.command(lead, "Assign", 2, {"taskId":"T","peer":"P","reviewer":"reviewer","worktree":"W"})
+        self.command(worker, "ConfirmNativeBinding", 3, {"taskId":"T","provider":"codex","peer":"P",
+                     "thread":"provider-thread","worktree":"W","attempt":1})
         self.receipt = self.leases.acquire(self.actor, self.binding, now=1, expires=180)
-        self.read = QuotaRead(self.binding, self.receipt, "verified-account-a", 9, 102, CODEX_VERSION)
+        self.read = QuotaRead(self.binding, self.receipt, "verified-account-a", 9, 102, CODEX_VERSION, 1)
+
+    def command(self, actor, action, version, payload):
+        return self.kernel.command(actor, "R", action, {"version":version,"generation":1,
+                                   "key":action,"payload":payload})
 
     @staticmethod
     def full(allowed, *, account="verified-account-a", request_id=9):
@@ -58,12 +70,20 @@ class CodexQuotaTests(unittest.TestCase):
                         requested_at=103)
         self.assertEqual(self.gate(self.full(True, account="verified-account-b"), current=next_account,
                                    receipt=next_receipt, read=fresh), "USAGE_CONFIRMED")
-        self.kernel.command(self.actor, "R", "StopRun", {"version": 1, "generation": 1, "key": "stop", "payload": {}})
+        self.command(self.actor, "StopRun", 4, {})
         with self.assertRaisesRegex(Rejected, "STALE_GENERATION|STOPPED"):
             self.gate(self.full(True, account="verified-account-b"), current=next_account,
                       receipt=next_receipt, read=fresh)
 
+    def test_a_peer_stop_blocks_usage_even_when_the_run_and_lease_remain_active(self):
+        self.assertEqual(self.gate(self.full(True)), "USAGE_CONFIRMED")
+        self.command(self.actor, "StopPeer", 4, {"taskId":"T","peer":"P","attempt":1})
+        with self.store.transaction() as db:
+            self.leases.assert_active(self.actor, self.binding, self.receipt, now=105, connection=db)
+        self.assertEqual(self.gate(self.full(True)), "WAIT_TASK_NOT_ACTIVE")
+
     def test_old_read_or_wrong_version_does_not_satisfy_new_wait(self):
+        self.assertEqual(self.gate(self.full(True), read=replace(self.read, attempt=2)), "WAIT_CONTEXT_CHANGED")
         self.assertEqual(self.gate(self.full(True), read=replace(self.read, requested_at=99)), "WAIT_STALE")
         self.assertEqual(self.gate(self.full(True), now=133), "WAIT_STALE")
         self.assertEqual(self.gate(self.full(True), read=replace(self.read, runtime_version="0.173.0")),
