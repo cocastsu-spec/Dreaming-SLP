@@ -1,8 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -42,6 +46,71 @@ class RunboxTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.box.release_worktree("a")["status"], "retained")
         self.assertTrue(a.is_dir())
+
+    def test_concurrent_allocations_keep_live_ports_cwd_and_runtime_dirs_separate(self):
+        # The test asks the OS for loopback ports; this isn't a product port allocator.
+        script = """
+import json,os,socket,tempfile
+from pathlib import Path
+value=Path('seed').read_text(encoding='utf-8')
+data=Path(os.environ['DREAMING_SLP_DATA_DIR']).resolve()
+temp=Path(tempfile.gettempdir()).resolve()
+(temp/'same-output').write_text(value,encoding='utf-8')
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1',0))
+    listener.listen()
+    listener.settimeout(8)
+    pending=data/'ready.pending'
+    pending.write_text(json.dumps({'port':listener.getsockname()[1],'cwd':str(Path.cwd().resolve()),
+                                   'temp':str(temp),'data':str(data)}),encoding='utf-8')
+    pending.replace(data/'ready.json')
+    peer,_=listener.accept()
+    with peer:
+        peer.sendall((value+'\\n').encode('ascii'))
+"""
+        worktrees = {key:self.box.allocate(key,self.commit) for key in ("left","right")}
+        (self.repo/"seed").write_text("base dirty",encoding="utf-8")
+        for key, work in worktrees.items():
+            (work/"seed").write_text(key,encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {key:pool.submit(self.box.run_python,key,["-c",script],timeout=12) for key in worktrees}
+            def wait_ready(key, work):
+                path = work.parent/"data"/"ready.json"
+                deadline = time.monotonic()+6
+                while not path.exists():
+                    if futures[key].done():
+                        self.fail(f"fixture exited early: {futures[key].result().stderr}")
+                    if time.monotonic()>=deadline:
+                        self.fail("no fixture readiness record")
+                    time.sleep(0.02)
+                return json.loads(path.read_text(encoding="utf-8"))
+            ready = {key:wait_ready(key,work) for key,work in worktrees.items()}
+            self.assertTrue(all(not task.done() for task in futures.values()))
+            self.assertEqual(len({row["port"] for row in ready.values()}),2)
+            for key, work in worktrees.items():
+                row = ready[key]
+                self.assertEqual(Path(row["cwd"]),work)
+                self.assertEqual(Path(row["data"]),work.parent/"data")
+                self.assertEqual(Path(row["temp"]),work.parent/"tmp")
+                with socket.create_connection(("127.0.0.1",row["port"]),timeout=3) as client:
+                    with client.makefile("rb") as stream:
+                        self.assertEqual(stream.readline(16),key.encode()+b"\n")
+                self.assertEqual(futures[key].result(timeout=5).returncode,0)
+                self.assertEqual((work.parent/"tmp"/"same-output").read_text(encoding="utf-8"),key)
+        self.assertEqual((self.repo/"seed").read_text(encoding="utf-8"),"base dirty")
+
+    def test_change_listing_does_not_write_index_or_take_optional_lock(self):
+        work = self.box.allocate("read-only",self.commit)
+        (work/"seed").write_text("changed",encoding="utf-8")
+        index = Path(subprocess.check_output(["git","-C",str(work),"rev-parse","--path-format=absolute",
+                                               "--git-path","index"],text=True).strip())
+        before = index.read_bytes()
+        lock = index.with_name(index.name+".lock")
+        lock.write_bytes(b"synthetic reserved lock")
+        self.assertEqual(self.box.changes("read-only")["pending"],
+                         [{"path":"seed","index":" ","workingTree":"M"}])
+        self.assertEqual(index.read_bytes(),before)
+        self.assertEqual(lock.read_bytes(),b"synthetic reserved lock")
 
     def test_changes_are_scoped_to_registered_worktrees_including_local_commits(self):
         a, b = (self.box.allocate(key, self.commit) for key in ("a", "b"))
