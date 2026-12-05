@@ -39,6 +39,18 @@ If the test machine already has the exact trusted Orca version, add `-Orca 'C:\p
 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
 
+### Separate the visible desktop from worker IPC
+
+Observe the isolated Orca window independently, then use the actual test worker context (same user, elevation and profile) to read its local runtime status. Explicitly select the local runtime, never a paired server. From the candidate checkout, sanitize the private result:
+
+```powershell
+$rawStatus = & $Orca status --environment local --json
+$statusCode = $LASTEXITCODE
+($rawStatus -join "`n") | & $Python -m scripts.check_orca_status --exit-code $statusCode
+```
+
+[`runtime_access_denied`](https://github.com/stablyai/orca/pull/22341) means that caller was denied access, not that the visible app stopped. Older builds may return a less specific unreachable result. Neither result licenses restarting Orca, changing elevation, or weakening security. If the runtime is reachable, read back the exact disposable worktree separately with the same caller and explicit local selector before running the native GUI journey. The sanitized receipt does not contain paths, process or runtime IDs, and marks both GUI and worktree observations separately as `NOT_RUN`.
+
 ### Check the Human form and Lead readback on one disposable Run
 
 This checks part of `M02-T01`, not the Lead window jump. Start with an empty disposable Run, no Peers or provider session, and retain a private raw snapshot. On an isolated Orca desktop hosting the exact candidate, use the loaded plugin key (not a directory and not `--scenario`). Minimize or hide the window before using actions. [Orca 1.4.290 panel action reference](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-plugin-authoring/references/workflow.md#L36-L71)
