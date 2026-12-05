@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+from hashlib import sha256
+import hmac
 from pathlib import Path
 import json
 import subprocess
@@ -10,6 +12,7 @@ import unittest
 from dreaming_slp.bots import Bots
 from dreaming_slp.automation import Automation, Daily
 from dreaming_slp.store import Principal, Store
+from dreaming_slp.runtime import LocalRuntime
 from scripts.stage_orca import stage
 
 
@@ -88,6 +91,43 @@ class ScheduleCLITest(unittest.TestCase):
             with store.transaction() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0],1)
+
+    def test_staged_webhook_drain_needs_no_secret_and_keeps_receipt_private(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:
+            root = Path(folder).absolute()
+            data, plugin = root/"Local data", root/"Staged thử"
+            data.mkdir()
+            secret = b"synthetic fixture signing secret"
+            app = LocalRuntime(data/"dreaming-slp.sqlite",resolve_webhook_secret=lambda _: secret)
+            now = int(time.time())
+            trigger, bot = "private-hook", "private-bot"
+            owner = Principal("human",frozenset({"bot.manage@bot/"+bot,"wake@bot/"+bot,"manage@trigger/"+trigger}))
+            app.bots.create(owner,bot,"private objective",budget=2)
+            app.automation.save_webhook(owner,trigger,bot,"fixture","private-secret-ref",now=now)
+            ingress = Principal("ingress",frozenset({"ingress@trigger/"+trigger}))
+            body = b'{"id":"private-event","type":"fixture","version":1}'
+            message = f"dreaming-slp-webhook-v1\n{trigger}\n{now}\n".encode() + body
+            signature = "v1="+hmac.new(secret,message,sha256).hexdigest()
+            self.assertEqual(app.automation.receive_webhook(ingress,trigger,body,signed_at=now,
+                             signature=signature,now=now)["status"],"pending")
+            stage(plugin,data,Path(sys.executable))
+            entry = [sys.executable,"-B","-E","-s","-X","utf8",
+                     str(plugin/"runtime"/"scripts"/"run_local_schedule.py"),"--data",str(data),"--trigger",trigger]
+            def drain(bot, *, code=0, options=()):
+                result = subprocess.run([*entry,"--bot",bot,*options,"drain-webhook"],
+                                        capture_output=True,timeout=10)
+                self.assertEqual(result.returncode,code,result.stderr)
+                self.assertNotIn(b"private-",result.stdout)
+                self.assertNotIn(b"runId",result.stdout)
+                self.assertNotIn(b"wakeId",result.stdout)
+                return json.loads(result.stdout)
+            self.assertEqual(drain("other",code=2)["error"],"WEBHOOK_TARGET_MISMATCH")
+            self.assertEqual(drain(bot,code=2,options=("--at",str(now)))["error"],"VALIDATION")
+            self.assertEqual(drain(bot)["result"],{"processed":1,"statuses":{"woken":1}})
+            self.assertEqual(drain(bot)["result"],{"processed":0,"statuses":{}})
+            with app.store.transaction() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
+                self.assertEqual(conn.execute("SELECT spent FROM bot_profiles WHERE id=?",(bot,)).fetchone()[0],1)
 
     def test_clean_process_schedule_and_tick_use_same_persistent_bot(self):
         tmp = tempfile.TemporaryDirectory()

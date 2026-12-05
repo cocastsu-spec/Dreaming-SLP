@@ -1,5 +1,6 @@
 """Scoped local CLI for a host-owned schedule (no external network or model calls)."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -16,12 +17,12 @@ from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
 
 
-def exact_schedule(automation, trigger, bot):
+def exact_trigger(automation, trigger, bot, *, kind):
     bot = identifier(bot)
     owner = Principal("human",frozenset({"read@trigger/"+trigger,"manage@trigger/"+trigger}))
     status = automation.trigger_status(owner,trigger,owner_only=True)
-    if status["targetBot"] != bot or status["kind"] != "schedule":
-        raise Rejected("SCHEDULE_TARGET_MISMATCH")
+    if status["targetBot"] != bot or status["kind"] != kind:
+        raise Rejected("SCHEDULE_TARGET_MISMATCH" if kind == "schedule" else "WEBHOOK_TARGET_MISMATCH")
     with automation.store.transaction() as db:
         if Bots._profile(db,bot)["owner"] != owner.subject:
             raise Rejected("SCOPE_DENIED")
@@ -29,7 +30,7 @@ def exact_schedule(automation, trigger, bot):
 
 
 def tick_exact(runtime, trigger, bot, now, limit):
-    exact_schedule(runtime.automation,trigger,bot)
+    exact_trigger(runtime.automation,trigger,bot,kind="schedule")
     grants = {f"{operation}@trigger/{trigger}" for operation in ("collect","claim","dispatch")}
     grants |= {"wake@bot/"+bot,"bot.wake@bot/"+bot}
     actor = Principal("scheduler-cli",frozenset(grants))
@@ -76,6 +77,8 @@ def main():
         toggle.add_argument("--generation", required=True, type=int)
     tick = sub.add_parser("tick")
     tick.add_argument("--limit", default=20, type=int)
+    webhook = sub.add_parser("drain-webhook",help="drain already verified events for one owned local webhook")
+    webhook.add_argument("--limit",default=10,type=int)
     batch = sub.add_parser("tick-many",help="one bounded sweep over explicitly listed local schedules")
     batch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
     batch.add_argument("--limit",default=10,type=int,help="maximum claims per schedule, 1 to 20")
@@ -134,17 +137,25 @@ def main():
         trigger, bot = args.trigger, identifier(args.bot)
         if not isinstance(trigger,str):
             raise Rejected("VALIDATION")
-        if args.command == "daily":
+        if args.command == "drain-webhook":
+            if args.at is not None or not 1 <= args.limit <= 20:
+                raise Rejected("VALIDATION")
+            exact_trigger(automation,trigger,bot,kind="webhook")
+            actor = Principal("webhook-cli",frozenset({"claim@trigger/"+trigger,"dispatch@trigger/"+trigger,
+                                                      "wake@bot/"+bot,"bot.wake@bot/"+bot}))
+            receipts = LocalRuntime(db_path).drain_webhook(actor,trigger,bot,now=int(time.time()),limit=args.limit)
+            result = {"processed":len(receipts),"statuses":dict(Counter(row["status"] for row in receipts))}
+        elif args.command == "daily":
             actor = Principal("human",frozenset({"bot.manage@bot/"+bot}))
             plan = automation.plan_bot_schedule(actor,bot,trigger,rule,now=now)
             automation.plan_bot_schedule(actor,bot,trigger,rule,now=now,expected_plan=plan["plan"])
             result = {"triggerId":trigger,"next":[{"instant":t["instant"],"local":t["local"]} for t in plan["ticks"]]}
         else:
             if args.command == "status":
-                _, status = exact_schedule(automation,trigger,bot)
+                _, status = exact_trigger(automation,trigger,bot,kind="schedule")
                 result = status
             elif args.command in {"pause","resume"}:
-                owner, _ = exact_schedule(automation,trigger,bot)
+                owner, _ = exact_trigger(automation,trigger,bot,kind="schedule")
                 result = automation.set_enabled(owner,trigger,args.command=="resume",now=now,
                                                        expected_generation=args.generation)
             else:

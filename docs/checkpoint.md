@@ -148,3 +148,11 @@ When a Task's Run/Peer grant is revoked, the same transaction marks matching, un
 If an MCP response arrives after revocation, expiry, server revision change or a cancellation request, completion can still be recorded, but the payload is omitted from both inline storage and the artifact store. This does not certify that a write was prevented and never authorizes automatic replay.
 
 The Kernel also has a SQLite task-submission reservation primitive. Independent workers can stage only one exact unresolved payload for the same Run; committing it writes the Lead inbox and removes the reservation atomically. Supported restore drops reservations from the copy and rotates its store identity. The Orca worker uses this reservation before sending to the Lead, and still recognizes its existing private journal. A worker can read the pending draft after restart without automatically submitting it. Repeating a committed payload reads back the existing request. This path has been tested through a staged worker and real SQLite, not through the installed desktop.
+
+For a one-shot drain of already verified webhook events, the staged local
+worker also accepts `run_local_schedule.py --data <private-dir> --trigger
+<trigger> --bot <bot> drain-webhook --limit 10`. The local Human must own that
+exact trigger and Bot. The worker opens no listener, reads no signing secret,
+uses the actual clock, and reports only the number and statuses of processed
+events. Reopening the worker does not create a second Run for a consumed event.
+This is not installed ingress or an autonomous network worker.
