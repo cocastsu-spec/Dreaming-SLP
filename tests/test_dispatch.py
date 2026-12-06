@@ -63,6 +63,11 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(result["status"],"uncertain")
         viewer = Principal("viewer",frozenset({"trace.read@run/R"}))
         self.assertEqual(runtime.telemetry.query(viewer,"R",operation=result["effectId"])[0]["outcome"],"unknown")
+        timeline=dispatch(Store(self.path),self.host,{"schemaVersion":1,"stream":"run/R",
+            "operation":"AttemptTimeline","body":{"taskId":"job","attempt":1}})
+        self.assertEqual(timeline["currentUncertainOperations"],["launch"])
+        self.assertNotIn(result["effectId"],repr(timeline))
+        self.assertNotIn("foreign",repr(timeline))
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
         self.assertIsNone(task["binding"])
         self.assertEqual(Dispatcher(Store(self.path)).launch_once(self.host,"R",self.launch)["status"],"idle")

@@ -144,13 +144,16 @@ class Kernel:
             raise Rejected("VALIDATION")
         events = "event IN ('Assign','ConfirmNativeBinding','Handback','Review','RequestRevision','AcceptTask')"
         with self.store.transaction() as db:
-            row = db.execute("SELECT version,state FROM aggregates WHERE stream=?", (stream,)).fetchone()
-            task = None if row is None else json.loads(row["state"])["tasks"].get(task_id)
+            row = db.execute("SELECT version,generation,state FROM aggregates WHERE stream=?", (stream,)).fetchone()
+            state = {} if row is None else json.loads(row["state"])
+            task = state.get("tasks",{}).get(task_id)
             if task is None or attempt>task.get("attempt",0):
                 raise Rejected("NOT_FOUND")
             unknown = db.execute(f"""SELECT COUNT(*) FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt') IS NULL""",
                 (stream,task_id)).fetchone()[0]
+            uncertain = (sorted(kind for _,kind in self._current_uncertain_operations(
+                db,stream,row["generation"],state,task_id=task_id)) if attempt==task["attempt"] else None)
             from .migration import attempt_move_summary
             moves = attempt_move_summary(db,run_id,task_id,attempt)
             rows = db.execute(f"""SELECT event,body FROM events WHERE stream=? AND {events}
@@ -164,7 +167,7 @@ class Kernel:
                 item["passed"] = body["data"]["passed"]
             projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"events":projected,
-                "legacyUnattributed":unknown,"migrationOutcomes":moves,
+                "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
     @staticmethod

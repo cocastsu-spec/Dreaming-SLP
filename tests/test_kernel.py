@@ -79,6 +79,8 @@ class KernelTests(unittest.TestCase):
                             {"schemaVersion":1,"stream":"run/"+run,"operation":"AttemptTimeline",
                              "body":{"taskId":"job","attempt":attempt,**filters}})
         first,second = query(1),query(2)
+        self.assertIsNone(first["currentUncertainOperations"])
+        self.assertEqual(second["currentUncertainOperations"],[])
         self.assertEqual([r["event"] for r in first["events"]],["Assign","ConfirmNativeBinding","Handback","Review"])
         self.assertFalse(first["events"][-1]["passed"])
         self.assertEqual([r["event"] for r in second["events"]],

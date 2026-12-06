@@ -56,11 +56,16 @@ const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đ
   INVOKE_GRANTED:'Đã cấp quyền gọi', DISCOVERY_ONLY:'Chỉ được tìm'}
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
+type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
+  currentUncertainOperations: AttemptOperation[] | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
   events:{event:string, sequence:number, passed?:boolean}[]}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
+const attemptOperationLabels: Record<AttemptOperation,string> = {
+  launch:'Khởi chạy agent', revise:'Gửi yêu cầu sửa', 'stop-peer':'Dừng Peer',
+}
 const attemptLabels: Record<string,string> = {Assign:'Giao Task', ConfirmNativeBinding:'Ghi nhận phiên',
   Handback:'Nộp bằng chứng', Review:'Review', RequestRevision:'Yêu cầu sửa', AcceptTask:'Nghiệm thu Task'}
 const goalLabels: Record<string,string> = {
@@ -531,6 +536,9 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     <Button disabled={read(busy)} onPress={() => load(latest)}>Xem lịch sử lần làm {latest}</Button>
     {current ? <Stack gap="sm">
       <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
+      {current.attempt === latest && current.currentUncertainOperations?.length
+        ? <Text>Lần đọc gần nhất chưa xác minh được: {current.currentUncertainOperations.map(
+          operation => attemptOperationLabels[operation]).join(', ')}. Hệ thống không tự gửi lại.</Text> : null}
       {current.events.map(row => <Text key={row.sequence}>
         #{row.sequence} · {attemptLabels[row.event] ?? row.event}
         {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}

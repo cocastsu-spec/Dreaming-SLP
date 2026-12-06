@@ -451,8 +451,12 @@ export function register(orca, cfg) {
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const result = await bridge(cfg,input.run,'AttemptTimeline',
         {taskId:input.taskId,attempt:input.attempt},ctx.signal);
+      const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
-          !Number.isSafeInteger(result.through) || !Array.isArray(result.events)) throw new Error('INVALID_BRIDGE_RESPONSE');
+          !Number.isSafeInteger(result.through) || !Array.isArray(result.events) ||
+          (operations !== null && (!Array.isArray(operations) || operations.length > 3 ||
+           operations.some(value => !['launch','revise','stop-peer'].includes(value)) ||
+           new Set(operations).size !== operations.length))) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
     orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
