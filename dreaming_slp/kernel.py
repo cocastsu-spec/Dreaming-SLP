@@ -166,9 +166,23 @@ class Kernel:
     def goal_progress(self, principal, run_id):
         """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
         stream = "run/" + identifier(run_id)
-        snapshot = self.store.snapshot(principal,stream)
-        state = snapshot["state"]
-        tasks = state.get("tasks",{})
+        with self.store.transaction() as db:
+            snapshot = self.store.snapshot(principal,stream,connection=db)
+            state = snapshot["state"]
+            tasks = state.get("tasks",{})
+            uncertain = set()
+            for row in db.execute("""SELECT json_extract(body,'$.kind') AS kind,
+                    json_extract(body,'$.taskId') AS task, json_extract(body,'$.attempt') AS attempt
+                    FROM effects WHERE stream=? AND generation=? AND state='uncertain'""",
+                    (stream,snapshot["generation"])):
+                kind,task_id,attempt = tuple(row)
+                if kind=="stop" and (state.get("stopReceipt") or {}).get("status")=="STOPPING":
+                    uncertain.add((None,kind))
+                elif kind in {"launch","revise","stop-peer"}:
+                    task = tasks.get(task_id,{})
+                    expected = "STOPPING" if kind=="stop-peer" else "ASSIGNED"
+                    if type(attempt) is int and task.get("attempt")==attempt and task.get("status")==expected:
+                        uncertain.add((task_id,kind))
         accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
         pending = sum(request["status"]=="PENDING_LEAD" for request in state.get("taskRequests",{}).values())
         proof = state.get("verification") or {}
@@ -185,6 +199,8 @@ class Kernel:
             progress = "STOPPED" if (state.get("stopReceipt") or {}).get("status")=="STOPPED" else "STOPPING"
         elif state.get("completed"):
             progress = "COMPLETED"
+        elif uncertain:
+            progress = "NEEDS_EFFECT_RECONCILIATION"
         elif pending:
             progress = "WAITING_LEAD_REQUESTS"
         elif candidate is None:
@@ -197,7 +213,7 @@ class Kernel:
             progress = "READY_FOR_LEAD"
         return {"run":run_id,"sequence":snapshot["sequence"],"generation":snapshot["generation"],
                 "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
-                "pendingLeadRequests":pending,"gates":verdicts}
+                "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),"gates":verdicts}
 
     def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
         stream = "run/" + identifier(run_id)

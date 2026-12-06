@@ -198,6 +198,14 @@ class DispatcherTests(unittest.TestCase):
         with reopened.store.transaction() as db:
             states=dict(db.execute("SELECT stream,state FROM effects WHERE json_extract(body,'$.kind')='launch'"))
         self.assertEqual(states,{"run/"+winner:"applied","run/"+loser:"uncertain"})
+        healthy=reopened.kernel.goal_progress(host,winner)
+        blocked=reopened.kernel.goal_progress(host,loser)
+        self.assertEqual((healthy["status"],healthy["uncertainEffectCount"]),("WAITING_TASKS",0))
+        self.assertEqual((blocked["status"],blocked["uncertainEffectCount"]),("NEEDS_EFFECT_RECONCILIATION",1))
+        self.assertNotIn(results[loser]["effectId"],str(blocked))
+        self.assertNotIn("private-shared-thread",str(blocked))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            reopened.kernel.goal_progress(Principal("viewer",frozenset({"read@run/"+winner})),loser)
         for run in (winner,loser):
             self.assertEqual(reopened.launch_once(host,run,lambda _:self.fail("must not replay"))["status"],"idle")
 

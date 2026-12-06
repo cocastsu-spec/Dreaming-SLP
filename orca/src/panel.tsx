@@ -42,7 +42,7 @@ type RunReceipt = {runId: string, sequence: number, observedAt: number, tasks: n
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
-  acceptedTaskCount: number, pendingLeadRequests: number, gates: {id: string, status: string}[]}
+  acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
@@ -66,6 +66,7 @@ const attemptLabels: Record<string,string> = {Assign:'Giao Task', ConfirmNativeB
 const goalLabels: Record<string,string> = {
   WAITING_TASKS: 'Còn Task chưa được Lead nghiệm thu',
   WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
+  NEEDS_EFFECT_RECONCILIATION: 'Chờ xác minh thao tác với agent',
   NEEDS_VERIFICATION: 'Chờ kiểm thử tích hợp độc lập',
   VERIFICATION_FAILED: 'Kiểm thử tích hợp chưa đạt',
   READY_FOR_LEAD: 'Đã đạt kiểm thử, chờ Lead kết thúc Run',
@@ -554,7 +555,8 @@ function renderGoalStatus(run: string) {
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       set(goalStatus,null)
       const result = await plugin.request('dreaming.goalStatus',{run})
-      if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates)) {
+      if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
+          !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0) {
         throw new Error('UNVERIFIED_GOAL_STATUS')
       }
       set(goalStatus,result)
@@ -562,6 +564,8 @@ function renderGoalStatus(run: string) {
     {current ? <Stack gap="sm">
       <Text>{goalLabels[current.status]} · Sự kiện #{current.sequence}</Text>
       <Text>Task đã nghiệm thu: {current.acceptedTaskCount}/{current.taskCount} · Yêu cầu chờ Lead: {current.pendingLeadRequests}</Text>
+      {current.uncertainEffectCount > 0
+        ? <Text>Thao tác chưa xác minh: {current.uncertainEffectCount}. Hệ thống không tự gửi lại.</Text> : null}
       {current.gates.map(gate => <Text key={gate.id}>{gate.id}: {gate.status === 'PASS' ?
         'Đạt' : gate.status === 'FAIL' ? 'Chưa đạt' : 'Chưa xác minh'}</Text>)}
     </Stack> : null}

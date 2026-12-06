@@ -131,9 +131,9 @@ class Store:
             db.execute("UPDATE store_identity SET nonce=? WHERE slot=1", (uuid4().hex,))
             db.execute("DELETE FROM task_submission_intents")
 
-    def snapshot(self, actor, stream, *, include_instance=False):
+    def snapshot(self, actor, stream, *, include_instance=False, connection=None):
         self._authorize(actor, "read", stream)
-        with self.transaction() as db:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             row = db.execute("SELECT * FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if row is None:
                 raise Rejected("NOT_FOUND")
