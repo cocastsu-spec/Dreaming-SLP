@@ -23,7 +23,7 @@ OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "Reques
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
                   "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
-                  "BotScheduleSave": "bot.manage"}
+                  "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
 
 
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
@@ -118,6 +118,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             if action == "BotMemoryOpen" and fields == {"recordId"}:
                 return Memory(store).fetch(memory_actor, record_id=body["recordId"], scopes=[stream], as_of=as_of)
             raise Rejected("VALIDATION")
+        if action == "BotSetBudget" and set(body) == {"epoch","budget"}:
+            return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
         if action == "BotScheduleSetEnabled" and set(body) == {"triggerId", "enabled", "generation"}:

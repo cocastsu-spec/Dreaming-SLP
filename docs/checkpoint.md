@@ -192,3 +192,10 @@ replays an old operation key. This is a local policy-ledger check, not proof
 of an installed MCP integration.
 
 Checkpoint capture flushes the database and its checksum manifest before publishing the manifest with a no-replace hard link. Use a local checkpoint volume with hard-link support. If capture fails, the incomplete name stays reserved and is not restorable; after correcting the storage problem, capture under a new name. This is tested on Linux with a manifest flush failure and a bounded SQLite page limit; it is not installed Windows or power-loss evidence.
+
+The trusted host can edit a Bot's lifetime Run limit with `BotSetBudget`
+using the Bot owner's separate `bot.budget@bot/<id>` grant. Supply the current
+epoch and the new limit. An actual edit advances the epoch and audits the old
+limit, new limit, and consumed count in one transaction. Lowering the limit
+does not refund prior Runs or stop active Runs; queued wakes with the old epoch
+cannot create another Run. This operation is not exposed in the Orca panel.

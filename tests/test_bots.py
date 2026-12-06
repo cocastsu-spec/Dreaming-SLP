@@ -201,3 +201,47 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.bots.connect(self.owner,"A","B"),link)
         self.bots.wake(actor,"B","fresh",**packet,link_incarnation=link)
         self.assertEqual(self.bots.history(self.owner,"B")["consumed"],1)
+
+    def test_owner_budget_edit_fences_pending_wakes_and_never_refunds_spent(self):
+        op=Principal(self.owner.subject,self.owner.grants | {"bot.budget@bot/A"})
+        foreign=Principal("other",op.grants)
+        first=self.wake()
+        request={"schemaVersion":1,"operation":"BotSetBudget","stream":"bot/A","body":{"epoch":1,"budget":0}}
+        for actor in (self.owner,foreign):
+            with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                dispatch(self.store,actor,request)
+        self.assertEqual(dispatch(self.store,op,request),
+                         {"botId":"A","epoch":2,"budget":0,"consumed":1,"remaining":0})
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            self.wake("next")
+        with self.assertRaisesRegex(Rejected,"^BUDGET_EXHAUSTED$"):
+            self.wake("next",epoch=2)
+        self.assertEqual(self.wake(),first)  # exact old receipt, no new debit
+        self.bots=Bots(Store(self.path))
+        self.assertEqual(self.bots.set_budget(op,"A",1,expected_epoch=2)["remaining"],0)
+        self.assertEqual(self.bots.set_budget(op,"A",2,expected_epoch=3)["remaining"],1)
+        self.assertEqual(self.bots.set_budget(op,"A",2,expected_epoch=4)["epoch"],4)
+        self.assertEqual(self.bots.create(self.owner,"A","Local fixture A",tools=["read"],budget=2)["epoch"],1)
+        self.assertEqual(self.bots.history(self.owner,"A")["epoch"],4)
+        self.wake("next",epoch=4)
+        self.assertEqual(self.bots.history(self.owner,"A")["consumed"],2)
+        with self.store.transaction() as db:
+            actual=[tuple(row) for row in db.execute(
+                "SELECT epoch,prior,current,spent FROM bot_budget_changes WHERE bot='A' ORDER BY epoch")]
+        self.assertEqual(actual,[(2,2,0,1),(3,0,1,1),(4,1,2,1)])
+
+    def test_two_budget_edits_cannot_overwrite_each_other_at_the_same_epoch(self):
+        op=Principal(self.owner.subject,frozenset({"bot.budget@bot/A"}))
+
+        def edit(budget):
+            try:
+                return Bots(Store(self.path)).set_budget(op,"A",budget,expected_epoch=1)
+            except Rejected as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(2) as pool:
+            replies=list(pool.map(edit,(3,4)))
+        self.assertEqual(replies.count("STALE_GENERATION"),1)
+        winner=next(item for item in replies if isinstance(item,dict))
+        self.assertEqual(winner["epoch"],2)
+        self.assertEqual(self.bots.history(self.owner,"A")["budget"],winner["budget"])

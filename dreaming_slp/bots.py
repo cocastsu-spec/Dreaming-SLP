@@ -37,7 +37,11 @@ class Bots:
         with store.transaction() as db:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS bot_profiles (id TEXT PRIMARY KEY, owner TEXT NOT NULL, objective TEXT NOT NULL,"
-                " tools TEXT NOT NULL, budget INTEGER NOT NULL, spent INTEGER NOT NULL, enabled INTEGER NOT NULL, epoch INTEGER NOT NULL)",
+                " tools TEXT NOT NULL, budget INTEGER NOT NULL, spent INTEGER NOT NULL, enabled INTEGER NOT NULL,"
+                " epoch INTEGER NOT NULL, initial_budget INTEGER NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS bot_budget_changes (bot TEXT NOT NULL, epoch INTEGER NOT NULL,"
+                " actor TEXT NOT NULL, prior INTEGER NOT NULL, current INTEGER NOT NULL, spent INTEGER NOT NULL,"
+                " PRIMARY KEY(bot,epoch))",
                 "CREATE TABLE IF NOT EXISTS bot_wakes (bot TEXT NOT NULL, event TEXT NOT NULL, input_hash TEXT NOT NULL,"
                 " run TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL, PRIMARY KEY(bot,event))",
                 "CREATE TABLE IF NOT EXISTS bot_recovery_fences (bot TEXT, event_hash TEXT,"
@@ -53,6 +57,9 @@ class Bots:
                 # Existing links lack an observable issuance identity; require
                 # an explicit owner link action before accepting new handoffs.
                 db.execute("ALTER TABLE bot_links ADD COLUMN incarnation TEXT")
+            if "initial_budget" not in {row["name"] for row in db.execute("PRAGMA table_info(bot_profiles)")}:
+                db.execute("ALTER TABLE bot_profiles ADD COLUMN initial_budget INTEGER")
+                db.execute("UPDATE bot_profiles SET initial_budget=budget")
 
     @staticmethod
     def _profile(db, bot):
@@ -71,10 +78,11 @@ class Bots:
         allowed = sorted({_key(t) for t in tools})
         tools_json = canonical(allowed)
         with self.store.transaction() as db:
-            saved = db.execute("SELECT owner,objective,tools,budget FROM bot_profiles WHERE id=?", (bot,)).fetchone()
+            saved = db.execute("SELECT owner,objective,tools,initial_budget FROM bot_profiles WHERE id=?", (bot,)).fetchone()
             if saved is None:
-                db.execute("INSERT INTO bot_profiles VALUES(?,?,?,?,?,0,1,1)",
-                           (bot, actor.subject, objective, tools_json, budget))
+                db.execute("""INSERT INTO bot_profiles(id,owner,objective,tools,budget,spent,enabled,epoch,initial_budget)
+                           VALUES(?,?,?,?,?,0,1,1,?)""",
+                           (bot,actor.subject,objective,tools_json,budget,budget))
             elif tuple(saved) != (actor.subject, objective, tools_json, budget):
                 raise Rejected("ALREADY_EXISTS")
         # Always the creation receipt; it does not assert the Bot's current state.
@@ -103,6 +111,30 @@ class Bots:
             db.execute("UPDATE bot_profiles SET enabled=?,epoch=? WHERE id=?", (int(enabled), epoch, bot))
             counts, _ = self._run_totals(db, bot)
             return {"botId": bot, "epoch": epoch, "state": "SLEEPING" if enabled else "PAUSED", **counts}
+
+    def set_budget(self, actor, bot, budget, *, expected_epoch):
+        """Only an explicitly authorized owner may change the lifetime Run limit."""
+        bot = identifier(bot)
+        _require(actor,"budget",bot)
+        if (type(budget) is not int or not 0 <= budget <= 10000 or type(expected_epoch) is not int or
+                not 1 <= expected_epoch < 2**63):
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            current = self._profile(db,bot)
+            if current["owner"]!=actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            if current["epoch"]!=expected_epoch:
+                raise Rejected("STALE_GENERATION")
+            epoch = current["epoch"]
+            if current["budget"]!=budget:
+                if epoch==2**63-1:
+                    raise Rejected("BOT_EPOCH_EXHAUSTED")
+                epoch += 1
+                db.execute("INSERT INTO bot_budget_changes VALUES(?,?,?,?,?,?)",
+                           (bot,epoch,actor.subject,current["budget"],budget,current["spent"]))
+                db.execute("UPDATE bot_profiles SET budget=?,epoch=? WHERE id=?",(budget,epoch,bot))
+            return {"botId":bot,"epoch":epoch,"budget":budget,"consumed":current["spent"],
+                    "remaining":max(0,budget-current["spent"])}
 
     def connect(self, actor, sender, recipient):
         sender, recipient = identifier(sender), identifier(recipient)
