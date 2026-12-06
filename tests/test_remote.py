@@ -125,6 +125,40 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.remote.pair(self.owner, "H", self.mobile.subject, CONTROL), 1)
         self.assertEqual(self.attach()["target"]["run"], "R")
 
+    def test_revoked_pair_is_denied_on_healthy_routes_despite_independent_pair(self):
+        rights = {"session.view", "session.stop"}
+        neighbor = replace(self.target, run="Other", thread="otherThread")
+        self.remote.publish(self.owner, "H", neighbor, cursor=20)
+        self.remote.pair(self.owner, "H", self.mobile.subject, rights, run="R")
+        self.remote.pair(self.owner, "H", self.desktop.subject, rights, run="Other")
+        self.route("lan", healthy=False)
+        with self.assertRaisesRegex(Rejected, "^ROUTE_OFFLINE$"):
+            self.attach()
+        self.route("lan", healthy=True)
+        conn = self.attach()["connection"]
+        self.remote.request_stop(self.mobile, "H", conn, "revokedStop")
+        self.remote.revoke(self.owner, "H", self.mobile.subject)
+        self.remote = Remote(Store(self.path))
+
+        other = self.remote.attach(self.desktop, "H", "relay", neighbor,
+                                   authenticated_host=IDENTITY, cursor=5)
+        self.assertEqual(other["target"]["run"], "Other")
+        self.assertTrue(all(row["healthy"] for row in self.remote.routes(self.desktop, "H")))
+        for route in ("lan", "relay"):
+            with self.subTest(route=route):
+                with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+                    self.attach(route=route)
+                with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+                    self.attach(self.desktop, route=route)
+        with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+            self.remote.request_stop(self.mobile, "H", conn, "revokedStop")
+        with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):
+            self.remote.request_stop(self.desktop, "H", other["connection"], "revokedStop")
+        self.assertIsNone(self.remote.claim_stop(self.owner, "H", "revokedStop"))
+        self.remote.request_stop(self.desktop, "H", other["connection"], "otherStop")
+        allowed = self.remote.claim_stop(self.owner, "H", "otherStop")
+        self.assertEqual(allowed["target"], other["target"])
+
     def test_m09_t03_view_input_takeover_and_no_replay(self):
         viewer = self.attach(self.desktop)["connection"]
         control = self.attach()["connection"]

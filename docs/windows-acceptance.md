@@ -46,6 +46,10 @@ or prove the desktop used that executable.
 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
 
+### Remote qualification: distinguish revoked access from an offline route
+
+Use only disposable accounts, devices or test clients and Runs provisioned for the test. Keep the normal same-Peer route handoff for M09-T01 separate. For the denial control, prove the two configured routes reach the same host and establish a separate client pairing scoped to a second disposable Run. Revoke only the first test pairing while the host is reachable. Both routes must deny the revoked pairing, and queued, unclaimed Stops from it must not dispatch or be inherited by the independently paired client. Confirm the second client can view only its own Run. Compare a denial with an actual temporary route interruption. If there is a client recovery UI, verify that revoked access requires new authorization rather than repeated connection retries or an “offline host” verdict. The synthetic test covers the authority decisions only, not a handset, network handoff, retry UI or live Stop.
+
 ### Separate the visible desktop from worker IPC
 
 Observe the isolated Orca window independently, then use the actual test worker context (same user, elevation and profile) to read its local runtime status. Explicitly select the local runtime, never a paired server. From the candidate checkout, sanitize the private result:
