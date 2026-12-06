@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 
+from scripts.compare_fixture_platforms import compare
+from scripts.export_acceptance import InvalidEvidence, _digest, build_report
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "export_acceptance.py"
@@ -72,6 +75,52 @@ class ExportAcceptanceTests(unittest.TestCase):
         rows = self.rows(result)
         self.assertTrue(all(row["fixtureEvidence"] == [] for row in rows.values()))
         self.assertEqual(self.run_cli().stdout, result.stdout)
+
+    def parity_export(self, host, observations):
+        payload = json.dumps(self.fixture(observations,executionOS=host)).encode("utf-8")
+        return build_report(self.worktree,execution_os=host,payload=payload)
+
+    def test_fixture_comparison_keeps_missing_os_and_evidence_distinct_from_pass(self):
+        left = self.parity_export("Linux",[
+            {"id":"E10","kind":"PACKAGE_STAGING","status":"PASS"},
+            {"id":"M05-T01","kind":"DOMAIN","status":"PASS"},
+            {"id":"M05-T02","kind":"NEGATIVE_CONTROL","status":"BLOCKED"},
+            {"id":"M07-T01","kind":"DOMAIN","status":"PASS"},
+        ])
+        one = compare(self.worktree,[left])["report"]
+        self.assertEqual(one["missingOS"],["Windows"])
+        self.assertTrue(all(row["comparison"]=="MISSING_OBSERVATION" for row in one["comparison"]))
+        right = self.parity_export("Windows",[
+            {"id":"E10","kind":"PACKAGE_STAGING","status":"PASS"},
+            {"id":"M05-T01","kind":"DOMAIN","status":"FAIL"},
+            {"id":"M05-T02","kind":"NEGATIVE_CONTROL","status":"BLOCKED"},
+        ])
+        pair = compare(self.worktree,[right,left])
+        self.assertEqual(pair,compare(self.worktree,[left,right]))
+        report = pair["report"]
+        self.assertEqual(report["missingOS"],[])
+        self.assertEqual({row["id"]:row["comparison"] for row in report["comparison"]},
+            {"E10":"MATCHED_FIXTURE_PASS","M05-T01":"DIFFERENT",
+             "M05-T02":"MATCHED_WITHOUT_PASS","M07-T01":"MISSING_OBSERVATION"})
+        self.assertFalse(report["releaseReady"])
+        self.assertEqual(report["hostAuthenticity"],"NOT_ASSESSED")
+        self.assertEqual(report["installedModulesProven"],0)
+
+    def test_fixture_comparison_rejects_stale_duplicate_and_self_hashed_promotions(self):
+        left = self.parity_export("Linux",[])
+        right = self.parity_export("Windows",[])
+        with self.assertRaisesRegex(InvalidEvidence,"repeat"):
+            compare(self.worktree,[left,left])
+        edited = {**right["report"],"releaseReady":True,
+                  "path":"/private/system-token-that-must-not-be-echoed"}
+        with self.assertRaisesRegex(InvalidEvidence,"does not match") as caught:
+            compare(self.worktree,[left,{"report":edited,"sha256":_digest(edited)}])
+        self.assertNotIn("system-token",str(caught.exception))
+        self.ledger.write_text(self.ledger.read_text(encoding="utf-8")+"\nNew fixture candidate.\n",encoding="utf-8")
+        self.commit()
+        new = self.parity_export("Linux",[])
+        with self.assertRaises(InvalidEvidence):
+            compare(self.worktree,[new,right])
 
     def test_synthetic_pass_does_not_promote_product_row(self):
         result = self.run_cli(self.fixture([
