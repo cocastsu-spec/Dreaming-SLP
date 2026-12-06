@@ -42,6 +42,19 @@ const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', a
 type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
+type LeadFocusOffer = {view: ReturnType<typeof summarizeRun>, token: string}
+const leadFocusOffer = atom<LeadFocusOffer | null>(null)
+const leadFocusLabels: Record<string,string> = {
+  HOST_UNCONFIGURED:'Chưa cấu hình nguồn xác minh cửa sổ Lead của host.',
+  HOST_INCOMPATIBLE:'Host chưa cung cấp đủ thao tác kiểm tra và mở cửa sổ Lead.',
+  LEAD_UNVERIFIED:'Chưa tìm được cửa sổ Lead đã xác minh của Run này.',
+  SELECTION_CHANGED:'Run đã đổi. Tải lại trước khi mở Lead.',
+  OFFER_UNAVAILABLE:'Lượt mở Lead đã hết hiệu lực. Kiểm tra lại cửa sổ.',
+  WORKSPACE_CONFIRMED:'Orca đã báo mở đúng workspace của Lead; chưa xác minh được ô đang nhận bàn phím.',
+  UNAVAILABLE:'Cửa sổ Lead không còn khớp. Không chuyển sang cửa sổ khác.',
+  NOT_FOCUSED:'Orca không mở được cửa sổ Lead đã chọn.',
+  UNVERIFIED:'Chưa xác nhận được kết quả mở cửa sổ Lead.',
+}
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 type RunReceipt = {runId: string, storeInstance: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
@@ -146,6 +159,7 @@ async function act(action: () => Promise<void>) {
 function clearRunSelection() {
   set(taskRecoveryBlocked,false)
   set(stopPeerDraft,null)
+  set(leadFocusOffer,null)
   set(lastRunReceipt, null)
   set(offlineRun, null)
   set(selectedRun, null)
@@ -173,6 +187,7 @@ function dropLiveRun(run: string | null, error: unknown) {
 }
 async function selectRun(run: string) {
   set(stopPeerDraft,null)
+  set(leadFocusOffer,null)
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
@@ -473,13 +488,39 @@ function renderQuota() {
   </Stack>
 }
 
+function renderLeadFocus(view: ReturnType<typeof summarizeRun>) {
+  if (view.status !== 'OPEN' || !view.storeInstance) return null
+  const scope = {run:view.runId,generation:view.generation,storeInstance:view.storeInstance}
+  const active = () => read(runOverview) === view && read(selectedRun) === view.runId
+  const offer = read(leadFocusOffer)
+  return <Row gap="sm">
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      if (!active()) return
+      set(leadFocusOffer,null)
+      const reply = await plugin.request('dreaming.leadFocusStatus',scope)
+      if (!active()) return
+      if (reply?.status === 'BOUND' && /^[a-f0-9-]{36}$/.test(reply.token)) {
+        set(leadFocusOffer,{view,token:reply.token})
+        set(status,'Đã tìm được cửa sổ Lead của Run này. Chưa chuyển cửa sổ.')
+      } else set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
+    })}>Kiểm tra cửa sổ Lead</Button>
+    {offer?.view === view ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+      if (!active() || read(leadFocusOffer) !== offer) return
+      set(leadFocusOffer,null)
+      const reply = await plugin.request('dreaming.focusLead',{...scope,token:offer.token})
+      if (active()) set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
+    })}>Mở cửa sổ Lead</Button> : null}
+  </Row>
+}
+
 function renderRunOverview() {
   const view = read(runOverview)
   if (!view || view.runId !== read(selectedRun)) return null
   return <Stack gap="sm">
     <Heading>Đội ngũ Run</Heading>
     <Text>Lead: {view.lead} · Supervisor: {view.supervisor}</Text>
-    <Text>Phân vai đã ghi nhận. Chưa có xác nhận cửa sổ hoặc phiên provider.</Text>
+    <Text>Phân vai đã ghi nhận. Chưa xác minh phiên provider.</Text>
+    {renderLeadFocus(view)}
     <Heading>Đồ thị Task</Heading>
     <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
     {renderGoalStatus(view.runId)}
@@ -992,7 +1033,7 @@ function renderOrcaHostCheck() {
     <Text>{report.api === 'COMPATIBLE_VERSION' ? 'Phiên bản API phù hợp.' : 'Chưa xác minh phiên bản API cần thiết.'}</Text>
     {(Object.keys(orcaHostMethods) as (keyof typeof orcaHostMethods)[]).map(id =>
       <Text key={id}>{orcaHostMethods[id]}: {orcaMethodLabels[report.methods[id]]}</Text>)}
-    <Text>Chỉ kiểm tra API khả dụng. Chưa xác minh runtime và chưa bật khởi chạy hay Jump to Lead.</Text>
+    <Text>Chỉ kiểm tra API khả dụng. Chưa xác minh runtime, quyền mở cửa sổ hay khởi chạy.</Text>
   </Stack>
 }
 

@@ -164,3 +164,11 @@ instance, and pending lookup, send and cancellation in the panel carry the
 observed instance. No old submission is retried automatically. An unresolved
 private submission journal from the previous database remains blocked rather
 than being cleared by refresh.
+
+The Command Center can check or focus an already-bound local Lead when a trusted
+in-process host supplies `register(orca, cfg, {readLeadAuthority})`. The panel
+cannot supply host or pane identity or start an agent. An offer only lasts one
+minute, is used once, and rechecks the same live Run and native binding before
+focus. It confirms only the workspace, not which pane has keyboard focus.
+Normal packaged activation has no authenticated authority callback and reports
+that fact. The host/SQLite fixture is not installed Orca evidence.

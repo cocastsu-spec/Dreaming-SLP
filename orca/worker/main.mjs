@@ -179,12 +179,15 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
         });
       } catch { return {...unavailable}; }
     },
-    async prepareFocus(run) {
+    async prepareFocus(run, currentSelection = () => true) {
       try {
         const scope=await readScope(run);
         if (!scope) return null;
-        const current=async()=>await sameScope(scope) ?
-          call(scope,'OrcaLeadResolve',{runtimeId:scope.runtimeId},false) : null;
+        const current=async()=>{
+          if (!await currentSelection() || !await sameScope(scope)) return null;
+          const binding = await call(scope,'OrcaLeadResolve',{runtimeId:scope.runtimeId},false);
+          return await currentSelection() ? binding : null;
+        };
         const binding=await current();
         return binding?.run===run && binding.runtimeId===scope.runtimeId && binding.hostId==='local' ?
           ()=>focusLeadPane(orca,binding,current) : null;
@@ -262,7 +265,17 @@ export function orcaHostReadiness(orca) {
   return report;
 }
 
-export function register(orca, cfg) {
+export function register(orca, cfg, {readLeadAuthority} = {}) {
+  // Only trusted in-process host composition can supply this callback. The
+  // packaged default has no authority source and never accepts one from UI/env.
+  const leadController = typeof readLeadAuthority === 'function' ?
+    createLocalLeadController(orca,cfg,async run=>{
+      const value = await readLeadAuthority(run);
+      return value?.owner === 'human' ? value : null;
+    }) : null;
+  const focusOffers = new Map();
+  const focusKey = /^[a-f0-9-]{36}$/;
+
   let queue = Promise.resolve();
   const serialize = operation => {
     const outcome = queue.then(operation);
@@ -289,6 +302,18 @@ export function register(orca, cfg) {
     if (value.stream !== 'run/' + run || typeof value.storeInstance !== 'string' ||
         !/^[a-f0-9]{32}$/.test(value.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
     return value;
+  }
+  function validFocusSelection(input) {
+    return input && typeof input.run === 'string' && ID.test(input.run) &&
+      Number.isSafeInteger(input.generation) && input.generation > 0 &&
+      typeof input.storeInstance === 'string' && /^[a-f0-9]{32}$/.test(input.storeInstance);
+  }
+  async function currentLeadSelection(scope, ctx) {
+    checkContext(ctx);
+    const snapshot = await ownerStoreSnapshot(scope.run,{stopPreflight:true},ctx.signal);
+    checkContext(ctx);
+    return snapshot.storeInstance === scope.storeInstance && snapshot.generation === scope.generation &&
+      !snapshot.state.stopped && !snapshot.state.completed;
   }
   async function taskContext(run, signal, expectedInstance = undefined) {
     const snapshot = await ownerStoreSnapshot(run,{taskSubmission:true},signal);
@@ -457,6 +482,43 @@ export function register(orca, cfg) {
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       return ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
     }),
+    orca.panels.handle('dreaming.leadFocusStatus', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,storeInstance' ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const scope = Object.freeze({...input});
+      focusOffers.delete(scope.run);
+      const current = () => currentLeadSelection(scope,ctx);
+      if (!await current()) return {status:'SELECTION_CHANGED'};
+      if (!leadController) return {status:'HOST_UNCONFIGURED'};
+      const check = orcaHostReadiness(orca);
+      if (!['workspaceList','agentList','terminalFocus','workspaceContext'].every(key=>check.methods[key]==='EXPOSED'))
+        return {status:'HOST_INCOMPATIBLE'};
+      // Capture only the verified binding and selection, never a mutable
+      // renderer-provided native ID. Rebind cancellation to the click below.
+      let actionContext = ctx;
+      const offer = await leadController.prepareFocus(scope.run,()=>currentLeadSelection(scope,actionContext));
+      if (!offer) return {status:'LEAD_UNVERIFIED'};
+      if (!await current()) return {status:'SELECTION_CHANGED'};
+      if (focusOffers.size >= 32) focusOffers.delete(focusOffers.keys().next().value);
+      const token = randomUUID();
+      focusOffers.set(scope.run,{scope,token,deadline:performance.now()+60000,
+        use: clickContext => { actionContext=clickContext; return offer(); }});
+      return {status:'BOUND', token};
+    })),
+    orca.panels.handle('dreaming.focusLead', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,storeInstance,token' ||
+          typeof input.token !== 'string' || !focusKey.test(input.token) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const offer = focusOffers.get(input.run);
+      if (!offer || offer.token !== input.token || offer.scope.generation !== input.generation ||
+          offer.scope.storeInstance !== input.storeInstance) return {status:'OFFER_UNAVAILABLE'};
+      focusOffers.delete(input.run);
+      if (offer.deadline <= performance.now() || !await currentLeadSelection(offer.scope,ctx))
+        return {status:'OFFER_UNAVAILABLE'};
+      return offer.use(ctx);
+    })),
     orca.panels.handle('dreaming.goalStatus', async (input,ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');

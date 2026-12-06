@@ -6,17 +6,17 @@ import {join} from 'node:path';
 import test from 'node:test';
 
 import {launchLeadOnce} from '../orca/worker/lead-launch-adapter.mjs';
-import {createLocalLeadController} from '../orca/worker/main.mjs';
+import {createLocalLeadController,register} from '../orca/worker/main.mjs';
 
 const plan={run:'R',generation:1,lead:'lead',launchId:'launch-id',runtimeId:'fixture-runtime',
   projectId:'project',workspaceId:'identity:workspace',agent:'codex',hostId:'local'};
 const workspace={id:plan.workspaceId,hostId:'local',projectId:plan.projectId,kind:'worktree'};
 const agent={terminalId:'terminal-artifact',sessionId:'session-artifact',agent:'codex'};
 const result = status => ({status});
-async function journalFixture(t) {
+async function journalFixture(t, ownerSubject = 'owner') {
   const dir=await mkdtemp(join(tmpdir(),'orca-lead-adapter-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const owner=['--subject','owner','--grant','CreateRun@run/R','--grant','orca.launch.focus@run/R'];
+  const owner=['--subject',ownerSubject,'--grant','CreateRun@run/R','--grant','orca.launch.focus@run/R'];
   const adapter=['--subject','host','--grant','orca.launch.record@run/R','--grant','orca.launch.record@host/local'];
   const run=(actor,operation,body,stream='run/R')=>{
     const payload=JSON.stringify({schemaVersion:1,stream,operation,body})+'\n';
@@ -154,4 +154,46 @@ test('local controller refuses remote or unverified scopes before asking Orca to
     assert.equal(await local.prepareFocus('R'),null);
   }
   assert.deepEqual(orca.calls,[]);
+});
+
+test('panel can offer an already-bound Lead only through trusted local host authority',async t=>{
+  const file=await journalFixture(t,'human');
+  const orca=host();
+  let authority={run:'R',hostId:'local',owner:'human',hostSubject:'host',runtimeId:plan.runtimeId,plan};
+  const lookup=run=>run==='R' ? authority : null;
+  const routes=new Map();
+  orca.panels={handle:(key,callback)=>routes.set(key,callback)};
+  orca.storage={get:key=>key==='portable.runs.v1' ? ['R'] : null};
+  const context={panel:{surface:'panel',contributionId:'slp-control'}};
+  const panel=(name,input,ctx=context)=>routes.get('dreaming.'+name)(input,ctx);
+  register(orca,file.cfg);
+  const snapshot=await panel('snapshot',{run:'R'});
+  const scope={run:'R',generation:1,storeInstance:snapshot.storeInstance};
+  assert.deepEqual(await panel('leadFocusStatus',scope),{status:'HOST_UNCONFIGURED'});
+  assert.equal(orca.calls.length,0);
+  register(orca,file.cfg,{readLeadAuthority:lookup});
+  assert.deepEqual(await panel('leadFocusStatus',scope),{status:'LEAD_UNVERIFIED'});
+  assert.equal(orca.calls.length,0);
+  const controller=createLocalLeadController(orca,file.cfg,lookup);
+  assert.deepEqual(await controller.launch('R'),{status:'PANE_BINDING_RECORDED'});
+  const request=async()=>{
+    const offer=await panel('leadFocusStatus',scope);
+    assert.equal(offer.status,'BOUND');
+    assert.deepEqual(Object.keys(offer).sort(),['status','token']);
+    return {...scope,token:offer.token};
+  };
+  const prepared=await request();
+  await assert.rejects(panel('focusLead',{...prepared,terminalId:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(panel('leadFocusStatus',{...scope,run:'other'}),/SCOPE_DENIED/);
+  const superseding=await request();
+  assert.deepEqual(await panel('focusLead',prepared),{status:'OFFER_UNAVAILABLE'});
+  assert.deepEqual(await panel('focusLead',superseding),{status:'WORKSPACE_CONFIRMED',exactPaneReadback:'NOT_AVAILABLE'});
+  assert.deepEqual(await panel('focusLead',superseding),{status:'OFFER_UNAVAILABLE'});
+  assert.deepEqual(orca.calls.filter(([method])=>method==='terminal.focus'),
+    [['terminal.focus',{terminalId:agent.terminalId}]]);
+  const stale=await request();
+  authority={...authority,runtimeId:'changed'};
+  assert.equal((await panel('focusLead',stale)).status,'UNAVAILABLE');
+  assert.equal(orca.calls.filter(([method])=>method==='terminal.focus').length,1);
+  assert.equal(orca.calls.filter(([method])=>method==='agent.launch').length,1);
 });
