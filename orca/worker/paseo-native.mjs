@@ -172,8 +172,9 @@ export class PaseoNative {
     if (typeof binding?.providerModel !== 'string' || !binding.providerModel.startsWith('codex/')) {
       throw new Error('PASEO_PROVIDER_MISMATCH');
     }
-    const {status} = await this.freshAgent(binding,'inspect-thread');
-    return {nativeThread:status,accountTransition:'not_tested',nativeTurn:'not_tested'};
+    const {status,snapshot} = await this.freshAgent(binding,'inspect-thread');
+    const activity = ['idle','running','closed','initializing','error'].includes(snapshot.status) ? snapshot.status : 'unknown';
+    return {nativeThread:status,threadActivity:activity,accountTransition:'not_tested',nativeTurn:'not_tested'};
   }
 
   /** Daemon observation, not an idle/Stop receipt or proof of provider auth. */
@@ -225,7 +226,11 @@ export class PaseoNative {
     if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
         snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
     if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    if (snapshot.status === 'closed') throw new Error('PASEO_NATIVE_THREAD_CLOSED');
     if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
+    // A retained session ID alone does not establish a live, ready thread.
+    // Do not ask the SDK to implicitly resume/restart an unknown or closed agent.
+    if (snapshot.status !== 'idle' || snapshot.activeTurn !== null) throw new Error('PASEO_THREAD_READINESS_UNVERIFIED');
     await handle.send(prompt);
     return {status:'accepted_by_daemon',nativeThreadVerified:false};
   }

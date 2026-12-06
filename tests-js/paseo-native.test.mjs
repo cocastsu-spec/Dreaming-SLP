@@ -6,7 +6,7 @@ function fixture() {
   const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H',providerModel:'codex/model',approvalMode:'approved'};
   const sent = [];
   const created = [];
-  const snapshot={id:'P',workspaceId:'W',cwd:binding.cwd,provider:'codex',currentModeId:'approved',
+  const snapshot={id:'P',workspaceId:'W',cwd:binding.cwd,provider:'codex',currentModeId:'approved',status:'idle',activeTurn:null,
     persistence:{provider:'codex',sessionId:'native-thread',nativeHandle:'native-thread'},
     runtimeInfo:{provider:'codex',sessionId:'native-thread'}};
   const handle = {id:'P',workspaceId:'W',cwd:binding.cwd,address:{serverId:'H',agentId:'P'},
@@ -130,13 +130,38 @@ test('Codex readback ignores cached runtime hints and redacts native identifiers
   const f=fixture();
   const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
   const observed=await f.api.inspectCodexThread(pin);
-  assert.deepEqual(observed,{nativeThread:'same',accountTransition:'not_tested',nativeTurn:'not_tested'});
+  assert.deepEqual(observed,{nativeThread:'same',threadActivity:'idle',accountTransition:'not_tested',nativeTurn:'not_tested'});
   f.snapshot.persistence={provider:'codex',sessionId:'replacement',nativeHandle:'replacement'};
   assert.equal((await f.api.inspectCodexThread(pin)).nativeThread,'changed');
   f.snapshot.persistence={provider:'codex',sessionId:'native-thread'};
   assert.equal((await f.api.inspectCodexThread(pin)).nativeThread,'unverified');
   await assert.rejects(f.api.send(pin,'Do not send without exact native ID'),/NATIVE_THREAD_MISMATCH/);
   assert.equal(f.sent.length,0);
+});
+
+test('a retained native ID cannot send while closed or before an explicit idle readback', async () => {
+  const f = fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  // Retain the same persistence ID and simulate ambient account/default changes
+  // which carry no proof about this exact agent or turn.
+  Object.assign(f.snapshot,{status:'closed', account:{authMode:'chatgpt',planType:'plus',reason:null}});
+  const closed = await f.api.inspectCodexThread(pin);
+  assert.deepEqual(closed,{nativeThread:'same',threadActivity:'closed',
+    accountTransition:'not_tested',nativeTurn:'not_tested'});
+  await assert.rejects(f.api.send(pin,'Do not reopen'),/PASEO_NATIVE_THREAD_CLOSED/);
+  for (const status of ['error','initializing',undefined]) {
+    f.snapshot.status=status;
+    await assert.rejects(f.api.send(pin,'Wait for exact readiness'),/PASEO_THREAD_READINESS_UNVERIFIED/);
+  }
+  f.snapshot.status='idle';
+  delete f.snapshot.activeTurn;
+  await assert.rejects(f.api.send(pin,'No turn readback'),/PASEO_THREAD_READINESS_UNVERIFIED/);
+  assert.deepEqual(f.sent,[]);
+  assert.deepEqual(f.created,[]);
+  f.snapshot.activeTurn=null;
+  assert.deepEqual(await f.api.send(pin,'Synthetic controlled send'),
+    {status:'accepted_by_daemon',nativeThreadVerified:false});
+  assert.deepEqual(f.sent,['Synthetic controlled send']);
 });
 
 test('fresh snapshot with wrong provider or workspace cannot stand in for Codex', async () => {
@@ -213,6 +238,7 @@ test('activity reads the exact native session and never exports prompts, tool re
 test('a missing queue, capability, or turn report never becomes a false idle or Stop proof', async () => {
   const f = fixture();
   f.snapshot.status='idle';
+  delete f.snapshot.activeTurn;
   f.handle.queue={list:async()=>{throw new Error('private diagnostics');}};
   const observed=await f.api.observeActivity({...f.binding,agentId:'P',nativeThread:'native-thread'});
   assert.equal(observed.status,'idle');

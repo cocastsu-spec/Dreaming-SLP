@@ -140,6 +140,16 @@ Orca 1.4.290 documents [visible per-worktree Chromium tabs](https://github.com/s
 4. Open another tab with the same explicit profile in each worktree and repeat readback. Restart the isolated Orca test instance without stopping the fixture server, resolve the current page IDs again and repeat. An old ID must not be reused without fresh validation. Try the exact ID of a closed fixture tab and check that the read fails instead of reading another tab. For a missing or mismatched profile, abort before snapshotting; do not recover by falling back to the default profile. Record native failures as observed.
 5. Keep raw IDs and UI frames private. Record only the candidate, host/Orca version, whether each independent profile matched in both UI and CLI, and whether the negative controls rejected. Even a passing upstream result leaves M08-T01 open until the installed SLP Run/Task binding to the exact profile and tab is observed. M08-T02 through T05 require separate checks.
 
+For M03/M04 keep the Orca default, selected ChatGPT workspace and the exact
+Peer thread separate. In the [pinned Codex App Server](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/app-server/README.md#workspace-switching-experimental),
+switching to another workspace stops the loaded threads. Do not use workspace
+switching as a live-handoff mechanism. A generic `account/updated` is not proof
+of a migration; treat an exact thread closure as loss of live readiness even
+if the ID remains in a cached binding. Check exact thread and turn state by a
+separate readback. If the owner changes the Orca default independently, preserve
+their choice rather than restoring a prior observation. The portable Paseo
+fixture checks readiness fencing only, not the native workspace switch.
+
 ### Codex skill discovery preflight
 
 With the trusted, pinned Codex CLI, run
