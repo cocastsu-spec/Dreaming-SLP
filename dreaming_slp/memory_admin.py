@@ -35,7 +35,7 @@ def _note(operation):
     return data
 
 
-def _apply(store, bot, source, operation, note):
+def _apply(store, bot, source, operation, note, *, record_id=None):
     scope = "bot/" + bot
     parent_source, parent_record = None, None
     if operation == "revise":
@@ -56,6 +56,13 @@ def _apply(store, bot, source, operation, note):
             raise Rejected("SCOPE_DENIED")
         row = db.execute("SELECT * FROM memory_sources WHERE source_id=? AND scope=? AND reference=?",
                          (source, scope, reference)).fetchone()
+        if operation == "delete":
+            if row is None or not db.execute("""SELECT 1 FROM memory_records
+                    WHERE record_id=? AND scope=? AND source_id=? AND source_ref=? AND kind='semantic'""",
+                    (record_id, scope, source, reference)).fetchone():
+                raise Rejected("NOT_FOUND")
+            memory.delete(actor, record_id=record_id, scope=scope, connection=db)
+            return {"recordId":record_id, "status":"DELETED"}
         if operation == "revoke":
             if row is None:
                 raise Rejected("NOT_FOUND")
@@ -93,15 +100,19 @@ def main():
     parser.add_argument("--data", type=Path, required=True, help="existing isolated worker data directory")
     parser.add_argument("--bot", required=True)
     parser.add_argument("--source", required=True)
-    parser.add_argument("operation", choices=("ingest", "revise", "revoke"))
+    parser.add_argument("--record", help="exact owner-note record ID; required for delete")
+    parser.add_argument("operation", choices=("ingest", "revise", "revoke", "delete"))
     args = parser.parse_args()
     try:
         path = args.data / "dreaming-slp.sqlite"
         if not path.is_absolute() or not path.is_file() or path.resolve() != path:
             raise Rejected("MEMORY_STORE_UNAVAILABLE")
         bot, source = identifier(args.bot), identifier(args.source)
-        note = _note(args.operation) if args.operation != "revoke" else None
-        result = _apply(Store(path), bot, source, args.operation, note)
+        if (args.operation == "delete") != (args.record is not None):
+            raise Rejected("VALIDATION")
+        record_id = identifier(args.record) if args.record is not None else None
+        note = _note(args.operation) if args.operation in {"ingest", "revise"} else None
+        result = _apply(Store(path), bot, source, args.operation, note, record_id=record_id)
         print(canonical({"ok":True, "result":result}))
     except Rejected as error:
         print(canonical({"ok":False, "error":str(error)}))

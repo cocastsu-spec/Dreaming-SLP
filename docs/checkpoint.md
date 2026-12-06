@@ -222,3 +222,10 @@ new and old sources need their own worker read grants for as-of comparisons.
 Revoking the old source hides its history even in an as-of query; a separately
 authorized correction remains visible. This local path does not grant scopes
 or pass note text to a provider.
+
+To delete one owner note locally, use `python -m dreaming_slp.memory_admin --data <private-directory>
+--bot <bot> --source <owner-note-source> delete --record <exact-record-id>`
+with no stdin payload. This removes the text from future reads and records a
+durable tombstone that blocks identical re-ingestion. The scope and source
+must match; other notes are unaffected. Do not expose an older backup before
+applying current tombstones. This is not physical erasure of disk or backups.

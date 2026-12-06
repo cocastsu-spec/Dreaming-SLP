@@ -259,11 +259,11 @@ class Memory:
             raise Rejected("NOT_FOUND")
         return self._item(rows[0], include_content=True)
 
-    def delete(self, actor, *, record_id, scope):
+    def delete(self, actor, *, record_id, scope, connection=None):
         _checked(record_id, _ID)
         _checked(scope, _SCOPE)
         _authorize(actor, "manage", scope)
-        with self.store.transaction() as db:
+        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
             record = db.execute("SELECT ingest_key FROM memory_records WHERE record_id=? AND scope=?",
                                 (record_id, scope)).fetchone()
             if record is None:
