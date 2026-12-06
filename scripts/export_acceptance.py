@@ -131,21 +131,31 @@ def _git(checkout, *argv):
     return result.stdout
 
 
+def _require_clean_tree(checkout):
+    status = _git(checkout,"status","--porcelain=v1","--untracked-files=all","--ignore-submodules=none")
+    if status:
+        raise InvalidEvidence("Use a clean Git checkout for acceptance evidence.")
+    # Porcelain status can hide dirty files set assume-unchanged or skip-worktree.
+    markers = _git(checkout,"ls-files","-z","-v","--cached","--").split(b"\0")
+    if markers[-1]!=b"" or any(not marker.startswith(b"H ") for marker in markers[:-1]):
+        raise InvalidEvidence("The Git index can hide checkout changes; use a separate clean checkout.")
+
+
 def _pinned_ledger(checkout):
     if _git(checkout, "rev-parse", "--show-prefix").strip():
         raise InvalidEvidence("Use the repository root for acceptance evidence.")
     candidate = _git(checkout, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
     if not _SHA.fullmatch(candidate):
         raise InvalidEvidence("The candidate is not a full Git commit.")
-    if _git(checkout, "status", "--porcelain=v1", "--untracked-files=all"):
-        raise InvalidEvidence("Use a clean Git checkout for acceptance evidence.")
+    _require_clean_tree(checkout)
     size = _git(checkout, "cat-file", "-s", candidate + ":docs/acceptance.md").strip()
     if not size.isdigit() or int(size) > MAX_LEDGER:
         raise InvalidEvidence("The committed ledger exceeds the supported size.")
     text = _git(checkout, "show", candidate + ":docs/acceptance.md").decode("utf-8")
     current = _git(checkout, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
-    if current != candidate or _git(checkout, "status", "--porcelain=v1", "--untracked-files=all"):
+    if current != candidate:
         raise InvalidEvidence("Checkout changed while reading acceptance evidence.")
+    _require_clean_tree(checkout)
     return candidate, parse_ledger(text)
 
 

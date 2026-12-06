@@ -116,3 +116,23 @@ class ExportAcceptanceTests(unittest.TestCase):
         self.assertEqual(committed.returncode, 2)
         self.assertEqual(committed.stdout, b"")
         self.assertIn(b"cannot assert installed acceptance", committed.stderr)
+
+    def test_hidden_tracked_edits_refuse_to_create_candidate_report(self):
+        source=self.worktree/"fixture.py"
+        original=b"def fixture(): return 1\n"
+        modified=b"def fixture(): return 77777\n"
+        source.write_bytes(original)
+        self.commit()
+        for flag in ("assume-unchanged","skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index","--"+flag,"--","fixture.py")
+                source.write_bytes(modified)
+                self.assertEqual(self.git("status","--porcelain=v1"),"")
+                self.assertEqual(source.read_bytes(),modified)
+                result=self.run_cli(self.fixture([{"id":"E10","kind":"UNIT","status":"PASS"}]))
+                self.assertEqual((result.returncode,result.stdout),(2,b""))
+                self.assertIn(b"Git index can hide checkout changes",result.stderr)
+                self.assertNotIn(b"fixture.py",result.stderr)
+                self.git("update-index","--no-"+flag,"--","fixture.py")
+                source.write_bytes(original)
+                self.rows(self.run_cli())
