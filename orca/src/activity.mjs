@@ -195,6 +195,13 @@ export function loadAttemptTimeline(request) {
   ), stale:'STALE_ATTEMPT_TIMELINE'});
 }
 
+export function loadPeerTools(request) {
+  return readConfirmed({...request, matches: (row, scope) => (
+    row && scope && ['run','taskId','peer','attempt','generation','sequence'].every(key => row[key] === scope[key]) &&
+    Array.isArray(row.tools)
+  ), stale:'MCP_ASSIGNMENT_UNVERIFIED'});
+}
+
 /** Refresh only the selected Run; an authoritative list may remove it. */
 export async function refreshRunSelection(runId, available, {select, clear}) {
   if (!runId) return;

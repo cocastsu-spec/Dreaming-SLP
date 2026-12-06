@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -50,6 +50,7 @@ const worktreeChanges = atom<WorktreeChanges | null>(null)
 type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number,
   more:boolean, tools:{server:string, name:string, revision:number, status:string}[]}
 const peerTools = atom<PeerToolView | null>(null)
+const peerToolsRevision = atom(0)
 const revokeToolDraft = atom<{view:PeerToolView,server:string,name:string,revision:number} | null>(null)
 const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đã hết hạn',
   SCHEMA_CHANGED:'Schema đã đổi', SERVER_DISABLED:'Server đã tắt',
@@ -119,6 +120,7 @@ function clearRunSelection() {
   set(goalStatus, null)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   set(worktreeChanges, null)
+  set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(peerTools, null)
   set(revokeToolDraft,null)
   set(worktreePage, 0)
@@ -133,6 +135,7 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string) {
+  set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   let snapshot
@@ -414,17 +417,25 @@ function renderRunOverview() {
       <Text>Tầng phụ thuộc {row.dependencyLevel} · {row.taskId} · {row.status} · Review: {row.review}</Text>
       {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
+        const revision = read(peerToolsRevision) + 1
+        set(peerToolsRevision,revision)
         set(peerTools,null)
         set(revokeToolDraft,null)
-        const report = await plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId})
-        await selectRun(view.runId)
-        const current = read(runOverview)
-        const assigned = current?.taskRows.find(task => task.taskId === row.taskId)
-        if (!current || !assigned || report.run !== current.runId || report.taskId !== assigned.taskId ||
-            report.peer !== assigned.peer || report.attempt !== assigned.attempt ||
-            report.generation !== current.generation || report.sequence !== current.sequence ||
-            !Array.isArray(report.tools)) throw new Error('MCP_ASSIGNMENT_UNVERIFIED')
-        set(peerTools,report)
+        const active = () => read(peerToolsRevision) === revision && read(runOverview) === view
+        const report = await loadPeerTools({
+          active,
+          observe: () => plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId}),
+          confirm: async () => {
+            const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
+            const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
+            const assigned = confirmed.taskRows.find(task => task.taskId === row.taskId)
+            if (!assigned || row.peer !== assigned.peer || row.attempt !== assigned.attempt ||
+                confirmed.sequence !== view.sequence || confirmed.generation !== view.generation) return null
+            return {run:confirmed.runId,taskId:assigned.taskId,peer:assigned.peer,attempt:assigned.attempt,
+              generation:confirmed.generation,sequence:confirmed.sequence}
+          },
+        })
+        if (report && active()) set(peerTools,report)
       })}>Xem quyền MCP đã lưu</Button> : null}
       {renderPeerTools(view.runId,row.taskId)}
       <Button disabled={read(busy)} onPress={() => void act(async () => {

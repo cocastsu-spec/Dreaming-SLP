@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  loadAttemptTimeline, loadFileChanges, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -336,4 +336,21 @@ test('attempt timeline requires the current Run generation and never applies aft
   }
   let visible=true;
   assert.equal(await load(row,()=>visible,async()=>{ visible=false; return scope; }),null);
+});
+
+test('MCP permission view cannot publish an old assignment or arm a stale view', async () => {
+  const scope={run:'R',taskId:'T',peer:'peer',attempt:3,generation:2,sequence:7};
+  const receipt={...scope,tools:[{name:'fixture',revision:1,status:'INVOKE_GRANTED'}]};
+  const verify=(row, confirmed=scope)=>loadPeerTools({
+    active:()=>true, observe:async()=>row, confirm:async()=>confirmed,
+  });
+  assert.equal(await verify(receipt),receipt);
+  for (const different of [{peer:'other'},{taskId:'other'},{attempt:2},{generation:1},{sequence:6},{run:'B'}]) {
+    await assert.rejects(verify(receipt,{...scope,...different}),/MCP_ASSIGNMENT_UNVERIFIED/);
+  }
+  let active=true;
+  const stale=loadPeerTools({
+    active:()=>active, observe:async()=>receipt, confirm:async()=>{ active=false; return scope; },
+  });
+  assert.equal(await stale,null);
 });
