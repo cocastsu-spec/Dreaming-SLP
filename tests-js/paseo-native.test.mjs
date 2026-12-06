@@ -230,7 +230,7 @@ test('activity reads the exact native session and never exports prompts, tool re
     source:'paseo_daemon',nativeThread:'same',status:'running',activeTurn:'reported_active',
     pendingPermissions:1,queue:{pending:1,held:true},backgroundWork:{total:2,running:1},
     capabilities:{streaming:'reported_supported',persistence:'unknown',mcp:'unknown',tools:'reported_unsupported'},
-    stopProof:'not_tested',
+    dispatchAttribution:'unverified',liveProcessContinuity:'not_tested',stopProof:'not_tested',
   });
   assert.equal(f.sent.length,0);
 });
@@ -247,6 +247,28 @@ test('a missing queue, capability, or turn report never becomes a false idle or 
   assert.equal(observed.queue,null);
   assert.equal(observed.backgroundWork,null);
   assert.equal(observed.stopProof,'not_tested');
+});
+
+test('same saved session through host recovery activity does not attest an SLP operation', async () => {
+  const f = fixture();
+  const pin = {...f.binding,agentId:'P',nativeThread:'native-thread'};
+  // The daemon reports activity on a retained agent; there was no SLP send or create.
+  Object.assign(f.snapshot,{status:'running',activeTurn:{turnId:'synthetic-host-recovery'}});
+  const recovering = await f.api.observeActivity(pin);
+  assert.equal(recovering.nativeThread,'same');
+  assert.equal(recovering.activeTurn,'reported_active');
+  await assert.rejects(f.api.send(pin,'Do not duplicate recovery'),/PASEO_TURN_IN_PROGRESS/);
+  Object.assign(f.snapshot,{status:'closed',activeTurn:null});
+  const unloaded = await f.api.observeActivity(pin);
+  assert.equal(unloaded.nativeThread,'same');
+  assert.equal(unloaded.activeTurn,'reported_none');
+  await assert.rejects(f.api.send(pin,'Do not reopen'),/PASEO_NATIVE_THREAD_CLOSED/);
+  for (const observation of [recovering,unloaded]) {
+    assert.equal(observation.dispatchAttribution,'unverified');
+    assert.equal(observation.liveProcessContinuity,'not_tested');
+    assert.equal(observation.stopProof,'not_tested');
+  }
+  assert.deepEqual([f.sent.length,f.created.length],[0,0]);
 });
 
 test('activity denies stale authorization or swapped native thread after queue read', async () => {

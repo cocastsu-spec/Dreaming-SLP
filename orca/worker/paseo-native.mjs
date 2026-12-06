@@ -214,6 +214,10 @@ export class PaseoNative {
         mcp:flag('supportsMcpServers'),
         tools:flag('supportsToolInvocations'),
       },
+      // A provider or the daemon may turn up activity independently of SLP.
+      // A retained session ID also survives provider runtime replacement.
+      dispatchAttribution:'unverified',
+      liveProcessContinuity:'not_tested',
       stopProof:'not_tested',
     };
   }

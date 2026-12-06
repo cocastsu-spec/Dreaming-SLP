@@ -429,3 +429,21 @@ After a change, restore, or switch to another Run, discard stale pages
 and read the first page again. Exact single-Task diagnostics still take
 `taskId` only; the list does not read native provider transcripts or infer
 connectivity.
+
+### Separate Paseo recovery activity from SLP-owned dispatch
+
+For installed M03/M05/M09 cases that cross daemon restart, record the effective
+`agents.resumeOnStartup` policy of the exact disposable daemon and use an
+observed OFF baseline for SLP-owned retry and Stop. Do not change a production
+profile or infer the effective setting from the upstream default. The pinned
+[Paseo restart policy](https://github.com/getpaseo/paseo/blob/v0.19.1/docs/agent-lifecycle.md#daemon-restart-recovery)
+can independently start work when recovery is enabled and does not promise
+exactly-once recovery. A matching agent/session ID or a new turn after restart
+cannot stand in for an SLP operation receipt. Separate saved native session
+identity from live provider process incarnation: the pinned
+[idle-runtime policy](https://github.com/getpaseo/paseo/blob/v0.19.1/public-docs/configuration.md#idle-runtimes)
+can release the process without dropping the saved session. If a qualification
+case requires live-process continuity, independently observe the incarnation,
+or leave that assertion unverified. Record no raw prompt or process identifier
+in public evidence. The synthetic adapter test exercises the distinction only;
+no daemon restart, real recovery turn, or production settings change occurred.
