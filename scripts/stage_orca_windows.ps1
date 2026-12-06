@@ -263,6 +263,7 @@ try {
     Expand-Archive -LiteralPath $archive -DestinationPath $candidateSource
     Get-PlainTree $candidateSource | Out-Null
     $receipt.sourceArchiveFiles = $archiveReceipt.files
+    $receipt.sourceArchiveGitBlobs = $archiveReceipt.gitBlobs
     $receipt.evidence.sourceArchive = 'PASS'
 
     $phase = 'packageStage'
@@ -285,8 +286,15 @@ try {
                             '--stage', $plugin, '--orca', $orcaExe)
             if ($OrcaSha256) { $verifyArgs += @('--expected-orca-sha', $OrcaSha256) }
             $offline = Invoke-Tool $pythonExe $verifyArgs
-            if ($offline.Code -ne 0) { throw 'Orca offline validation did not pass.' }
             $validation = $offline.Text | ConvertFrom-Json
+            if ($offline.Code -ne 0) {
+                if ($OrcaSha256 -and $offline.Code -eq 2 -and
+                    $validation.reason -ceq 'ORCA_CLI_SHA256_MISMATCH' -and
+                    $validation.orca_validate.status -ceq 'NOT_RUN') {
+                    $receipt.orcaOfflineReason = 'ORCA_CLI_SHA256_MISMATCH'
+                }
+                throw 'Orca offline validation did not pass.'
+            }
             if ($validation.status -cne 'PASSED' -or $validation.host -cne 'windows' -or
                 $validation.mode -cne 'STAGING_ONLY' -or $validation.hashes -cne 'SELF_CONSISTENT_UNPINNED' -or
                 $validation.orca_validate.status -cne 'PASSED' -or

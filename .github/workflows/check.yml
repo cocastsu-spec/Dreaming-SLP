@@ -36,7 +36,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $receipt = ($raw -join "`n") | ConvertFrom-Json
           if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
-              $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or
+              $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or $receipt.sourceArchiveGitBlobs -cne 'MATCHED' -or
               $receipt.nodeTests -lt 1 -or $receipt.nodeTestFiles -lt 1 -or
               $receipt.pythonTests -le $receipt.pythonTestsSkipped -or
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
@@ -53,4 +53,20 @@ jobs:
           if ($code -ne 1 -or $receipt.evidence.orcaOfflineValidate -cne 'FAIL' -or
               $receipt.failurePhase -cne 'orcaOfflineValidate' -or $receipt.cleanOrcaInstall -cne 'NOT_RUN') {
             throw 'An unpinned Orca CLI was not rejected before staging.'
+          }
+
+      - name: Reject a wrong Windows Orca executable digest before execution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sample = (Get-Process -Id $PID).Path
+          $raw = & ./scripts/stage_orca_windows.ps1 -Orca $sample -OrcaSha256 ('0' * 64) 2>$null
+          $code = $LASTEXITCODE
+          $receipt = ($raw -join "`n") | ConvertFrom-Json
+          if ($code -ne 1 -or $receipt.evidence.orcaOfflineValidate -cne 'FAIL' -or
+              $receipt.orcaOfflineReason -cne 'ORCA_CLI_SHA256_MISMATCH' -or
+              $receipt.failurePhase -cne 'orcaOfflineValidate' -or
+              $receipt.evidence.packagedBridge -cne 'NOT_RUN' -or
+              $receipt.cleanOrcaInstall -cne 'NOT_RUN' -or $receipt.stageCleanup -cne 'REMOVED') {
+            throw 'The offline check did not prove pre-execution digest rejection.'
           }
