@@ -247,17 +247,33 @@ class Memory:
             items.append(item)
         return {"items": items, "count": len(ranked), "as_of": instant}
 
-    def fetch(self, actor, *, record_id, scopes, as_of=None):
+    def fetch(self, actor, *, record_id, scopes, as_of=None, connection=None, confirm_delete=False):
         """Re-evaluate current grants, source state and tombstones; search is no authorization token."""
         _checked(record_id, _ID)
         now = self._now()
         instant = now if as_of is None else _date(as_of)
         permit = self._scopes(actor, scopes)
-        with self.store.transaction() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             rows = self._visible(db, actor, permit, instant, now, record_id=record_id)
-        if not rows:
-            raise Rejected("NOT_FOUND")
-        return self._item(rows[0], include_content=True)
+            if not rows:
+                raise Rejected("NOT_FOUND")
+            row = rows[0]
+            value = self._item(row, include_content=True)
+            if confirm_delete and as_of is None and "memory.manage@" + row["scope"] in actor.grants:
+                value["delete_confirmation"] = self._delete_confirmation(db,actor,row)
+            return value
+
+    def _delete_confirmation(self, db, actor, row):
+        return sha256(canonical(["delete",self.store.instance(db),actor.subject,row["scope"],row["record_id"],
+                                  row["digest"],row["source_id"],row["source_revision"]]).encode("utf-8")).hexdigest()
+
+    def delete_confirmed(self, actor, *, record_id, scope, confirmation, connection):
+        _checked(confirmation,_HASH)
+        opened = self.fetch(actor,record_id=record_id,scopes=[scope],connection=connection,confirm_delete=True)
+        if opened.get("delete_confirmation") != confirmation:
+            raise Rejected("MEMORY_CONFIRMATION_CHANGED")
+        self.delete(actor,record_id=record_id,scope=scope,connection=connection)
+        return {"record_id":record_id,"status":"DELETED"}
 
     def delete(self, actor, *, record_id, scope, connection=None):
         _checked(record_id, _ID)

@@ -106,11 +106,15 @@ type MemoryPreview = {record_id: string, subject: string, source_id: string, sou
 const memoryQuery = atom('')
 const memoryDate = atom('')
 const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
-const memoryRecord = atom<{bot:string, subject:string, source_id:string, content:string} | null>(null)
+type OpenMemoryRecord = {bot:string, recordId:string, subject:string, source_id:string, content:string,
+  deleteConfirmation?:string}
+const memoryRecord = atom<OpenMemoryRecord | null>(null)
+const memoryDeleteDraft = atom<OpenMemoryRecord | null>(null)
 
 function clearMemory() {
   set(memoryResults, null)
   set(memoryRecord, null)
+  set(memoryDeleteDraft, null)
 }
 
 
@@ -787,7 +791,7 @@ function renderBotMemory(bot: string) {
   const record = read(memoryRecord)
   return <Stack gap="sm">
     <Heading>Bộ nhớ riêng của Bot</Heading>
-    <Text>Chỉ đọc nguồn đã cấp quyền. Ghi chú không phải lệnh cho Bot.</Text>
+    <Text>Chỉ truy cập nguồn đã cấp quyền. Ghi chú không phải lệnh cho Bot.</Text>
     <Input label="Từ khóa" value={query} onChange={value => {
       if (read(busy)) return
       clearMemory()
@@ -828,7 +832,9 @@ function renderBotMemory(bot: string) {
           if (opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
               opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
           if (read(selectedBot)?.botId === bot) set(memoryRecord, {
-            bot, subject:opened.subject, source_id:opened.source_id, content:opened.content,
+            bot, recordId:opened.record_id, subject:opened.subject, source_id:opened.source_id, content:opened.content,
+            deleteConfirmation:typeof opened.delete_confirmation === 'string' &&
+              /^[a-f0-9]{64}$/.test(opened.delete_confirmation) ? opened.delete_confirmation : undefined,
           })
         })}>Mở và kiểm lại quyền</Button>
       </Stack>)}
@@ -836,6 +842,23 @@ function renderBotMemory(bot: string) {
     {record?.bot === bot ? <Stack gap="sm">
       <Text>{record.subject} · Nguồn: {record.source_id}</Text>
       <Text>{record.content}</Text>
+      {record.deleteConfirmation && read(memoryDeleteDraft) !== record ?
+        <Button disabled={read(busy)} onPress={() => {
+          if (read(memoryRecord) === record && read(selectedBot)?.botId === bot) set(memoryDeleteDraft,record)
+        }}>Xóa ghi chú này…</Button> : null}
+      {record.deleteConfirmation && read(memoryDeleteDraft) === record ? <Stack gap="sm">
+        <Text>Xóa ghi chú này khỏi bộ nhớ Bot. Sau khi xác nhận, tìm kiếm sẽ không còn trả lại ghi chú này.</Text>
+        <Button disabled={read(busy)} onPress={() => void act(async () => {
+          if (read(memoryRecord) !== record || read(memoryDeleteDraft) !== record ||
+              read(selectedBot)?.botId !== bot || !record.deleteConfirmation) return
+          clearMemory()
+          const reply = await plugin.request('dreaming.botMemoryDelete',
+            {bot,recordId:record.recordId,confirmation:record.deleteConfirmation})
+          if (reply?.status !== 'DELETED' || reply.recordId !== record.recordId) throw new Error('UNVERIFIED_MEMORY')
+          set(status,'Đã xóa ghi chú khỏi bộ nhớ Bot.')
+        })}>Xác nhận xóa</Button>
+        <Button disabled={read(busy)} onPress={() => set(memoryDeleteDraft,null)}>Hủy xóa</Button>
+      </Stack> : null}
       <Button disabled={read(busy)} onPress={clearMemory}>Đóng ghi chú</Button>
     </Stack> : null}
   </Stack>

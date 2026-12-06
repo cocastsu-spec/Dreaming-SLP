@@ -214,3 +214,32 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("BotMemoryOpen", opening, stream="bot/B")["error"], "NOT_FOUND")
         self.command[self.command.index("--subject")+1] = "other"
         self.assertEqual(self.request("BotMemorySearch", {"query":"Nhật ký"}, stream="bot/B")["error"], "SCOPE_DENIED")
+
+    def test_confirmed_bot_memory_delete_checks_owner_and_creates_a_durable_tombstone(self):
+        from dreaming_slp.bots import Bots
+        from dreaming_slp.memory import Memory
+        from dreaming_slp.store import Principal, Rejected, Store
+
+        data = Path(self.command[self.command.index("--data")+1])
+        store = Store(data/"dreaming-slp.sqlite")
+        memory = Memory(store)
+        stream = "bot/A"
+        actor = Principal("owner",frozenset({"bot.manage@bot/A","memory.read@bot/A","memory.write@bot/A",
+            "memory.manage@bot/A","memory.source.read@source/alpha","memory.source.manage@source/alpha"}))
+        Bots(store).create(actor,"A","fixture")
+        memory.source(actor,scope=stream,source_id="alpha",reference="fixture:alpha",digest="a"*64)
+        item = {"scope":stream,"source_id":"alpha","kind":"semantic","subject":"fixture","content":"fixture"}
+        record_id = memory.ingest(actor,**item)["record_id"]
+        self.command.extend(["--grant","bot.read@bot/A","--grant","memory.read@bot/A","--grant","memory.manage@bot/A",
+                             "--grant","memory.source.read@source/alpha"])
+        opened = self.request("BotMemoryOpen",{"recordId":record_id},stream=stream)["result"]
+        delete = {"recordId":record_id,"confirmation":opened["delete_confirmation"]}
+        self.command[self.command.index("--subject")+1] = "different-owner"
+        self.assertEqual(self.request("BotMemoryDelete",delete,stream=stream)["error"],"SCOPE_DENIED")
+        self.command[self.command.index("--subject")+1] = "owner"
+        self.assertEqual(self.request("BotMemoryDelete",delete,stream=stream)["result"],
+                         {"status":"DELETED","record_id":record_id})
+        self.assertEqual(self.request("BotMemoryOpen",{"recordId":record_id},stream=stream)["error"],"NOT_FOUND")
+        self.assertEqual(memory.search(actor,query="fixture",scopes=[stream])["count"],0)
+        with self.assertRaisesRegex(Rejected,"^TOMBSTONED$"):
+            memory.ingest(actor,**item)

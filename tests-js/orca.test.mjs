@@ -557,6 +557,7 @@ test('Bot memory routes honor fixed host source grants and recheck open', async 
   const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
   const search = input => routes.get('dreaming.botMemorySearch')(input,ctx);
   const open = input => routes.get('dreaming.botMemoryOpen')(input,ctx);
+  const remove = input => routes.get('dreaming.botMemoryDelete')(input,ctx);
   await assert.rejects(search({bot:'B',query:'nhật ký'}), /MEMORY_HOST_UNCONFIGURED/);
   cfg.botMemorySources = JSON.stringify({B:['chosen'], foreign:['other']});
   const seed = `
@@ -581,8 +582,10 @@ if sys.argv[2]=='seed':
             memory.source(owner,scope=bot,source_id=sid,reference='fixture:'+sid,digest='f'*64)
             memory.ingest(owner,scope=bot,source_id=sid,subject='nhật ký',kind='semantic',
                           content='nhật ký chosen v2',effective_at=200,supersedes=row['record_id'])
+elif sys.argv[2]=='rotate':
+    store.rotate_restored_instance(Principal('restorer',frozenset({'checkpoint.restore@system'})))
 else:
-    memory.source(owner,scope=bot,source_id='chosen',reference='fixture:chosen',digest='e'*64,enabled=False)
+    memory.source(owner,scope=bot,source_id='chosen',reference='fixture:chosen',digest='e'*64,enabled=sys.argv[2]=='enable')
 `;
   execFileSync(cfg.python,['-B','-c',seed,data,'seed'],{timeout:10000});
   await assert.rejects(search({bot:'foreign',query:'nhật ký'}), /SCOPE_DENIED/);
@@ -592,19 +595,38 @@ else:
   assert.equal(result.count,1);
   assert.deepEqual(result.items.map(row=>row.snippet),['nhật ký chosen v2']);
   const opening = {bot:'B',recordId:result.items[0].record_id};
-  assert.equal((await open(opening)).content_trust,'untrusted-data');
+  const readOnly = await open(opening);
+  assert.equal(readOnly.content_trust,'untrusted-data');
+  assert.equal(readOnly.delete_confirmation,undefined);
+  await assert.rejects(remove({...opening,confirmation:'0'.repeat(64)}),/SCOPE_DENIED/);
+  cfg.botMemoryManage = 'B';
+  const prepared = {...opening,confirmation:(await open(opening)).delete_confirmation};
+  assert.match(prepared.confirmation,/^[a-f0-9]{64}$/);
   const historical = await search({bot:'B',query:'nhật ký',asOf:199});
   assert.equal(historical.as_of,199);
   assert.deepEqual(historical.items.map(row=>[row.snippet,row.source_revision]),[['nhật ký chosen',1]]);
   const old = {bot:'B',recordId:historical.items[0].record_id,asOf:199};
-  assert.equal((await open(old)).effective_at,100);
+  const openedOld = await open(old);
+  assert.equal(openedOld.effective_at,100);
+  assert.equal(openedOld.delete_confirmation,undefined);
+  await assert.rejects(remove({...prepared,recordId:old.recordId}),/MEMORY_CONFIRMATION_CHANGED/);
   await assert.rejects(open({...opening,asOf:199}), /NOT_FOUND/);
   await assert.rejects(search({bot:'B',query:'nhật ký',asOf:null}), /SCOPE_DENIED/);
   execFileSync(cfg.python,['-B','-c',seed,data,'revoke'],{timeout:10000});
   await assert.rejects(open(opening), /NOT_FOUND/);
+  await assert.rejects(remove(prepared),/NOT_FOUND/);
   await assert.rejects(open(old), /NOT_FOUND/);
   assert.equal((await search({bot:'B',query:'nhật ký',asOf:199})).count,0);
   assert.equal((await search({bot:'B',query:'nhật ký'})).count,0);
+  execFileSync(cfg.python,['-B','-c',seed,data,'enable'],{timeout:10000});
+  execFileSync(cfg.python,['-B','-c',seed,data,'rotate'],{timeout:10000});
+  await assert.rejects(remove(prepared),/MEMORY_CONFIRMATION_CHANGED/);
+  const refreshed = {...opening,confirmation:(await open(opening)).delete_confirmation};
+  assert.notEqual(refreshed.confirmation,prepared.confirmation);
+  assert.deepEqual(await remove(refreshed),{recordId:opening.recordId,status:'DELETED'});
+  await assert.rejects(open(opening),/NOT_FOUND/);
+  await assert.rejects(remove(refreshed),/NOT_FOUND/);
+  assert.deepEqual((await search({bot:'B',query:'nhật ký'})).items.map(item=>item.record_id),[old.recordId]);
 });
 
 test('local Codex diagnostics cannot promote native features from transport', () => {

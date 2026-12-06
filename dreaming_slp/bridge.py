@@ -23,7 +23,7 @@ MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
-                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotPause": "bot.manage",
+                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
 
@@ -103,24 +103,40 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
             history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
-        if action in {"BotMemorySearch", "BotMemoryOpen"}:
+        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
-            with store.transaction() as db:
-                if Bots._profile(db, bot_id)["owner"] != principal.subject:
-                    raise Rejected("SCOPE_DENIED")
             # Only this Bot's memory is visible. The enclosing host must
             # independently authorize every source; payload cannot add scopes.
             memory_actor = Principal(principal.subject, frozenset(
                 grant for grant in principal.grants
-                if grant == "memory.read@" + stream or grant.startswith("memory.source.read@source/")))
+                if grant in {"memory.read@" + stream,"memory.manage@" + stream} or
+                grant.startswith("memory.source.read@source/")))
             as_of = body.get("asOf")
             if "asOf" in body and type(as_of) is not int:
                 raise Rejected("VALIDATION")
             fields = set(body) - {"asOf"}
-            if action == "BotMemorySearch" and fields == {"query"}:
-                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], as_of=as_of, limit=20)
+            if action == "BotMemoryDelete":
+                if set(body) != {"recordId","confirmation"}:
+                    raise Rejected("VALIDATION")
+                store._authorize(principal,"memory.manage",stream)
+                memory = Memory(store)
+                with store.transaction() as db:
+                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
+                        raise Rejected("SCOPE_DENIED")
+                    return memory.delete_confirmed(memory_actor,record_id=body["recordId"],scope=stream,
+                                                   confirmation=body["confirmation"],connection=db)
             if action == "BotMemoryOpen" and fields == {"recordId"}:
-                return Memory(store).fetch(memory_actor, record_id=body["recordId"], scopes=[stream], as_of=as_of)
+                memory = Memory(store)
+                with store.read_snapshot() as db:
+                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
+                        raise Rejected("SCOPE_DENIED")
+                    return memory.fetch(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,
+                                        connection=db,confirm_delete=True)
+            if action == "BotMemorySearch" and fields == {"query"}:
+                with store.read_snapshot() as db:
+                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
+                        raise Rejected("SCOPE_DENIED")
+                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], as_of=as_of, limit=20)
             raise Rejected("VALIDATION")
         if action == "BotSetBudget" and set(body) == {"epoch","budget"}:
             return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])
@@ -253,7 +269,7 @@ def main():
         kind, slash, resource = target.partition("/")
         if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
-                                        (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
+                                        (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage"})) or
                                         (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):
             parser.error("invalid host grant")

@@ -56,7 +56,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
-    'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
+    'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment'};
@@ -68,8 +68,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
-  if (operation === 'BotMemorySearch' || operation === 'BotMemoryOpen') {
+  if (['BotMemorySearch','BotMemoryOpen','BotMemoryDelete'].includes(operation)) {
+    if (operation === 'BotMemoryDelete' && cfg.botMemoryManage !== run) throw new Error('SCOPE_DENIED');
     args.push('--grant', 'memory.read@' + stream);
+    if (operation !== 'BotMemorySearch' && cfg.botMemoryManage === run) args.push('--grant','memory.manage@'+stream);
     for (const source of botMemorySources(cfg, run)) args.push('--grant', 'memory.source.read@source/' + source);
   }
   const readsChanges = ['WorktreeChanges','WorktreeRetention'].includes(operation);
@@ -689,6 +691,17 @@ export function register(orca, cfg) {
       const body = fields.startsWith('asOf') ? {recordId:input.recordId, asOf:input.asOf} : {recordId:input.recordId};
       return bridge(cfg, input.bot, 'BotMemoryOpen', body, ctx.signal);
     }),
+    orca.panels.handle('dreaming.botMemoryDelete', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,confirmation,recordId' ||
+          typeof input.recordId !== 'string' || !ID.test(input.recordId) ||
+          typeof input.confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(input.confirmation) ||
+          cfg.botMemoryManage !== input.bot || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      const receipt = await bridge(cfg,input.bot,'BotMemoryDelete',
+        {recordId:input.recordId,confirmation:input.confirmation},ctx.signal);
+      if (receipt?.record_id !== input.recordId || receipt.status !== 'DELETED') throw new Error('INVALID_BRIDGE_RESPONSE');
+      return {recordId:receipt.record_id,status:receipt.status};
+    })),
     orca.panels.handle('dreaming.botPause', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
@@ -749,6 +762,7 @@ export default function activate(orca) {
     source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX,
     runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT,
     botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES,
+    botMemoryManage: process.env.DREAMING_SLP_BOT_MEMORY_MANAGE,
     expectedCodexVersion: process.env.DREAMING_SLP_CODEX_VERSION});
 }
 export function deactivate() {
