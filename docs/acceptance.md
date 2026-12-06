@@ -143,3 +143,10 @@ fixture is visible in the artifact; a successful comparison means the packet was
 valid, not that every fixture matched or passed. A missing input or wrong candidate
 fails the comparison job. The workflow neither installs Orca Desktop nor promotes
 installed acceptance rows.
+
+Peer Stop from the Command Center shows the exact Run, Task, Peer and attempt
+before confirmation. The worker also checks the database instance captured by the
+owner's snapshot: a restore that reuses the same IDs still invalidates the old
+control. The fixture verifies that the stale request leaves the restored Task
+unchanged, and that a fresh exact request can stop an unsent launch. The fixture
+does not measure native Stop latency or certify the installed GUI.

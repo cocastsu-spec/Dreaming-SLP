@@ -4,6 +4,8 @@ const STOP_INELIGIBLE = new Set(['STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED']
 
 const VALID = new Set(['RUNNING', 'WAITING', 'IDLE', 'RECOVERING', 'STOPPING', 'STOPPED', 'COMPLETED', 'ACCEPTED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'STOPPING', 'STOPPED', 'ASSIGNED', 'REVIEWING', 'REVISION_REQUIRED', 'ACCEPTED']);
 
+function verifiedInstance(id) { return typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? id : null; }
+
 function validSequence(x) { return Number.isSafeInteger(x) && x >= 0; }
 
 export function start(runId) {
@@ -47,7 +49,7 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
     const fresh = age !== null && age >= 0 && age <= maxAge;
     const connected = state.live && !state.gap && agent.connected === true && fresh;
     const execution = VALID.has(agent.execution) ? agent.execution : 'UNKNOWN';
-    return {id: agent.id, runId: state.runId, generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
+    return {id: agent.id, runId: state.runId, storeInstance: verifiedInstance(state.storeInstance), generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
             connectivity: connected ? 'CONNECTED' : seenAt === null ? 'UNVERIFIED' : 'DISCONNECTED',
             attention: typeof agent.attention === 'string' ? agent.attention : null,
             lastSeen: seenAt, pulse: connected && execution === 'RUNNING' && !reducedMotion};
@@ -58,6 +60,7 @@ export function peerStopInput(row, selection) {
   // The control carries its render-time Run/Task/attempt, never whichever
   // Run happens to be selected later when the click arrives.
   if (!row || !selection || row.runId !== selection.runId || row.generation !== selection.generation ||
+      !verifiedInstance(row.storeInstance) || row.storeInstance !== selection.storeInstance ||
       !Number.isSafeInteger(row.generation) || row.generation < 1 ||
       !Number.isSafeInteger(row.attempt) || row.attempt < 1 ||
       typeof row.taskId !== 'string' || !row.taskId || typeof row.peer !== 'string' || !row.peer ||
@@ -65,7 +68,8 @@ export function peerStopInput(row, selection) {
   const task = selection.taskRows.find(current => current.taskId === row.taskId);
   if (selection.status !== 'OPEN' || !task || task.peer !== row.peer ||
       task.attempt !== row.attempt || !STOPPABLE_TASK.has(task.status)) return null;
-  return {run: row.runId, generation: row.generation, taskId: row.taskId, peer: row.peer, attempt: row.attempt};
+  return {run: row.runId, generation: row.generation, taskId: row.taskId, peer: row.peer, attempt: row.attempt,
+    storeInstance: row.storeInstance};
 }
 
 export function filterActivityRows(rows, selection, mode) {
@@ -85,7 +89,7 @@ export function fromKernelSnapshot(snapshot) {
              observedAt: null, generation: snapshot.generation,
              attention: execution === 'UNKNOWN' ? 'Chưa có tín hiệu runtime đã xác minh' : null}];
   });
-  return useSnapshot(start(runId), {runId, sequence: snapshot.sequence, agents: projected});
+  return useSnapshot({...start(runId),storeInstance:verifiedInstance(snapshot.storeInstance)}, {runId, sequence: snapshot.sequence, agents: projected});
 }
 
 function orderTaskGraph(rows) {
@@ -147,7 +151,7 @@ export function summarizeRun(snapshot, runId, previous = null) {
     return {taskId, peer: typeof task.peer === 'string' ? task.peer : null, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn, requiredSkills,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
-  return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows:orderTaskGraph(taskRows),
+  return {runId, storeInstance:verifiedInstance(snapshot.storeInstance), generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows:orderTaskGraph(taskRows),
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 

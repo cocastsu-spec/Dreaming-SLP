@@ -393,10 +393,27 @@ print(receipt['status'])
   await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:2}),/NOT_FOUND/);
   await assert.rejects(human('attemptTimeline',{...attemptTarget,attempt:0}),/SCOPE_DENIED/);
   await assert.rejects(human('attemptTimeline',{...attemptTarget,includeArtifacts:true}),/SCOPE_DENIED/);
-  const stopTarget={run:first,generation:beforePeer.generation,taskId:'reviewed-task',peer:'peer1',attempt:1};
+  const stopSnapshot=await human('snapshot',{run:first});
+  const stopTarget={run:first,generation:beforePeer.generation,taskId:'reviewed-task',peer:'peer1',attempt:1,
+    storeInstance:stopSnapshot.storeInstance};
   await assert.rejects(human('stopPeer',{...stopTarget,generation:stopTarget.generation+1}),/STALE_PEER_TARGET/);
   assert.equal((await human('snapshot',{run:first})).state.tasks['reviewed-task'].status,'ASSIGNED');
-  const canceled=await human('stopPeer',stopTarget);
+  const {storeInstance:oldInstance,...unbound}=stopTarget;
+  await assert.rejects(human('stopPeer',unbound),/SCOPE_DENIED/);
+  execFileSync(python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.store import Principal, Store
+Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
+    Principal('fixture-restorer',frozenset({'checkpoint.restore@system'})))
+`,data],{timeout:10000});
+  await assert.rejects(human('stopPeer',stopTarget),/STORE_INSTANCE_CHANGED/);
+  const restored=await human('snapshot',{run:first});
+  assert.equal(restored.sequence,stopSnapshot.sequence);
+  assert.equal(restored.generation,stopSnapshot.generation);
+  assert.notEqual(restored.storeInstance,oldInstance);
+  assert.equal(restored.state.tasks['reviewed-task'].status,'ASSIGNED');
+  const canceled=await human('stopPeer',{...stopTarget,storeInstance:restored.storeInstance});
   assert.equal(canceled.status,'STOPPED');
   assert.equal(canceled.proof,'UNSENT_LAUNCH');
   const beforeUnknown=await human('snapshot',{run:first});

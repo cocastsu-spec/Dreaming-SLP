@@ -450,7 +450,7 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
+      return ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
     }),
     orca.panels.handle('dreaming.goalStatus', async (input,ctx) => {
       checkContext(ctx);
@@ -733,12 +733,14 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.botScheduleSave', (input, ctx) => serialize(() => schedulePlan(input, ctx, true))),
     orca.panels.handle('dreaming.stopPeer', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,peer,run,taskId' ||
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,peer,run,storeInstance,taskId' ||
           !(await list()).includes(input.run) || !Number.isSafeInteger(input.attempt) || input.attempt < 1 ||
           !Number.isSafeInteger(input.generation) || input.generation < 1 ||
+          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           typeof input.peer !== 'string' || !ID.test(input.peer)) throw new Error('SCOPE_DENIED');
       const snapshot = await ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
+      if (snapshot.storeInstance !== input.storeInstance) throw new Error('STORE_INSTANCE_CHANGED');
       const tasks = snapshot.state.tasks;
       const task = Object.hasOwn(tasks, input.taskId) ? tasks[input.taskId] : null;
       if (snapshot.stream !== 'run/' + input.run || snapshot.generation !== input.generation ||

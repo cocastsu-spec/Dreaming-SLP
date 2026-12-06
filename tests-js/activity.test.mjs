@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
   loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
+const OWN_STORE = '1'.repeat(32);
+
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
 const observed = () => snapshot(start('run-A'), 5, [observation]);
@@ -174,20 +176,26 @@ test('Run overview refuses a late snapshot within the same selection, not a lowe
 
 test('stale Peer Stop controls cannot retarget an identical Task on another Run or generation', async () => {
   const {peerStopInput} = await import('../orca/src/activity.mjs');
-  const form = {stream:'run/A',sequence:5,generation:7,state:{lead:'L',supervisor:'S',tasks:{
+  const form = {stream:'run/A',sequence:5,generation:7,storeInstance:OWN_STORE,state:{lead:'L',supervisor:'S',tasks:{
     task:{dependencies:[],peer:'peer-same',attempt:1,status:'ASSIGNED'},
   }}};
   const rows = activityRows(fromKernelSnapshot(form), 100);
   assert.deepEqual(peerStopInput(rows[0], summarizeRun(form,'A')),
-    {run:'A',generation:7,taskId:'task',peer:'peer-same',attempt:1});
+    {run:'A',generation:7,taskId:'task',peer:'peer-same',attempt:1,storeInstance:OWN_STORE});
   assert.equal(peerStopInput(rows[0], summarizeRun({...form,stream:'run/B'},'B')), null);
   assert.equal(peerStopInput(rows[0], summarizeRun({...form,generation:8},'A')), null);
   assert.equal(peerStopInput({...rows[0],execution:'STOPPED'}, summarizeRun(form,'A')), null);
+  const restored = {...form,storeInstance:'2'.repeat(32)};
+  assert.equal(peerStopInput(rows[0], summarizeRun(restored,'A')), null);
+  assert.equal(peerStopInput({...rows[0],storeInstance:null}, summarizeRun(form,'A')), null);
+  assert.equal(peerStopInput(rows[0], summarizeRun({...form,storeInstance:'bad'},'A')), null);
+  assert.equal(peerStopInput(activityRows(fromKernelSnapshot(restored),100)[0],
+    summarizeRun(restored,'A')).storeInstance, restored.storeInstance);
 });
 
 test('Peer Stop checks current same-Run assignment after refresh without retargeting', async () => {
   const {peerStopInput} = await import('../orca/src/activity.mjs');
-  const form = {stream:'run/A',sequence:5,generation:7,state:{lead:'L',supervisor:'S',tasks:{
+  const form = {stream:'run/A',sequence:5,generation:7,storeInstance:OWN_STORE,state:{lead:'L',supervisor:'S',tasks:{
     task:{dependencies:[],peer:'peer-first',attempt:1,status:'IN_PROGRESS'},
     neighbor:{dependencies:[],peer:'peer-neighbor',attempt:1,status:'ASSIGNED'},
   }}};
@@ -226,11 +234,11 @@ test('File Changes can page past thirty without keeping files from a prior Run, 
 });
 
 test('Peer display filter never returns rows from another Run or generation', () => {
-  const selection = {runId:'run-A',generation:2,status:'OPEN',taskRows:[
+  const selection = {runId:'run-A',generation:2,storeInstance:OWN_STORE,status:'OPEN',taskRows:[
     {taskId:'A',peer:'pA',status:'IN_PROGRESS',attempt:2},
     {taskId:'B',peer:'pB',status:'ACCEPTED',attempt:1},
   ]};
-  const active = {id:'pA',runId:'run-A',generation:2,taskId:'A',peer:'pA',attempt:2,
+  const active = {id:'pA',runId:'run-A',generation:2,storeInstance:OWN_STORE,taskId:'A',peer:'pA',attempt:2,
     execution:'RUNNING',connectivity:'CONNECTED'};
   const stopped = {...active,id:'pB',taskId:'B',peer:'pB',attempt:1,execution:'ACCEPTED',
     connectivity:'DISCONNECTED'};
@@ -369,4 +377,24 @@ test('MCP permission view cannot publish an old assignment or arm a stale view',
     active:()=>active, observe:async()=>receipt, confirm:async()=>{ active=false; return scope; },
   });
   assert.equal(await stale,null);
+});
+
+test('Peer Stop stays pinned when 20 Peer rows reorder and unrelated attempts advance', async () => {
+  const {peerStopInput} = await import('../orca/src/activity.mjs');
+  const tasks = Object.fromEntries(Array.from({length:20},(_,i)=>['T'+i,
+    {dependencies:[],peer:'Peer'+i,attempt:1,status:'IN_PROGRESS'}]));
+  const form = {stream:'run/A',generation:4,sequence:40,storeInstance:OWN_STORE,
+    state:{lead:'L',supervisor:'S',tasks}};
+  const rows = activityRows(fromKernelSnapshot(form),100);
+  const clicked = rows[16];
+  const reversed = Object.fromEntries(Object.entries(tasks).reverse());
+  reversed.T8 = {...tasks.T8,attempt:2};
+  const next = {...form,sequence:41,state:{...form.state,tasks:reversed}};
+  const latest = summarizeRun(next,'A');
+  assert.notEqual(activityRows(fromKernelSnapshot(next),100)[16].taskId,clicked.taskId);
+  assert.deepEqual(peerStopInput(clicked, latest),{
+    run:'A', generation:4, storeInstance:OWN_STORE, taskId:'T16', attempt:1, peer:'Peer16',
+  });
+  reversed.T16 = {...tasks.T16,attempt:2};
+  assert.equal(peerStopInput(clicked,summarizeRun(next,'A')),null);
 });

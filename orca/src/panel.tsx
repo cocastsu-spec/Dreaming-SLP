@@ -38,6 +38,7 @@ const activity = atom<ReturnType<typeof activityRows>>([])
 const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', attention:'Peer cần chú ý'} as const
 type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
+const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 type RunReceipt = {runId: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
@@ -139,6 +140,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(stopPeerDraft,null)
   set(lastRunReceipt, null)
   set(offlineRun, null)
   set(selectedRun, null)
@@ -165,6 +167,7 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string) {
+  set(stopPeerDraft,null)
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
@@ -283,25 +286,43 @@ export default function Panel() {
         <Button key={value} disabled={read(busy) || value === mode} onPress={() => void act(async () => {
           const reply = await plugin.request('dreaming.setActivityFilter',{mode:value})
           if (reply.mode !== value) throw new Error('PREFERENCE_NOT_CONFIRMED')
+          set(stopPeerDraft,null)
           set(activityFilter,value)
         })}>{filters[value]}</Button>)}</Row>
       {!visibleActivity.length ? <Text>Không có Peer trong bộ lọc này.</Text> : null}
     </Stack> : null}
-    {visibleActivity.map(row => <Row key={row.runId + ":" + row.id} gap="sm">
+    {visibleActivity.map(row => <Stack key={row.runId + ":" + row.id} gap="sm">
       <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
-      {peerStopInput(row, read(runOverview))
-        ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+      {peerStopInput(row, overview) && read(stopPeerDraft) === row ? <Stack gap="sm">
+        <Text>Dừng riêng Peer {row.peer} của Task {row.taskId} trong Run {row.runId}, lần giao {row.attempt}?</Text>
+        <Row gap="sm">
+          <Button disabled={read(busy)} onPress={() => void act(async () => {
+            if (read(stopPeerDraft) !== row) return
+            set(stopPeerDraft,null)
             const target = peerStopInput(row, read(runOverview))
             if (!target || target.run !== read(selectedRun)) {
               set(status, 'Run hoặc phiên đã đổi. Tải lại rồi chọn đúng Peer.')
               return
             }
-            const reply = await plugin.request('dreaming.stopPeer', target)
+            let reply
+            try { reply = await plugin.request('dreaming.stopPeer', target) }
+            catch (err) {
+              if (!(err instanceof Error) || !['STORE_INSTANCE_CHANGED','STALE_PEER_TARGET'].includes(err.message)) throw err
+              await selectRun(target.run)
+              set(status, 'Dữ liệu hoặc lần giao đã đổi. Chưa dừng Peer. Chọn lại nếu vẫn cần dừng.')
+              return
+            }
             await selectRun(target.run)
             set(status, reply.proof === 'UNSENT_LAUNCH' ? 'Đã chặn Peer trước khi gửi lệnh khởi chạy.' :
               reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
-          })}>Stop Peer</Button> : null}
-    </Row>)}
+          })}>Xác nhận dừng Peer</Button>
+          <Button disabled={read(busy)} onPress={() => set(stopPeerDraft,null)}>Hủy</Button>
+        </Row>
+      </Stack> : peerStopInput(row, overview) ?
+        <Button disabled={read(busy)} onPress={() => {
+          if (!read(busy) && peerStopInput(row,read(runOverview))) set(stopPeerDraft,row)
+        }}>Stop Peer</Button> : null}
+    </Stack>)}
     <Input label="Mục tiêu Run" value={read(goal)} onChange={v => { if (!read(pendingCreate) && !read(busy)) set(goal, v) }} />
     {read(pendingCreate) ? <Text>Có một mục tiêu Run chưa xác nhận. Gửi lại sẽ không tạo Run thứ hai.</Text> : null}
     <Row gap="sm">
