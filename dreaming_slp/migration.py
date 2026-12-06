@@ -1,8 +1,10 @@
 """Durable migration intents and Stop fencing; an adapter must supply native readback."""
 from dataclasses import asdict, dataclass, replace
 import json
+import time
 from uuid import UUID, uuid4
 
+from .evaluation import Trace
 from .kernel import identifier
 from .providers import Binding, LeaseReceipt, Leases, continuity
 from .store import Rejected, canonical
@@ -80,8 +82,9 @@ class NativeUnchangedMove:
 
 
 class Migrations:
-    def __init__(self, store):
+    def __init__(self, store, *, telemetry=None):
         self.store = store
+        self.telemetry = telemetry
         self.leases = Leases(store)
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS provider_moves(
@@ -320,4 +323,17 @@ class Migrations:
             if verdict == "unverified":
                 return {"state":"pending","verdict":verdict}
             db.execute("UPDATE provider_moves SET state='completed',verdict=?,observed=? WHERE id=?", (verdict,readback,migration_id))
-            return {"state":"completed","verdict":verdict}
+
+        # Only the transaction that first completes a verified move emits.
+        # A failed or offline collector cannot affect the durable receipt, and
+        # an exact replay must not synthesize a second observation.
+        if self.telemetry is not None:
+            try:
+                self.telemetry.emit(Trace(
+                    row["run"], row["task"], row["attempt"], row["run_epoch"],
+                    row["id"], row["id"], "migration", "confirmed", time.time_ns() // 1_000_000,
+                    mode="native" if verdict == "native_verified" else "logical",
+                ))
+            except Exception:
+                pass
+        return {"state":"completed","verdict":verdict}

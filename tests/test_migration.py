@@ -275,3 +275,50 @@ class MigrationTests(unittest.TestCase):
         Effects(self.store).confirm(host,active,"not_applied")
         self.assertEqual(self.api.begin(self.actor,self.target,target_account="source",session_epoch=3,
                                        operation_key="blocked",reservation=lease,now=3)["state"],"pending")
+
+    def test_runtime_records_exact_continuity_once_with_no_native_subject_data(self):
+        from dreaming_slp.runtime import LocalRuntime
+
+        runtime = LocalRuntime(self.path)
+        api = runtime.migrations
+        view = Principal("reviewer", frozenset({"trace.read@run/R"}))
+        self.assertEqual(api.commit(self.actor,self.mid,self.target,marker_equal=False,native_readback=True),
+                         {"state":"pending","verdict":"unverified"})
+        self.assertEqual(runtime.telemetry.query(view,"R"),[])
+        exact = {"state":"completed","verdict":"native_verified"}
+        for _ in range(2):
+            self.assertEqual(api.commit(self.actor,self.mid,self.target,marker_equal=True,native_readback=True),exact)
+        move = api.begin(self.actor,self.target,target_account="third",session_epoch=3,operation_key="logical")
+        fork = replace(self.target,account="third",thread="different-provider-thread",generation=3)
+        self.assertEqual(api.commit(self.actor,move["migrationId"],fork,marker_equal=False,native_readback=True),
+                         {"state":"completed","verdict":"logical_only"})
+        traces = runtime.telemetry.query(view,"R",task="T",attempt=1,generation=1)
+        self.assertEqual([(row["kind"],row["mode"],row["operation"]) for row in traces],
+                         [("migration","native",self.mid),("migration","logical",move["migrationId"])])
+        self.assertEqual(runtime.telemetry.query(view,"R",task="T",attempt=1,generation=3),[])
+        for secret in ("different-provider-thread", "native-thread", "third", "target"):
+            self.assertNotIn(secret,repr(traces))
+        metrics = runtime.telemetry.metrics(view,"R")
+        self.assertEqual(metrics["continuity"],{"native":1,"logical":1,"unknown":0,"observations":2})
+        self.assertIsNone(metrics["usage"]["total"])
+        self.assertIsNone(metrics["cost"]["total"])
+
+    def test_migration_telemetry_runs_after_commit_and_failure_never_replays(self):
+        class BrokenSink:
+            calls = 0
+
+            def emit(inner, observation):
+                inner.calls += 1
+                # A second connection must see committed state before exporter.
+                with self.store.read_snapshot() as reader:
+                    saved = reader.execute("SELECT state FROM provider_moves WHERE id=?",
+                                           (observation.operation,)).fetchone()
+                    inner.durable = saved["state"]
+                raise OSError("fixture collector unavailable")
+
+        sink = BrokenSink()
+        api = Migrations(self.store,telemetry=sink)
+        exact = {"state":"completed","verdict":"native_verified"}
+        for _ in range(2):
+            self.assertEqual(api.commit(self.actor,self.mid,self.target,marker_equal=True,native_readback=True),exact)
+        self.assertEqual((sink.calls,sink.durable),(1,"completed"))

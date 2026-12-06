@@ -44,7 +44,7 @@ class LocalRuntime:
         self.browser_transport = None if browser_host is None else PlaywrightBrowser(self.browser,browser_host)
         self.remote = Remote(self.store)
         self.mcp = ToolFabric(self.store, retain_large_results=retain_mcp_artifacts)
-        self.migrations = Migrations(self.store)
+        self.migrations = Migrations(self.store, telemetry=self.telemetry)
         self.provider_leases = Leases(self.store)
 
     async def supervisor_overview(self, principal, run, options):

@@ -178,3 +178,10 @@ scheduled or other Bot Run. Opening it does not turn a Bot-owned Run into an
 operator-owned Run. The lookup checks Bot ownership and exact Bot/Run membership
 in one SQLite snapshot and gives only counts, phase and a recorded-evidence
 flag. Task content, evidence locators and Run controls remain out of scope.
+
+LocalRuntime records a continuity observation only after a provider migration's
+verified verdict commits. It preserves the exact Run generation and Task attempt,
+separates native and logical continuity, omits account/thread data and leaves
+usage/cost unknown. Unverified or replayed moves do not add completed samples.
+Collector failure leaves the migration receipt unchanged. The included migration
+readbacks are fixtures, not authenticated native continuity evidence.
