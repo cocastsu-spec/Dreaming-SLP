@@ -7,7 +7,9 @@ from .store import Rejected
 
 
 def _read_assignment(store, viewer, stream, task_id):
-    with store.transaction() as db:
+    with store.read_snapshot() as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+            raise Rejected("UNSUPPORTED_SCHEMA")
         row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
         if row is None:
             raise Rejected("NOT_FOUND")
@@ -23,18 +25,18 @@ def _read_assignment(store, viewer, stream, task_id):
         owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?", (ref,)).fetchone()
         if owner is None or (owner["stream"],owner["task"]) != (stream,task_id):
             raise Rejected("WORKTREE_BINDING_UNVERIFIED")
-        return (row["generation"],row["version"],task["attempt"],ref)
+        return (row["generation"],row["version"],task["attempt"],ref,store.instance(db))
 
 
-def task_changes(store, viewer, run_id, task_id, runbox):
+def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False):
     """The authenticated adapter chooses runbox; identifiers never select an arbitrary path."""
     stream = "run/" + identifier(run_id)
     task_id = identifier(task_id)
-    store._authorize(viewer, "WorktreeChanges", stream)
+    store._authorize(viewer, "WorktreeRetention" if retention else "WorktreeChanges", stream)
     before = _read_assignment(store, viewer, stream, task_id)
-    generation,sequence,attempt,ref = before
+    generation,sequence,attempt,ref,_ = before
     try:
-        result = runbox.changes(ref)
+        result = runbox.retention(ref) if retention else runbox.changes(ref)
     except RunboxError as error:
         if str(error) in {"CHANGE_LIST_LIMIT", "WORKTREE_INDEX_STATE_UNVERIFIED"}:
             raise Rejected(str(error)) from None

@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -48,6 +48,17 @@ const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
+type RetentionScope = Omit<WorktreeChanges, 'committed' | 'pending'>
+const worktreeRetention = atom<(RetentionScope & {reason: string}) | null>(null)
+const retentionLabels: Record<string,string> = {
+  worktree_operation_active_or_uncertain:'Giữ worktree: có thao tác đang chạy hoặc chưa đối soát.',
+  worktree_head_changed:'Giữ worktree: có commit sau mốc cấp phát.',
+  worktree_files_present:'Giữ worktree: còn file thay đổi, file mới hoặc file bị Git ignore.',
+  worktree_index_state_unverified:'Giữ worktree: chưa xác minh được trạng thái Git.',
+  no_checkout_changes_observed:'Chưa thấy thay đổi trong worktree. Đây không phải quyền dọn.',
+  reconciliation_required:'Chưa xác minh được worktree. Cần đối soát trên host.',
+  data_preserved_by_policy:'Worktree đã được tháo theo biên nhận; chính sách giữ thư mục dữ liệu.',
+}
 type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number,
   more:boolean, tools:{server:string, name:string, revision:number, status:string}[]}
 const peerTools = atom<PeerToolView | null>(null)
@@ -121,6 +132,7 @@ function clearRunSelection() {
   set(goalStatus, null)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   set(worktreeChanges, null)
+  set(worktreeRetention, null)
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(peerTools, null)
   set(revokeToolDraft,null)
@@ -139,6 +151,7 @@ async function selectRun(run: string) {
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
+  set(worktreeRetention, null)
   // Migration observations can change without a new Kernel event or generation.
   set(attemptTimeline, null)
   let snapshot
@@ -475,6 +488,8 @@ function renderRunOverview() {
       })}>Xem file thay đổi</Button>
       {renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
         generation: view.generation, attempt: row.attempt})}
+      {row.attempt > 0 ? renderRetention({run:view.runId,taskId:row.taskId,sequence:view.sequence,
+        generation:view.generation,attempt:row.attempt}, view) : null}
       {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
@@ -548,6 +563,33 @@ function renderWorktreeChanges(scope: {run: string, taskId: string, generation: 
       <Text>Trang {page.page + 1}/{page.pages}</Text>
       <Button disabled={read(busy) || page.page + 1 === page.pages} onPress={() => navigate(page.page + 1)}>Trang sau</Button>
     </Row> : null}
+  </Stack>
+}
+
+function renderRetention(scope: RetentionScope, selection: ReturnType<typeof summarizeRun>) {
+  const current = read(worktreeRetention)
+  return <Stack gap="sm">
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const active = () => read(runOverview) === selection && read(selectedRun) === scope.run
+      if (!active()) return
+      set(worktreeRetention,null)
+      const {run, taskId} = scope
+      const observation = await loadWorktreeRetention({
+        active,
+        observe: () => plugin.request('dreaming.worktreeRetention',{run,taskId}),
+        confirm: async () => {
+          const latest = summarizeRun(await plugin.request('dreaming.snapshot',{run}),run,read(lastRunReceipt))
+          const task = latest.taskRows.find(row => row.taskId === taskId)
+          return task && latest.sequence === scope.sequence && latest.generation === scope.generation &&
+            task.attempt === scope.attempt ? scope : null
+        },
+      })
+      if (observation && active()) set(worktreeRetention,observation)
+    })}>Kiểm tra lý do giữ worktree</Button>
+    {current && matchesWorktreeRetention(current,scope) ? <Stack gap="sm">
+      <Text>{retentionLabels[current.reason]}</Text>
+      <Text>Chỉ đọc lần này. Chưa xác nhận xuất artifact hoặc dừng tiến trình.</Text>
+    </Stack> : null}
   </Stack>
 }
 

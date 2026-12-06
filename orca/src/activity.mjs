@@ -194,6 +194,14 @@ export function loadFileChanges(request) {
     stale:'STALE_WORKTREE_READ'});
 }
 
+export function matchesWorktreeRetention(row, scope) {
+  return !!row && !!scope && ['run','taskId','attempt','generation','sequence'].every(key=>row[key]===scope[key]);
+}
+
+export function loadWorktreeRetention(request) {
+  return readConfirmed({...request,matches:matchesWorktreeRetention,stale:'STALE_WORKTREE_READ'});
+}
+
 export function loadAttemptTimeline(request) {
   return readConfirmed({...request, matches: (row, scope) => (
     row && scope && row.run === scope.run && row.taskId === scope.taskId && row.attempt === scope.attempt &&

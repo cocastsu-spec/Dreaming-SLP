@@ -58,7 +58,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
-    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
+    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
@@ -72,7 +72,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     args.push('--grant', 'memory.read@' + stream);
     for (const source of botMemorySources(cfg, run)) args.push('--grant', 'memory.source.read@source/' + source);
   }
-  const readsChanges = operation === 'WorktreeChanges';
+  const readsChanges = ['WorktreeChanges','WorktreeRetention'].includes(operation);
   if (readsChanges) {
     if (![cfg.runboxRepo,cfg.runboxRoot].every(p => typeof p === 'string' && isAbsolute(p))) {
       throw new Error('WORKTREE_HOST_UNCONFIGURED');
@@ -486,6 +486,26 @@ export function register(orca, cfg) {
           !Number.isSafeInteger(result.generation) || result.generation < 1 ||
           !Number.isSafeInteger(result.attempt) || result.attempt < 1 ||
           !Array.isArray(result.pending) || !Array.isArray(result.committed)) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
+    orca.panels.handle('dreaming.worktreeRetention', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const result = await bridge(cfg,input.run,'WorktreeRetention',{taskId:input.taskId},ctx.signal);
+      checkContext(ctx);
+      const reasons = new Map([
+        ['retained',new Set(['worktree_operation_active_or_uncertain','worktree_head_changed',
+          'worktree_files_present','worktree_index_state_unverified'])],
+        ['present',new Set(['no_checkout_changes_observed'])],
+        ['unverified',new Set(['reconciliation_required'])],
+        ['released',new Set(['data_preserved_by_policy'])],
+      ]);
+      if (result?.run !== input.run || result.taskId !== input.taskId ||
+          Object.keys(result).sort().join() !== 'attempt,generation,reason,run,sequence,status,taskId' ||
+          ![result.generation,result.sequence,result.attempt].every(value=>Number.isSafeInteger(value) && value>0) ||
+          !reasons.get(result.status)?.has(result.reason)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
     orca.panels.handle('dreaming.events', async (input,ctx) => {

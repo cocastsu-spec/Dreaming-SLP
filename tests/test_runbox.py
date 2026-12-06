@@ -253,6 +253,36 @@ with socket.socket() as listener:
             with self.assertRaisesRegex(Rejected,"STALE_WORKTREE_READ"):
                 request("A")
 
+    def test_retention_is_read_only_and_distinguishes_dirty_pending_and_released(self):
+        work = self.box.allocate("retention",self.commit)
+        location = work.parent
+        def expect(status, reason):
+            self.assertEqual(self.box.retention("retention"),{"status":status,"reason":reason})
+        expect("present","no_checkout_changes_observed")
+        fixture = work/"tệp-riêng.txt"
+        fixture.write_text("do not remove",encoding="utf-8")
+        expect("retained","worktree_files_present")
+        self.assertEqual(fixture.read_text(encoding="utf-8"),"do not remove")
+        guard = location/"operation.guard"
+        guard.mkdir()
+        expect("retained","worktree_operation_active_or_uncertain")
+        self.assertTrue(guard.is_dir())
+        guard.rmdir()
+        pending = location/"release.pending"
+        pending.touch()
+        expect("unverified","reconciliation_required")
+        self.assertTrue(pending.is_file())
+        pending.unlink()
+        fixture.unlink()
+        self.assertEqual(self.box.release_worktree("retention")["status"],"released")
+        receipt = location/"release.json"
+        prior = receipt.read_bytes()
+        expect("released","data_preserved_by_policy")
+        self.assertEqual(receipt.read_bytes(),prior)
+        work.mkdir()
+        expect("unverified","reconciliation_required")
+        self.assertTrue(work.is_dir())
+
     def test_tier_fails_closed_and_clean_release_retains_data(self):
         with self.assertRaisesRegex(RunboxError, "UNSUPPORTED"):
             self.box.allocate("unsupported", self.commit, tier="sandbox")

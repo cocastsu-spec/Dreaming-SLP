@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { bridge, providerDiagnostics, register } from '../orca/worker/main.mjs';
-import { loadFileChanges, summarizeRun } from '../orca/src/activity.mjs';
+import { loadFileChanges, loadWorktreeRetention, summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
@@ -472,6 +472,17 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   assert.equal(row.taskId,'same');
   assert.deepEqual(row.pending,[{path:'first-private',index:'?',workingTree:'?'}]);
   assert.ok(!JSON.stringify(row).includes('private body'));
+  const retained = await read(good,context,'worktreeRetention');
+  assert.deepEqual(retained,{run:'left',taskId:'same',sequence:3,generation:1,attempt:1,
+    status:'retained',reason:'worktree_files_present'});
+  assert.ok(!JSON.stringify(retained).includes('first-private'));
+  const scope = {run:'left',taskId:'same',sequence:3,generation:1,attempt:1};
+  assert.deepEqual(await loadWorktreeRetention({active:()=>true,observe:async()=>retained,
+    confirm:async()=>scope}),retained);
+  await assert.rejects(loadWorktreeRetention({active:()=>true,observe:async()=>retained,
+    confirm:async()=>({...scope,run:'middle'})}),/STALE_WORKTREE_READ/);
+  await assert.rejects(read({run:'right',taskId:'same'},context,'worktreeRetention'),/SCOPE_DENIED/);
+  await assert.rejects(read({...good,worktreeRef:'second'},context,'worktreeRetention'),/SCOPE_DENIED/);
   await assert.rejects(read({run:'right',taskId:'same'}),/SCOPE_DENIED/);
   await assert.rejects(read({...good,worktreeRef:'second'}),/SCOPE_DENIED/);
   await assert.rejects(read(good,{panel:{surface:'panel',contributionId:'foreign'}}),/SCOPE_DENIED/);

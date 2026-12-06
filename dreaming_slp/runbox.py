@@ -359,20 +359,9 @@ class Runbox:
             self._verify_worktree_absent(work)
             return result
         allocation = self._registered_allocation(location,key)
-        if _git(work,"rev-parse","HEAD")!=allocation["base"]:
-            return {"status":"retained","reason":"worktree_head_changed"}
-        # Git's normal status can hide files marked skip-worktree or
-        # assume-unchanged. Do not remove work whose index cannot prove clean.
-        try:
-            _check_index(work)
-        except RunboxError as exc:
-            if str(exc) == "STAGED_STATE_UNSUPPORTED":
-                return {"status":"retained","reason":"worktree_files_present"}
-            if str(exc) == "SPECIAL_INDEX_STATE_UNSUPPORTED":
-                return {"status":"retained","reason":"worktree_index_state_unverified"}
-            raise
-        if _change_fields(work, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"):
-            return {"status":"retained","reason":"worktree_files_present"}
+        reason = self._retention_reason(work,allocation["base"])
+        if reason is not None:
+            return {"status":"retained","reason":reason}
         pending = location / "release.pending"
         try:
             with pending.open("x", encoding="utf-8") as handle:
@@ -387,6 +376,49 @@ class Runbox:
         self._verify_worktree_absent(work)
         pending.replace(receipt)
         return result
+
+    @staticmethod
+    def _retention_reason(work, base):
+        if _git(work,"rev-parse","HEAD")!=base:
+            return "worktree_head_changed"
+        # Git's normal status can hide files marked skip-worktree or
+        # assume-unchanged. Do not remove work whose index cannot prove clean.
+        try:
+            _check_index(work)
+        except RunboxError as exc:
+            if str(exc) == "STAGED_STATE_UNSUPPORTED":
+                return "worktree_files_present"
+            if str(exc) == "SPECIAL_INDEX_STATE_UNSUPPORTED":
+                return "worktree_index_state_unverified"
+            raise
+        if _change_fields(work, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"):
+            return "worktree_files_present"
+        return None
+
+    def retention(self,key):
+        """Advisory checkout retention, not removal authority or export verification."""
+        location = self._dir(key)
+        unknown = {"status":"unverified","reason":"reconciliation_required"}
+        if _optional_lstat(location/"operation.guard") is not None:
+            return {"status":"retained","reason":"worktree_operation_active_or_uncertain"}
+        receipt = location/"release.json"
+        try:
+            if _optional_lstat(location/"release.pending") is not None:
+                return unknown
+            if _optional_lstat(receipt) is not None:
+                self._read_release_receipt(receipt,
+                    {"key":key,"allocation":self._allocation_receipt(location,key),"version":1})
+                self._verify_worktree_absent(location/"work")
+                return {"status":"released","reason":"data_preserved_by_policy"}
+            allocation = self._registered_allocation(location,key)
+            reason = self._retention_reason(location/"work",allocation["base"])
+            if (_optional_lstat(location/"operation.guard") is not None or
+                    _optional_lstat(location/"release.pending") is not None or _optional_lstat(receipt) is not None):
+                return unknown
+            return {"status":"retained" if reason else "present",
+                    "reason":reason or "no_checkout_changes_observed"}
+        except (RunboxError,OSError,subprocess.TimeoutExpired):
+            return unknown
 
     def changes(self, key, *, maximum_paths=1000):
         """Private file names and Git statuses, not a patch, proof or atomic snapshot."""

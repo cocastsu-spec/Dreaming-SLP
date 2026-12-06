@@ -489,3 +489,7 @@ case requires live-process continuity, independently observe the incarnation,
 or leave that assertion unverified. Record no raw prompt or process identifier
 in public evidence. The synthetic adapter test exercises the distinction only;
 no daemon restart, real recovery turn, or production settings change occurred.
+
+### Worktree retention in the Task view
+
+For M05-T05 select the disposable Run and press **Kiểm tra lý do giữ worktree** on its assigned Task. Leave a pending Unicode-named file in that allocation, close or stop the Run, and repeat the read. It should report retention without naming files, changing Git state, or deleting data. Switch to another Run with the same Task ID and confirm the first reason clears. In a separate clean fixture, after an authorized host releases the checkout, the panel may report the completed receipt only when the directory and Git registration are absent. An interrupted release remains unverified. Check the artifact export and process-owner records independently; the retention view neither verifies export nor authorizes cleanup.

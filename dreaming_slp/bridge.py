@@ -30,6 +30,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
 
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
 ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
+WORKTREE_READS = frozenset({"WorktreeChanges", "WorktreeRetention"})
 
 
 def _orca_launch(store, principal, run, operation, body):
@@ -152,14 +153,14 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return NativeRegistry(store).supervisor_activity(
                 principal, actor, run_id, body["taskId"], observe)
         return Kernel(store).supervisor_overview(principal,run_id,body)
-    if action == "WorktreeChanges":
+    if action in WORKTREE_READS:
         if set(body) != {"taskId"}:
             raise Rejected("VALIDATION")
-        store._authorize(principal,"WorktreeChanges",stream)
+        store._authorize(principal,action,stream)
         if runbox_host is None:
             raise Rejected("WORKTREE_HOST_UNCONFIGURED")
         from .worktree_changes import task_changes
-        return task_changes(store,principal,run_id,body["taskId"],runbox_host)
+        return task_changes(store,principal,run_id,body["taskId"],runbox_host,retention=action=="WorktreeRetention")
     if action == "McpPeerTools":
         if set(body) != {"taskId"}:
             raise Rejected("VALIDATION")
@@ -250,7 +251,7 @@ def main():
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
                                         (kind == "source" and action == "memory.source.read") or
@@ -268,7 +269,8 @@ def main():
             raise Rejected("TOO_LARGE" if raw else "VALIDATION")
         request = json.loads(raw, parse_constant=bad_constant)
         runbox_host = None
-        if isinstance(request,dict) and request.get("operation") == "WorktreeChanges":
+        if (isinstance(request,dict) and isinstance(request.get("operation"),str) and
+                request["operation"] in WORKTREE_READS):
             if args.runbox_repo is not None or args.runbox_root is not None:
                 from .runbox import Runbox, RunboxError
                 try:
@@ -278,15 +280,16 @@ def main():
                     runbox_host = Runbox(*dirs)
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
-        role_read = (isinstance(request,dict) and isinstance(request.get("operation"),str) and
-                     request["operation"] in ROLE_READ_ONLY)
-        store = Store(args.data / "dreaming-slp.sqlite", initialize=not role_read)
+        read_operation = request.get("operation") if isinstance(request,dict) else None
+        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS
+        store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
         try:
             result = dispatch(store, actor, request, runbox_host=runbox_host)
         except sqlite3.Error:
-            if not role_read:
+            if not existing_read:
                 raise
-            raise Rejected("ROLE_STORE_UNAVAILABLE") from None
+            raise Rejected("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY
+                           else "WORKTREE_UNAVAILABLE") from None
         response = {"ok": True, "result": result}
     except Rejected as err:
         response = {"ok": False, "error": str(err)}
