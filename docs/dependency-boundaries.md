@@ -42,6 +42,8 @@ Checkpoint restore does not transfer remote authority: in the restored database,
 
 Browser download storage marks an existing download interrupted if its managed partial file diverges from the committed byte count or publication fails. The receipt keeps the last verified byte count and exposes no artifact, even if an interrupted publication left a file on disk. Do not reuse that ID or remove unclear files automatically; start a new explicitly authorized download. This verifies local storage behavior, not native browser download events or installed recovery.
 
+SQLite checkpoint restore does not copy browser profile data or the browser download directory. Copied profile IDs cannot be opened; create a new scoped profile and authorize it independently. Old tab leases are stale, partial downloads are interrupted, and completed download rows keep their historical metadata but are unavailable as artifacts after restore. A restored service never reads the original profile or download bytes, even if configured with the same storage root. Original live contexts are unchanged. Playwright's [persistent context storage](https://playwright.dev/docs/api/class-browsertype#browser-type-launch-persistent-context) and [context-managed downloads](https://playwright.dev/docs/api/class-download) are separate from the application database.
+
 ### Account lease clock boundary
 
 An active reservation is bounded by its persisted issue time (inclusive)

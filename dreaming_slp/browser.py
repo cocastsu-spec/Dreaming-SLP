@@ -174,6 +174,33 @@ class Browser:
                 tab TEXT NOT NULL, generation INTEGER NOT NULL, action TEXT NOT NULL,
                 actor TEXT NOT NULL, previous_owner TEXT NOT NULL, new_owner TEXT NOT NULL,
                 at INTEGER NOT NULL, PRIMARY KEY(tab,generation))""")
+            self._restore_schema(db)
+
+    @staticmethod
+    def _restore_schema(db):
+        db.execute("CREATE TABLE IF NOT EXISTS browser_restore_fences (profile TEXT PRIMARY KEY)")
+
+    @classmethod
+    def fence_restored(cls, store, actor):
+        """Fence copied browser metadata without opening or touching profile storage."""
+        store._authorize(actor, "checkpoint.restore", "system")
+        with store.transaction() as db:
+            tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('browser_profiles','browser_tabs','browser_downloads')""")}
+            if tables and len(tables) != 3:
+                raise Rejected("BROWSER_CHECKPOINT_INCOMPLETE")
+            profiles = unavailable = 0
+            if tables:
+                cls._restore_schema(db)
+                db.execute("INSERT OR IGNORE INTO browser_restore_fences SELECT id FROM browser_profiles")
+                profiles = db.execute("SELECT COUNT(*) FROM browser_restore_fences").fetchone()[0]
+                db.execute("UPDATE browser_profiles SET token=NULL,generation=generation+1 WHERE token IS NOT NULL")
+                db.execute("UPDATE browser_tabs SET state='closed',generation=generation+1 WHERE state='open'")
+                db.execute("UPDATE browser_downloads SET state='interrupted' WHERE state='pending'")
+                db.execute("UPDATE browser_downloads SET state='unavailable_after_restore' WHERE state='complete'")
+                unavailable = db.execute("""SELECT COUNT(*) FROM browser_downloads
+                    WHERE state='unavailable_after_restore'""").fetchone()[0]
+            return {"browserProfilesNeedingReplacement":profiles,"browserArtifactsUnavailable":unavailable}
 
     @staticmethod
     def _auth(actor, action, profile):
@@ -221,6 +248,8 @@ class Browser:
             row = db.execute("SELECT * FROM browser_profiles WHERE id=? AND host=?", (profile, host)).fetchone()
             if row is None:
                 raise Rejected("NOT_FOUND")
+            if db.execute("SELECT 1 FROM browser_restore_fences WHERE profile=?", (profile,)).fetchone():
+                raise Rejected("BROWSER_RESTORE_REQUIRES_NEW_PROFILE")
             if row["token"] is not None:
                 raise Rejected("PROFILE_BUSY")
             # Nonpersistent profiles get a new directory each time, never personal Chrome storage.

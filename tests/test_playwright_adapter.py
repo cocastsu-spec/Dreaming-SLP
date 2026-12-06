@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -5,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from dreaming_slp.browser import Browser
+from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -185,6 +187,59 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertTrue(state.closed and engine.closed)
         self.open()
         self.assertEqual(Path(self.engines[-1].options["user_data_dir"]), root)
+
+    def test_restored_browser_starts_inert_without_opening_source_profile_or_files(self):
+        live = self.open()
+        lease = self.adapter.open_tab(self.agent,profile=self.pid,run="R",url=self.url)
+        profile_lease = self.adapter._profiles[self.pid].lease
+        writer = self.principal("agent",self.pid,"download","read")
+        def begin(name):
+            return self.policy.begin_download(writer,profile_lease=profile_lease,tab_lease=lease,
+                                               url=self.url,filename=name)
+        partial, complete = begin("partial.txt"),begin("complete.txt")
+        for item in (partial,complete):
+            self.policy.append_download(writer,profile_lease=profile_lease,tab_lease=lease,download_id=item,
+                                        offset=0,data=b"fixture")
+        self.policy.finish_download(writer,profile_lease=profile_lease,tab_lease=lease,download_id=complete,
+                                    size=7,digest=sha256(b"fixture").hexdigest())
+        source_path = Path(self.engines[0].options["user_data_dir"])
+        (source_path/"fixture-profile-marker").write_text("source",encoding="utf-8")
+        backup = Checkpoints(self.policy.store,self.root/"backup")
+        curator = Principal("curator",frozenset({"checkpoint.capture@system","checkpoint.restore@system","memory.backup@system"}))
+        backup.capture(curator,"with-browser")
+        dest = self.root/"restored.sqlite"
+        receipt = backup.restore(curator,"with-browser",destination=dest)
+        self.assertEqual((receipt["browserProfilesNeedingReplacement"],receipt["browserArtifactsUnavailable"]),(1,1))
+        # Even if a service is mistakenly pointed at the existing browser root,
+        # it must not open the original profile or read its downloaded files.
+        restored = Browser(Store(dest),self.policy.root)
+        restored_adapter = PlaywrightBrowser(restored,self.adapter.config,launch=self.adapter.launch)
+        self.assertEqual(len(self.engines),1)
+        with self.assertRaisesRegex(Rejected,"^BROWSER_RESTORE_REQUIRES_NEW_PROFILE$"):
+            restored_adapter.open_profile(self.owner,profile=self.pid)
+        with self.assertRaisesRegex(Rejected,"^PROFILE_NOT_OPEN$"):
+            restored_adapter.act(self.agent,profile=self.pid,lease=lease,action="click",element="submit")
+        with self.assertRaisesRegex(Rejected,"^STALE_PROFILE_LEASE$"):
+            restored.append_download(writer,profile_lease=profile_lease,tab_lease=lease,download_id=partial,
+                                     offset=7,data=b"old")
+        with patch("dreaming_slp.browser._completed_digest",side_effect=AssertionError("cannot read source bytes")):
+            for item,state in ((partial,"interrupted"),(complete,"unavailable_after_restore")):
+                record = restored.download(writer,profile=self.pid,download_id=item)
+                self.assertEqual(record["state"],state)
+                self.assertNotIn("artifact",record)
+        self.assertEqual(len(self.engines),1)
+        self.assertFalse(live.closed)
+        self.assertEqual(self.policy.download(writer,profile=self.pid,download_id=complete)["artifact"],complete)
+        self.adapter.act(self.agent,profile=self.pid,lease=lease,action="click",element="source")
+        self.assertEqual(len(live.pages[-1].clicks),1)
+        fresh = restored.create_profile(self.owner,host="H",allowed_origins=[self.url])
+        restored_adapter.open_profile(self.principal("owner",fresh,"open","route"),profile=fresh)
+        new_path = Path(self.engines[-1].options["user_data_dir"])
+        self.assertNotEqual(new_path,source_path)
+        self.assertFalse((new_path/"fixture-profile-marker").exists())
+        page = restored_adapter.open_tab(self.principal("agent",fresh,"input"),profile=fresh,run="Other",url=self.url)
+        self.assertNotEqual(page,lease)
+        self.assertEqual(len(self.engines),2)
 
     def test_redirect_hops_checked_before_network_and_popups_default_deny(self):
         self.fixtures[self.url + "/safe"] = (302, {"location": "/end"})
