@@ -513,3 +513,51 @@ class DispatcherTests(unittest.TestCase):
         result=dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
         self.assertEqual((result["status"],result["effectId"]),("applied",blocked["effectId"]))
         self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch),{"status":"idle"})
+
+    def test_skill_revoked_during_revision_preserves_only_prior_attempt_receipt(self):
+        self.prepare_required_skill_task()
+        dispatcher = Dispatcher(self.store)
+        pinned, promoter = self.install_required_fixture_pin(dispatcher)
+        scope = "project"
+        self.host = Principal("adapter", self.host.grants | {
+            "native.bind@run/R", "native.resolve@run/R", "native.host@host/local"})
+
+        def launch(req):
+            self.assertEqual(req["requiredSkills"], (("docs-guide", pinned),))
+            return NativeLaunch(req["effectId"], req["peer"], req["worktree"], "codex",
+                                "fixture-thread", True, "local", "paseo", "agent-2",
+                                loaded_skills=req["requiredSkills"])
+
+        def dispatch_one(adapter):
+            return dispatcher.launch_once(self.host, "R", adapter, skill_scope=scope, skill_runtime="codex")
+
+        self.assertEqual(dispatch_one(launch)["status"], "applied")
+        result_digest = "a" * 64
+        self.send("peer2", "Handback", 7, taskId="with-skill", attempt=1,
+                  digest=result_digest, evidence=["fixture-file"])
+        self.send("review", "Review", 8, taskId="with-skill", attempt=1,
+                  digest=result_digest, checks={"fixture":False}, findings=["fix-fixture"])
+        self.send("lead", "RequestRevision", 9, taskId="with-skill", attempt=1, digest=result_digest)
+
+        def revoke_in_flight(req):
+            self.assertEqual((req["operation"],req["attempt"],req["previousTarget"]["attempt"]), ("revise",2,1))
+            receipt = launch(req)
+            dispatcher.skills.revoke(promoter, scope, "docs-guide", pinned, reason="withdraw fixture")
+            return receipt
+
+        self.assertEqual(dispatch_one(revoke_in_flight)["status"], "uncertain")
+        self.assertEqual(dispatch_one(lambda _: self.fail("uncertain revision must not replay"))["status"], "idle")
+
+        def timeline(number, viewer=self.host):
+            return dispatch(Store(self.path), viewer, {"schemaVersion":1,"stream":"run/R",
+                "operation":"AttemptTimeline","body":{"taskId":"with-skill","attempt":number}})
+
+        earlier, current = timeline(1), timeline(2)
+        self.assertEqual([row["loadedSkills"] for row in earlier["events"] if "loadedSkills" in row],
+                         [[{"id":"docs-guide","digest":pinned}]])
+        self.assertIsNone(earlier["currentUncertainOperations"])
+        self.assertEqual(current["currentUncertainOperations"], ["revise"])
+        self.assertFalse(any("loadedSkills" in event for event in current["events"]))
+        self.assertNotIn("fixture-thread",repr(earlier))
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            timeline(1, Principal("other",frozenset({"read@run/Other"})))
