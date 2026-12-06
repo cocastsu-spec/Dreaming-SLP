@@ -173,15 +173,20 @@ class Kernel:
             rows = db.execute(f"""SELECT event,body FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
-        projected = []
-        for event in rows[:limit]:
-            body = json.loads(event["body"])
-            item = {"event":event["event"],"sequence":body["sequence"],"generation":body["generation"]}
-            if event["event"]=="Review":
-                item["passed"] = body["data"]["passed"]
-            if event["event"]=="ConfirmNativeBinding" and "loadedSkills" in body["data"]:
-                item["loadedSkills"] = body["data"]["loadedSkills"]
-            projected.append(item)
+            from .role_profiles import launch_profile_readback
+            projected = []
+            for event in rows[:limit]:
+                body = json.loads(event["body"])
+                item = {"event":event["event"],"sequence":body["sequence"],"generation":body["generation"]}
+                if event["event"]=="Review":
+                    item["passed"] = body["data"]["passed"]
+                if event["event"]=="ConfirmNativeBinding" and "loadedSkills" in body["data"]:
+                    item["loadedSkills"] = body["data"]["loadedSkills"]
+                if event["event"]=="ConfirmNativeBinding":
+                    observed = launch_profile_readback(db,stream,task_id,attempt,body["sequence"])
+                    if observed is not None:
+                        item["configuredProfile"] = observed
+                projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
                 "currentSkillBlock":skill_block,

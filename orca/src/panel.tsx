@@ -97,7 +97,8 @@ type AttemptTimeline = {run:string, taskId:string, attempt:number, through:numbe
   currentSkillBlock: string | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
-  events:{event:string, sequence:number, passed?:boolean}[]}
+  events:{event:string, sequence:number, passed?:boolean, loadedSkills?:{id:string,digest:string}[],
+    configuredProfile?:{revision:number,model:string,effort:string,evidence:string,turnModel:null}}[]}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
 const attemptViewRevision = atom(0)
 const skillBlockLabels: Record<string,string> = {
@@ -812,6 +813,8 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
       {current.events.map(row => <Stack key={row.sequence} gap="sm">
         <Text>#{row.sequence} · {attemptLabels[row.event] ?? row.event}
           {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}</Text>
+        {row.event === 'ConfirmNativeBinding' && row.configuredProfile?.evidence === 'NATIVE_CONFIGURATION_READBACK'
+          ? <Text>Cấu hình adapter xác nhận: {row.configuredProfile.model} / {row.configuredProfile.effort}. Chưa xác nhận model thực chạy.</Text> : null}
         {row.event === 'ConfirmNativeBinding' && row.loadedSkills?.length
           ? <Text>Skill adapter báo đã nạp lúc đó: {row.loadedSkills.map(
             (skill:{id:string,digest:string}) => skill.id + ' · SHA-256 ' + skill.digest).join(', ')}</Text>
@@ -1175,7 +1178,7 @@ function renderRoleProfiles() {
         set(roleProblem,'')
       }}>Chỉnh {roleNames[row.role]}</Button> : null}
     </Row>)}
-    {view ? <Text>Lựa chọn đã lưu, chưa xác minh model thực chạy và không đổi Agent đang chạy.</Text> : null}
+    {view ? <Text>Không đổi Agent đang chạy. Peer mới có lựa chọn riêng cần adapter xác nhận đúng cấu hình.</Text> : null}
     {view?.editable && draft && match ? <Stack gap="sm">
       <Input label={'Model Codex cho ' + roleNames[draft.role]} value={draft.model}
         onChange={model => {if (!read(busy) && same()) set(roleDraft,{...draft,model})}} />
@@ -1204,6 +1207,17 @@ function renderRoleProfiles() {
             'Chưa xác nhận được thay đổi. Đọc lại cấu hình trước khi thử lại.')
         }
       })}>Lưu lựa chọn</Button>
+      {match.requested ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+        if (!same() || read(roleView) !== view || read(roleDraft) !== draft) return
+        const row = await plugin.request('dreaming.saveRoleProfile',{run,storeInstance:instance,
+          generation:view.generation,revision:match.revision,role:draft.role,model:null,effort:null})
+        if (!same() || read(roleView) !== view) return
+        if (row?.role !== draft.role || row.requested !== null || row.effective !== null ||
+            row.revision !== match.revision+1) throw new Error('PROFILE_ACK_UNCONFIRMED')
+        set(roleView,{...view,roles:view.roles.map(old=>old.role===row.role ? row : old)})
+        set(roleDraft,null)
+        set(roleProblem,'')
+      })}>Bỏ lựa chọn riêng của {roleNames[draft.role]}</Button> : null}
     </Stack> : null}
     {view && read(roleProblem) ? <Text>{read(roleProblem)}</Text> : null}
   </Stack>

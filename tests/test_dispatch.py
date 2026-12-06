@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
+from dreaming_slp.dispatch import Dispatcher, NativeConfiguredProfile, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.bridge import dispatch
@@ -633,3 +633,58 @@ class DispatcherTests(unittest.TestCase):
         self.assertNotIn("fixture-thread",repr(earlier))
         with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
             timeline(1, Principal("other",frozenset({"read@run/Other"})))
+
+    def save_peer_preference(self, revision=0, model="codex-fixture", effort="medium"):
+        owner=Principal("human",frozenset({"read@run/R","role_profile.write@run/R"}))
+        snap=self.store.snapshot(owner,"run/R",include_instance=True)
+        from dreaming_slp.role_profiles import save_profile
+        return save_profile(self.store,owner,"run/R",{"storeInstance":snap["storeInstance"],
+            "generation":snap["generation"],"role":"peer","revision":revision,"model":model,"effort":effort},
+            lambda:[{"model":"codex-fixture","efforts":["medium","high"]}])
+
+    def test_model_preference_cannot_silently_fall_back_and_can_be_explicitly_cleared(self):
+        self.save_peer_preference()
+        dispatcher=Dispatcher(self.store)
+        blocked={"status":"role_profile_blocked","reason":"PROFILE_HOST_UNCONFIGURED"}
+        self.assertEqual(dispatcher.launch_once(self.host,"R",lambda _:self.fail("silent fallback")),blocked)
+        self.assertEqual(self.save_peer_preference(1,None,None)["revision"],2)
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch)["status"],"applied")
+
+    def test_profile_configuration_receipt_is_exact_and_is_not_turn_model_evidence(self):
+        self.save_peer_preference()
+        scoped=Principal("adapter",self.host.grants | {"native.bind@run/R","native.host@host/local"})
+        dispatcher=Dispatcher(self.store)
+        def configured(req):
+            self.assertEqual(req["requestedProfile"],{"provider":"codex","model":"codex-fixture",
+                                                       "effort":"medium","revision":1})
+            self.save_peer_preference(1,effort="high")
+            return NativeLaunch(req["effectId"],"peer","box","codex","test-native",True,"local","paseo","test-agent",
+                                configured_profile=NativeConfiguredProfile(1,"codex-fixture","medium"))
+        reply=dispatcher.launch_once(scoped,"R",lambda _:self.fail("plain adapter"),profile_adapter=configured)
+        self.assertEqual(reply["status"],"applied")
+        receipt=self.kernel.attempt_timeline(scoped,"R",{"taskId":"job","attempt":1})["events"][-1]
+        self.assertEqual(receipt["configuredProfile"],{"provider":"codex","model":"codex-fixture","effort":"medium",
+                         "revision":1,"evidence":"NATIVE_CONFIGURATION_READBACK","turnModel":None})
+        self.assertNotIn("test-native",repr(receipt))
+
+    def test_profile_ack_mismatch_does_not_bind_or_replay_provider(self):
+        self.save_peer_preference()
+        dispatcher=Dispatcher(self.store)
+        def wrong(req):
+            return NativeLaunch(req["effectId"],"peer","box","codex","test-native",True,"local","paseo","test-agent",
+                                configured_profile=NativeConfiguredProfile(1,"codex-fixture","high"))
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch,profile_adapter=wrong)["status"],"uncertain")
+        timeline=self.kernel.attempt_timeline(self.host,"R",{"taskId":"job","attempt":1})
+        self.assertEqual(timeline["currentUncertainOperations"],["launch"])
+        self.assertTrue(all("configuredProfile" not in item for item in timeline["events"]))
+        self.assertEqual(dispatcher.launch_once(self.host,"R",self.launch,
+                                                profile_adapter=lambda _:self.fail("must not replay"))["status"],"idle")
+
+    def test_preference_does_not_change_existing_thread_revision(self):
+        dispatcher,scoped,receipt=self.prepare_revision()
+        self.save_peer_preference()
+        def revise(req):
+            self.assertEqual(req["operation"],"revise")
+            self.assertNotIn("requestedProfile",req)
+            return receipt(req)
+        self.assertEqual(dispatcher.launch_once(scoped,"R",revise)["status"],"applied")

@@ -87,7 +87,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     args.push('--runbox-repo',cfg.runboxRepo,'--runbox-root',cfg.runboxRoot);
   }
   if (operation === 'ReadRoleProfiles' || operation === 'SaveRoleProfile') args.push('--grant','read@'+stream);
-  if (operation === 'SaveRoleProfile') {
+  if (operation === 'SaveRoleProfile' && !(body?.model === null && body?.effort === null)) {
     if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex) ||
         typeof cfg.expectedCodexVersion !== 'string' || !SERVER_VERSION.test(cfg.expectedCodexVersion))
       throw new Error('MODEL_CATALOG_UNCONFIRMED');
@@ -521,8 +521,9 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'effort,generation,model,revision,role,run,storeInstance' ||
           typeof input.run !== 'string' || !ID.test(input.run) ||
-          typeof input.model !== 'string' || !MODEL_NAME.test(input.model) || /\s/.test(input.model) ||
-          typeof input.effort !== 'string' || !MODEL_EFFORT.test(input.effort) || /\s/.test(input.effort) ||
+          (!(input.model === null && input.effort === null) &&
+            (typeof input.model !== 'string' || !MODEL_NAME.test(input.model) || /\s/.test(input.model) ||
+              typeof input.effort !== 'string' || !MODEL_EFFORT.test(input.effort) || /\s/.test(input.effort))) ||
           !['lead','supervisor','peer'].includes(input.role) ||
           typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
           !Number.isSafeInteger(input.generation) || input.generation < 1 ||

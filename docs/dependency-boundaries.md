@@ -160,3 +160,12 @@ generation and role revision before the host's pinned offline catalog read
 and again at commit. Unknown or unsupported options leave the old value
 untouched. Saved requests never reconfigure an active Agent, and the
 effective model remains unknown until a native launch supplies evidence.
+
+A saved Peer preference applies to a new launch request only. Without a
+trusted profile-aware host adapter the dispatcher holds that launch rather
+than silently running the default. The owner can explicitly clear a
+preference, with the same revision fence, without a provider lookup.
+A supported adapter must verify native entitlement and return a matching
+configuration readback with the exact new binding. The attempt timeline
+can show that configuration; it is not proof of the model used in a turn.
+A later edit never changes a running thread or a revision of that thread.

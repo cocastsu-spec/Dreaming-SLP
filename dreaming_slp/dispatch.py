@@ -13,8 +13,16 @@ from .effects import Effects
 from .evaluation import Trace
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
+from .role_profiles import peer_launch_request, record_launch_profile
 from .skills import SkillRegistry, dispatch_block_reason, record_dispatch_block
 from .store import Rejected
+
+
+@dataclass(frozen=True)
+class NativeConfiguredProfile:
+    revision: int
+    model: str
+    effort: str
 
 
 @dataclass(frozen=True)
@@ -29,6 +37,7 @@ class NativeLaunch:
     adapter: str | None = None
     agent: str | None = None
     loaded_skills: tuple[tuple[str, str], ...] = ()
+    configured_profile: NativeConfiguredProfile | None = None
 
 
 @dataclass(frozen=True)
@@ -95,8 +104,14 @@ class Dispatcher:
             raise Rejected("MIGRATION_DISPATCH_HELD")
         return aggregate, task
 
-    def launch_once(self, host, run, adapter, *, skill_scope=None, skill_runtime=None):
-        """Consume one launch/revise intent, with explicit native ownership readback."""
+    def launch_once(self, host, run, adapter, *, skill_scope=None, skill_runtime=None, profile_adapter=None):
+        """Consume one launch/revise intent, with explicit native ownership readback.
+
+        Only a trusted profile-capable host adapter may configure a requested
+        model/effort. It must independently verify native entitlement, apply
+        the exact pair, and return observed configuration with its binding.
+        Revisions do not reconfigure existing native threads.
+        """
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmNativeBinding",stream)
         def skills_for(db,task):
@@ -110,10 +125,11 @@ class Dispatcher:
         tasks = None
         blocked_reason = None
         move_held = False
+        profile_held = False
         claim_instance = None
         assessments = []
         def eligible(db,payload):
-            nonlocal tasks, blocked_reason, move_held
+            nonlocal tasks, blocked_reason, move_held, profile_held
             if tasks is None:
                 state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
                 tasks = json.loads(state["state"]).get("tasks",{})
@@ -129,6 +145,10 @@ class Dispatcher:
                 assessments.append(safe)
                 if blocked_reason is None:
                     blocked_reason = safe
+                return False
+            if payload["kind"] == "launch" and not callable(profile_adapter) and peer_launch_request(db,stream):
+                profile_held = True
+                assessments.append(None)
                 return False
             assessments.append(None)
             return True
@@ -151,6 +171,8 @@ class Dispatcher:
                 return {"status":"migration_held"}
             if blocked_reason is not None:
                 return {"status":"skill_blocked","reason":blocked_reason}
+            if profile_held:
+                return {"status":"role_profile_blocked","reason":"PROFILE_HOST_UNCONFIGURED"}
             return {"status":"idle"}
         try:
             with self.store.transaction() as db:
@@ -171,6 +193,14 @@ class Dispatcher:
                     record_dispatch_block(db,claim.effect_id,self.store.instance(db),reason)
                     return {"status":"skill_blocked","reason":reason}
                 operation=claim.payload["kind"]
+                preference = peer_launch_request(db,stream) if operation=="launch" else None
+                if preference and not callable(profile_adapter):
+                    changed = db.execute("""UPDATE effects SET state='pending',claim=NULL
+                        WHERE id=? AND stream=? AND generation=? AND state='claimed' AND claim=?""",
+                        (claim.effect_id,claim.stream,claim.generation,claim.token)).rowcount
+                    if changed != 1:
+                        raise Rejected("DISPATCH_FENCED")
+                    return {"status":"role_profile_blocked","reason":"PROFILE_HOST_UNCONFIGURED"}
                 previous = None
                 if operation == "revise":
                     previous = self.native.revision_target(host,db,run=run,task_id=claim.payload["taskId"],
@@ -182,11 +212,21 @@ class Dispatcher:
                     "taskId":claim.payload["taskId"],"peer":task["peer"],"worktree":task["worktree"],
                     "attempt":task["attempt"],"contract":task["contract"],"binding":task["binding"],
                     "requiredSkills":required_skills,
+                    **({"requestedProfile":dict(preference)} if preference else {}),
                 }
-            native = adapter(request)
+            native = (profile_adapter if preference else adapter)(request)
             if (type(native) is not NativeLaunch or native.started is not True or native.effect_id!=claim.effect_id or
                 native.peer!=claim.payload["peer"] or native.worktree!=claim.payload["worktree"]):
                 raise Rejected("NATIVE_READBACK_UNVERIFIED")
+            observed = native.configured_profile
+            if preference and (type(observed) is not NativeConfiguredProfile
+                    or type(observed.revision) is not int or observed.revision != preference["revision"]
+                    or observed.model != preference["model"] or observed.effort != preference["effort"]
+                    or native.provider != preference["provider"]
+                    or not all(type(x) is str and x for x in (native.host,native.adapter,native.agent))):
+                raise Rejected("NATIVE_PROFILE_READBACK_UNVERIFIED")
+            if not preference and observed is not None:
+                raise Rejected("NATIVE_PROFILE_READBACK_UNVERIFIED")
             if native.loaded_skills != required_skills or (required_skills and native.provider != skill_runtime):
                 raise Rejected("SKILL_LOAD_READBACK_UNVERIFIED")
             if previous and (native.host,native.adapter,native.agent,native.provider,native.thread)!=(
@@ -211,6 +251,9 @@ class Dispatcher:
                         host=native.host,adapter=native.adapter,provider=native.provider,agent=native.agent,
                         thread=native.thread,attempt=claim.payload["attempt"],run_epoch=claim.generation,
                     ),connection=db)
+                if preference:
+                    record_launch_profile(db,stream,claim.payload["taskId"],claim.payload["attempt"],
+                                          receipt["sequence"],preference)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
             self._trace_task_effect(run,claim,"confirmed")
             return {"status":"applied","effectId":claim.effect_id,"sequence":receipt["sequence"]}
