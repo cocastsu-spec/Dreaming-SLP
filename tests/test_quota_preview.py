@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -54,6 +55,19 @@ class QuotaPreviewTests(unittest.TestCase):
                 return json.loads(r.stdout)
 
             report = run(rows)["result"]
+            policy = root / "Chính sách riêng.json"
+            policy.write_text(json.dumps(rows),encoding="utf-8")
+            self.assertEqual(run([], "--policy-file", str(policy))["result"],report)
+            linked = root / "Alias.json"
+            try:
+                os.link(policy,linked)
+            except OSError:
+                pass
+            else:
+                self.assertEqual(run([], "--policy-file", str(linked))["error"],"QUOTA_POLICY_UNAVAILABLE")
+                linked.unlink()
+            policy.write_bytes(b"x" * (128 * 1024 + 1))
+            self.assertEqual(run([], "--policy-file", str(policy))["error"],"QUOTA_POLICY_UNAVAILABLE")
             self.assertEqual(report["selectedAlias"],"secondary")
             self.assertEqual(report["leaseEvaluation"],"NOT_RUN")
             self.assertEqual(report["nativeAuth"],"NOT_TESTED")

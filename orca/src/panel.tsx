@@ -132,6 +132,23 @@ type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: nu
   ageSeconds: number | null, needsRefresh: boolean, lastCheckFailure?: string,
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
 const quota = atom<QuotaRow[] | null>(null)
+const quotaModel = atom('')
+type QuotaPolicyView = {status:string, model?:string, selectedAlias?:string|null,
+  leaseEvaluation?:string, reasons?:{alias:string,reason:string}[]}
+const quotaPolicyView = atom<QuotaPolicyView | null>(null)
+const quotaPolicyReasons: Record<string,string> = {
+  EXCLUDED:'Bị loại theo chính sách', AUTH_REQUIRED:'Chính sách ghi cần đăng nhập lại',
+  MODEL_UNAVAILABLE:'Không có model này', LEASE_UNAVAILABLE:'Đang có lượt giữ hoặc chuyển chưa đối soát',
+  OBSERVATION_STALE:'Quan sát cũ hoặc chưa xác minh tài khoản', ALLOWANCE_UNKNOWN:'Chưa rõ lượng còn lại',
+  REFRESH_REQUIRED:'Cần đọc mới trước khi dùng', DEPLETED:'Đã hết quota', ELIGIBLE:'Đủ điều kiện theo dữ liệu đã lưu',
+}
+const quotaPolicyBlocks: Record<string,string> = {
+  POLICY_UNCONFIGURED:'Host chưa cấu hình chính sách tài khoản.',
+  QUOTA_POLICY_UNAVAILABLE:'Không đọc được chính sách riêng của host.',
+  QUOTA_STORE_UNAVAILABLE:'Không đọc được quota đã lưu.',
+  VALIDATION:'Chính sách đã lưu không hợp lệ.',
+}
+
 type ProviderCell = {state:string, source:string | null, reason:string}
 const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
   observedVersion: string | null, versionPin: string}[]>([])
@@ -473,6 +490,7 @@ function renderQuota() {
       const result = await plugin.request('dreaming.quotaOverview',{})
       if (!Array.isArray(result)) throw new Error('INVALID_QUOTA_VIEW')
       set(quota,result)
+      set(quotaPolicyView,null)
     })}>Đọc lại quota đã lưu</Button>
     {rows && !rows.length ? <Text>Chưa có quan sát quota.</Text> : null}
     {rows?.map(row => <Stack key={row.alias} gap="sm">
@@ -489,6 +507,34 @@ function renderQuota() {
         Các số trên là quan sát đã lưu trước đó.</Text> : null}
       {row.needsRefresh ? <Text>Cần quan sát mới từ nguồn. Không tự đặt lại quota.</Text> : null}
     </Stack>)}
+    {renderQuotaPolicy()}
+  </Stack>
+}
+
+function renderQuotaPolicy() {
+  const model = read(quotaModel)
+  const result = read(quotaPolicyView)
+  return <Stack gap="sm">
+    <Heading>Xem trước chính sách tài khoản Codex</Heading>
+    <Text>Chỉ dùng danh sách của host và quota đã lưu. Không đăng nhập, đặt chỗ hay chuyển tài khoản.</Text>
+    <Input label="Model cần kiểm tra" value={model} onChange={value => {
+      if (!read(busy)) { set(quotaModel,value); set(quotaPolicyView,null) }
+    }} />
+    <Button disabled={read(busy) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model)}
+      onPress={() => void act(async () => {
+        set(quotaPolicyView,null)
+        const reply = await plugin.request('dreaming.quotaPolicyPreview',{model})
+        if (read(quotaModel) === model) set(quotaPolicyView,reply)
+      })}>Xem tài khoản đủ điều kiện</Button>
+    {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
+      <Text>{result.selectedAlias ? 'Ưu tiên theo dữ liệu đã lưu: ' + result.selectedAlias :
+        'Chưa có tài khoản đủ điều kiện.'}</Text>
+      {result.leaseEvaluation === 'NO_LEASE_LEDGER' ? <Text>Chưa có sổ giữ tài khoản để đối chiếu.</Text> : null}
+      {result.reasons?.map(row => <Text key={row.alias}>
+        {row.alias}: {quotaPolicyReasons[row.reason] ?? 'Chưa rõ'}
+      </Text>)}
+      <Text>Chưa xác minh đăng nhập hoặc chuyển phiên với provider.</Text>
+    </Stack> : result ? <Text>{quotaPolicyBlocks[result.status] ?? 'Chưa đọc được chính sách.'}</Text> : null}
   </Stack>
 }
 

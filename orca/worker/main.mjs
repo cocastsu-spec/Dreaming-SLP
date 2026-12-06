@@ -91,7 +91,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   });
 }
 
-async function pythonJson(cfg, args, input, signal, timeout, validate) {
+async function pythonJson(cfg, args, input, signal, timeout, validate, acceptedExitCodes = [0]) {
   return new Promise((done, fail) => {
     const child = spawn(cfg.python, args, {cwd: cfg.source, shell: false, windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'], signal, env: Object.fromEntries(
@@ -109,11 +109,11 @@ async function pythonJson(cfg, args, input, signal, timeout, validate) {
     });
     child.on('close', code => {
       clearTimeout(timer);
-      if (code !== 0) return fail(new Error('OUTCOME_UNCERTAIN'));
+      if (!acceptedExitCodes.includes(code)) return fail(new Error('OUTCOME_UNCERTAIN'));
       let message;
       try {message = JSON.parse(Buffer.concat(chunks).toString('utf8'));}
       catch {return fail(new Error('INVALID_BRIDGE_RESPONSE'));}
-      try {done(validate(message));} catch (err) {fail(err);}
+      try {done(validate(message,code));} catch (err) {fail(err);}
     });
     child.stdin.end(input);
   });
@@ -245,6 +245,39 @@ export function providerDiagnostics(codex, observedAt = null) {
       observedVersion:configured ? codex.observedVersion ?? null : null,
       versionPin:configured ? codex.versionPin ?? 'unconfigured' : 'unconfigured'};
   })};
+}
+
+const POLICY_REASONS = new Set(['EXCLUDED','AUTH_REQUIRED','MODEL_UNAVAILABLE','LEASE_UNAVAILABLE',
+  'OBSERVATION_STALE','ALLOWANCE_UNKNOWN','REFRESH_REQUIRED','DEPLETED','ELIGIBLE']);
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+
+async function previewAccountPolicy(cfg,model,signal) {
+  if (typeof cfg.quotaPolicyFile !== 'string' || !isAbsolute(cfg.quotaPolicyFile))
+    return {status:'POLICY_UNCONFIGURED'};
+  if (![cfg.python,cfg.source,cfg.data].every(path=>typeof path==='string'&&isAbsolute(path)))
+    throw new Error('INVALID_RUNTIME_CONFIG');
+  const args = [...PYTHON_FLAGS,'-m','dreaming_slp.quota_preview','--data',cfg.data,
+    '--model',model,'--policy-file',cfg.quotaPolicyFile,'--check-reservations'];
+  return pythonJson(cfg,args,'',signal,15000,(packet,code)=>{
+    if (code === 2 && packet?.ok === false) {
+      return {status: ['QUOTA_STORE_UNAVAILABLE','QUOTA_POLICY_UNAVAILABLE','VALIDATION'].includes(packet?.error) ?
+        packet.error : 'PREVIEW_UNAVAILABLE'};
+    }
+    if (code !== 0 || packet?.ok !== true) throw new Error('INVALID_BRIDGE_RESPONSE');
+    const result=packet.result;
+    if (!result || Object.keys(result).sort().join() !== 'leaseEvaluation,migration,mode,nativeAuth,reasons,selectedAlias,state' ||
+        result.mode !== 'CACHE_PREVIEW_ONLY' || result.nativeAuth !== 'NOT_TESTED' || result.migration !== 'NOT_RUN' ||
+        !['OBSERVED_ONLY','NO_LEASE_LEDGER'].includes(result.leaseEvaluation) ||
+        !Array.isArray(result.reasons) || result.reasons.length > 30 ||
+        result.reasons.some(row=>!row || Object.keys(row).sort().join() !== 'alias,reason' ||
+          typeof row.alias !== 'string' || !ID.test(row.alias) || !POLICY_REASONS.has(row.reason)) ||
+        new Set(result.reasons.map(row=>row.alias)).size !== result.reasons.length)
+      throw new Error('INVALID_BRIDGE_RESPONSE');
+    const first = result.reasons.find(row=>row.reason==='ELIGIBLE')?.alias ?? null;
+    if (result.selectedAlias !== first || result.state !== (first ? 'SELECTED':'WAITING_FOR_ACCOUNT'))
+      throw new Error('INVALID_BRIDGE_RESPONSE');
+    return {status:'PREVIEW',model,...result};
+  },[0,2]);
 }
 
 export function orcaHostReadiness(orca) {
@@ -423,6 +456,14 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length)
         throw new Error('VALIDATION');
       return orcaHostReadiness(orca);
+    }),
+    orca.panels.handle('dreaming.quotaPolicyPreview', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'model' || typeof input.model !== 'string' ||
+          !MODEL_NAME.test(input.model)) throw new Error('VALIDATION');
+      const result = await previewAccountPolicy(cfg,input.model,ctx.signal);
+      checkContext(ctx);
+      return result;
     }),
     orca.panels.handle('dreaming.quotaOverview', async (input, ctx) => {
       checkContext(ctx);
@@ -862,6 +903,7 @@ export default function activate(orca) {
     runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT,
     botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES,
     botMemoryManage: process.env.DREAMING_SLP_BOT_MEMORY_MANAGE,
+    quotaPolicyFile: process.env.DREAMING_SLP_QUOTA_POLICY_FILE,
     expectedCodexVersion: process.env.DREAMING_SLP_CODEX_VERSION});
 }
 export function deactivate() {

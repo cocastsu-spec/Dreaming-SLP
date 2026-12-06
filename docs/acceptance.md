@@ -185,3 +185,12 @@ separates native and logical continuity, omits account/thread data and leaves
 usage/cost unknown. Unverified or replayed moves do not add completed samples.
 Collector failure leaves the migration receipt unchanged. The included migration
 readbacks are fixtures, not authenticated native continuity evidence.
+
+The Accounts panel can preview the Codex policy from a private regular file
+explicitly configured by the local host via `DREAMING_SLP_QUOTA_POLICY_FILE`.
+It uses the same bounded JSON candidate schema as `dreaming_slp.quota_preview`.
+Use descriptive aliases, not emails or provider identifiers, and keep the
+policy file outside source control and exported fixtures. The panel only accepts
+a model name, never a path or account ID. It shows the eligible alias and reason
+per candidate using cached observations and existing holds. A preview never
+refreshes login or quota, reserves an account, or applies a migration.

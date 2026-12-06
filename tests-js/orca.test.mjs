@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -971,4 +971,77 @@ for instant in (due,due+86400):
   await assert.rejects(call('snapshot',{run}),/SCOPE_DENIED/);
   await assert.rejects(call('stop',{run}),/SCOPE_DENIED/);
   assert.deepEqual(await call('botRunOverview',{bot:'B',run}),expected);
+});
+
+test('account policy panel reports cached precedence and reasons without private identities or reservations', async t=>{
+  const data=await realpath(await mkdtemp(join(tmpdir(),'Dreaming SLP quota policy-')));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const path=join(data,'Chính sách riêng.json');
+  const choices=['blocked','out','primary','alternate'].map((alias,index)=>({alias,accountId:'provider-'+alias,
+    models:['fixture-model'],priority:index,authenticated:alias!=='out',excluded:alias==='blocked'}));
+  await writeFile(path,JSON.stringify(choices));
+  execFileSync(python,['-B','-c',`
+import json,sys,time
+from pathlib import Path
+from dreaming_slp.cockpit import QuotaCache,parse_quota
+from dreaming_slp.providers import Binding,Leases
+from dreaming_slp.store import Principal,Store
+from dreaming_slp.kernel import Kernel
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+cache=QuotaCache(store)
+now=int(time.time())
+actor=Principal('fixture',frozenset({'quota.write@quota/human','CreateRun@run/R','account.lease@run/R'}))
+for alias,percent in [('blocked',99),('primary',0),('alternate',75)]:
+    account='provider-'+alias
+    raw=json.dumps({'platform':'codex','accountId':account,'quota':{'status':'available','updatedAt':now-5,
+      'data':{'hourly':{'remainingPercent':percent},'weekly':{'remainingPercent':90}}}}).encode()
+    cache.record(actor,'human',parse_quota(raw,alias=alias,expected_account_id=account),now=now,started_ns=1)
+Kernel(store).command(actor,'R','CreateRun',{'version':0,'generation':1,'key':'create',
+    'payload':{'lead':'L','supervisor':'S','objective':'fixture hold'}})
+leases=Leases(store)
+if sys.argv[2]=='hold':
+    leases.acquire(actor,Binding('R','T','P','W','codex','fixture-thread','alternate',1),now=now,expires=now+100)
+`,data,'hold'],{timeout:10000});
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const worker=(policy)=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)}},
+      {python,source:process.cwd(),data,quotaPolicyFile:policy});
+    return input=>routes.get('dreaming.quotaPolicyPreview')(input,ctx);
+  };
+  const input={model:'fixture-model'};
+  assert.deepEqual(await worker(undefined)(input),{status:'POLICY_UNCONFIGURED'});
+  assert.deepEqual(await worker(join(data,'absent.json'))(input),{status:'QUOTA_POLICY_UNAVAILABLE'});
+  const call=worker(path);
+  await assert.rejects(call({...input,policyFile:path}),/VALIDATION/);
+  await assert.rejects(call({...input,account:'alternate'}),/VALIDATION/);
+  await assert.rejects(call({model:'--policy-file'}),/VALIDATION/);
+  const packet=await call(input);
+  assert.equal(packet.state,'WAITING_FOR_ACCOUNT');
+  assert.equal(packet.migration,'NOT_RUN');
+  assert.equal(packet.nativeAuth,'NOT_TESTED');
+  assert.deepEqual(packet.reasons,[
+    {alias:'blocked',reason:'EXCLUDED'},{alias:'out',reason:'AUTH_REQUIRED'},
+    {alias:'primary',reason:'DEPLETED'},{alias:'alternate',reason:'LEASE_UNAVAILABLE'},
+  ]);
+  assert.equal(JSON.stringify(packet).includes('provider-'),false);
+  execFileSync(python,['-B','-c',`
+import sqlite3,sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1])/'dreaming-slp.sqlite') as db:
+    assert db.execute('SELECT COUNT(*) FROM provider_leases').fetchone()[0]==1
+    db.execute('DELETE FROM provider_leases')
+`,data],{timeout:10000});
+  const available=await call(input);
+  assert.equal(available.selectedAlias,'alternate');
+  assert.equal(available.state,'SELECTED');
+  assert.equal(JSON.stringify(available).includes(path),false);
+  execFileSync(python,['-B','-c',`
+import sqlite3,sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1])/'dreaming-slp.sqlite') as db:
+    assert db.execute('SELECT COUNT(*) FROM provider_leases').fetchone()[0]==0
+`,data],{timeout:10000});
 });
