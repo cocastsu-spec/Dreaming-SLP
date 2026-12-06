@@ -166,6 +166,22 @@ export function fileChangesPage(observation, scope, requestedPage) {
     pending: observation.pending.slice(start, start + size)};
 }
 
+/** Verify a Git observation without reselecting its Run after an asynchronous read. */
+export async function loadFileChanges({active, observe, confirm}) {
+  if (!active()) return null;
+  try {
+    const observation = await observe();
+    if (!active()) return null;
+    const scope = await confirm();
+    if (!active()) return null;
+    if (!fileChangesPage(observation, scope, 0)) throw new Error('STALE_WORKTREE_READ');
+    return observation;
+  } catch (error) {
+    if (!active()) return null;
+    throw error;
+  }
+}
+
 /** Refresh only the selected Run; an authoritative list may remove it. */
 export async function refreshRunSelection(runId, available, {select, clear}) {
   if (!runId) return;

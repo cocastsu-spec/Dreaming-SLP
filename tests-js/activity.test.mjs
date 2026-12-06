@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  loadFileChanges, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -287,4 +287,40 @@ test('Task graph shows prerequisite layers and refuses a cycle instead of partia
   assert.deepEqual(summarizeRun(source,'A').taskRows.at(-1).waitingOn,[]);
   tasks['Z-root'].dependencies=['A-final'];
   assert.throws(()=>summarizeRun(source,'A'),/INVALID_TASK_GRAPH/);
+});
+
+test('late File Changes replies cannot replace the second visit to an unchanged Task sequence', async () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return {promise, resolve};
+  };
+  const scope = run => ({run,taskId:'same-task',generation:1,sequence:99,attempt:1});
+  const receipt = (run, path) => ({...scope(run),committed:[],pending:[{path,index:'?',workingTree:'?'}]});
+  const oldA = deferred(), oldB = deferred(), oldConfirmationA = deferred();
+  let revision = 0, selection = null, display = null, confirmations = 0;
+  const visit = (run, observe, confirm = async () => scope(run)) => {
+    selection = run;
+    const token = ++revision;
+    const active = () => selection === run && revision === token;
+    return loadFileChanges({active, observe, confirm: async () => { confirmations++; return confirm(); }})
+      .then(result => { if (result && active()) display = result.pending[0].path; });
+  };
+  const waitingA = visit('A', () => oldA.promise);
+  const waitingConfirmation = visit('A', async () => receipt('A','lần-cũ.md'), () => oldConfirmationA.promise);
+  await Promise.resolve();
+  assert.equal(confirmations,1);
+  const waitingB = visit('B', () => oldB.promise);
+  await visit('A', async () => receipt('A','tệp-mới.md'));
+  assert.equal(display,'tệp-mới.md');
+  oldB.resolve(receipt('B','tệp-khác.md'));
+  await waitingB;
+  assert.equal(display,'tệp-mới.md');
+  oldA.resolve(receipt('A','tệp-cũ.md'));
+  await waitingA;
+  assert.equal(display,'tệp-mới.md');
+  oldConfirmationA.resolve(scope('A'));
+  await waitingConfirmation;
+  assert.equal(display,'tệp-mới.md');
+  assert.equal(confirmations,2);
 });

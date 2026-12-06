@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadFileChanges, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -116,6 +116,7 @@ function clearRunSelection() {
   set(requests, [])
   set(timeline, emptyTimeline(null))
   set(goalStatus, null)
+  set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   set(worktreeChanges, null)
   set(peerTools, null)
   set(revokeToolDraft,null)
@@ -130,6 +131,7 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string) {
+  set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   let snapshot
   let overview
   try {
@@ -425,20 +427,28 @@ function renderRunOverview() {
         const selected = read(runOverview)
         if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
             selected.generation !== view.generation || read(selectedRun) !== view.runId) return
+        const revision = read(worktreeViewRevision) + 1
         set(worktreeChanges,null)
         set(worktreePage,0)
-        set(worktreeViewRevision, read(worktreeViewRevision) + 1)
+        set(worktreeViewRevision,revision)
+        const active = () => read(worktreeViewRevision) === revision && read(selectedRun) === view.runId
         try {
-          const result = await plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId})
-          await selectRun(view.runId)
-          const confirmed = read(runOverview)
-          const task = confirmed?.taskRows.find(t => t.taskId === row.taskId)
-          if (!confirmed || !task || !fileChangesPage(result, {run: confirmed.runId, taskId: task.taskId,
-            sequence: confirmed.sequence, generation: confirmed.generation, attempt: task.attempt}, 0)) {
-            throw new Error('STALE_WORKTREE_READ')
-          }
-          set(worktreeChanges,result)
+          const result = await loadFileChanges({
+            active,
+            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId}),
+            confirm: async () => {
+              const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
+              const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
+              const task = confirmed.taskRows.find(t => t.taskId === row.taskId)
+              if (!task || confirmed.sequence !== view.sequence || confirmed.generation !== view.generation ||
+                  task.attempt !== row.attempt) return null
+              return {run:confirmed.runId,taskId:task.taskId,sequence:confirmed.sequence,
+                generation:confirmed.generation,attempt:task.attempt}
+            },
+          })
+          if (result && active()) set(worktreeChanges,result)
         } catch (error) {
+          if (!active()) return
           set(status,error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
             ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
             : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
