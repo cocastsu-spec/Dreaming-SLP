@@ -337,3 +337,40 @@ test('workspace identity preserves case and rejects Windows and Linux path alias
     /WORKSPACE_MISMATCH/);
   assert.equal(f.created.length,0);
 });
+
+
+test('provider discovery does not attribute a ready response after workspace rebinding', async () => {
+  const f = fixture();
+  let reads=0;
+  f.workspace.refresh=async()=>{reads++; return true;};
+  f.api.client.providers={waitForReady:async()=>{
+    f.workspace.directory=process.cwd()+'/replacement';
+    return {entries:[{provider:'codex',enabled:true,status:'ready',models:[{id:'model'}]}]};
+  }};
+  await assert.rejects(f.api.inspectProvider(f.binding,'codex/model'),/PASEO_WORKSPACE_MISMATCH/);
+  assert.equal(reads,2);
+  assert.deepEqual(f.created,[]);
+});
+
+test('agent create never binds from cached metadata when exact daemon readback disagrees', async () => {
+  const request={providerModel:'codex/model',approvalMode:'approved',operationId:'one-op'};
+  for (const [patch,expected] of [
+    [{id:'foreign'},/PASEO_BINDING_MISMATCH/],
+    [{workspaceId:'foreign'},/PASEO_BINDING_MISMATCH/],
+    [{cwd:process.cwd()+'/foreign'},/PASEO_BINDING_MISMATCH/],
+    [{currentModeId:'foreign'},/PASEO_MODE_UNVERIFIED/],
+  ]) {
+    const f=fixture();
+    // Handle.current() remains successful but it is not the daemon readback.
+    f.handle.refresh=async()=>({agent:{...f.snapshot,...patch}});
+    await assert.rejects(f.api.create(f.binding,request),expected);
+    assert.equal(f.created.length,1);
+    assert.equal(f.created[0].idempotencyKey,'one-op');
+    assert.deepEqual(f.sent,[]);
+  }
+  const f=fixture();
+  f.handle.refresh=async()=>{f.revoke();return {agent:f.snapshot};};
+  await assert.rejects(f.api.create(f.binding,request),/PASEO_SCOPE_DENIED/);
+  assert.equal(f.created.length,1);
+  assert.deepEqual(f.sent,[]);
+});

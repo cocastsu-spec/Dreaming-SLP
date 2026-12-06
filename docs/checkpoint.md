@@ -309,3 +309,10 @@ case-sensitive folder must not be mistaken for its neighbor. Dot
 segments, device path namespaces and alternate data stream spellings
 are not accepted as workspace readback. This comparison does not prove
 physical filesystem identity or replace Runbox authority.
+
+Paseo discovery rechecks the exact workspace after the asynchronous
+provider response before attributing the result to the Run. Agent
+creation uses a fresh readback of the returned handle rather than its
+cached metadata. If verification fails after create, a daemon record
+may exist: the adapter does not retry, send a prompt, or return a bound
+agent from the failed readback.

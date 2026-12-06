@@ -45,6 +45,11 @@ function ensureBinding(handle, pin) {
       (pin.agentId !== undefined && handle.id !== pin.agentId)) throw new Error('PASEO_BINDING_MISMATCH');
 }
 
+function ensureSnapshot(snapshot, handle, pin) {
+  if (!snapshot || snapshot.id!==handle.id || snapshot.workspaceId!==pin.workspaceId ||
+      !sameWorkspacePath(snapshot.cwd,pin.cwd)) throw new Error('PASEO_BINDING_MISMATCH');
+}
+
 const validNativeId = value => typeof value === 'string' && value.length > 0 &&
   value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
 
@@ -117,6 +122,11 @@ export class PaseoNative {
     }
     await this.check(binding,'inspect-provider');
     this.checkHost(binding);
+    // Discovery and workspace reads are separate daemon requests.
+    // Confirm the workspace again before attributing this result to the Run.
+    await this.workspace(binding);
+    await this.check(binding,'inspect-provider');
+    this.checkHost(binding);
     const matches = Array.isArray(snapshot?.entries) ? snapshot.entries.filter(row=>row?.provider===provider) : [];
     const row = matches.length===1 ? matches[0] : null;
     const status = row?.enabled === false ? 'disabled'
@@ -138,14 +148,15 @@ export class PaseoNative {
     const handle=await workspace.agents.create({
       idempotencyKey:operationId,config:{provider:providerModel,options:{sandbox_mode:'read-only'}},
     });
+    await this.check(binding,'probe-read-only-codex');
+    this.checkHost(binding);
     ensureBinding(handle,binding);
     const snapshot=(await handle.refresh())?.agent;
     await this.check(binding,'probe-read-only-codex');
     this.checkHost(binding);
-    if (snapshot?.provider!=='codex' || snapshot.id!==handle.id ||
-        snapshot.workspaceId!==binding.workspaceId || !sameWorkspacePath(snapshot.cwd,binding.cwd)) {
-      throw new Error('PASEO_BINDING_MISMATCH');
-    }
+    ensureBinding(handle,binding);
+    ensureSnapshot(snapshot,handle,binding);
+    if (snapshot.provider!=='codex') throw new Error('PASEO_PROVIDER_MISMATCH');
     if (snapshot.options?.sandbox_mode!=='read-only') throw new Error('PASEO_SANDBOX_SETTING_UNVERIFIED');
     return {agentRecord:'observed',readOnlySetting:true,
       nativeHandle:nativeId(snapshot,'codex')===null ? 'unverified' : 'observed',
@@ -168,8 +179,14 @@ export class PaseoNative {
     this.checkHost(binding);
     ensureBinding(handle,binding);
     const provider = providerModel.slice(0,providerModel.indexOf('/'));
-    const snapshot = handle.current?.();
-    if (snapshot?.provider !== provider) throw new Error('PASEO_PROVIDER_MISMATCH');
+    // The cached create response alone can describe an old/forked record.
+    // Only the exact agent's subsequent daemon readback can bind the result.
+    const snapshot = (await handle.refresh())?.agent;
+    await this.check(binding,'create');
+    this.checkHost(binding);
+    ensureBinding(handle,binding);
+    ensureSnapshot(snapshot,handle,binding);
+    if (snapshot.provider !== provider) throw new Error('PASEO_PROVIDER_MISMATCH');
     if (snapshot.currentModeId !== approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
     return {agentId:handle.id,nativeThread:nativeId(snapshot,provider),run:binding.run,task:binding.task,peer:binding.peer,
       generation:binding.generation,providerModel,approvalMode,status:'workspace_bound'};
@@ -182,14 +199,13 @@ export class PaseoNative {
     this.checkHost(binding);
     const handle = this.client.agents.ref(binding.agentId);
     const snapshot = (await handle.refresh())?.agent;
-    if (!snapshot) throw new Error('PASEO_AGENT_MISSING');
-    ensureBinding(handle,binding);
-    if (snapshot.id!==binding.agentId || snapshot.workspaceId!==binding.workspaceId ||
-        !sameWorkspacePath(snapshot.cwd,binding.cwd)) throw new Error('PASEO_BINDING_MISMATCH');
-    const provider = binding.providerModel.slice(0,binding.providerModel.indexOf('/'));
-    if (snapshot.provider!==provider) throw new Error('PASEO_PROVIDER_MISMATCH');
     await this.check(binding,action);
     this.checkHost(binding);
+    if (!snapshot) throw new Error('PASEO_AGENT_MISSING');
+    ensureBinding(handle,binding);
+    ensureSnapshot(snapshot,handle,binding);
+    const provider = binding.providerModel.slice(0,binding.providerModel.indexOf('/'));
+    if (snapshot.provider!==provider) throw new Error('PASEO_PROVIDER_MISMATCH');
     const id=nativeId(snapshot,provider);
     return {handle,snapshot,status:id===null ? 'unverified' : id===binding.nativeThread ? 'same' : 'changed'};
   }
