@@ -34,7 +34,7 @@ class BotHandoffCliTests(unittest.TestCase):
                 return json.loads(proc.stdout)
 
             packet = ("--parent-run",parent,"--message-id","handoff","--payload-ref","private-ref",
-                      "--epoch","1","--expires",str(now+300))
+                      "--sender-epoch","1","--epoch","1","--expires",str(now+300))
             self.assertEqual(invoke("send",*packet)["error"],"SCOPE_DENIED")
             self.assertEqual(invoke("link",recipient="C")["error"],"SCOPE_DENIED")
             self.assertTrue(invoke("link")["result"]["linked"])

@@ -27,7 +27,7 @@ def _dispatch(bots, args, *, now):
             raise Rejected("SCOPE_DENIED")
         actor = Principal(source, frozenset({f"bot.wake@bot/{target}",f"bot.send@bot/{source}",f"read@run/{parent}"}))
         return bots.wake(actor, target, event, epoch=args.epoch, now=now, expires=args.expires,
-                         sender=source, parent_run=parent, payload_ref=payload, connection=db)
+                         sender=source, sender_epoch=args.sender_epoch, parent_run=parent, payload_ref=payload, connection=db)
 
 
 def main():
@@ -42,6 +42,7 @@ def main():
     send.add_argument("--parent-run", required=True)
     send.add_argument("--message-id", required=True)
     send.add_argument("--payload-ref", required=True, help="opaque local identifier, not a path or executable")
+    send.add_argument("--sender-epoch", type=int, required=True, help="verified generation of the sender before preparing the envelope")
     send.add_argument("--epoch", type=int, required=True, help="verified generation of the recipient")
     send.add_argument("--expires", type=int, required=True, help="UTC epoch seconds, no more than 15 minutes ahead")
     args = parser.parse_args()

@@ -156,7 +156,7 @@ class Bots:
         return hashlib.sha256(canonical([bot,event]).encode()).hexdigest()
 
     def wake(self, actor, bot, event, *, epoch, now, expires, sender=None, ancestors=None,
-             parent_run=None, payload_ref=None, requested_tools=(), connection=None):
+             parent_run=None, payload_ref=None, sender_epoch=None, requested_tools=(), connection=None):
         bot, event = identifier(bot), _key(event)
         _require(actor, "wake", bot)
         if type(epoch) is not int or type(now) is not int or type(expires) is not int or not 0 <= now < expires:
@@ -170,11 +170,13 @@ class Bots:
             if actor.subject != sender:
                 raise Rejected("SCOPE_DENIED")
             _require(actor, "send", sender)
-            if parent_run is None or payload_ref is None:
+            if parent_run is None or payload_ref is None or sender_epoch is None:
                 raise Rejected("MESSAGE_PROVENANCE_REQUIRED")
+            if type(sender_epoch) is not int or not 1 <= sender_epoch < 2**63:
+                raise Rejected("VALIDATION")
             parent_run, payload_ref = identifier(parent_run), identifier(payload_ref)
             self.store._authorize(actor, "read", "run/" + parent_run)
-        elif supplied_chain or parent_run is not None or payload_ref is not None:
+        elif supplied_chain or parent_run is not None or payload_ref is not None or sender_epoch is not None:
             raise Rejected("SCOPE_DENIED")
         event_hash = self._event_hash(bot, event)
         run = "bot-" + event_hash[:40]
@@ -182,10 +184,13 @@ class Bots:
             profile = self._profile(db, bot)
             chain = []
             if sender is not None:
-                if not self._profile(db, sender)["enabled"] or not db.execute(
+                source = self._profile(db, sender)
+                if not source["enabled"] or not db.execute(
                     "SELECT 1 FROM bot_links WHERE sender=? AND recipient=?", (sender, bot)
                 ).fetchone():
                     raise Rejected("SCOPE_DENIED")
+                if source["epoch"]!=sender_epoch:
+                    raise Rejected("STALE_SENDER_GENERATION")
                 parent = db.execute("""SELECT c.chain,a.state FROM bot_wakes w
                     JOIN bot_wake_causes c ON c.run=w.run
                     JOIN aggregates a ON a.stream=('run/' || w.run)
@@ -199,7 +204,7 @@ class Bots:
                     raise Rejected("CAUSE_CHAIN_MISMATCH")
             packet = {"epoch": epoch, "sender": sender, "chain": chain, "tools": needs, "expires": expires}
             if sender is not None:
-                packet.update(parent=parent_run, payloadRef=payload_ref)
+                packet.update(parent=parent_run, payloadRef=payload_ref, senderEpoch=sender_epoch)
             input_hash = hashlib.sha256(canonical(packet).encode()).hexdigest()
             if not set(needs) <= set(json.loads(profile["tools"])):
                 raise Rejected("POLICY_DENIED")

@@ -111,7 +111,7 @@ class BotTests(unittest.TestCase):
         self.bots.connect(self.owner, "B", "A")
         source = self.wake()["runId"]
         sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
-        message = {"epoch":1,"now":1,"expires":10,"sender":"A","parent_run":source,"payload_ref":"fixture-ref"}
+        message = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"parent_run":source,"payload_ref":"fixture-ref"}
         with self.assertRaisesRegex(Rejected, "^POLICY_DENIED$"):
             self.bots.wake(sender, "B", "outside-policy", **message, requested_tools=["read"])
         with self.assertRaisesRegex(Rejected, "^CAUSE_CHAIN_MISMATCH$"):
@@ -139,7 +139,7 @@ class BotTests(unittest.TestCase):
         self.bots.connect(self.owner, "A", "B")
         source = self.bots.wake(self.owner, "B", "start", epoch=1, now=1, expires=10)["runId"]
         sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
-        controls = {"epoch":1,"now":1,"expires":10,"sender":"A","payload_ref":"fixture-ref"}
+        controls = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"payload_ref":"fixture-ref"}
         with self.assertRaisesRegex(Rejected, "^MESSAGE_PROVENANCE_REQUIRED$"):
             self.bots.wake(sender, "B", "missing", **controls)
         with self.assertRaisesRegex(Rejected, "^MESSAGE_PARENT_UNAVAILABLE$"):
@@ -164,3 +164,22 @@ class BotTests(unittest.TestCase):
             db.execute("DELETE FROM bot_wake_causes WHERE run=?", (legacy,))
         rows = self.bots.history(self.owner, "A")["runs"]
         self.assertEqual([(row["run"],row["wakeOrigin"]) for row in rows], [(local,"local"),(legacy,"unknown")])
+
+    def test_sender_generation_fences_pending_handoff_through_restart(self):
+        self.bots.connect(self.owner,"A","B")
+        parent=self.wake()["runId"]
+        actor=Principal("A",frozenset({"bot.send@bot/A","bot.wake@bot/B","read@run/"+parent}))
+        packet={"epoch":1,"now":1,"expires":10,"sender":"A","parent_run":parent,"payload_ref":"fixture-ref"}
+        with self.assertRaisesRegex(Rejected,"^MESSAGE_PROVENANCE_REQUIRED$"):
+            self.bots.wake(actor,"B","queued",**packet)
+        self.bots.set_enabled(self.owner,"A",False,expected_epoch=1)
+        self.bots=Bots(Store(self.path))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.bots.wake(actor,"B","queued",**packet,sender_epoch=1)
+        self.bots.set_enabled(self.owner,"A",True,expected_epoch=2)
+        with self.assertRaisesRegex(Rejected,"^STALE_SENDER_GENERATION$"):
+            self.bots.wake(actor,"B","queued",**packet,sender_epoch=1)
+        self.assertEqual(self.bots.history(self.owner,"B")["consumed"],0)
+        fresh=self.bots.wake(actor,"B","fresh",**packet,sender_epoch=3)
+        self.assertEqual(self.bots.wake(actor,"B","fresh",**packet,sender_epoch=3),fresh)
+        self.assertEqual(self.bots.history(self.owner,"B")["consumed"],1)

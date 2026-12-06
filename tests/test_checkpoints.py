@@ -465,7 +465,7 @@ class CheckpointTests(unittest.TestCase):
         sender = Principal("A",frozenset({"bot.send@bot/A","bot.wake@bot/B","read@run/"+parent}))
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
             recovered.wake(sender,"B","blocked-link",epoch=restored_b["epoch"]+1,now=1,expires=10,
-                           sender="A",parent_run=parent,payload_ref="synthetic")
+                           sender="A",sender_epoch=restored_a["epoch"]+1,parent_run=parent,payload_ref="synthetic")
         self.assertEqual(self.store.path.read_bytes(),original)
 
     def test_replayed_webhook_after_restore_is_terminal_without_run_or_extra_budget(self):
