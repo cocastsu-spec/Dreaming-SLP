@@ -34,6 +34,8 @@ A trusted Runbox host can inspect one registered allocation with `Runbox.changes
 
 Runbox test execution requires matching Git registration and existing private runtime and temp directories. Allocation retry does not recreate missing runtime directories. Clean release retains runtime data and a local receipt, so an exact retry after restart does not repeat deletion. An interrupted release blocks new execution and removal until reconciliation, and a reappearing checkout is never removed from a cached receipt. This is worktree lifecycle handling, not process-tree cancellation or an OS sandbox.
 
+The local remote authority model supports session-only pairing for one exact Run via `Remote.pair(..., run=run_id)`. The same device cannot attach to another Run on the same host via a different route, and a Run-scoped pair cannot hold desktop-screen rights. Re-pairing to another Run invalidates old connections and denies unclaimed Stops; an in-flight Stop remains subject to exact host readback. Omitting `run` on an existing pair preserves its scope. Legacy host-wide pairs retain prior authority; explicitly passing `run=None` selects host-wide authority and is an administrator operation. These are persisted fixture guarantees, not a T3 connection, native Stop, or desktop effect.
+
 ### Account lease clock boundary
 
 An active reservation is bounded by its persisted issue time (inclusive)

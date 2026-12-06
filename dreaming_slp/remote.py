@@ -17,6 +17,7 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}\Z")
 _RIGHTS = frozenset({"session.view", "session.stop", "screen.view", "screen.input"})
 _TRANSPORTS = frozenset({"lan", "private", "relay"})
+_KEEP_RUN_SCOPE = object()
 
 
 def _id(value):
@@ -68,6 +69,8 @@ class Remote:
                 "CREATE TABLE IF NOT EXISTS remote_lease(host TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,device TEXT NOT NULL,connection TEXT NOT NULL,surface TEXT NOT NULL,focus_seq INTEGER NOT NULL,expires INTEGER NOT NULL,step INTEGER NOT NULL,active INTEGER NOT NULL)",
             ):
                 db.execute(sql)
+            if "run_scope" not in {row["name"] for row in db.execute("PRAGMA table_info(remote_pair)")}:
+                db.execute("ALTER TABLE remote_pair ADD COLUMN run_scope TEXT")
 
     @staticmethod
     def _allow(actor, host, permission):
@@ -109,9 +112,12 @@ class Remote:
                            "(SELECT id FROM remote_connection WHERE host=? AND route=?)",
                            (host, host, route))
 
-    def pair(self, actor, host, device, rights):
+    def pair(self, actor, host, device, rights, *, run=_KEEP_RUN_SCOPE):
+        """Bind session authority to a Run; omitted scope keeps an existing scope."""
         self._allow(actor, host, "admin")
         _id(device)
+        if run is not _KEEP_RUN_SCOPE and run is not None:
+            _id(run)
         if not isinstance(rights, (set, frozenset)) or not rights or not rights <= _RIGHTS:
             raise Rejected("VALIDATION")
         if (("screen.input" in rights and "screen.view" not in rights)
@@ -121,11 +127,18 @@ class Remote:
         with self.store.transaction() as db:
             self._get_host(db, host)
             existing = db.execute("SELECT * FROM remote_pair WHERE host=? AND device=?", (host, device)).fetchone()
-            if existing and existing["active"] and existing["rights"] == serialized:
+            if run is _KEEP_RUN_SCOPE:
+                run = existing["run_scope"] if existing else None
+            if run is not None and rights & {"screen.input", "screen.view"}:
+                raise Rejected("INVALID_GRANTS")
+            if (existing and existing["active"] and existing["rights"] == serialized
+                    and existing["run_scope"] == run):
                 return existing["epoch"]
             epoch = existing["epoch"] + 1 if existing else 1
-            db.execute("INSERT INTO remote_pair VALUES(?,?,?,?,1) ON CONFLICT(host,device) DO UPDATE SET "
-                       "epoch=excluded.epoch,rights=excluded.rights,active=1", (host, device, epoch, serialized))
+            db.execute("INSERT INTO remote_pair(host,device,epoch,rights,active,run_scope) "
+                       "VALUES(?,?,?,?,1,?) ON CONFLICT(host,device) DO UPDATE SET "
+                       "epoch=excluded.epoch,rights=excluded.rights,active=1,run_scope=excluded.run_scope",
+                       (host, device, epoch, serialized, run))
             self._disconnect_device(db, host, device)
             return epoch
 
@@ -168,6 +181,10 @@ class Remote:
             raise Rejected("SCOPE_DENIED")
         return row
 
+    @staticmethod
+    def _within_run(pair, run):
+        return pair["run_scope"] is None or pair["run_scope"] == run
+
     def routes(self, actor, host):
         with self.store.transaction() as db:
             self._device(db, actor, host, "session.view")
@@ -181,6 +198,8 @@ class Remote:
         _int(cursor)
         with self.store.transaction() as db:
             pair = self._device(db, actor, host, "session.view")
+            if not self._within_run(pair, target.run):
+                raise Rejected("SCOPE_DENIED")
             if self._get_host(db, host)["fingerprint"] != _fingerprint(authenticated_host):
                 raise Rejected("HOST_IDENTITY_MISMATCH")
             route_row = db.execute("SELECT healthy FROM remote_route WHERE host=? AND id=?",
@@ -209,6 +228,8 @@ class Remote:
                          (_id(key), host, actor.subject, pair["epoch"])).fetchone()
         if not row or not row["active"]:
             raise Rejected("CONNECTION_STALE")
+        if not self._within_run(pair, row["run"]):
+            raise Rejected("SCOPE_DENIED")
         if live:
             if row["active"] != 1:
                 raise Rejected("ROUTE_OFFLINE")
@@ -250,9 +271,9 @@ class Remote:
     def stop_status(self, actor, host, operation_id):
         with self.store.transaction() as db:
             pair = self._device(db, actor, host, "session.stop")
-            row = db.execute("SELECT state FROM remote_stop WHERE host=? AND id=? AND device=? AND epoch=?",
+            row = db.execute("SELECT state,run FROM remote_stop WHERE host=? AND id=? AND device=? AND epoch=?",
                              (host, _id(operation_id), actor.subject, pair["epoch"])).fetchone()
-            if row is None:
+            if row is None or not self._within_run(pair, row["run"]):
                 raise Rejected("NOT_FOUND")
             return {"operationId": operation_id, "state": row["state"]}
 
@@ -264,7 +285,8 @@ class Remote:
             if not row or row["state"] != "pending":
                 return None
             pair = db.execute("SELECT * FROM remote_pair WHERE host=? AND device=?", (host, row["device"])).fetchone()
-            if not pair or not pair["active"] or pair["epoch"] != row["epoch"] or "session.stop" not in json.loads(pair["rights"]):
+            if (not pair or not pair["active"] or pair["epoch"] != row["epoch"]
+                    or "session.stop" not in json.loads(pair["rights"]) or not self._within_run(pair, row["run"])):
                 db.execute("UPDATE remote_stop SET state='denied' WHERE host=? AND id=?", (host, operation_id))
                 return None
             if not self._current(db, row):

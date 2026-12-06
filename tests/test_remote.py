@@ -89,6 +89,42 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "STALE_TARGET"):
             self.remote.request_stop(self.mobile, "H", conn, "later")
 
+    def test_run_scoped_pairing_survives_reconnect_and_denies_neighbor(self):
+        neighbor = replace(self.target, run="Other")
+        self.remote.publish(self.owner, "H", neighbor, cursor=20)
+        rights = {"session.view", "session.stop"}
+        epoch = self.remote.pair(self.owner, "H", self.mobile.subject, rights, run="R")
+        lan = self.attach()
+        self.route("lan", healthy=False)
+        pending = self.remote.request_stop(self.mobile, "H", lan["connection"], "runStop")
+        self.remote = Remote(Store(self.path))
+        self.assertEqual(self.remote.pair(self.owner, "H", self.mobile.subject, rights), epoch)
+        relay = self.attach(route="relay")
+        self.assertEqual(relay["target"], lan["target"])
+        self.assertEqual(self.remote.request_stop(self.mobile, "H", relay["connection"], "runStop"), pending)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.remote.attach(self.mobile, "H", "relay", neighbor, authenticated_host=IDENTITY, cursor=5)
+        with self.assertRaisesRegex(Rejected, "INVALID_GRANTS"):
+            self.remote.pair(self.owner, "H", self.mobile.subject, CONTROL)
+        self.assertEqual(self.remote.pair(self.owner, "H", self.mobile.subject, rights, run="Other"), epoch + 1)
+        self.assertIsNone(self.remote.claim_stop(self.owner, "H", "runStop"))
+        with self.assertRaisesRegex(Rejected, "NOT_FOUND"):
+            self.remote.stop_status(self.mobile, "H", "runStop")
+        with self.assertRaisesRegex(Rejected, "CONNECTION_STALE"):
+            self.remote.request_stop(self.mobile, "H", relay["connection"], "late")
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.attach(route="relay")
+        fresh = self.remote.attach(self.mobile, "H", "relay", neighbor, authenticated_host=IDENTITY, cursor=5)
+        self.assertEqual(fresh["target"]["run"], "Other")
+
+    def test_legacy_pair_schema_preserves_existing_host_pairing(self):
+        store = Store(self.path)
+        with store.transaction() as db:
+            db.execute("ALTER TABLE remote_pair DROP COLUMN run_scope")
+        self.remote = Remote(store)
+        self.assertEqual(self.remote.pair(self.owner, "H", self.mobile.subject, CONTROL), 1)
+        self.assertEqual(self.attach()["target"]["run"], "R")
+
     def test_m09_t03_view_input_takeover_and_no_replay(self):
         viewer = self.attach(self.desktop)["connection"]
         control = self.attach()["connection"]
