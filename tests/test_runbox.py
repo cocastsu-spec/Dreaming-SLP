@@ -104,6 +104,44 @@ except RunboxError as exc:
         self.assertFalse((box.root/"new").exists())
         self.assertIn("incomplete",self.git("worktree","list","--porcelain"))
 
+    def test_restart_reconciles_only_the_exact_ready_checkout_without_replaying_setup(self):
+        crashed = subprocess.run([sys.executable,"-B","-c", """
+import os,sys
+from dreaming_slp.runbox import Runbox
+box=Runbox(sys.argv[1],sys.argv[2],max_active=1)
+box._publish_allocation=lambda *args: os._exit(37)
+box.allocate("ready",sys.argv[3])
+""",str(self.repo),str(self.box.root),self.commit],capture_output=True,timeout=10,check=False)
+        self.assertEqual(crashed.returncode,37,crashed.stderr)
+        box = Runbox(self.repo,self.box.root,max_active=1)
+        location = box.root/"ready"
+        work = location/"work"
+        before = self.git("worktree","list","--porcelain")
+        pending = (location/"allocation.ready").read_bytes()
+        self.assertFalse((location/"allocation.json").exists())
+        with self.assertRaisesRegex(RunboxError,"^ALLOCATION_CONFLICT$"):
+            box.reconcile_prepared_allocation("ready","0"*len(self.commit))
+        (work/"fixture-private").touch()
+        with self.assertRaisesRegex(RunboxError,"^ALLOCATION_RECONCILE_REQUIRED$"):
+            box.reconcile_prepared_allocation("ready",self.commit)
+        self.assertEqual((location/"allocation.ready").read_bytes(),pending)
+        self.assertTrue((work/"fixture-private").is_file())
+        (work/"fixture-private").unlink()
+        self.assertEqual(box.reconcile_prepared_allocation("ready",self.commit),work)
+        self.assertEqual(box.reconcile_prepared_allocation("ready",self.commit),work)
+        self.assertFalse((location/"allocation.ready").exists())
+        self.assertEqual((location/"allocation.json").read_bytes(),pending)
+        self.assertEqual(self.git("worktree","list","--porcelain"),before)
+        self.assertEqual(box.run_python("ready",["-c","from pathlib import Path; print(Path('seed').read_text())"]).stdout.strip(),"base")
+
+    def test_pending_receipt_without_ready_boundary_never_becomes_runnable(self):
+        work = self.box.allocate("pending",self.commit)
+        (work.parent/"allocation.json").replace(work.parent/"allocation.pending")
+        with self.assertRaisesRegex(RunboxError,"^ALLOCATION_RECONCILE_REQUIRED$"):
+            self.box.reconcile_prepared_allocation("pending",self.commit)
+        self.assertTrue((work.parent/"allocation.pending").is_file())
+        self.assertFalse((work.parent/"allocation.json").exists())
+
     def test_reparse_directory_metadata_is_rejected_before_resolution(self):
         flags = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
         with patch("dreaming_slp.runbox._optional_lstat", return_value=flags), \

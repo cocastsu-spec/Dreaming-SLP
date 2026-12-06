@@ -177,8 +177,8 @@ class Runbox:
             path.mkdir(mode=0o700)
         return path
 
-    def _allocation_receipt(self, location, key):
-        manifest = location / "allocation.json"
+    def _allocation_receipt(self, location, key, *, ready=False):
+        manifest = location / ("allocation.ready" if ready else "allocation.json")
         info = _optional_lstat(manifest)
         if info is None or not _plain_file(info) or info.st_size > 8192:
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
@@ -197,7 +197,10 @@ class Runbox:
         if any(_optional_lstat(location/name) is not None for name in ("release.pending","release.json")):
             raise RunboxError("RELEASE_RECONCILE_REQUIRED")
         prior = self._allocation_receipt(location,key)
-        work = location / "work"
+        self._verify_registered(location / "work")
+        return prior
+
+    def _verify_registered(self, work):
         if not work.is_dir() or work.resolve()!=work:
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
         common = _git(work,"rev-parse","--path-format=absolute","--git-common-dir")
@@ -207,7 +210,6 @@ class Runbox:
             item.startswith("worktree ") and Path(item[9:]).resolve()==work for item in entries
         ):
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
-        return prior
 
     def allocate(self, key, commit, *, tier="worktree", reuse=True):
         return self._allocate(key, commit, tier=tier, reuse=reuse)
@@ -271,9 +273,11 @@ class Runbox:
         manifest = location / "allocation.json"
         if not self._reserve_directory(location,key,commit,reuse):
             return work
+        git_started = False
         try:
             for name in ("data", "tmp"):
                 (location/name).mkdir(mode=0o700)
+            git_started = True
             _git(self.repo,"worktree","add","--detach",str(work),commit)
             if prepare is not None:
                 prepare(work)
@@ -283,16 +287,57 @@ class Runbox:
                 json.dump({"version":1,"key":key,"base":commit,"tier":tier,"repo":str(self.repo)},f,sort_keys=True)
                 f.flush()
                 os.fsync(f.fileno())
-            pending.replace(manifest)
+            if prepare is None:
+                # A complete plain checkout can be reconciled if interrupted
+                # after this atomic boundary and before the final receipt.
+                pending.replace(location/"allocation.ready")
+                self._publish_allocation(location,key,commit)
+            else:
+                # Never publish a restore by replaying plain allocation recovery.
+                pending.replace(manifest)
         except BaseException:
-            # Never dispose a recorded worktree after an uncertain Git operation.
-            for path in (location/"tmp",location/"data",location):
-                try:
-                    path.rmdir()
-                except OSError:
-                    pass
+            # Keep all pieces after an uncertain Git operation. Ready recovery
+            # relies on the exact existing checkout and its runtime dirs.
+            if not git_started:
+                for path in (location/"tmp",location/"data",location):
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
             raise
         return work
+
+    def _publish_allocation(self, location, key, expected_commit):
+        ready, manifest = location/"allocation.ready", location/"allocation.json"
+        work = location/"work"
+        with self._operation(location):
+            if any(_optional_lstat(location/name) is not None for name in (
+                    "release.pending","release.json","allocation.pending")):
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            if _optional_lstat(manifest) is not None:
+                if _optional_lstat(ready) is not None:
+                    raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+                if self._registered_allocation(location,key)["base"] != expected_commit:
+                    raise RunboxError("ALLOCATION_CONFLICT")
+                self._runtime_dirs(location)
+                return work
+            if self._allocation_receipt(location,key,ready=True)["base"] != expected_commit:
+                raise RunboxError("ALLOCATION_CONFLICT")
+            self._verify_registered(work)
+            self._runtime_dirs(location)
+            if self._retention_reason(work,expected_commit) is not None:
+                raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+            ready.replace(manifest)
+            return work
+
+    def reconcile_prepared_allocation(self, key, expected_commit):
+        """Promote a verified ready receipt without installing, cleaning, or creating anything."""
+        if not isinstance(expected_commit,str) or not _COMMIT.fullmatch(expected_commit):
+            raise RunboxError("PINNED_COMMIT_REQUIRED")
+        location = self._dir(key)
+        if _optional_lstat(location) is None:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        return self._publish_allocation(location,key,expected_commit)
 
     @staticmethod
     def _runtime_dirs(location):
