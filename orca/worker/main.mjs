@@ -52,10 +52,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
-    'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
+    'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
@@ -279,12 +279,13 @@ export function register(orca, cfg) {
     return row;
   }
   const taskIntentKey = run => 'portable.task-submit.v2.' + run;
-  async function taskContext(run, signal) {
-    const value = await bridge(cfg,run,'OwnerSnapshot',{taskSubmission:true},signal);
+  async function ownerStoreSnapshot(run, purpose, signal) {
+    const value = await bridge(cfg,run,'OwnerSnapshot',purpose,signal);
     if (value.stream !== 'run/' + run || typeof value.storeInstance !== 'string' ||
         !/^[a-f0-9]{32}$/.test(value.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
     return value;
   }
+  const taskContext = (run, signal) => ownerStoreSnapshot(run,{taskSubmission:true},signal);
   function taskPayload(input) {
     if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
         typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
@@ -700,23 +701,23 @@ export function register(orca, cfg) {
           !Number.isSafeInteger(input.generation) || input.generation < 1 ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           typeof input.peer !== 'string' || !ID.test(input.peer)) throw new Error('SCOPE_DENIED');
-      const snapshot = await bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
+      const snapshot = await ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
       const tasks = snapshot.state.tasks;
       const task = Object.hasOwn(tasks, input.taskId) ? tasks[input.taskId] : null;
       if (snapshot.stream !== 'run/' + input.run || snapshot.generation !== input.generation ||
           !task || task.peer !== input.peer || task.attempt !== input.attempt) throw new Error('STALE_PEER_TARGET');
       if (['STOPPING','STOPPED'].includes(task.status)) return {status:task.status,proof:task.stopProof};
       const payload = {taskId:input.taskId,peer:input.peer,attempt:input.attempt};
-      return (await bridge(cfg,input.run,'StopPeer',{key:'peer-stop-'+input.generation+'-'+input.taskId+'-'+input.attempt,
+      return (await bridge(cfg,input.run,'OwnerStopPeer',{storeInstance:snapshot.storeInstance,key:'peer-stop-'+input.generation+'-'+input.taskId+'-'+input.attempt,
         version:snapshot.sequence,generation:snapshot.generation,payload},ctx.signal)).data;
     })),
     orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const snapshot = await bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
+      const snapshot = await ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
       if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING',
         proof:snapshot.state.stopReceipt?.proof};
-      return (await bridge(cfg, input.run, 'StopRun', {key: 'stop-' + snapshot.generation,
+      return (await bridge(cfg, input.run, 'OwnerStopRun', {storeInstance:snapshot.storeInstance,key: 'stop-' + snapshot.generation,
         version: snapshot.sequence, generation: snapshot.generation, payload: {}}, ctx.signal)).data;
     })),
   ];

@@ -5,6 +5,7 @@ panel cannot select a principal, grants, process executable, or state path.
 """
 import argparse
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -173,7 +174,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         owner_only = action=="OwnerSnapshot"
         if not body:
             return store.snapshot(principal, stream, owner_only=owner_only)
-        if set(body) == {"taskSubmission"} and body["taskSubmission"] is True:
+        if ((set(body) == {"taskSubmission"} and body["taskSubmission"] is True) or
+                (owner_only and set(body) == {"stopPreflight"} and body["stopPreflight"] is True)):
             return store.snapshot(principal, stream, include_instance=True, owner_only=owner_only)
         raise Rejected("VALIDATION")
     if action in {"AttemptTimeline","OwnerAttemptTimeline"}:
@@ -201,6 +203,21 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         return Kernel(store).goal_progress(principal,run_id,owner_only=action=="OwnerGoalStatus")
     if action in {"Events","OwnerEvents"} and set(body) <= {"after", "limit"}:
         return store.events(principal, stream, owner_only=action=="OwnerEvents", **body)
+    if action in {"OwnerStopRun","OwnerStopPeer"}:
+        operation = action.removeprefix("Owner")
+        store._authorize(principal,operation,stream)
+        expected = body.get("storeInstance")
+        if (set(body) != {"version","generation","key","payload","storeInstance"} or
+                not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{32}",expected)):
+            raise Rejected("VALIDATION")
+        body = {key:value for key,value in body.items() if key!="storeInstance"}
+        with store.transaction() as db:
+            if expected != store.instance(db):
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            row = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+            if not row or json.loads(row["state"]).get("createdBy") != principal.subject:
+                raise Rejected("SCOPE_DENIED")
+            return Kernel(store).command(principal,run_id,operation,body,connection=db,settle_unsent_stop=True)
     if action not in OPERATIONS or action == "read":
         raise Rejected("UNSUPPORTED")
     if action == "RequestTask" and "storeInstance" in body:

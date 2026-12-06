@@ -294,3 +294,10 @@ The panel reads Run snapshots, goals, and event headers only for the
 recorded creator, checked in the same database snapshot. Stop preflight
 also uses the creator-scoped snapshot; existing Kernel role checks still
 apply when the stop is written. Event bodies stay out of the panel feed.
+
+An Orca Stop or Stop Peer write checks the exact preflight store identity
+and recorded creator again inside the write transaction. If a restore
+rotates the identity between the read and write, the old request is
+rejected even when the Run generation and event sequence are unchanged.
+The panel does not receive this private identity value or resend Stop
+automatically after a rejected or uncertain result.

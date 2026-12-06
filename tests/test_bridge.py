@@ -92,6 +92,49 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",
                                              (launch["effectId"],)).fetchone()),("fenced",None))
 
+    def test_owner_stop_requires_fresh_store_identity_and_creator_inside_write(self):
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.store import Principal, Store
+
+        self.command.extend(["--grant","StopRun@run/R","--grant","StopPeer@run/R"])
+        data = Path(self.command[self.command.index("--data")+1])
+        store = Store(data/"dreaming-slp.sqlite")
+        kernel = Kernel(store)
+        def issue(subject,name,version,payload):
+            return kernel.command(Principal(subject,frozenset({name+"@run/R"})),"R",name,
+                {"key":name,"version":version,"generation":1,"payload":payload})
+        issue("owner","CreateRun",0,{"lead":"lead","supervisor":"sup","objective":"fixture"})
+        issue("lead","AddTask",1,{"taskId":"job","criteria":["fixture"],
+                                  "contract":{"goal":"run","scope":"local","output":"receipt"}})
+        issue("lead","Assign",2,{"taskId":"job","peer":"peer","reviewer":"review","worktree":"box"})
+        old = self.request("OwnerSnapshot",{"stopPreflight":True})["result"]
+        self.assertNotIn("storeInstance",self.request("OwnerSnapshot",{})["result"])
+        body = {"key":"stop","version":3,"generation":1,
+                "payload":{"taskId":"job","peer":"peer","attempt":1},"storeInstance":old["storeInstance"]}
+        stop_run = {**body,"key":"stop-run","payload":{}}
+        self.assertEqual(self.request("OwnerStopRun",{k:v for k,v in stop_run.items() if k!="storeInstance"})["error"],
+                         "VALIDATION")
+        store.rotate_restored_instance(Principal("fixture",frozenset({"checkpoint.restore@system"})))
+        new = self.request("OwnerSnapshot",{"stopPreflight":True})["result"]
+        self.assertNotEqual(new["storeInstance"],old["storeInstance"])
+        self.assertEqual((new["sequence"],new["generation"]),(old["sequence"],old["generation"]))
+        self.assertEqual(self.request("OwnerStopPeer",body)["error"],"STORE_INSTANCE_CHANGED")
+        self.assertEqual(self.request("OwnerStopRun",stop_run)["error"],"STORE_INSTANCE_CHANGED")
+        self.assertEqual(self.request("OwnerSnapshot",{"stopPreflight":True})["result"],new)
+        body["storeInstance"] = new["storeInstance"]
+        stop_run["storeInstance"] = new["storeInstance"]
+        subject = self.command.index("--subject")+1
+        self.command[subject] = "lead"  # valid Kernel role, but not the panel owner
+        self.assertEqual(self.request("OwnerStopPeer",body)["error"],"SCOPE_DENIED")
+        self.assertEqual(self.request("OwnerStopRun",stop_run)["error"],"SCOPE_DENIED")
+        self.command[subject] = "owner"
+        result = self.request("OwnerStopPeer",body)
+        self.assertEqual(result["result"]["data"]["proof"],"UNSENT_LAUNCH")
+        self.assertEqual(self.request("OwnerStopPeer",body),result)
+        self.assertEqual(self.request("OwnerStopRun",stop_run)["error"],"VERSION_CONFLICT")
+        stop_run["version"] = result["result"]["sequence"]
+        self.assertEqual(self.request("OwnerStopRun",stop_run)["result"]["data"]["proof"],"NO_NATIVE_LAUNCH")
+
     def test_bot_memory_stdio_uses_host_grants_and_rechecks_source_on_open(self):
         from dreaming_slp.bots import Bots
         from dreaming_slp.memory import Memory
