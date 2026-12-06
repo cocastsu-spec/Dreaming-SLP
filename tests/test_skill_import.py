@@ -7,6 +7,7 @@ import unittest
 
 from dreaming_slp.skills import SkillRegistry
 from dreaming_slp.store import Principal, Rejected, Store
+from scripts.stage_orca import stage
 
 
 class LocalSkillImportTests(unittest.TestCase):
@@ -16,10 +17,14 @@ class LocalSkillImportTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.source = self.root / "source"
         self.source.mkdir()
-        self.store = Store(self.root / "dreaming-slp.sqlite")
+        self.data = self.root / "Dữ liệu riêng"
+        self.data.mkdir()
+        self.stage = self.root / "Orca thử"
+        stage(self.stage, self.data, Path(sys.executable))
+        self.store = Store(self.data / "dreaming-slp.sqlite")
         self.registry = SkillRegistry(self.store)
-        self.files = {"SKILL.md": b"See ./template.md and ./references/notes.txt\r\n",
-                      "template.md": "Mẫu cũ\r\n".encode(), "references/notes.txt": b"nested\n"}
+        self.files = {"SKILL.md": "See ./template.md and ./references/ghi chú.txt\r\n".encode(),
+                      "template.md": "Mẫu cũ\r\n".encode(), "references/ghi chú.txt": b"nested\n"}
         for name, doc in self.files.items():
             target = self.source / name
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -30,12 +35,13 @@ class LocalSkillImportTests(unittest.TestCase):
                          "requires":[],"trust":"untrusted","license":"MIT"}
 
     def invoke(self, manifest, *, expected=None):
-        command = [sys.executable,"-m","dreaming_slp.skill_import","--source-dir",str(self.source)]
+        command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.skill_import","--source-dir",str(self.source)]
         if expected is None:
             command += ["inspect"]
         else:
-            command += ["register","--data",str(self.root),"--scope","project","--expected-digest",expected]
-        proc = subprocess.run(command,input=json.dumps(manifest).encode(),capture_output=True,timeout=15)
+            command += ["register","--data",str(self.data),"--scope","project","--expected-digest",expected]
+        proc = subprocess.run(command,input=json.dumps(manifest).encode(),capture_output=True,timeout=15,
+                              cwd=self.stage / "runtime")
         self.assertIn(proc.returncode,(0,2),proc.stderr.decode("utf-8",errors="replace"))
         self.assertNotIn(str(self.source),proc.stdout.decode())
         return json.loads(proc.stdout)
