@@ -89,6 +89,53 @@ class WebhookRuntimeTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT count(*) FROM automation_occurrences").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 1)
 
+    def test_budget_edit_fences_pending_signed_events_without_reviving_replays(self):
+        with TemporaryDirectory() as temp:
+            db = Path(temp) / "fixture.sqlite"
+            secret = b"synthetic-epoch-fixture-key-only!"
+            now = 2_000_000_000
+            owner = Principal("owner", frozenset({"wake@bot/B", "bot.manage@bot/B", "bot.budget@bot/B",
+                                                  "bot.read@bot/B", "manage@trigger/hook"}))
+            ingress = Principal("ingress", frozenset({"ingress@trigger/hook"}))
+            worker = Principal("worker", frozenset({"wake@bot/B", "bot.wake@bot/B",
+                                                    "claim@trigger/hook", "dispatch@trigger/hook"}))
+
+            def gateway():
+                return LocalRuntime(db, resolve_webhook_secret=lambda ref: secret if ref == "key" else None)
+
+            def accept(app, event, instant):
+                body = ('{"id":"%s","type":"fixture","version":1}' % event).encode("ascii")
+                signed = f"dreaming-slp-webhook-v1\nhook\n{instant}\n".encode("ascii") + body
+                sig = "v1=" + hmac.new(secret, signed, sha256).hexdigest()
+                return app.automation.receive_webhook(ingress, "hook", body, now=instant,
+                                                       signed_at=instant, signature=sig)
+
+            app = gateway()
+            app.bots.create(owner, "B", "Local fixture", budget=1)
+            app.automation.save_webhook(owner, "hook", "B", "fixture", "key", now=now)
+            pending = accept(app, "before-policy", now)
+            self.assertEqual(pending["status"], "pending")
+            app.bots.set_budget(owner, "B", 2, expected_epoch=1)
+
+            receiver = gateway()
+            self.assertEqual(accept(receiver, "before-policy", now+1), pending)
+            runner = LocalRuntime(db)
+            fenced, = runner.drain_webhook(worker, "hook", "B", now=now+1)
+            self.assertEqual((fenced["wakeId"], fenced["status"], fenced["suppressReason"], fenced["runId"]),
+                             (pending["wakeId"], "suppressed", "wake_target_epoch_changed", None))
+            self.assertEqual(accept(receiver, "before-policy", now+2), fenced)
+            self.assertEqual(runner.drain_webhook(worker, "hook", "B", now=now+2), [])
+            self.assertEqual(runner.bots.history(owner, "B")["consumed"], 0)
+
+            current = accept(receiver, "after-policy", now+2)
+            self.assertNotEqual(current["wakeId"], fenced["wakeId"])
+            allowed, = runner.drain_webhook(worker, "hook", "B", now=now+2)
+            self.assertEqual((allowed["wakeId"], allowed["status"]), (current["wakeId"], "woken"))
+            self.assertEqual(accept(receiver, "after-policy", now+3), allowed)
+            history = runner.bots.history(owner, "B")
+            self.assertEqual((history["consumed"], history["runCount"]), (1, 1))
+            self.assertEqual([r["run"] for r in history["runs"]], [allowed["runId"]])
+
     def test_terminal_wake_denial_rolls_back_partial_bot_and_run_writes(self):
         from unittest.mock import patch
 
