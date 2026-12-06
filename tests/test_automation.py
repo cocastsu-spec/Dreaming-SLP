@@ -329,6 +329,10 @@ class AutomationTests(unittest.TestCase):
                          ("suppressed","wake_target_epoch_changed",None))
         self.assertEqual(runtime.deliver_wake(worker,claim,now=first+60),blocked)
         self.assertEqual(runtime.bots.history(owner,"B")["consumed"],0)
+        view,=runtime.automation.bot_schedules(owner,"B",now=first+1)
+        self.assertEqual(view["recentSuppressions"],[{"instant":first,"reason":"BOT_POLICY_CHANGED"}])
+        self.assertNotIn(claim.token,str(view))
+        self.assertNotIn(claim.wake_id,str(view))
         second=first+86400
         a.collect_due(self.scheduler,"schedule",now=second)
         claim2=a.claim(worker,"schedule",now=second)
@@ -347,4 +351,25 @@ class AutomationTests(unittest.TestCase):
         claim=runtime.automation.claim(worker,"schedule",now=first)
         result=runtime.deliver_wake(worker,claim,now=first)
         self.assertEqual((result["status"],result["suppressReason"]),("suppressed","wake_target_epoch_unknown"))
+        self.assertEqual(runtime.bots.history(owner,"B")["runCount"],0)
+
+    def test_schedule_suppression_summary_is_bounded_and_owner_scoped(self):
+        from dreaming_slp.runtime import LocalRuntime
+        runtime=LocalRuntime(self.path)
+        owner=Principal("owner",self.owner.grants | {"bot.manage@bot/B","bot.read@bot/B"})
+        worker=Principal(self.worker.subject,self.worker.grants | {"bot.wake@bot/B"})
+        runtime.bots.create(owner,"B","no budget fixture",budget=0)
+        first=self.schedule()[0].instant
+        for instant in (first+i*86400 for i in range(5)):
+            self.automation.collect_due(self.scheduler,"schedule",now=instant)
+            claim=self.automation.claim(worker,"schedule",now=instant)
+            self.assertEqual(runtime.deliver_wake(worker,claim,now=instant)["suppressReason"],"budget_exhausted")
+        view,=runtime.automation.bot_schedules(owner,"B",now=instant)
+        self.assertEqual(view["recentSuppressions"],
+            [{"instant":instant-i*86400,"reason":"BUDGET_EXHAUSTED"} for i in range(3)])
+        stranger=Principal("stranger",owner.grants)
+        self.assertEqual(runtime.automation.bot_schedules(stranger,"B",now=instant),[])
+        runtime.automation.set_bot_schedule_enabled(owner,"B","schedule",False,now=instant,expected_generation=1)
+        paused,=runtime.automation.bot_schedules(owner,"B",now=instant)
+        self.assertEqual(paused["recentSuppressions"],[])
         self.assertEqual(runtime.bots.history(owner,"B")["runCount"],0)

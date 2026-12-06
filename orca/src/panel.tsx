@@ -11,7 +11,8 @@ const pendingBot = atom<{bot: string, objective: string, budget: number} | null>
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null,
-  pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null}
+  pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
+  recentSuppressions?: {instant: number, reason: string}[]}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
   openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
@@ -573,6 +574,13 @@ const wakeOriginLabels: Record<string,string> = {schedule:'Theo lịch', webhook
 const botRunLabels: Record<string,string> = {OPEN:'Run đang mở', STOPPING:'Chờ xác nhận dừng',
   STOPPED:'Đã dừng', COMPLETED:'Đã hoàn thành', UNVERIFIED:'Chưa rõ trạng thái'}
 
+const suppressionLabels: Record<string,string> = {
+  BOT_PAUSED:'Bot đang tạm dừng', BUDGET_EXHAUSTED:'Hết lượt Run',
+  BOT_POLICY_CHANGED:'Cấu hình Bot đã đổi', BOT_POLICY_UNKNOWN:'Chưa xác minh cấu hình Bot',
+  RETRY_EXHAUSTED:'Đã hết số lần thử lại', RECOVERY_FENCED:'Đã chặn khi khôi phục',
+  UNVERIFIED:'Chưa xác minh lý do',
+}
+
 function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
@@ -624,6 +632,11 @@ function renderBot() {
         schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>
       {schedule.pendingCount > 0 || schedule.claimedCount > 0
         ? <Text>Chờ xử lý: {schedule.pendingCount} · Worker đã nhận: {schedule.claimedCount}</Text> : null}
+      {schedule.recentSuppressions?.length ? <Stack gap="sm">
+        <Text>Lần chặn gần nhất của lịch hiện tại (tối đa 3, UTC):</Text>
+        {schedule.recentSuppressions.map(({instant,reason}) =>
+          <Text key={instant}>{new Date(instant * 1000).toISOString()} · {suppressionLabels[reason] ?? suppressionLabels.UNVERIFIED}</Text>)}
+      </Stack> : null}
       {schedule.lastSkipped ? <Stack gap="sm">
         <Text>Đợt bỏ qua gần nhất: {schedule.lastSkipped.count} mốc, tối đa 3 mốc gần nhất (UTC).</Text>
         {schedule.lastSkipped.latestInstants.map(instant => <Text key={instant}>{new Date(instant * 1000).toISOString()}</Text>)}

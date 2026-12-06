@@ -20,6 +20,14 @@ _WEBHOOK_MAX_AGE = 300
 _TERMINAL_WAKE_DENIALS = {code.upper():code for code in ("bot_paused","budget_exhausted","recovery_event_fenced",
     "wake_target_epoch_unknown","wake_target_epoch_changed")}
 _TERMINAL_WAKE_REASONS = {*_TERMINAL_WAKE_DENIALS.values(), "delivery-expired"}
+_SCHEDULE_SUPPRESSION_LABELS = {
+    "bot_paused":"BOT_PAUSED",
+    "budget_exhausted":"BUDGET_EXHAUSTED",
+    "wake_target_epoch_changed":"BOT_POLICY_CHANGED",
+    "wake_target_epoch_unknown":"BOT_POLICY_UNKNOWN",
+    "retry-limit":"RETRY_EXHAUSTED",
+    "recovery_event_fenced":"RECOVERY_FENCED",
+}
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _SIGNATURE = re.compile(r"v1=[0-9a-f]{64}\Z")
@@ -182,6 +190,9 @@ class Automation:
                 db.execute("ALTER TABLE automation_occurrences ADD COLUMN target_epoch INTEGER")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_due
                 ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS automation_recent_suppressed
+                ON automation_occurrences(trigger_id,generation,instant DESC,event_key DESC)
+                WHERE state='suppressed'""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_run
                 ON automation_occurrences(run_id) WHERE state='woken'""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_bot_schedules
@@ -464,6 +475,11 @@ class Automation:
                   FROM automation_triggers t
                   WHERE t.target_bot=? AND t.owner=? AND t.kind='schedule'
                   ORDER BY t.id LIMIT 30""", (bot,actor.subject)).fetchall()
+            recent = {row["id"]: db.execute("""SELECT instant,suppress_reason
+                      FROM automation_occurrences
+                      WHERE trigger_id=? AND generation=? AND state='suppressed'
+                      ORDER BY instant DESC,event_key DESC LIMIT 3""",
+                      (row["id"],row["generation"])).fetchall() for row in rows}
         result = []
         for row in rows:
             rule = Daily(**json.loads(row["rule"]))
@@ -479,7 +495,10 @@ class Automation:
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
                            "timezone":rule.timezone,"missed":rule.missed,"next":future,
                            "pendingCount":row["pending"],"claimedCount":row["claimed"],
-                           "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None})
+                           "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None,
+                           "recentSuppressions":[{"instant":item["instant"],
+                               "reason":_SCHEDULE_SUPPRESSION_LABELS.get(item["suppress_reason"],"UNVERIFIED")}
+                               for item in recent[row["id"]]]})
         return result
 
     @staticmethod
