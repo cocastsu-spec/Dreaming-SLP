@@ -47,6 +47,7 @@ type GoalStatus = {run: string, sequence: number, generation: number, status: st
   acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
+  storeInstance: string,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
 const worktreeChanges = atom<WorktreeChanges | null>(null)
 type RetentionScope = Omit<WorktreeChanges, 'committed' | 'pending'>
@@ -190,7 +191,7 @@ async function selectRun(run: string) {
     tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   const changes = read(worktreeChanges)
-  if (changes && (changes.run !== run || changes.sequence !== snapshot.sequence || changes.generation !== snapshot.generation)) {
+  if (changes && (changes.run !== run || changes.storeInstance !== overview.storeInstance || changes.sequence !== snapshot.sequence || changes.generation !== snapshot.generation)) {
     set(worktreeChanges, null)
     set(worktreePage, 0)
   }
@@ -496,7 +497,8 @@ function renderRunOverview() {
       <Button disabled={read(busy)} onPress={() => void act(async () => {
         const selected = read(runOverview)
         if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
-            selected.generation !== view.generation || read(selectedRun) !== view.runId) return
+            selected.generation !== view.generation || !view.storeInstance ||
+            selected.storeInstance !== view.storeInstance || read(selectedRun) !== view.runId) return
         const revision = read(worktreeViewRevision) + 1
         set(worktreeChanges,null)
         set(worktreePage,0)
@@ -505,29 +507,32 @@ function renderRunOverview() {
         try {
           const result = await loadFileChanges({
             active,
-            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId}),
+            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId,storeInstance:view.storeInstance}),
             confirm: async () => {
               const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
               const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
               const task = confirmed.taskRows.find(t => t.taskId === row.taskId)
               if (!task || confirmed.sequence !== view.sequence || confirmed.generation !== view.generation ||
-                  task.attempt !== row.attempt) return null
+                  task.attempt !== row.attempt || confirmed.storeInstance !== view.storeInstance) return null
               return {run:confirmed.runId,taskId:task.taskId,sequence:confirmed.sequence,
+                storeInstance:confirmed.storeInstance,
                 generation:confirmed.generation,attempt:task.attempt}
             },
           })
           if (result && active()) set(worktreeChanges,result)
         } catch (error) {
           if (!active()) return
-          set(status,error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
+          set(status,error instanceof Error && ['STORE_INSTANCE_CHANGED','STALE_WORKTREE_READ'].includes(error.message)
+            ? 'Dữ liệu của Run đã đổi. Tải lại trước khi đọc file.'
+            : error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
             ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
             : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
         }
       })}>Xem file thay đổi</Button>
-      {renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
-        generation: view.generation, attempt: row.attempt})}
-      {row.attempt > 0 ? renderRetention({run:view.runId,taskId:row.taskId,sequence:view.sequence,
-        generation:view.generation,attempt:row.attempt}, view) : null}
+      {view.storeInstance ? renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
+        generation: view.generation, attempt: row.attempt, storeInstance: view.storeInstance}) : null}
+      {view.storeInstance && row.attempt > 0 ? renderRetention({run:view.runId,taskId:row.taskId,sequence:view.sequence,
+        generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}, view) : null}
       {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
       {row.dependencies.length ? <Text>Phụ thuộc: {row.dependencies.join(', ')}</Text> : null}
       {row.waitingOn.length ? <Text>Chưa được nghiệm thu: {row.waitingOn.join(', ')}</Text> : null}
@@ -614,12 +619,12 @@ function renderRetention(scope: RetentionScope, selection: ReturnType<typeof sum
       const {run, taskId} = scope
       const observation = await loadWorktreeRetention({
         active,
-        observe: () => plugin.request('dreaming.worktreeRetention',{run,taskId}),
+        observe: () => plugin.request('dreaming.worktreeRetention',{run,taskId,storeInstance:scope.storeInstance}),
         confirm: async () => {
           const latest = summarizeRun(await plugin.request('dreaming.snapshot',{run}),run,read(lastRunReceipt))
           const task = latest.taskRows.find(row => row.taskId === taskId)
           return task && latest.sequence === scope.sequence && latest.generation === scope.generation &&
-            task.attempt === scope.attempt ? scope : null
+            task.attempt === scope.attempt && latest.storeInstance === scope.storeInstance ? scope : null
         },
       })
       if (observation && active()) set(worktreeRetention,observation)

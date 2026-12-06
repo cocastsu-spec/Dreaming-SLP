@@ -215,7 +215,7 @@ test('Peer Stop checks current same-Run assignment after refresh without retarge
 
 test('File Changes can page past thirty without keeping files from a prior Run, Task, or attempt', async () => {
   const {fileChangesPage} = await import('../orca/src/activity.mjs');
-  const scope = {run:'A', taskId:'T', generation:3, sequence:20, attempt:2};
+  const scope = {run:'A', taskId:'T', generation:3, sequence:20, attempt:2, storeInstance:OWN_STORE};
   const committed = Array.from({length:31},(_,i)=>({path:'tệp '+i,status:'M'}));
   const pending = [{path:'chưa lưu',index:'?',workingTree:'?'}];
   const receipt = {...scope, committed, pending};
@@ -226,7 +226,7 @@ test('File Changes can page past thirty without keeping files from a prior Run, 
   assert.deepEqual(first.pending,pending);
   assert.deepEqual(second.committed,[committed[30]]);
   assert.deepEqual(second.pending,[]);
-  for (const diff of [{run:'B'},{taskId:'Q'},{generation:4},{sequence:21},{attempt:3}]) {
+  for (const diff of [{run:'B'},{taskId:'Q'},{generation:4},{sequence:21},{attempt:3},{storeInstance:'2'.repeat(32)}]) {
     assert.equal(fileChangesPage(receipt, {...scope,...diff}, 0), null);
   }
   assert.equal(fileChangesPage(receipt, scope, 2),null);
@@ -319,7 +319,7 @@ test('late File Changes replies cannot replace the second visit to an unchanged 
     const promise = new Promise(done => { resolve = done; });
     return {promise, resolve};
   };
-  const scope = run => ({run,taskId:'same-task',generation:1,sequence:99,attempt:1});
+  const scope = run => ({run,taskId:'same-task',generation:1,sequence:99,attempt:1,storeInstance:OWN_STORE});
   const receipt = (run, path) => ({...scope(run),committed:[],pending:[{path,index:'?',workingTree:'?'}]});
   const oldA = deferred(), oldB = deferred(), oldConfirmationA = deferred();
   let revision = 0, selection = null, display = null, confirmations = 0;

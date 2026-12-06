@@ -164,8 +164,7 @@ export function staleRunReceipt(receipt, requestedRun, error) {
 
 /** Page one already-authorized advisory observation, without a new Git read. */
 export function fileChangesPage(observation, scope, requestedPage) {
-  if (!observation || !scope || !['run','taskId','generation','sequence','attempt'].every(
-      key => observation[key] === scope[key]) ||
+  if (!matchesWorktreeRetention(observation,scope) ||
       !Array.isArray(observation.committed) || !Array.isArray(observation.pending) ||
       !Number.isSafeInteger(requestedPage) || requestedPage < 0) return null;
   const size = 30;
@@ -199,7 +198,8 @@ export function loadFileChanges(request) {
 }
 
 export function matchesWorktreeRetention(row, scope) {
-  return !!row && !!scope && ['run','taskId','attempt','generation','sequence'].every(key=>row[key]===scope[key]);
+  return !!row && !!scope && !!verifiedInstance(scope.storeInstance) &&
+    ['run','taskId','attempt','generation','sequence','storeInstance'].every(key=>row[key]===scope[key]);
 }
 
 export function loadWorktreeRetention(request) {

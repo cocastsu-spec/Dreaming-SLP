@@ -484,11 +484,14 @@ export function register(orca, cfg) {
     }),
     orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,taskId' ||
+          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.run,'WorktreeChanges',{taskId:input.taskId},ctx.signal);
-      if (result?.run !== input.run || result.taskId !== input.taskId || !Number.isSafeInteger(result.sequence) ||
+      const result = await bridge(cfg,input.run,'WorktreeChanges',{taskId:input.taskId,storeInstance:input.storeInstance},ctx.signal);
+      checkContext(ctx);
+      if (result?.run !== input.run || result.taskId !== input.taskId ||
+          result.storeInstance !== input.storeInstance || !Number.isSafeInteger(result.sequence) ||
           !Number.isSafeInteger(result.generation) || result.generation < 1 ||
           !Number.isSafeInteger(result.attempt) || result.attempt < 1 ||
           !Array.isArray(result.pending) || !Array.isArray(result.committed)) throw new Error('INVALID_BRIDGE_RESPONSE');
@@ -496,10 +499,11 @@ export function register(orca, cfg) {
     }),
     orca.panels.handle('dreaming.worktreeRetention', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,taskId' ||
+          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.run,'WorktreeRetention',{taskId:input.taskId},ctx.signal);
+      const result = await bridge(cfg,input.run,'WorktreeRetention',{taskId:input.taskId,storeInstance:input.storeInstance},ctx.signal);
       checkContext(ctx);
       const reasons = new Map([
         ['retained',new Set(['worktree_operation_active_or_uncertain','worktree_head_changed',
@@ -509,7 +513,8 @@ export function register(orca, cfg) {
         ['released',new Set(['data_preserved_by_policy'])],
       ]);
       if (result?.run !== input.run || result.taskId !== input.taskId ||
-          Object.keys(result).sort().join() !== 'attempt,generation,reason,run,sequence,status,taskId' ||
+          result.storeInstance !== input.storeInstance ||
+          Object.keys(result).sort().join() !== 'attempt,generation,reason,run,sequence,status,storeInstance,taskId' ||
           ![result.generation,result.sequence,result.attempt].every(value=>Number.isSafeInteger(value) && value>0) ||
           !reasons.get(result.status)?.has(result.reason)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;

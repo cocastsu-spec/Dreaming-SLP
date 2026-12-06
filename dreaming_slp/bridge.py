@@ -170,13 +170,16 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 principal, actor, run_id, body["taskId"], observe)
         return Kernel(store).supervisor_overview(principal,run_id,body)
     if action in WORKTREE_READS:
-        if set(body) != {"taskId"}:
+        if (set(body) not in ({"taskId"},{"taskId","storeInstance"}) or
+                ("storeInstance" in body and (not isinstance(body["storeInstance"],str) or
+                 not re.fullmatch(r"[a-f0-9]{32}",body["storeInstance"])))):
             raise Rejected("VALIDATION")
         store._authorize(principal,action,stream)
         if runbox_host is None:
             raise Rejected("WORKTREE_HOST_UNCONFIGURED")
         from .worktree_changes import task_changes
-        return task_changes(store,principal,run_id,body["taskId"],runbox_host,retention=action=="WorktreeRetention")
+        return task_changes(store,principal,run_id,body["taskId"],runbox_host,retention=action=="WorktreeRetention",
+                            expected_instance=body.get("storeInstance"))
     if action == "McpPeerTools":
         if set(body) != {"taskId"}:
             raise Rejected("VALIDATION")

@@ -316,6 +316,8 @@ with socket.socket() as listener:
                 request("B")
             with self.assertRaisesRegex(Rejected,"VALIDATION"):
                 request("A",worktreeRef="right")
+            with self.assertRaisesRegex(Rejected,"STORE_INSTANCE_CHANGED"):
+                request("A",storeInstance="0"*32)
             observe.assert_not_called()
             result = request("A")
             observe.assert_called_once_with("left")

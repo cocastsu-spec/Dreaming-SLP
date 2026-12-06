@@ -28,13 +28,15 @@ def _read_assignment(store, viewer, stream, task_id):
         return (row["generation"],row["version"],task["attempt"],ref,store.instance(db))
 
 
-def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False):
+def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False, expected_instance=None):
     """The authenticated adapter chooses runbox; identifiers never select an arbitrary path."""
     stream = "run/" + identifier(run_id)
     task_id = identifier(task_id)
     store._authorize(viewer, "WorktreeRetention" if retention else "WorktreeChanges", stream)
     before = _read_assignment(store, viewer, stream, task_id)
-    generation,sequence,attempt,ref,_ = before
+    generation,sequence,attempt,ref,instance = before
+    if expected_instance is not None and expected_instance != instance:
+        raise Rejected("STORE_INSTANCE_CHANGED")
     try:
         result = runbox.retention(ref) if retention else runbox.changes(ref)
     except RunboxError as error:
@@ -46,4 +48,4 @@ def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False):
     if _read_assignment(store,viewer,stream,task_id) != before:
         raise Rejected("STALE_WORKTREE_READ")
     return {**result, "run":run_id,"taskId":task_id,"generation":generation,
-            "sequence":sequence,"attempt":attempt}
+            "sequence":sequence,"attempt":attempt,"storeInstance":instance}

@@ -150,3 +150,9 @@ owner's snapshot: a restore that reuses the same IDs still invalidates the old
 control. The fixture verifies that the stale request leaves the restored Task
 unchanged, and that a fresh exact request can stop an unsent launch. The fixture
 does not measure native Stop latency or certify the installed GUI.
+
+Files Changed and Worktree Retention from the panel bind each observation to the
+database instance in the selected Run snapshot. A replaced database with the
+same sequence, generation and attempt does not reuse an old observation. The
+stale token is rejected before reading Git; the panel also rejects an older
+observation if the database was replaced before its confirmation read.
