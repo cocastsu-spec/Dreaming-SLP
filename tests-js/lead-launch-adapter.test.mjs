@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 
 import {launchLeadOnce} from '../orca/worker/lead-launch-adapter.mjs';
+import {createLocalLeadController} from '../orca/worker/main.mjs';
 
 const plan={run:'R',generation:1,lead:'lead',launchId:'launch-id',runtimeId:'fixture-runtime',
   projectId:'project',workspaceId:'identity:workspace',agent:'codex',hostId:'local'};
@@ -33,7 +34,8 @@ async function journalFixture(t) {
     acknowledge:(target,terminalId)=>run(adapter,'OrcaLeadAcknowledge',{...target,terminalId}),
     register:binding=>run(adapter,'OrcaLeadRegister',binding),
   });
-  return {reopen,resolve:()=>run(owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),
+  const python=execFileSync(process.env.TEST_PYTHON??'python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  return {cfg:{python,source:process.cwd(),data:dir},reopen,resolve:()=>run(owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),
     owner,adapter,run};
 }
 
@@ -46,6 +48,8 @@ function host({launch=()=>({terminalId:agent.terminalId}),list=()=>[agent],works
       if (method==='agent.launch') return launch();
       if (method==='agents.list') return {agents:list()};
       if (method==='workspace.list') return {workspaces:workspaces(),truncated:false};
+      if (method==='terminal.focus') return {focused:true};
+      if (method==='workspace.readContext') return {workspaceId:workspace.id,terminals:[{id:agent.terminalId}]};
       throw new Error('unexpected operation');
     }}};
 }
@@ -110,4 +114,44 @@ test('trusted stdio requires both scopes and exact local identity before recordi
   const notOwner=['--subject','foreign','--grant','orca.launch.focus@run/R'];
   assert.throws(()=>file.run(notOwner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),/^Error: SCOPE_DENIED$/);
   assert.equal(file.reopen().begin(plan),'SEND_ONCE');
+});
+
+test('local controller launches then focuses exact pane, but a prepared control cannot cross runtime',async t=>{
+  const file=await journalFixture(t);
+  const orca=host();
+  let authority={run:plan.run,hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan};
+  const lookup=run=>run===authority.run ? authority : null;
+  const first=createLocalLeadController(orca,file.cfg,lookup);
+  assert.deepEqual(await first.launch({run:'R',runtimeId:plan.runtimeId}),result('UNAVAILABLE'));
+  assert.deepEqual(orca.calls,[]);
+  assert.deepEqual(await first.launch('R'),result('PANE_BINDING_RECORDED'));
+  const restarted=createLocalLeadController(orca,file.cfg,lookup);
+  assert.deepEqual(await restarted.launch('R'),result('PANE_BINDING_RECORDED'));
+  assert.equal(orca.calls.filter(([operation])=>operation==='agent.launch').length,1);
+  const jump=await restarted.prepareFocus('R');
+  assert.equal(typeof jump,'function');
+  assert.deepEqual(await jump(),{status:'WORKSPACE_CONFIRMED',exactPaneReadback:'NOT_AVAILABLE'});
+  assert.equal(orca.calls.filter(([operation])=>operation==='terminal.focus').length,1);
+  authority={...authority,runtimeId:'replacement-runtime'};
+  assert.deepEqual(await jump(),{status:'UNAVAILABLE',exactPaneReadback:'NOT_AVAILABLE'});
+  assert.equal(await restarted.prepareFocus('R'),null);
+  assert.equal(orca.calls.filter(([operation])=>operation==='terminal.focus').length,1);
+});
+
+test('local controller refuses remote or unverified scopes before asking Orca to launch',async t=>{
+  const file=await journalFixture(t);
+  const orca=host();
+  const denied=[
+    null,
+    {run:'R',hostId:'remote',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
+    {run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:'other-runtime',plan},
+    {run:'neighbor',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
+    {run:'R',hostId:'local',owner:'wrong-owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
+  ];
+  for(const scope of denied){
+    const local=createLocalLeadController(orca,file.cfg,()=>scope);
+    assert.deepEqual(await local.launch('R'),result('UNAVAILABLE'));
+    assert.equal(await local.prepareFocus('R'),null);
+  }
+  assert.deepEqual(orca.calls,[]);
 });

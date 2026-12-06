@@ -228,6 +228,17 @@ class OrcaLaunchRegistry:
             db.execute("UPDATE orca_lead_launch_intents SET released=1 WHERE launch_id=? AND instance=?",
                        (launch.launch_id,self.store.instance(db)))
 
+    def check_owner_plan(self, actor, intent):
+        if not isinstance(intent, OrcaLaunchIntent):
+            raise Rejected("ORCA_LAUNCH_INVALID")
+        self.store._authorize(actor,"orca.launch.focus","run/"+intent.run)
+        with self.store.transaction() as db:
+            _, state = self._current(db,intent.run)
+            if actor.subject != state.get("createdBy"):
+                raise Rejected("SCOPE_DENIED")
+            self._require_current(db,intent)
+            return True
+
     def resolve(self, actor, run, runtime_id):
         run, runtime_id = _check_id(run), _check_id(runtime_id)
         self.store._authorize(actor,"orca.launch.focus","run/"+run)

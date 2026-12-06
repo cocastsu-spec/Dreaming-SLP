@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { focusLeadPane } from './lead-focus.mjs';
+import { launchLeadOnce } from './lead-launch-adapter.mjs';
 
 const ID = /^[a-z0-9_-]{1,80}$/i;
 const SERVER_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?$/;
@@ -101,6 +103,80 @@ async function pythonJson(cfg, args, input, signal, timeout, validate) {
       try {done(validate(message));} catch (err) {fail(err);}
     });
     child.stdin.end(input);
+  });
+}
+
+/**
+ * Host-only composition; deliberately not registered as a panel handler.
+ * The caller supplies an authenticated local runtime/scope lookup. Neither
+ * the renderer nor process environment may assert a runtime identity.
+ */
+export function createLocalLeadController(orca,cfg,readAuthority) {
+  if (typeof readAuthority !== 'function' ||
+      ![cfg?.python,cfg?.source,cfg?.data].every(p=>typeof p==='string' && isAbsolute(p))) {
+    throw new Error('INVALID_RUNTIME_CONFIG');
+  }
+  const runtime = Object.freeze({python:cfg.python,source:cfg.source,data:cfg.data});
+  const unavailable = {status:'UNAVAILABLE'};
+  const validId = value => typeof value === 'string' && ID.test(value);
+  const validRuntime = value => typeof value === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}(?![\s\S])/u.test(value);
+  async function readScope(run) {
+    if (!validId(run)) return null;
+    const got = await readAuthority(run);
+    if (got?.run !== run || got.hostId !== 'local' || !validId(got.owner) ||
+        !validId(got.hostSubject) || !validRuntime(got.runtimeId)) return null;
+    return {run,owner:got.owner,hostSubject:got.hostSubject,runtimeId:got.runtimeId,plan:got.plan};
+  }
+  async function sameScope(scope) {
+    const current = await readScope(scope.run);
+    return current && ['owner','hostSubject','runtimeId'].every(key=>current[key]===scope[key]) ? current : null;
+  }
+  function call(scope,operation,body,record) {
+    const stream='run/'+scope.run;
+    const args=[...PYTHON_FLAGS,'-m','dreaming_slp.bridge','--data',runtime.data,
+      '--subject',record ? scope.hostSubject : scope.owner,
+      '--grant',(record ? 'orca.launch.record@' : 'orca.launch.focus@')+stream];
+    if (record) args.push('--grant','orca.launch.record@host/local');
+    const input=JSON.stringify({schemaVersion:1,stream,operation,body})+'\n';
+    if (Buffer.byteLength(input)>64*1024) throw new Error('TOO_LARGE');
+    return pythonJson(runtime,args,input,undefined,15000,response=>{
+      if (response?.ok!==true) throw new Error('LEAD_JOURNAL_UNAVAILABLE');
+      return response.result;
+    });
+  }
+  return Object.freeze({
+    async launch(run) {
+      try {
+        const scope=await readScope(run);
+        if (!scope) return {...unavailable};
+        const matchingPlan = current => current?.plan?.runtimeId === scope.runtimeId &&
+          current.plan.hostId === 'local' && current.plan.run === run ? current.plan : null;
+        return await launchLeadOnce(orca,matchingPlan(scope),{
+          resolvePlan:async ()=>{
+            const plan=matchingPlan(await sameScope(scope));
+            return plan && await call(scope,'OrcaLeadCheckOwner',plan,false)===true ? plan : null;
+          },
+          journal:{
+            begin:body=>call(scope,'OrcaLeadBegin',body,true),
+            readAck:body=>call(scope,'OrcaLeadReadAck',body,true),
+            acknowledge:(body,terminalId)=>call(scope,'OrcaLeadAcknowledge',{...body,terminalId},true),
+            register:body=>call(scope,'OrcaLeadRegister',body,true),
+          },
+        });
+      } catch { return {...unavailable}; }
+    },
+    async prepareFocus(run) {
+      try {
+        const scope=await readScope(run);
+        if (!scope) return null;
+        const current=async()=>await sameScope(scope) ?
+          call(scope,'OrcaLeadResolve',{runtimeId:scope.runtimeId},false) : null;
+        const binding=await current();
+        return binding?.run===run && binding.runtimeId===scope.runtimeId && binding.hostId==='local' ?
+          ()=>focusLeadPane(orca,binding,current) : null;
+      } catch { return null; }
+    },
   });
 }
 

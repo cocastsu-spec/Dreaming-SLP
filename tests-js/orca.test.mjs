@@ -21,7 +21,7 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   assert.deepEqual(await readdir(data), []);
   const cfg = {python:process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
     {encoding:'utf8'}).trim(), data, source:process.cwd()};
-  for (const op of ['OrcaLeadBegin','OrcaLeadAcknowledge','OrcaLeadReadAck','OrcaLeadRegister','OrcaLeadResolve']) {
+  for (const op of ['OrcaLeadBegin','OrcaLeadAcknowledge','OrcaLeadReadAck','OrcaLeadRegister','OrcaLeadResolve','OrcaLeadCheckOwner']) {
     assert.equal(routes.has('dreaming.'+op),false);
     await assert.rejects(bridge(cfg,'R',op,{}),/^Error: UNSUPPORTED$/);
   }

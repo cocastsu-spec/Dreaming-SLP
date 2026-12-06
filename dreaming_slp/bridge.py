@@ -26,7 +26,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
                   "BotScheduleSave": "bot.manage"}
 
 
-ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve"}
+ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
 
 
 def _orca_launch(store, principal, run, operation, body):
@@ -42,8 +42,11 @@ def _orca_launch(store, principal, run, operation, body):
         row = OrcaLaunchRegistry(store).resolve(principal, run, body["runtimeId"])
         return row.focus_binding() if row else None
 
-    store._authorize(principal, "orca.launch.record", stream)
-    store._authorize(principal, "orca.launch.record", "host/local")
+    if operation == "OrcaLeadCheckOwner":
+        store._authorize(principal, "orca.launch.focus", stream)
+    else:
+        store._authorize(principal, "orca.launch.record", stream)
+        store._authorize(principal, "orca.launch.record", "host/local")
     core = ("run", "generation", "lead", "launchId", "runtimeId")
     if body.get("run") != run or body.get("hostId") != "local":
         raise Rejected("SCOPE_DENIED")
@@ -60,6 +63,8 @@ def _orca_launch(store, principal, run, operation, body):
     if operation == "OrcaLeadRegister":
         return registry.register(principal, OrcaLeadLaunch(*args), require_ack=True)
     intent = OrcaLaunchIntent(*args)
+    if operation == "OrcaLeadCheckOwner":
+        return registry.check_owner_plan(principal,intent)
     if operation == "OrcaLeadBegin":
         return registry.begin(principal, intent)
     if operation == "OrcaLeadAcknowledge":
