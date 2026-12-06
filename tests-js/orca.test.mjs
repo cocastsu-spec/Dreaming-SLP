@@ -668,16 +668,22 @@ else:
 
 test('local Codex diagnostics cannot promote native features from transport', () => {
   const now = 1_900_000_000;
-  const supported = providerDiagnostics({transport:'initialized',ephemeralStart:'verified'},now).profiles[0];
+  const supported = providerDiagnostics({transport:'initialized',ephemeralStart:'verified',isolatedProfile:'empty_verified'},now).profiles[0];
   assert.equal(supported.observedAt,now);
   assert.equal(supported.capabilities.transport.state,'supported');
   assert.equal(supported.capabilities.ephemeralStart.state,'supported');
   for (const k of ['launch','identity','send','stop','nativeChild','usage','sameThreadResume','modelEffort']) {
     assert.deepEqual(supported.capabilities[k],{state:'unknown',source:null,reason:'not_tested'});
   }
-  const blocked = providerDiagnostics({transport:'initialized',ephemeralStart:'sandbox_unavailable'},now).profiles[0];
+  const blocked = providerDiagnostics({transport:'initialized',ephemeralStart:'sandbox_unavailable',isolatedProfile:'empty_verified'},now).profiles[0];
   assert.equal(blocked.capabilities.ephemeralStart.state,'degraded');
   assert.equal(blocked.capabilities.ephemeralStart.reason,'sandbox_unavailable');
+  assert.equal(supported.isolatedProfile,'empty_verified');
+  const wrongHome = providerDiagnostics({transport:'initialized',ephemeralStart:'verified',
+    isolatedProfile:'home_unconfirmed'},now).profiles[0];
+  assert.equal(wrongHome.isolatedProfile,'home_unconfirmed');
+  assert.equal(wrongHome.capabilities.ephemeralStart.state,'unknown');
+  assert.equal(wrongHome.capabilities.identity.state,'unknown');
 });
 
 test('Task submission survives worker restart before send and after commit without a duplicate', async t => {

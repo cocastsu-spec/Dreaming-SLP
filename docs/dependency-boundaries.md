@@ -138,3 +138,11 @@ notifications and elapsed reset clocks only trigger a new read. The pinned
 `codex app-server generate-json-schema --out <isolated-directory>` without
 account access. Schema or fixture checks do not verify live usage or wake a
 native Peer.
+
+The credential-free Codex diagnostics first verify the App Server's reported
+home matches the disposable profile. That profile uses file-only credential
+storage, and a local `account/read` with `refreshToken: false` must confirm
+that no account is present before a read-only ephemeral thread is attempted.
+A wrong home, an unexpected account, or an inconclusive reply stops the probe.
+The panel separates this empty-profile check from authentication of a real
+account. The probe does not log in, run a turn, or verify continuation.

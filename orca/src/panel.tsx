@@ -151,7 +151,7 @@ const quotaPolicyBlocks: Record<string,string> = {
 
 type ProviderCell = {state:string, source:string | null, reason:string}
 const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
-  observedVersion: string | null, versionPin: string}[]>([])
+  observedVersion: string | null, versionPin: string, isolatedProfile: string}[]>([])
 
 type MemoryPreview = {record_id: string, subject: string, source_id: string, source_revision: number,
   effective_at: number, snippet: string, conflict: boolean}
@@ -441,6 +441,9 @@ export default function Panel() {
       {profile.observedAt !== null ? <Text>Thời điểm kiểm tra: {new Date(profile.observedAt * 1000).toLocaleString()}</Text> : null}
       <Text>Kết nối: {profile.capabilities.transport.state === 'unknown' ? 'Chưa xác minh' : profile.capabilities.transport.reason}</Text>
       <Text>Phiên tạm: {profile.capabilities.ephemeralStart.state === 'unknown' ? 'Chưa xác minh' : profile.capabilities.ephemeralStart.reason}</Text>
+      {profile.isolatedProfile === 'empty_verified' ? <Text>Đã kiểm tra hồ sơ thử trống, không dùng tài khoản thật.</Text> :
+        ['home_unconfirmed','account_unconfirmed'].includes(profile.isolatedProfile) ?
+          <Text>Không xác minh được hồ sơ thử trống. Không tạo phiên thử.</Text> : null}
       <Text>Tài khoản, lượng sử dụng và agent con: chưa xác minh.</Text>
     </Stack>)}
     {renderQuota()}

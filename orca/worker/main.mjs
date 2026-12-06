@@ -8,6 +8,7 @@ import { launchLeadOnce } from './lead-launch-adapter.mjs';
 const ID = /^[a-z0-9_-]{1,80}$/i;
 const SERVER_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?$/;
 const VERSION_PINS = new Set(['unconfigured','matched','mismatch','unverifiable']);
+const ISOLATED_PROFILES = new Set(['not_tested','empty_verified','home_unconfirmed','account_unconfirmed']);
 const PANEL = 'slp-control';
 const KEY = 'portable.runs.v1';
 const CREATE_KEY = 'portable.run-create.v1';
@@ -212,12 +213,14 @@ export async function probeCodex(cfg, signal) {
       'verified','unconfirmed','timeout','invalid_transport']);
     if (!reply || !state.has(reply.transport) || !state.has(reply.ephemeral_start) ||
         reply.provider_auth !== 'not_tested' || reply.native_turn !== 'not_tested' ||
+        !ISOLATED_PROFILES.has(reply.isolated_profile) || (reply.ephemeral_start !== 'not_tested' &&
+          (reply.transport !== 'initialized' || reply.isolated_profile !== 'empty_verified')) ||
         !VERSION_PINS.has(reply.version_pin) || (reply.observed_version !== null &&
           (typeof reply.observed_version !== 'string' || !SERVER_VERSION.test(reply.observed_version)))) {
       throw new Error('INVALID_BRIDGE_RESPONSE');
     }
     return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start,
-      observedVersion:reply.observed_version,versionPin:reply.version_pin};
+      observedVersion:reply.observed_version,versionPin:reply.version_pin,isolatedProfile:reply.isolated_profile};
   });
 }
 
@@ -236,14 +239,15 @@ export function providerDiagnostics(codex, observedAt = null) {
     if (configured) {
       capabilities.transport = {state:transport === 'initialized' ? 'supported' : 'degraded',
         source:'codex_app_server_probe',reason:transport};
-      if (codex.ephemeralStart !== 'not_tested') {
+      if (codex.isolatedProfile === 'empty_verified' && codex.ephemeralStart !== 'not_tested') {
         capabilities.ephemeralStart = {state:codex.ephemeralStart === 'verified' ? 'supported' : 'degraded',
           source:'codex_app_server_probe',reason:codex.ephemeralStart};
       }
     }
     return {provider,state,observedAt:configured ? observedAt : null,capabilities,
       observedVersion:configured ? codex.observedVersion ?? null : null,
-      versionPin:configured ? codex.versionPin ?? 'unconfigured' : 'unconfigured'};
+      versionPin:configured ? codex.versionPin ?? 'unconfigured' : 'unconfigured',
+      isolatedProfile:configured && ISOLATED_PROFILES.has(codex.isolatedProfile) ? codex.isolatedProfile : 'not_tested'};
   })};
 }
 

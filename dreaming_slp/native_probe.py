@@ -27,6 +27,7 @@ class Probe:
     cross_account_continuity: str = "not_tested"
     observed_version: str | None = None
     version_pin: str = "unconfigured"
+    isolated_profile: str = "not_tested"
 
 
 class ProbeError(Exception):
@@ -112,7 +113,7 @@ class Rpc:
                 raise ProbeError("timeout")
 
 
-def _probe_rpc(rpc, workspace, expected_version):
+def _probe_rpc(rpc, workspace, expected_version, isolated_home):
     greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
     info = greeting.get("result")
     if not isinstance(info, dict):
@@ -123,12 +124,23 @@ def _probe_rpc(rpc, workspace, expected_version):
     pin = ("unconfigured" if expected_version is None else "unverifiable" if version is None else
            "matched" if version == expected_version else "mismatch")
 
-    def result(ephemeral):
-        return Probe("initialized", ephemeral, observed_version=version, version_pin=pin)
+    def result(ephemeral, profile="empty_verified"):
+        return Probe("initialized", ephemeral, observed_version=version, version_pin=pin, isolated_profile=profile)
 
     if pin in ("unverifiable", "mismatch"):
-        return result("not_tested")
+        return result("not_tested", "not_tested")
+    reported_home = info.get("codexHome")
+    if not isinstance(reported_home, str) or len(reported_home) > 4096 or Path(reported_home) != isolated_home:
+        return result("not_tested", "home_unconfirmed")
     rpc.notify("initialized")
+    try:
+        account = rpc.request("account/read", {"refreshToken":False}).get("result")
+    except ProbeError:
+        return result("not_tested", "account_unconfirmed")
+    # Never continue if the supposedly empty profile resolves a user or login.
+    if (not isinstance(account, dict) or "account" not in account or account["account"] is not None
+            or account.get("userId") is not None or account.get("requiresOpenaiAuth") is not True):
+        return result("not_tested", "account_unconfirmed")
     try:
         reply = rpc.request("thread/start", {"cwd":str(workspace), "ephemeral":True,
                                              "sandbox":"read-only", "approvalPolicy":"never"})
@@ -155,11 +167,13 @@ def codex_probe(executable, *, timeout=5, expected_version=None):
         raise ValueError("absolute Codex executable and a bounded timeout required")
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "WINDIR", "SYSTEMROOT", "LANG"}}
     with tempfile.TemporaryDirectory(prefix="dreaming-slp-native-") as working:
-        root = Path(working)
+        root = Path(working).resolve()
         for name in ("home", "codex", "tmp", "project", "runtime"):
             (root / name).mkdir(mode=stat.S_IRWXU)
+        (root / "codex" / "config.toml").write_text('cli_auth_credentials_store = "file"\n', encoding="utf-8")
         env.update(HOME=str(root / "home"), USERPROFILE=str(root / "home"), CODEX_HOME=str(root / "codex"),
-                   XDG_RUNTIME_DIR=str(root / "runtime"), TEMP=str(root / "tmp"), TMP=str(root / "tmp"),
+                   XDG_CONFIG_HOME=str(root / "home"), XDG_DATA_HOME=str(root / "home"),
+                   XDG_CACHE_HOME=str(root / "tmp"), XDG_RUNTIME_DIR=str(root / "runtime"), TEMP=str(root / "tmp"), TMP=str(root / "tmp"),
                    TMPDIR=str(root / "tmp"))
         try:
             process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
@@ -169,7 +183,7 @@ def codex_probe(executable, *, timeout=5, expected_version=None):
             return Probe("unavailable", "not_tested")
         try:
             rpc = Rpc(process, timeout)
-            return _probe_rpc(rpc, root / "project", expected_version)
+            return _probe_rpc(rpc, root / "project", expected_version, root / "codex")
         except ProbeError as err:
             return Probe(str(err), "not_tested")
         finally:
