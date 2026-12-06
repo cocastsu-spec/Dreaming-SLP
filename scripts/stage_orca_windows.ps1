@@ -251,10 +251,12 @@ try {
     $archiveResult = Invoke-Tool $gitExe @('-C', $repo, 'archive', '--format=zip', '--output', $archive, $receipt.candidate)
     if ($archiveResult.Code -ne 0) { throw 'Could not export the pinned commit.' }
     $archiveCheck = Invoke-Tool $pythonExe @('-I', '-B', (Join-Path $PSScriptRoot 'check_source_archive.py'),
-                                          '--source', $archive, '--candidate', $receipt.candidate)
+                                          '--source', $archive, '--candidate', $receipt.candidate,
+                                          '--git', $gitExe, '--checkout', $repo)
     if ($archiveCheck.Code -ne 0) { throw 'Candidate archive rejected before extraction.' }
     $archiveReceipt = $archiveCheck.Text | ConvertFrom-Json
-    if ($archiveReceipt.status -cne 'PASS' -or $archiveReceipt.candidate -cne $receipt.candidate -or $archiveReceipt.files -lt 2) {
+    if ($archiveReceipt.status -cne 'PASS' -or $archiveReceipt.candidate -cne $receipt.candidate -or
+        $archiveReceipt.gitBlobs -cne 'MATCHED' -or $archiveReceipt.files -lt 2) {
         throw 'Candidate archive validator did not confirm the selected commit.'
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $candidateSource

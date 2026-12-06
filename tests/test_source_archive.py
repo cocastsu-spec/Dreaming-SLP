@@ -41,3 +41,40 @@ class SourceArchiveTests(TestCase):
         self.write("private-folder/AUX.md")
         with self.assertRaisesRegex(ArchiveRejected,"^NONPORTABLE_MEMBER$"):
             verify_archive(self.path,self.candidate)
+
+    def test_git_archive_must_match_every_committed_blob(self):
+        from shutil import which
+        import subprocess
+        from scripts.check_source_archive import committed_blobs
+
+        git = which("git")
+        if not git:
+            self.skipTest("Git unavailable")
+        git = Path(git).resolve()
+        repo = self.path.parent / "checkout"
+        repo.mkdir()
+
+        def call(*args):
+            return subprocess.check_output([str(git), "-C", str(repo), *args], stderr=subprocess.DEVNULL)
+
+        call("init")
+        for name in ("scripts/stage_orca.py", "orca/orca-plugin.json", "note.txt"):
+            dest = repo / name
+            dest.parent.mkdir(exist_ok=True)
+            dest.write_text("$Format:%H$", encoding="utf-8")
+        for attribute, denial in (("# none", None), ("note.txt export-ignore", "GIT_TREE_INVENTORY_MISMATCH"),
+                                  ("note.txt export-subst", "GIT_BLOB_MISMATCH")):
+            with self.subTest(attribute=attribute):
+                (repo / ".gitattributes").write_text(attribute + "\n", encoding="utf-8")
+                call("add", "--all")
+                call("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                     "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+                head = call("rev-parse", "HEAD").decode("ascii").strip()
+                call("archive", "--format=zip", "--output", str(self.path), head)
+                expected = committed_blobs(git, repo, head)
+                self.assertEqual(verify_archive(self.path, head)["status"], "PASS")
+                if denial:
+                    with self.assertRaisesRegex(ArchiveRejected, "^" + denial + "$"):
+                        verify_archive(self.path, head, expected_blobs=expected)
+                else:
+                    self.assertEqual(verify_archive(self.path, head, expected_blobs=expected)["gitBlobs"], "MATCHED")
