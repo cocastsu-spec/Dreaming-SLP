@@ -1069,3 +1069,26 @@ test('catalog options are explicit, bounded and path-free, and the panel cannot 
   await assert.rejects(call({codex:process.execPath},owner),/VALIDATION/);
   await assert.rejects(call({}, {panel:{surface:'panel',contributionId:'neighbor'}}),/SCOPE_DENIED/);
 });
+
+test('Run role preferences reject untrusted catalog and scope while keeping empty roles readable', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming Roles-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const routes = new Map();
+  const storage = new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+    get:key=>storage.get(key),set:(key,value)=>storage.set(key,value),
+  }},{data,source:process.cwd(),python:process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim()});
+  const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
+  const call = (verb,body,scope=ctx)=>routes.get('dreaming.'+verb)(body,scope);
+  const run = await call('create',{objective:'Role options fixture'});
+  const view = await call('readRoleProfiles',{run});
+  assert.deepEqual(view.roles.map(row=>[row.role,row.requested,row.effective]),
+    [['lead',null,null],['supervisor',null,null],['peer',null,null]]);
+  const input = {run,role:'peer',storeInstance:view.storeInstance,generation:view.generation,revision:0,
+    model:'fixture',effort:'low'};
+  await assert.rejects(call('saveRoleProfile',{...input,catalog:[{model:'fixture',efforts:['low']}]}),/VALIDATION/);
+  await assert.rejects(call('saveRoleProfile',input,{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
+  await assert.rejects(call('saveRoleProfile',input),/MODEL_CATALOG_UNCONFIRMED/);
+  assert.deepEqual(await call('readRoleProfiles',{run}),view);
+});

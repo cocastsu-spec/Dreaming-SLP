@@ -63,7 +63,8 @@ export async function bridge(cfg, run, operation, body, signal) {
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
-    'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment'};
+    'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment',
+    'ReadRoleProfiles':'role_profile.read','SaveRoleProfile':'role_profile.write'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
   const stream = realm + run;
@@ -85,7 +86,14 @@ export async function bridge(cfg, run, operation, body, signal) {
     }
     args.push('--runbox-repo',cfg.runboxRepo,'--runbox-root',cfg.runboxRoot);
   }
-  return pythonJson(cfg, args, input, signal, readsChanges ? 45000 : 15000, message => {
+  if (operation === 'ReadRoleProfiles' || operation === 'SaveRoleProfile') args.push('--grant','read@'+stream);
+  if (operation === 'SaveRoleProfile') {
+    if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex) ||
+        typeof cfg.expectedCodexVersion !== 'string' || !SERVER_VERSION.test(cfg.expectedCodexVersion))
+      throw new Error('MODEL_CATALOG_UNCONFIRMED');
+    args.push('--codex',cfg.codex,'--codex-version',cfg.expectedCodexVersion);
+  }
+  return pythonJson(cfg, args, input, signal, readsChanges ? 45000 : operation === 'SaveRoleProfile' ? 30000 : 15000, message => {
     if (message?.ok === true) return message.result;
     throw new Error(typeof message?.error === 'string' && /^[A-Z_]{1,40}$/.test(message.error)
       ? message.error : 'INVALID_BRIDGE_RESPONSE');
@@ -501,6 +509,29 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const probe = await probeCodex(cfg,ctx.signal);
       return providerDiagnostics(probe, Math.floor(Date.now()/1000));
     })),
+    orca.panels.handle('dreaming.readRoleProfiles', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'run' || typeof input.run !== 'string' || !ID.test(input.run))
+        throw new Error('VALIDATION');
+      const result = await bridge(cfg,input.run,'ReadRoleProfiles',{},ctx.signal);
+      checkContext(ctx);
+      return result;
+    }),
+    orca.panels.handle('dreaming.saveRoleProfile', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'effort,generation,model,revision,role,run,storeInstance' ||
+          typeof input.run !== 'string' || !ID.test(input.run) ||
+          typeof input.model !== 'string' || !MODEL_NAME.test(input.model) || /\s/.test(input.model) ||
+          typeof input.effort !== 'string' || !MODEL_EFFORT.test(input.effort) || /\s/.test(input.effort) ||
+          !['lead','supervisor','peer'].includes(input.role) ||
+          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
+          !Number.isSafeInteger(input.generation) || input.generation < 1 ||
+          !Number.isSafeInteger(input.revision) || input.revision < 0) throw new Error('VALIDATION');
+      const {run,...body}=input;
+      const result = await bridge(cfg,run,'SaveRoleProfile',body,ctx.signal);
+      checkContext(ctx);
+      return result;
+    }),
     orca.panels.handle('dreaming.codexModelOptions', async (input,ctx) => {
       checkContext(ctx);
       if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length) throw new Error('VALIDATION');

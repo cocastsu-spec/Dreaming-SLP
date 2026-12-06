@@ -153,3 +153,10 @@ read hidden models, use a partial page, expose provider descriptions, select
 a fallback effort, run a model, or attest that an account can use a model.
 This catalog is a candidate chooser input, not saved role configuration,
 an assignment, or proof of the model that actually ran.
+
+A Run owner can save an explicit Codex model/effort request separately for
+Lead, Supervisor, and Peer. The bridge checks current store identity, Run
+generation and role revision before the host's pinned offline catalog read
+and again at commit. Unknown or unsupported options leave the old value
+untouched. Saved requests never reconfigure an active Agent, and the
+effective model remains unknown until a native launch supplies evidence.

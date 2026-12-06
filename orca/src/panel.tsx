@@ -156,6 +156,14 @@ const providerProfiles = atom<{provider:string, state:string, observedAt:number 
 type CodexModelOption = {id: string, model: string, efforts: string[], defaultEffort: string}
 const codexModelOptions = atom<{status: string, models: CodexModelOption[]} | null>(null)
 
+type RoleName = 'lead' | 'supervisor' | 'peer'
+type RequestedRole = {role: RoleName, revision: number, requested: {provider: 'codex', model: string, effort: string} | null, effective: null}
+type RoleView = {run: string, storeInstance: string, generation: number, editable: boolean, roles: RequestedRole[]}
+const roleView = atom<RoleView | null>(null)
+const roleDraft = atom<{role: RoleName, model: string, effort: string} | null>(null)
+const roleProblem = atom('')
+const roleNames: Record<RoleName,string> = {lead:'Lead',supervisor:'Supervisor',peer:'Peer'}
+
 type MemoryPreview = {record_id: string, subject: string, source_id: string, source_revision: number,
   effective_at: number, snippet: string, conflict: boolean}
 const memoryQuery = atom('')
@@ -181,6 +189,9 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(roleView,null)
+  set(roleDraft,null)
+  set(roleProblem,'')
   set(taskRecoveryBlocked,false)
   set(stopPeerDraft,null)
   set(leadFocusOffer,null)
@@ -416,6 +427,7 @@ export default function Panel() {
       })}>Stop</Button>
     </Row>)}
     {renderRunOverview()}
+    {renderRoleProfiles()}
     {renderTaskRequest()}
     {renderTimeline()}
     <Heading>Kiểm tra runtime cục bộ</Heading>
@@ -1129,6 +1141,71 @@ function renderOrcaHostCheck() {
     {(Object.keys(orcaHostMethods) as (keyof typeof orcaHostMethods)[]).map(id =>
       <Text key={id}>{orcaHostMethods[id]}: {orcaMethodLabels[report.methods[id]]}</Text>)}
     <Text>Chỉ kiểm tra API khả dụng. Chưa xác minh runtime, quyền mở cửa sổ hay khởi chạy.</Text>
+  </Stack>
+}
+
+function renderRoleProfiles() {
+  const run = read(selectedRun), instance = read(runOverview)?.storeInstance
+  if (!run || !instance) return null
+  const same = () => read(selectedRun) === run && read(runOverview)?.storeInstance === instance
+  const current = read(roleView)
+  const view = current?.run === run && current.storeInstance === instance ? current : null
+  const draft = view ? read(roleDraft) : null
+  const match = draft ? view?.roles.find(row => row.role === draft.role) : null
+  const models = read(codexModelOptions)?.models ?? []
+  const offers = models.find(row => row.model === draft?.model)?.efforts
+  const unsupported = !!draft?.model && !!draft?.effort && models.length > 0 && !offers?.includes(draft.effort)
+  const refresh = async () => {
+    const result = await plugin.request('dreaming.readRoleProfiles',{run})
+    if (!same()) return
+    if (result?.run !== run || result?.storeInstance !== instance || !Number.isSafeInteger(result.generation) ||
+        !Array.isArray(result.roles) || result.roles.length !== 3) throw new Error('PROFILE_CHANGED')
+    if (!view) set(roleDraft,null)
+    set(roleView,result)
+    set(roleProblem,'')
+  }
+  return <Stack gap="sm">
+    <Heading>Model và mức suy luận theo vai trò</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(refresh)}>Đọc cấu hình Run này</Button>
+    {view?.roles.map(row => <Row key={row.role} gap="sm">
+      <Text>{roleNames[row.role]}: {row.requested ? row.requested.model + ' / ' + row.requested.effort : 'Chưa chọn'}</Text>
+      {view.editable ? <Button disabled={read(busy)} onPress={() => {
+        if (!same() || read(roleView) !== view) return
+        set(roleDraft,{role:row.role,model:row.requested?.model ?? '',effort:row.requested?.effort ?? ''})
+        set(roleProblem,'')
+      }}>Chỉnh {roleNames[row.role]}</Button> : null}
+    </Row>)}
+    {view ? <Text>Lựa chọn đã lưu, chưa xác minh model thực chạy và không đổi Agent đang chạy.</Text> : null}
+    {view?.editable && draft && match ? <Stack gap="sm">
+      <Input label={'Model Codex cho ' + roleNames[draft.role]} value={draft.model}
+        onChange={model => {if (!read(busy) && same()) set(roleDraft,{...draft,model})}} />
+      <Input label="Mức suy luận" value={draft.effort}
+        onChange={effort => {if (!read(busy) && same()) set(roleDraft,{...draft,effort})}} />
+      {offers ? <Text>Mức Codex báo: {offers.join(', ')}</Text> : null}
+      {unsupported ? <Text>Danh sách vừa đọc không hỗ trợ cặp model và mức suy luận này.</Text> : null}
+      <Button disabled={read(busy) || unsupported || !draft.model || !draft.effort} onPress={() => void act(async () => {
+        if (!same() || read(roleView) !== view || read(roleDraft) !== draft) return
+        set(roleProblem,'')
+        try {
+          const row = await plugin.request('dreaming.saveRoleProfile',{run,storeInstance:instance,
+            generation:view.generation,revision:match.revision,...draft})
+          if (!same() || read(roleView) !== view) return
+          if (row?.role !== draft.role || row.requested?.provider !== 'codex' ||
+              row.requested?.model !== draft.model || row.requested?.effort !== draft.effort ||
+              ![match.revision,match.revision+1].includes(row.revision) || row.effective !== null)
+            throw new Error('PROFILE_ACK_UNCONFIRMED')
+          set(roleView,{...view,roles:view.roles.map(old=>old.role===row.role ? row : old)})
+          set(roleDraft,null)
+        } catch (error) {
+          if (!same() || read(roleView) !== view) return
+          const code = error instanceof Error ? error.message : ''
+          set(roleProblem,code.includes('MODEL_EFFORT_UNSUPPORTED') ? 'Codex không hỗ trợ cặp này. Đã giữ lựa chọn cũ.' :
+            code.includes('MODEL_CATALOG_UNCONFIRMED') ? 'Chưa xác minh được danh sách model. Đã giữ lựa chọn cũ.' :
+            'Chưa xác nhận được thay đổi. Đọc lại cấu hình trước khi thử lại.')
+        }
+      })}>Lưu lựa chọn</Button>
+    </Stack> : null}
+    {view && read(roleProblem) ? <Text>{read(roleProblem)}</Text> : null}
   </Stack>
 }
 
