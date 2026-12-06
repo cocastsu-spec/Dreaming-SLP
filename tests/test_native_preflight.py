@@ -1,4 +1,5 @@
 import ctypes
+from hashlib import sha256
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -33,10 +34,27 @@ class NativePreflightTests(TestCase):
             binary = Path(tmp)/"not-executable"
             binary.write_text("fixture",encoding="utf-8")
             with mock.patch("scripts.native_preflight.subprocess.run",return_value=mock.Mock(returncode=2)):
-                report=inspect(orca=binary,lookup=lambda _:None)
+                report=inspect(orca=binary.resolve(),orca_sha256=sha256(b"fixture").hexdigest(),lookup=lambda _:None)
             self.assertEqual(report["executables"]["orca"],"present")
+            self.assertEqual(report["orca_identity"],"matched")
             self.assertEqual(report["orca_manifest"],"rejected")
             self.assertNotIn(tmp,str(report))
+
+    def test_path_discovery_and_unpinned_or_wrong_pin_never_execute(self):
+        with TemporaryDirectory() as tmp:
+            binary = Path(tmp).resolve()/"orca-fixture"
+            binary.write_bytes(b"fixture")
+            lookup = lambda name: str(binary) if name=="orca-ide" else None
+            with mock.patch("scripts.native_preflight.subprocess.run") as execute:
+                for fields,expected in (({},"not_checked"),({"orca":binary},"not_pinned"),
+                                        ({"orca":binary,"orca_sha256":"0"*64},"mismatch"),
+                                        ({"orca":binary,"orca_sha256":"invalid"},"invalid_pin")):
+                    with self.subTest(identity=expected):
+                        report = inspect(lookup=lookup,**fields)
+                        self.assertEqual(report["executables"]["orca"],"present")
+                        self.assertEqual(report["orca_identity"],expected)
+                        self.assertEqual(report["orca_manifest"],"not_run")
+                execute.assert_not_called()
 
     def test_windows_station_visibility_is_not_assumed(self):
         user32 = mock.Mock()

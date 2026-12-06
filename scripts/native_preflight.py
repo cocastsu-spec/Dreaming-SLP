@@ -2,13 +2,16 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import subprocess
+import stat
 import sys
 from tempfile import TemporaryDirectory
 
@@ -86,7 +89,34 @@ def _windows_display(loader=None):
         return "unknown"
 
 
-def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, lookup=shutil.which):
+def _orca_pin(path, expected):
+    if expected is None:
+        return "not_pinned"
+    if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-fA-F]{64}",expected):
+        return "invalid_pin"
+    try:
+        metadata = path.lstat()
+        if (path.resolve()!=path or not stat.S_ISREG(metadata.st_mode)
+                or getattr(metadata,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return "unavailable"
+        with path.open("rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not os.path.samestat(metadata,opened):
+                return "unavailable"
+            digest = file_digest(handle,"sha256").hexdigest()
+            end = os.fstat(handle.fileno())
+        final = path.lstat()
+        if (not os.path.samestat(metadata,final) or
+                (metadata.st_size,metadata.st_mtime_ns)!=(opened.st_size,opened.st_mtime_ns) or
+                (opened.st_size,opened.st_mtime_ns)!=(end.st_size,end.st_mtime_ns) or
+                (end.st_size,end.st_mtime_ns)!=(final.st_size,final.st_mtime_ns)):
+            return "unavailable"
+    except (OSError,RuntimeError):
+        return "unavailable"
+    return "matched" if digest == expected.lower() else "mismatch"
+
+
+def inspect(*, orca=None, orca_sha256=None, codex=None, paseo=None, cockpit=None, chromium=None, lookup=shutil.which):
     native_platform = platform.system().lower()
     cli = {
         "orca": resolved("orca-ide", orca, lookup),
@@ -108,9 +138,13 @@ def inspect(*, orca=None, codex=None, paseo=None, cockpit=None, chromium=None, l
         "transport": sockets,
         "display": display,
         "orca_manifest": "not_run",
+        "orca_identity": "not_checked",
         "release": "not_verified",
     }
-    if cli["orca"] is not None:
+    # PATH discovery is a presence observation, not authorization to execute.
+    if orca is not None:
+        out["orca_identity"] = _orca_pin(cli["orca"],orca_sha256) if cli["orca"] else "unavailable"
+    if out["orca_identity"] == "matched":
         plugin = Path(__file__).resolve().parents[1] / "orca"
         try:
             check = subprocess.run([str(cli["orca"]), "plugin", "validate", str(plugin), "--json"],
@@ -128,6 +162,7 @@ def main():
     parser = argparse.ArgumentParser()
     for tool in ("orca","codex","paseo","cockpit","chromium"):
         parser.add_argument("--"+tool, type=Path)
+    parser.add_argument("--orca-sha256",help="independently verified digest of the exact executable")
     print(json.dumps(inspect(**vars(parser.parse_args())),ensure_ascii=False,sort_keys=True,indent=2))
 
 
