@@ -1,4 +1,4 @@
-import { ackDraft, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
+import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
@@ -761,12 +761,23 @@ function renderTaskRequest() {
   const pathAction = (action: string, id?: number, value?: string) => {
     if (canEdit()) set(taskDrafts, changePath(read(taskDrafts), run, action, id, value))
   }
+  const criterionAction = (action: string, id?: number, value?: string) => {
+    if (canEdit()) set(taskDrafts,changeCriterion(read(taskDrafts),run,action,id,value))
+  }
   return <Stack gap="sm">
     <Heading>Gửi yêu cầu Task cho Lead</Heading>
     <Input label="Mục tiêu Task" value={draft.goal} onChange={v => edit('goal', v)} />
     <Input label="Phạm vi" value={draft.scope} onChange={v => edit('scope', v)} />
     <Input label="Đầu ra" value={draft.output} onChange={v => edit('output', v)} />
     <Input label="Tiêu chí" value={draft.criterion} onChange={v => edit('criterion', v)} />
+    {draft.extraCriteria.map((row: {id:number,value:string}, index:number) => <Row key={'criterion-' + row.id} gap="sm">
+      <Input label={'Tiêu chí ' + (index + 2)} value={row.value}
+        onChange={v => criterionAction('edit', row.id, v)} />
+      <Button disabled={read(busy) || !!draft.pending}
+        onPress={() => criterionAction('remove', row.id)}>{'Bỏ tiêu chí ' + (index + 2)}</Button>
+    </Row>)}
+    <Button disabled={read(busy) || !!draft.pending || draft.extraCriteria.length >= 99}
+      onPress={() => criterionAction('add')}>Thêm tiêu chí</Button>
     <Input label="Đường dẫn tài liệu 1 (tùy chọn)" value={draft.path} onChange={v => edit('path', v)} />
     {draft.extraPaths.map((row: {id:number,value:string}, index:number) => <Row key={row.id} gap="sm">
       <Input label={'Đường dẫn tài liệu ' + (index + 2)} value={row.value}

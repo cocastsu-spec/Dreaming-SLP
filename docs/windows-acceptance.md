@@ -63,6 +63,10 @@ In a separate disposable Run, use `Thêm đường dẫn` to enter multiple
 references with spaces and Vietnamese text, then remove one middle row.
 Compare the complete ordered literal list in Lead's inbox. The single-path
 evidence checker above is not the action checker for these extra UI steps.
+Also add distinct **Tiêu chí** rows, remove a middle row, and verify the Lead
+inbox and the approved Task preserve the remaining order. Check that an empty
+or duplicate criterion cannot be submitted, and that a pending draft keeps
+its exact list after restarting the worker.
 
 The optional CI job installs `requirements/windows-ci.txt` (pinned IANA timezone data) and runs staging only on Windows. A successful CI receipt does not certify the real Orca Desktop or vendor-provider acceptance.
 

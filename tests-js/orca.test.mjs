@@ -268,14 +268,17 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   const requestId=await human('requestTaskId',{});
   const path=String.raw`D:\Dự án thử\đầu vào.md`;
   const paths = [path, '/tmp/Dự án thử/đầu ra.md'];
-  const submitted=await human('requestTask',{run:first,requestId,goal:'Đọc yêu cầu mẫu',
-    scope:'fixture',output:'receipt',criteria:['Giữ nguyên đường dẫn'],paths});
+  const criteria=['Giữ nguyên đường dẫn','Kiểm tra đầu ra','Không thay đổi dữ liệu gốc'];
+  const payload={run:first,requestId,goal:'Đọc yêu cầu mẫu',scope:'fixture',output:'receipt',criteria,paths};
+  await assert.rejects(human('requestTask',{...payload,criteria:[criteria[0],criteria[0]]}),/INVALID_DRAFT/);
+  const submitted=await human('requestTask',payload);
   assert.equal(submitted.status,'PENDING_LEAD');
   const inbox=(subject,run,body)=>role(subject,run,['LeadRequests'],'LeadRequests',body);
   assert.equal(inbox('human',first,{}).error,'SCOPE_DENIED');
   assert.equal(inbox('lead-'+second,first,{}).error,'SCOPE_DENIED');
   const exact=inbox('lead-'+first,first,{requestId}).result;
   assert.deepEqual(exact.request.paths,paths);
+  assert.deepEqual(exact.request.criteria,criteria);
   const approve={key:'promote',version:exact.sequence,generation:exact.generation,
     payload:{requestId,taskId:'reviewed-task'}};
   const approval=(subject)=>role(subject,first,['ApproveTaskRequest'],'ApproveTaskRequest',approve);
@@ -290,6 +293,7 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   ]);
   assert.deepEqual(inspect('supervisor-'+second,second).result.tasks,[]);
   const snapshot=await human('snapshot',{run:first});
+  assert.deepEqual(snapshot.state.tasks['reviewed-task'].criteria,criteria);
   assert.equal(snapshot.state.taskRequests[requestId].status,'ACCEPTED_BY_LEAD');
   assert.deepEqual(snapshot.state.tasks['reviewed-task'].contract.paths,paths);
   const dependent=role('lead-'+first,first,['AddTask'],'AddTask',{

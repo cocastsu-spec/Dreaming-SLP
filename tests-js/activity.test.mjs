@@ -238,3 +238,33 @@ test('Run receipt survives a known transport failure but not scope or identity l
   assert.equal(staleRunReceipt(null,'A',new Error('OUTCOME_UNCERTAIN')),null);
   assert.throws(() => summarizeRun({stream:'run/A',sequence:8,state:{tasks:{}}},'A',receipt),/RUN_SNAPSHOT_STALE/);
 });
+
+test('compose keeps ordered distinct criteria intact across pending restore and cancel', async () => {
+  const {changeCriterion,draftFor,draftReady,editDraft,freezeDraft,restorePendingDraft,unlockDraft} =
+    await import('../orca/src/task-draft.mjs');
+  let drafts=new Map();
+  for (const [key,value] of Object.entries({goal:'Task',scope:'local',output:'receipt',criterion:'Kiểm tra đầu ra'})) {
+    drafts=editDraft(drafts,'A',key,value);
+  }
+  drafts=changeCriterion(drafts,'A','add');
+  const first=draftFor(drafts,'A').extraCriteria[0].id;
+  drafts=changeCriterion(drafts,'A','add');
+  const last=draftFor(drafts,'A').extraCriteria[1].id;
+  const id='12345678-1234-1234-1234-123456789abc';
+  assert.equal(draftReady(draftFor(drafts,'A')),false);
+  drafts=changeCriterion(drafts,'A','edit',first,'Kiểm tra đầu ra');
+  drafts=changeCriterion(drafts,'A','edit',last,'  Giữ dấu và khoảng trắng  ');
+  assert.equal(draftReady(draftFor(drafts,'A')),false);
+  drafts=changeCriterion(drafts,'A','remove',first);
+  assert.equal(changeCriterion(drafts,'A','edit',first,'stale'),drafts);
+  drafts=freezeDraft(drafts,'A',id);
+  assert.equal(changeCriterion(drafts,'A','remove',last),drafts);
+  const payload=draftFor(drafts,'A').pending;
+  assert.deepEqual(payload.criteria,['Kiểm tra đầu ra','  Giữ dấu và khoảng trắng  ']);
+  let restored=restorePendingDraft(new Map(),'A',payload);
+  assert.deepEqual(draftFor(restored,'A').pending.criteria,payload.criteria);
+  assert.deepEqual(draftFor(restored,'B').extraCriteria,[]);
+  restored=unlockDraft(restored,'A',id);
+  const again=freezeDraft(restored,'A','22345678-1234-1234-1234-123456789abc');
+  assert.deepEqual(draftFor(again,'A').pending.criteria,payload.criteria);
+});

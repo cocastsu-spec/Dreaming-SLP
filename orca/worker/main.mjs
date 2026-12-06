@@ -283,7 +283,8 @@ export function register(orca, cfg) {
         typeof input.run !== 'string' || !ID.test(input.run)) throw new Error('SCOPE_DENIED');
     const text = (value, max) => typeof value === 'string' && value.trim() && Array.from(value).length <= max;
     if (![input.goal,input.scope,input.output].every(value => text(value,4096)) ||
-        !Array.isArray(input.criteria) || input.criteria.length !== 1 || !text(input.criteria[0],512) ||
+        !Array.isArray(input.criteria) || input.criteria.length < 1 || input.criteria.length > 100 ||
+        !input.criteria.every(value=>text(value,512)) || new Set(input.criteria).size!==input.criteria.length ||
         !Array.isArray(input.paths) || input.paths.length > 16 ||
         !input.paths.every(path => text(path,1024) && !/[\x00-\x1f]/.test(path))) throw new Error('INVALID_DRAFT');
     const task = {requestId:input.requestId,goal:input.goal,scope:input.scope,output:input.output,
