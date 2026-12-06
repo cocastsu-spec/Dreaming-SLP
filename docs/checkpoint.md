@@ -288,3 +288,9 @@ recorded migration outcomes for the selected Run, Task and attempt. A Run
 refresh invalidates the previous observation even if no Kernel event was
 added. Open the attempt history again for a new reading. A recorded
 same-thread outcome is not a provider liveness check or installed proof.
+
+The Orca Run index is a navigation aid, not an authorization source.
+The panel reads Run snapshots, goals, and event headers only for the
+recorded creator, checked in the same database snapshot. Stop preflight
+also uses the creator-scoped snapshot; existing Kernel role checks still
+apply when the stop is written. Event bodies stay out of the panel feed.

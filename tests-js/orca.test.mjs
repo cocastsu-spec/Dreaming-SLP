@@ -805,6 +805,16 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   assert.deepEqual(actual.migrationOutcomes,{...empty,pendingUnconfirmed:1});
   assert.deepEqual((await query('right')).migrationOutcomes,empty);
   await assert.rejects(query('foreign'),/SCOPE_DENIED/);
+  const call = (method,body)=>routes.get('dreaming.'+method)(body,context);
+  for (const [method,body] of [['snapshot',{}],['goalStatus',{}],['events',{after:0}],
+                               ['stop',{}],['stopPeer',{taskId:'same',peer:'peer',attempt:1,generation:1}]]) {
+    await assert.rejects(call(method,{...body,run:'foreign'}),/SCOPE_DENIED/);
+  }
+  assert.equal((await call('snapshot',{run:'left'})).stream,'run/left');
+  assert.equal((await call('goalStatus',{run:'left'})).run,'left');
+  assert.deepEqual((await call('events',{run:'left',after:3})),[
+    {type:'ConfirmNativeBinding',sequence:4,generation:1},
+  ]);
   await assert.rejects(query('left',2),/NOT_FOUND/);
   runFixture(`
 from pathlib import Path

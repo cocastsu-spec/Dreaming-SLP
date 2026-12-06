@@ -52,7 +52,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'OwnerAttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'StopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
@@ -280,7 +280,7 @@ export function register(orca, cfg) {
   }
   const taskIntentKey = run => 'portable.task-submit.v2.' + run;
   async function taskContext(run, signal) {
-    const value = await bridge(cfg,run,'Snapshot',{taskSubmission:true},signal);
+    const value = await bridge(cfg,run,'OwnerSnapshot',{taskSubmission:true},signal);
     if (value.stream !== 'run/' + run || typeof value.storeInstance !== 'string' ||
         !/^[a-f0-9]{32}$/.test(value.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
     return value;
@@ -435,7 +435,7 @@ export function register(orca, cfg) {
       }
       const pending = await pendingCreate();
       if (!pending || pending.run !== input.run || !(await list()).includes(pending.run)) return false;
-      const snapshot = await bridge(cfg, pending.run, 'Snapshot', {}, ctx.signal);
+      const snapshot = await bridge(cfg, pending.run, 'OwnerSnapshot', {}, ctx.signal);
       if (snapshot.stream !== 'run/' + pending.run || snapshot.state?.objective !== pending.objective ||
           snapshot.state?.lead !== 'lead-' + pending.run) throw new Error('UNVERIFIED_RUN');
       await orca.storage.set(CREATE_KEY, null);
@@ -444,12 +444,12 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+      return bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
     }),
     orca.panels.handle('dreaming.goalStatus', async (input,ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg,input.run,'GoalStatus',{},ctx.signal);
+      return bridge(cfg,input.run,'OwnerGoalStatus',{},ctx.signal);
     }),
     orca.panels.handle('dreaming.attemptTimeline', async (input,ctx) => {
       checkContext(ctx);
@@ -491,7 +491,7 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'after,run' || !Number.isSafeInteger(input.after) ||
           input.after < 0 || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const rows = await bridge(cfg,input.run,'Events',{after:input.after,limit:50},ctx.signal);
+      const rows = await bridge(cfg,input.run,'OwnerEvents',{after:input.after,limit:50},ctx.signal);
       if (!Array.isArray(rows)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return rows.map(row=>({type:row.type, sequence:row.sequence, generation:row.generation}));
     }),
@@ -700,7 +700,7 @@ export function register(orca, cfg) {
           !Number.isSafeInteger(input.generation) || input.generation < 1 ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           typeof input.peer !== 'string' || !ID.test(input.peer)) throw new Error('SCOPE_DENIED');
-      const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+      const snapshot = await bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
       const tasks = snapshot.state.tasks;
       const task = Object.hasOwn(tasks, input.taskId) ? tasks[input.taskId] : null;
       if (snapshot.stream !== 'run/' + input.run || snapshot.generation !== input.generation ||
@@ -713,7 +713,7 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const snapshot = await bridge(cfg, input.run, 'Snapshot', {}, ctx.signal);
+      const snapshot = await bridge(cfg, input.run, 'OwnerSnapshot', {}, ctx.signal);
       if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING',
         proof:snapshot.state.stopReceipt?.proof};
       return (await bridge(cfg, input.run, 'StopRun', {key: 'stop-' + snapshot.generation,

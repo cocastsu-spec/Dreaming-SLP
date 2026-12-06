@@ -130,12 +130,21 @@ class Store:
             db.execute("INSERT INTO receipts VALUES(?,?,?,?,?,?)", (actor.subject, stream, action, key, fingerprint, body))
             return result
 
-    def events(self, actor, stream, after=0, limit=200):
+    def events(self, actor, stream, after=0, limit=200, *, owner_only=False):
         self._authorize(actor, "read", stream)
         if type(after) is not int or after < 0 or type(limit) is not int or not 0 < limit <= 200:
             raise Rejected("VALIDATION")
-        with self.transaction() as db:
+        with self.read_snapshot() as db:
+            if owner_only:
+                self.snapshot(actor, stream, connection=db, owner_only=True)
             rows = db.execute("SELECT event,body FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT ?", (stream, after, limit))
+            if owner_only:
+                result = []
+                for row in rows:
+                    record = json.loads(row["body"])
+                    result.append({"type":row["event"],"sequence":record["sequence"],
+                                   "generation":record["generation"]})
+                return result
             return [{"type": row["event"], **json.loads(row["body"])} for row in rows]
 
     @staticmethod
@@ -148,13 +157,16 @@ class Store:
             db.execute("UPDATE store_identity SET nonce=? WHERE slot=1", (uuid4().hex,))
             db.execute("DELETE FROM task_submission_intents")
 
-    def snapshot(self, actor, stream, *, include_instance=False, connection=None):
+    def snapshot(self, actor, stream, *, include_instance=False, connection=None, owner_only=False):
         self._authorize(actor, "read", stream)
-        with (self.transaction() if connection is None else nullcontext(connection)) as db:
+        with (self.read_snapshot() if connection is None else nullcontext(connection)) as db:
             row = db.execute("SELECT * FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if row is None:
                 raise Rejected("NOT_FOUND")
-            result = {"stream": stream, "sequence": row["version"], "generation": row["generation"], "state": json.loads(row["state"])}
+            state = json.loads(row["state"])
+            if owner_only and state.get("createdBy") != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            result = {"stream": stream, "sequence": row["version"], "generation": row["generation"], "state": state}
             if include_instance:
                 result["storeInstance"] = self.instance(db)
             return result

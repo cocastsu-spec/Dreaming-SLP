@@ -169,11 +169,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         store._authorize(principal,"mcp.revoke_assignment",stream)
         from .mcp import ToolFabric
         return ToolFabric(store).revoke_task_grant(principal,run_id,**body)
-    if action == "Snapshot":
+    if action in {"Snapshot","OwnerSnapshot"}:
+        owner_only = action=="OwnerSnapshot"
         if not body:
-            return store.snapshot(principal, stream)
+            return store.snapshot(principal, stream, owner_only=owner_only)
         if set(body) == {"taskSubmission"} and body["taskSubmission"] is True:
-            return store.snapshot(principal, stream, include_instance=True)
+            return store.snapshot(principal, stream, include_instance=True, owner_only=owner_only)
         raise Rejected("VALIDATION")
     if action in {"AttemptTimeline","OwnerAttemptTimeline"}:
         return Kernel(store).attempt_timeline(principal,run_id,body,owner_only=action=="OwnerAttemptTimeline")
@@ -194,12 +195,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return kernel.cancel_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
         return kernel.pending_task_submission(principal,run_id,body["storeInstance"],
                                               mirrored_request_id=body.get("mirroredRequestId"))
-    if action == "GoalStatus":
+    if action in {"GoalStatus","OwnerGoalStatus"}:
         if body:
             raise Rejected("VALIDATION")
-        return Kernel(store).goal_progress(principal,run_id)
-    if action == "Events" and set(body) <= {"after", "limit"}:
-        return store.events(principal, stream, **body)
+        return Kernel(store).goal_progress(principal,run_id,owner_only=action=="OwnerGoalStatus")
+    if action in {"Events","OwnerEvents"} and set(body) <= {"after", "limit"}:
+        return store.events(principal, stream, owner_only=action=="OwnerEvents", **body)
     if action not in OPERATIONS or action == "read":
         raise Rejected("UNSUPPORTED")
     if action == "RequestTask" and "storeInstance" in body:

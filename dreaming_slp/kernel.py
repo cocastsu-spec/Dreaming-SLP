@@ -196,11 +196,11 @@ class Kernel:
                     operations.add((task,kind))
         return operations
 
-    def goal_progress(self, principal, run_id):
+    def goal_progress(self, principal, run_id, *, owner_only=False):
         """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
         stream = "run/" + identifier(run_id)
-        with self.store.transaction() as db:
-            snapshot = self.store.snapshot(principal,stream,connection=db)
+        with self.store.read_snapshot() as db:
+            snapshot = self.store.snapshot(principal,stream,connection=db,owner_only=owner_only)
             state = snapshot["state"]
             tasks = state.get("tasks",{})
             uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
