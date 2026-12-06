@@ -320,3 +320,10 @@ agent from the failed readback.
 The standalone staging verifier also requires `--expected-orca-sha`
 when given an executable with `--orca`. A missing digest never runs
 the CLI. The tool can still check staged bytes without invoking Orca.
+
+A foreground schedule watch binds to the existing data-store identity at
+startup and checks it inside each scheduler transaction. A restored or
+replaced store stops the watch with `STORE_INSTANCE_CHANGED`, rather
+than inheriting its authority from a matching file path. A missing or
+unreadable database stops it without creating a replacement. Verify the
+isolated store before starting a fresh watch.

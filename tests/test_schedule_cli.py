@@ -4,6 +4,8 @@ import hmac
 from pathlib import Path
 import json
 import subprocess
+from queue import Queue
+from threading import Thread
 import sys
 import tempfile
 import time
@@ -91,6 +93,44 @@ class ScheduleCLITest(unittest.TestCase):
             with store.transaction() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0],1)
+
+    def test_foreground_worker_stops_on_restored_identity_and_requires_fresh_start(self):
+        with tempfile.TemporaryDirectory(prefix="Khôi phục lịch ") as folder:
+            data = Path(folder).resolve()
+            store = Store(data/"dreaming-slp.sqlite")
+            automation = Automation(store)
+            owner = Principal("human",frozenset({"bot.manage@bot/fixture"}))
+            Bots(store).create(owner,"fixture","private objective",budget=2)
+            start = int(time.time())-2*86400
+            rule = Daily("UTC",12,0,"coalesce")
+            plan = automation.plan_bot_schedule(owner,"fixture","fixture.daily",rule,now=start)
+            automation.plan_bot_schedule(owner,"fixture","fixture.daily",rule,now=start,expected_plan=plan["plan"])
+            entry = [sys.executable,"scripts/run_local_schedule.py","--data",str(data),"watch",
+                     "--target","fixture.daily","fixture","--interval","2"]
+            proc = subprocess.Popen([*entry,"--cycles","3"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            try:
+                output = Queue()
+                reader = Thread(target=lambda: [output.put(line) for line in proc.stdout],daemon=True)
+                reader.start()
+                first = json.loads(output.get(timeout=8))
+                self.assertEqual(first["cycle"],1)
+                self.assertEqual(first["result"]["targets"][0]["wokenCount"],1)
+                store.rotate_restored_instance(Principal("fixture",frozenset({"checkpoint.restore@system"})))
+                self.assertEqual(proc.wait(timeout=8),2)
+                reader.join(timeout=2)
+                self.assertEqual(json.loads(output.get_nowait()),{"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+                self.assertTrue(output.empty())
+                self.assertEqual(proc.stderr.read(),"")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                proc.stdout.close()
+                proc.stderr.close()
+            restarted = subprocess.run([*entry,"--cycles","1"],check=True,capture_output=True,timeout=10)
+            self.assertEqual(json.loads(restarted.stdout)["result"]["targets"][0]["wokenCount"],0)
+            with store.transaction() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
 
     def test_staged_webhook_drain_needs_no_secret_and_keeps_receipt_private(self):
         with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:

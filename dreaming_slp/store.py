@@ -2,6 +2,7 @@
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import sqlite3
 from dataclasses import dataclass
@@ -24,8 +25,12 @@ class Principal:
 
 
 class Store:
-    def __init__(self, path, *, initialize=True):
+    def __init__(self, path, *, initialize=True, expected_instance=None):
+        if expected_instance is not None and (initialize or not isinstance(expected_instance,str) or
+                                               not re.fullmatch(r"[0-9a-f]{32}",expected_instance)):
+            raise Rejected("VALIDATION")
         self.path = path
+        self._expected_instance = expected_instance
         self._existing_only = not initialize
         if not initialize:
             return
@@ -69,6 +74,7 @@ class Store:
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN IMMEDIATE")
+            self._require_instance(db)
             yield db
             db.commit()
         except BaseException:
@@ -85,9 +91,18 @@ class Store:
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN")
+            self._require_instance(db)
             yield db
         finally:
             db.close()
+
+    def _require_instance(self, db):
+        if self._expected_instance is None:
+            return
+        present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_identity'").fetchone()
+        row = db.execute("SELECT nonce FROM store_identity WHERE slot=1").fetchone() if present else None
+        if not row or row["nonce"] != self._expected_instance:
+            raise Rejected("STORE_INSTANCE_CHANGED")
 
     @staticmethod
     def _authorize(actor, action, stream):
@@ -149,7 +164,10 @@ class Store:
 
     @staticmethod
     def instance(db):
-        return db.execute("SELECT nonce FROM store_identity WHERE slot=1").fetchone()[0]
+        row = db.execute("SELECT nonce FROM store_identity WHERE slot=1").fetchone()
+        if not row or not isinstance(row[0],str) or not re.fullmatch(r"[0-9a-f]{32}",row[0]):
+            raise Rejected("STORE_INSTANCE_UNVERIFIED")
+        return row[0]
 
     def rotate_restored_instance(self, actor):
         self._authorize(actor,"checkpoint.restore","system")

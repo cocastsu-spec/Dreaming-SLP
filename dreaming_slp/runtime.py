@@ -21,8 +21,10 @@ from .store import Rejected, Store
 
 
 class LocalRuntime:
-    def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None, retain_mcp_artifacts=False):
-        self.store = Store(db_path)
+    def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None, retain_mcp_artifacts=False,
+                 expected_store_instance=None):
+        self.store = Store(db_path,initialize=expected_store_instance is None,
+                           expected_instance=expected_store_instance)
         self.a2a = A2AGateway(self.store)
         self.automation = Automation(self.store, secret_resolver=resolve_webhook_secret)
         self.bots = Bots(self.store)

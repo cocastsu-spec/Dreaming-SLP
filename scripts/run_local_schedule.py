@@ -4,6 +4,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import time
 
@@ -44,6 +45,8 @@ def batch_sweep(runtime, targets, now, limit, *, private_output=False):
         try:
             outcome = tick_exact(runtime,trigger,bot,now,limit)
         except Rejected as error:
+            if str(error)=="STORE_INSTANCE_CHANGED" and private_output:
+                raise
             results.append({**key,"ok":False,"error":str(error)})
             continue
         run_ids = [row["runId"] for row in outcome["receipts"] if row["runId"] is not None]
@@ -103,8 +106,6 @@ def main():
         db_path = args.data / "dreaming-slp.sqlite"
         if not db_path.is_file() or db_path.resolve() != db_path:
             raise Rejected("SCHEDULE_STORE_UNAVAILABLE")
-        store = Store(db_path)
-        automation = Automation(store)
         if args.command in ("tick-many","watch"):
             targets = args.target
             if args.bot is not None or args.trigger is not None or not 1 <= len(targets) <= 20 or not 1 <= args.limit <= 20:
@@ -121,7 +122,10 @@ def main():
                 return 0 if report["ok"] else 2
             if args.at is not None or not 1 <= args.interval <= 300 or not 0 <= args.cycles <= 1000:
                 raise Rejected("VALIDATION")
-            runtime = LocalRuntime(db_path)
+            existing = Store(db_path,initialize=False)
+            with existing.read_snapshot() as db:
+                instance = existing.instance(db)
+            runtime = LocalRuntime(db_path,expected_store_instance=instance)
             cycle, all_ok = 0, True
             try:
                 while not args.cycles or cycle < args.cycles:
@@ -134,6 +138,8 @@ def main():
             except KeyboardInterrupt:
                 return 130
             return 0 if all_ok else 2
+        store = Store(db_path)
+        automation = Automation(store)
         trigger, bot = args.trigger, identifier(args.bot)
         if not isinstance(trigger,str):
             raise Rejected("VALIDATION")
@@ -163,6 +169,9 @@ def main():
         print(json.dumps({"ok":True,"result":result},ensure_ascii=False))
     except Rejected as error:
         print(json.dumps({"ok":False,"error":str(error)},ensure_ascii=False))
+        return 2
+    except (OSError,sqlite3.Error):
+        print(json.dumps({"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"}))
         return 2
     return 0
 
