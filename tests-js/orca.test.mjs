@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { providerDiagnostics, register } from '../orca/worker/main.mjs';
+import { bridge, providerDiagnostics, register } from '../orca/worker/main.mjs';
 import { summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
@@ -19,6 +19,13 @@ test('Orca worker contract reaches real Python and cannot read foreign runs', as
   const call = (operation, input, ctx = context) => routes.get('dreaming.' + operation)(input, ctx);
   assert.equal((await call('health', {})).backend, 'protocol-ready');
   assert.deepEqual(await readdir(data), []);
+  const cfg = {python:process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim(), data, source:process.cwd()};
+  for (const op of ['OrcaLeadBegin','OrcaLeadAcknowledge','OrcaLeadReadAck','OrcaLeadRegister','OrcaLeadResolve']) {
+    assert.equal(routes.has('dreaming.'+op),false);
+    await assert.rejects(bridge(cfg,'R',op,{}),/^Error: UNSUPPORTED$/);
+  }
+
   assert.deepEqual(await call('quotaOverview',{}),[]);
   await assert.rejects(call('quotaOverview',{account:'foreign'}),/VALIDATION/);
   const quotaPython=process.env.TEST_PYTHON ??

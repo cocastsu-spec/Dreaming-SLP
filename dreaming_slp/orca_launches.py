@@ -179,7 +179,7 @@ class OrcaLaunchRegistry:
                 return None
             return intent.acknowledged(saved["terminal_id"])
 
-    def register(self, actor, launch):
+    def register(self, actor, launch, *, require_ack=False):
         if not isinstance(launch, OrcaLeadLaunch):
             raise Rejected("ORCA_LAUNCH_INVALID")
         self._authorize_record(actor,launch.run)
@@ -190,6 +190,8 @@ class OrcaLaunchRegistry:
             planned = db.execute("""SELECT * FROM orca_lead_launch_intents WHERE launch_id=? OR
                                     (run=? AND (instance=? OR runtime_id=?) AND released=0)""",
                                  (launch.launch_id,launch.run,instance,launch.runtime_id)).fetchall()
+            if require_ack and not planned:
+                raise Rejected("ORCA_LAUNCH_ACK_MISMATCH")
             if planned:
                 expected = {key:getattr(launch,key) for key in (
                     "run","generation","lead","launch_id","runtime_id","workspace_id")}

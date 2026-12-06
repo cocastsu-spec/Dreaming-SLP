@@ -268,7 +268,13 @@ receipt, with exact local workspace, terminal and Orca session. Do not select
 by title, profile, or whichever workspace is already in front. The adapter
 requires a complete workspace inventory that resolves the exact workspace as
 a local worktree. It refuses duplicate session bindings and checks the same
-terminal and session again after a focus acknowledgment.
+terminal and session again after a focus acknowledgment. The packaged local
+stdio journal accepts host-constructed requests only: writes require both an
+exact Run grant and a local host grant; reading the recorded Jump target also
+requires the Run owner. These grants are not issued by the panel. The CLI
+arguments identify the caller chosen by a trusted host, not an authentication
+mechanism for another user or a network service. No product button or native
+host identity handshake is enabled by this journal.
 
 In the installed candidate with two disposable active Leads, start from
 Lead A's window and click Jump for Lead B once. Observe the actual focused

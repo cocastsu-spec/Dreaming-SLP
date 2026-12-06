@@ -35,6 +35,7 @@ class StageTests(unittest.TestCase):
             info = json.loads(completed.stdout)
             self.assertEqual(info["mode"], "staged_not_installed")
             manifest = json.loads((plugin / "package-sha256.json").read_text(encoding="utf-8"))
+            self.assertIn("worker/lead-focus.mjs", manifest)
             self.assertEqual(set(manifest) | {"package-sha256.json"},
                              {p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if p.is_file()})
             self.assertTrue(all(sha256((plugin / p).read_bytes()).hexdigest() == checksum

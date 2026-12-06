@@ -26,6 +26,47 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
                   "BotScheduleSave": "bot.manage"}
 
 
+ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve"}
+
+
+def _orca_launch(store, principal, run, operation, body):
+    # The worker's normal panel grant map does not contain these verbs.
+    # Only a host-controlled adapter may supply the CLI grants.
+    from .orca_launches import OrcaLaunchIntent, OrcaLaunchRegistry, OrcaLeadLaunch
+
+    stream = "run/" + run
+    if operation == "OrcaLeadResolve":
+        store._authorize(principal, "orca.launch.focus", stream)
+        if set(body) != {"runtimeId"}:
+            raise Rejected("VALIDATION")
+        row = OrcaLaunchRegistry(store).resolve(principal, run, body["runtimeId"])
+        return row.focus_binding() if row else None
+
+    store._authorize(principal, "orca.launch.record", stream)
+    store._authorize(principal, "orca.launch.record", "host/local")
+    core = ("run", "generation", "lead", "launchId", "runtimeId")
+    if body.get("run") != run or body.get("hostId") != "local":
+        raise Rejected("SCOPE_DENIED")
+    if operation == "OrcaLeadRegister":
+        fields = (*core, "workspaceId", "terminalId", "sessionId")
+    else:
+        fields = (*core, "projectId", "workspaceId", "agent")
+    extras = {"terminalId"} if operation == "OrcaLeadAcknowledge" else set()
+    if set(body) != set(fields) | extras | {"hostId"}:
+        raise Rejected("VALIDATION")
+
+    registry = OrcaLaunchRegistry(store)
+    args = [body[name] for name in fields]
+    if operation == "OrcaLeadRegister":
+        return registry.register(principal, OrcaLeadLaunch(*args), require_ack=True)
+    intent = OrcaLaunchIntent(*args)
+    if operation == "OrcaLeadBegin":
+        return registry.begin(principal, intent)
+    if operation == "OrcaLeadAcknowledge":
+        return registry.acknowledge(principal, intent, body["terminalId"])
+    return registry.launch_ack(principal, intent)
+
+
 def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
@@ -89,6 +130,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     if not stream.startswith("run/"):
         raise Rejected("VALIDATION")
     run_id = identifier(stream.removeprefix("run/"))
+    if action in ORCA_LAUNCH_OPERATIONS:
+        return _orca_launch(store,principal,run_id,action,body)
     if action == "LeadRequests":
         return Kernel(store).lead_requests(principal,run_id,body)
     if action == "SupervisorOverview":
@@ -180,7 +223,8 @@ def main():
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment","mcp.revoke_assignment"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in {"WorktreeChanges","mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
+                                        (kind == "host" and resource == "local" and action == "orca.launch.record") or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action == "memory.read")) or
                                         (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):

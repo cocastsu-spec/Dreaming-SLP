@@ -12,55 +12,29 @@ const plan={run:'R',generation:1,lead:'lead',launchId:'launch-id',runtimeId:'fix
 const workspace={id:plan.workspaceId,hostId:'local',projectId:plan.projectId,kind:'worktree'};
 const agent={terminalId:'terminal-artifact',sessionId:'session-artifact',agent:'codex'};
 const result = status => ({status});
-const shell = `
-import sys,json
-from pathlib import Path
-from dreaming_slp.kernel import Kernel
-from dreaming_slp.store import Store,Principal,Rejected
-from dreaming_slp.orca_launches import OrcaLaunchIntent,OrcaLeadLaunch,OrcaLaunchRegistry
-verb=sys.argv[1]
-store=Store(Path(sys.argv[2]))
-arg=json.loads(sys.argv[3])
-run=arg["run"]
-stamp=OrcaLaunchRegistry(store)
-owner=Principal("owner",frozenset({f"CreateRun@run/{run}",f"orca.launch.focus@run/{run}"}))
-host=Principal("host",frozenset({f"orca.launch.record@run/{run}","orca.launch.record@host/local"}))
-core=("run","generation","lead","launchId","runtimeId")
-try:
-    if verb=="init":
-        output=Kernel(store).command(owner,run,"CreateRun",{"version":0,"generation":1,"key":"init",
-            "payload":{"lead":arg["lead"],"objective":"fixture","supervisor":"supervisor"}})
-    elif verb=="resolve":
-        selection=stamp.resolve(owner,run,arg["runtimeId"])
-        output=selection.focus_binding() if selection else None
-    elif verb=="register":
-        output=stamp.register(host,OrcaLeadLaunch(*(arg[k] for k in
-            (*core,"workspaceId","terminalId","sessionId"))))
-    else:
-        intent=OrcaLaunchIntent(*(arg[k] for k in (*core,"projectId","workspaceId","agent")))
-        if verb=="begin": output=stamp.begin(host,intent)
-        elif verb=="acknowledge": output=stamp.acknowledge(host,intent,arg["terminalId"])
-        elif verb=="read": output=stamp.launch_ack(host,intent)
-        else: raise AssertionError(verb)
-    print(json.dumps({"output":output}))
-except Rejected as e:
-    print(json.dumps({"error":str(e)}))
-`;
-
 async function journalFixture(t) {
   const dir=await mkdtemp(join(tmpdir(),'orca-lead-adapter-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const run=(verb,body=plan)=>{
-    const output=JSON.parse(execFileSync(process.env.TEST_PYTHON??'python',['-B','-c',shell,verb,
-      join(dir,'fixture.sqlite'),JSON.stringify(body)],{encoding:'utf8',timeout:10000}));
-    if (output.error) throw new Error(output.error);
-    return output.output;
+  const owner=['--subject','owner','--grant','CreateRun@run/R','--grant','orca.launch.focus@run/R'];
+  const adapter=['--subject','host','--grant','orca.launch.record@run/R','--grant','orca.launch.record@host/local'];
+  const run=(actor,operation,body,stream='run/R')=>{
+    const payload=JSON.stringify({schemaVersion:1,stream,operation,body})+'\n';
+    const output=JSON.parse(execFileSync(process.env.TEST_PYTHON??'python',[
+      '-B','-E','-s','-X','utf8','-m','dreaming_slp.bridge','--data',dir,...actor,
+    ],{input:payload,encoding:'utf8',timeout:10000}));
+    if (!output.ok) throw new Error(output.error);
+    return output.result;
   };
-  run('init');
-  const reopen=()=>({begin:target=>run('begin',target),readAck:target=>run('read',target),
-    acknowledge:(target,terminalId)=>run('acknowledge',{...target,terminalId}),
-    register:binding=>run('register',binding)});
-  return {reopen,resolve:()=>run('resolve')};
+  run(owner,'CreateRun',{version:0,generation:1,key:'init',
+    payload:{lead:plan.lead,objective:'fixture',supervisor:'supervisor'}});
+  const reopen=()=>({
+    begin:target=>run(adapter,'OrcaLeadBegin',target),
+    readAck:target=>run(adapter,'OrcaLeadReadAck',target),
+    acknowledge:(target,terminalId)=>run(adapter,'OrcaLeadAcknowledge',{...target,terminalId}),
+    register:binding=>run(adapter,'OrcaLeadRegister',binding),
+  });
+  return {reopen,resolve:()=>run(owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),
+    owner,adapter,run};
 }
 
 function host({launch=()=>({terminalId:agent.terminalId}),list=()=>[agent],workspaces=()=>[workspace],
@@ -119,4 +93,21 @@ test('host and plan are rechecked after claim; old generation never starts an ag
   const remote=host({workspaces:()=>[{...workspace,hostId:'ssh:other'}]});
   assert.deepEqual(await launchLeadOnce(remote,plan,{journal:file.reopen(),resolvePlan:()=>plan}),result('UNAVAILABLE'));
   assert.ok(remote.calls.every(([method])=>method!=='agent.launch'));
+});
+
+test('trusted stdio requires both scopes and exact local identity before recording',async t=>{
+  const file=await journalFixture(t);
+  const begin='OrcaLeadBegin';
+  assert.throws(()=>file.run(file.owner,begin,plan),/^Error: SCOPE_DENIED$/);
+  assert.throws(()=>file.run(file.adapter.slice(0,4),begin,plan),/^Error: SCOPE_DENIED$/);
+  assert.throws(()=>file.run(file.adapter,begin,{...plan,run:'other'}),/^Error: SCOPE_DENIED$/);
+  assert.throws(()=>file.run(file.adapter,begin,plan,'run/other'),/^Error: SCOPE_DENIED$/);
+  assert.throws(()=>file.run(file.adapter,begin,{...plan,hostId:'remote'}),/^Error: SCOPE_DENIED$/);
+  assert.throws(()=>file.run(file.adapter,begin,{...plan,prompt:'unapproved'}),/^Error: VALIDATION$/);
+  const {projectId,agent:unused,...binding}=plan;
+  assert.throws(()=>file.reopen().register({...binding,terminalId:agent.terminalId,sessionId:agent.sessionId}),
+    /^Error: ORCA_LAUNCH_ACK_MISMATCH$/);
+  const notOwner=['--subject','foreign','--grant','orca.launch.focus@run/R'];
+  assert.throws(()=>file.run(notOwner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),/^Error: SCOPE_DENIED$/);
+  assert.equal(file.reopen().begin(plan),'SEND_ONCE');
 });
