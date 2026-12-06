@@ -43,30 +43,30 @@ class LocalRuntime:
         self.migrations = Migrations(self.store)
         self.provider_leases = Leases(self.store)
 
-    def tick(self, actor, trigger_id, *, now, limit=20):
+    def tick(self, actor, trigger_id, *, now, limit=20, expected_target=None):
         """Collect and drain a bounded number of local occurrences, without provider inference."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise Rejected("VALIDATION")
-        collected = self.automation.collect_due(actor, trigger_id, now=now)
-        receipts = self._drain(actor, trigger_id, now, limit)
+        collected = self.automation.collect_due(actor, trigger_id, now=now,expected_target=expected_target)
+        receipts = self._drain(actor, trigger_id, now, limit,expected_target=expected_target)
         return {"triggerId":trigger_id,"collected":len(collected["occurrences"]),"receipts":receipts}
 
-    def drain_webhook(self, actor, trigger_id, bot, *, now, limit=20):
+    def drain_webhook(self, actor, trigger_id, bot, *, now, limit=20, expected_target=None):
         """Drain an explicit trusted trigger/Bot pair, independently of ingress/ACK."""
         if type(limit) is not int or not 1 <= limit <= 100 or not isinstance(bot, str):
             raise Rejected("VALIDATION")
-        return self._drain(actor, trigger_id, now, limit, webhook_bot=bot)
+        return self._drain(actor, trigger_id, now, limit, webhook_bot=bot,expected_target=expected_target)
 
-    def _drain(self, actor, trigger_id, now, limit, *, webhook_bot=None):
+    def _drain(self, actor, trigger_id, now, limit, *, webhook_bot=None, expected_target=None):
         receipts = []
         for _ in range(limit):
-            claim = self.automation.claim(actor, trigger_id, now=now, webhook_bot=webhook_bot)
+            claim = self.automation.claim(actor, trigger_id, now=now, webhook_bot=webhook_bot,expected_target=expected_target)
             if claim is None:
                 break
-            receipts.append(self.deliver_wake(actor, claim, now=now))
+            receipts.append(self.deliver_wake(actor, claim, now=now,expected_target=expected_target))
         return receipts
 
-    def deliver_wake(self, actor, claim, *, now):
+    def deliver_wake(self, actor, claim, *, now, expected_target=None):
         """Claim, Bot budget, and Kernel Run reference commit in the same SQLite transaction."""
         def create(db, wake):
             self.store._authorize(actor,"bot.wake","bot/"+wake.target_bot)
@@ -76,4 +76,4 @@ class LocalRuntime:
                 raise Rejected("WAKE_TARGET_EPOCH_CHANGED")
             return self.bots.wake(actor, wake.target_bot, "automation:" + wake.wake_id,
                                   epoch=wake.target_epoch, now=now, expires=now + 60, connection=db)["runId"]
-        return self.automation.wake(actor, claim, now=now, create_run=create)
+        return self.automation.wake(actor, claim, now=now, create_run=create,expected_target=expected_target)

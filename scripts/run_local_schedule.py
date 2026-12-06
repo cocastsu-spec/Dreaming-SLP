@@ -11,7 +11,7 @@ import time
 # A checked-out source tree and a stage copy both put their Python package on an explicit path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dreaming_slp.automation import Automation, Daily, preview_schedule
+from dreaming_slp.automation import Automation, Daily, OwnedTarget, preview_schedule
 from dreaming_slp.bots import Bots
 from dreaming_slp.kernel import identifier
 from dreaming_slp.runtime import LocalRuntime
@@ -31,11 +31,12 @@ def exact_trigger(automation, trigger, bot, *, kind):
 
 
 def tick_exact(runtime, trigger, bot, now, limit):
-    exact_trigger(runtime.automation,trigger,bot,kind="schedule")
+    owner,status = exact_trigger(runtime.automation,trigger,bot,kind="schedule")
     grants = {f"{operation}@trigger/{trigger}" for operation in ("collect","claim","dispatch")}
     grants |= {"wake@bot/"+bot,"bot.wake@bot/"+bot}
     actor = Principal("scheduler-cli",frozenset(grants))
-    return runtime.tick(actor,trigger,now=now,limit=limit)
+    return runtime.tick(actor,trigger,now=now,limit=limit,
+                        expected_target=OwnedTarget(owner.subject,bot,"schedule",status["generation"]))
 
 
 def batch_sweep(runtime, targets, now, limit, *, private_output=False):
@@ -146,10 +147,11 @@ def main():
         if args.command == "drain-webhook":
             if args.at is not None or not 1 <= args.limit <= 20:
                 raise Rejected("VALIDATION")
-            exact_trigger(automation,trigger,bot,kind="webhook")
+            owner,status = exact_trigger(automation,trigger,bot,kind="webhook")
             actor = Principal("webhook-cli",frozenset({"claim@trigger/"+trigger,"dispatch@trigger/"+trigger,
                                                       "wake@bot/"+bot,"bot.wake@bot/"+bot}))
-            receipts = LocalRuntime(db_path).drain_webhook(actor,trigger,bot,now=int(time.time()),limit=args.limit)
+            receipts = LocalRuntime(db_path).drain_webhook(actor,trigger,bot,now=int(time.time()),limit=args.limit,
+                         expected_target=OwnedTarget(owner.subject,bot,"webhook",status["generation"]))
             result = {"processed":len(receipts),"statuses":dict(Counter(row["status"] for row in receipts))}
         elif args.command == "daily":
             actor = Principal("human",frozenset({"bot.manage@bot/"+bot}))

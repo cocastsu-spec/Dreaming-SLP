@@ -327,3 +327,9 @@ replaced store stops the watch with `STORE_INSTANCE_CHANGED`, rather
 than inheriting its authority from a matching file path. A missing or
 unreadable database stops it without creating a replacement. Verify the
 isolated store before starting a fresh watch.
+
+The host schedule tick and explicit webhook drain also recheck the
+recorded trigger owner, Bot owner, trigger kind, target and generation
+inside the collect, claim and wake transactions. A denied transaction
+does not advance a cursor, claim an occurrence, or wake a different Bot.
+No network or provider operation is performed by these local checks.

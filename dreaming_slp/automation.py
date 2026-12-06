@@ -89,6 +89,22 @@ class Tick:
 
 
 @dataclass(frozen=True)
+class OwnedTarget:
+    """Exact trigger/Bot scope captured by a trusted local operator."""
+    owner: str
+    bot: str
+    kind: str
+    generation: int
+
+    def __post_init__(self):
+        _token(self.owner)
+        _token(self.bot)
+        if self.kind not in ("schedule","webhook"):
+            raise Rejected("VALIDATION")
+        _integer(self.generation,1,2**63-1)
+
+
+@dataclass(frozen=True)
 class Claim:
     trigger_id: str
     event_key: str
@@ -218,6 +234,22 @@ class Automation:
             raise Rejected("NOT_FOUND")
         return result
 
+    @staticmethod
+    def _require_target(db, trigger, expected):
+        if expected is None:
+            return
+        if type(expected) is not OwnedTarget:
+            raise Rejected("VALIDATION")
+        if trigger["owner"] != expected.owner:
+            raise Rejected("SCOPE_DENIED")
+        if (trigger["kind"],trigger["target_bot"]) != (expected.kind,expected.bot):
+            raise Rejected("SCHEDULE_TARGET_MISMATCH" if expected.kind=="schedule" else "WEBHOOK_TARGET_MISMATCH")
+        profile = db.execute("SELECT owner FROM bot_profiles WHERE id=?",(expected.bot,)).fetchone()
+        if not profile or profile["owner"] != expected.owner:
+            raise Rejected("SCOPE_DENIED")
+        if trigger["generation"] != expected.generation:
+            raise Rejected("STALE_GENERATION")
+
     def _create(self, actor, trigger_id, kind, rule, target_bot, now, auth_ref=None):
         self._authorize(actor, "manage", trigger_id)
         self.store._authorize(actor, "wake", "bot/" + _token(target_bot))
@@ -277,11 +309,12 @@ class Automation:
                     None if bot is None else bot["epoch"]))
         return self._receipt(self._select_occurrence(db, trigger["id"], event_key))
 
-    def collect_due(self, actor, trigger_id, *, now):
+    def collect_due(self, actor, trigger_id, *, now, expected_target=None):
         self._authorize(actor, "collect", trigger_id)
         now = _timestamp(now)
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
+            self._require_target(db,trigger,expected_target)
             if trigger["kind"] != "schedule":
                 raise Rejected("WRONG_TRIGGER_KIND")
             if not trigger["enabled"] or now <= trigger["cursor"]:
@@ -342,11 +375,12 @@ class Automation:
             return self._accept(db, trigger, "event:" + _token(event["id"]), signed_at,
                                 None, digest, "verified", now)
 
-    def claim(self, actor, trigger_id, *, now, lease_seconds=30, webhook_bot=None):
+    def claim(self, actor, trigger_id, *, now, lease_seconds=30, webhook_bot=None, expected_target=None):
         self._authorize(actor, "claim", trigger_id)
         now, lease_seconds = _timestamp(now), _integer(lease_seconds, 1, 300)
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
+            self._require_target(db,trigger,expected_target)
             if webhook_bot is not None:
                 bot_scope = "bot/" + _token(webhook_bot)
                 self._authorize(actor, "dispatch", trigger_id)
@@ -401,7 +435,7 @@ class Automation:
                    "WHERE trigger_id=? AND event_key=?", (claim.trigger_id, claim.event_key))
         return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def wake(self, actor, claim, *, now, create_run=None):
+    def wake(self, actor, claim, *, now, create_run=None, expected_target=None):
         """Create a wake exactly once. Adapter callback may only use the passed SQLite transaction.
 
         A downstream asynchronous consumer must deduplicate with wake_id; this
@@ -413,6 +447,7 @@ class Automation:
         now = _timestamp(now)
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
+            self._require_target(db,trigger,expected_target)
             self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
             if row["state"] in {"woken", "suppressed"}:
                 return self._receipt(row)

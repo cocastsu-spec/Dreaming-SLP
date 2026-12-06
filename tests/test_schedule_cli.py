@@ -12,8 +12,8 @@ import time
 import unittest
 
 from dreaming_slp.bots import Bots
-from dreaming_slp.automation import Automation, Daily
-from dreaming_slp.store import Principal, Store
+from dreaming_slp.automation import Automation, Daily, OwnedTarget
+from dreaming_slp.store import Principal, Rejected, Store
 from dreaming_slp.runtime import LocalRuntime
 from scripts.stage_orca import stage
 
@@ -131,6 +131,53 @@ class ScheduleCLITest(unittest.TestCase):
             self.assertEqual(json.loads(restarted.stdout)["result"]["targets"][0]["wokenCount"],0)
             with store.transaction() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
+
+    def test_owned_target_is_rechecked_before_cursor_claim_and_wake_mutations(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = LocalRuntime(Path(folder)/"dreaming-slp.sqlite")
+            automation = runtime.automation
+            owner = Principal("human",frozenset({"bot.manage@bot/A","bot.manage@bot/B"}))
+            worker = Principal("fixture-worker",frozenset({
+                "collect@trigger/timer","claim@trigger/timer","dispatch@trigger/timer",
+                "wake@bot/A","bot.wake@bot/A","wake@bot/B","bot.wake@bot/B"}))
+            start = int(datetime(2026,1,1,tzinfo=timezone.utc).timestamp())
+            for bot in ("A","B"):
+                runtime.bots.create(owner,bot,"fixture",budget=2)
+            rule=Daily("UTC",12,0)
+            plan=automation.plan_bot_schedule(owner,"A","timer",rule,now=start)
+            automation.plan_bot_schedule(owner,"A","timer",rule,now=start,expected_plan=plan["plan"])
+            now=plan["ticks"][0]["instant"]
+            expected=OwnedTarget("human","A","schedule",1)
+            with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+                runtime.tick(worker,"timer",now=now,expected_target=OwnedTarget("human","A","schedule",2))
+            with runtime.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT cursor FROM automation_triggers WHERE id='timer'").fetchone()[0],start)
+                db.execute("UPDATE automation_triggers SET target_bot='B' WHERE id='timer'")
+            with self.assertRaisesRegex(Rejected,"^SCHEDULE_TARGET_MISMATCH$"):
+                runtime.tick(worker,"timer",now=now,expected_target=expected)
+            with runtime.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT cursor FROM automation_triggers WHERE id='timer'").fetchone()[0],start)
+                db.execute("UPDATE automation_triggers SET target_bot='A' WHERE id='timer'")
+            automation.collect_due(worker,"timer",now=now,expected_target=expected)
+            with runtime.store.transaction() as db:
+                db.execute("UPDATE bot_profiles SET owner='other' WHERE id='A'")
+            with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                automation.claim(worker,"timer",now=now,expected_target=expected)
+            with runtime.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT state FROM automation_occurrences").fetchone()[0],"pending")
+                db.execute("UPDATE bot_profiles SET owner='human' WHERE id='A'")
+            claim=automation.claim(worker,"timer",now=now,expected_target=expected)
+            with runtime.store.transaction() as db:
+                db.execute("UPDATE automation_triggers SET target_bot='B' WHERE id='timer'")
+            with self.assertRaisesRegex(Rejected,"^SCHEDULE_TARGET_MISMATCH$"):
+                runtime.deliver_wake(worker,claim,now=now,expected_target=expected)
+            with runtime.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],0)
+                self.assertEqual(db.execute("SELECT state FROM automation_occurrences").fetchone()[0],"claimed")
+                db.execute("UPDATE automation_triggers SET target_bot='A' WHERE id='timer'")
+            receipt=runtime.deliver_wake(worker,claim,now=now,expected_target=expected)
+            self.assertEqual(receipt["status"],"woken")
+            self.assertEqual(runtime.deliver_wake(worker,claim,now=now,expected_target=expected),receipt)
 
     def test_staged_webhook_drain_needs_no_secret_and_keeps_receipt_private(self):
         with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:
