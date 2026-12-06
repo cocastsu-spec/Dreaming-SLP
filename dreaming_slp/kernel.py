@@ -33,6 +33,12 @@ class Kernel:
         return sha256(canonical([operation,self.store.instance(db),stream,principal.subject,
                                  row["version"],row["generation"]]).encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _require_role_read_schema(db):
+        # A projection must not upgrade a legacy DB or reinterpret a newer one.
+        if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+            raise Rejected("UNSUPPORTED_SCHEMA")
+
     def lead_requests(self, principal, run_id, options):
         """Read a Run's review inbox through the authenticated Lead host only."""
         stream = "run/" + identifier(run_id)
@@ -44,7 +50,8 @@ class Kernel:
             raise Rejected("VALIDATION")
         if not detail and not set(options) <= {"cursor", "limit"}:
             raise Rejected("VALIDATION")
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
+            self._require_role_read_schema(db)
             row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if not row:
                 raise Rejected("NOT_FOUND")
@@ -98,6 +105,7 @@ class Kernel:
         else:
             after,revision = None,None
         with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
+            self._require_role_read_schema(db)
             row=db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if not row:
                 raise Rejected("NOT_FOUND")

@@ -48,6 +48,19 @@ test('staged worker and bridge round-trip on a fresh Unicode package and reopen 
   const recovered=boot();
   assert.equal(await recovered('pendingTaskRequest',{run}),null);
   assert.deepEqual((await recovered('snapshot',{run})).state.taskRequests[requestId].paths,[path]);
+  const roleRead=(operation,subject,body)=>JSON.parse(execFileSync(python,[
+    '-B','-E','-s','-X','utf8','-m','dreaming_slp.bridge','--data',config.data,
+    '--subject',subject,'--grant',operation+'@run/'+run,
+  ],{cwd:config.source,encoding:'utf8',timeout:10000,
+    input:JSON.stringify({schemaVersion:1,stream:'run/'+run,operation,body})+'\n'}));
+  const inbox=roleRead('LeadRequests','lead-'+run,{requestId});
+  assert.deepEqual(inbox.result.request.paths,[path]);
+  assert.equal(inbox.result.request.status,'PENDING_LEAD');
+  const supervision=roleRead('SupervisorOverview','supervisor-'+run,{});
+  assert.equal(supervision.result.sequence,inbox.result.sequence);
+  assert.deepEqual(supervision.result.tasks,[]);
+  assert.equal(supervision.result.providerTranscript,'NOT_CONNECTED');
+  assert.equal(roleRead('LeadRequests','supervisor-'+run,{requestId}).error,'SCOPE_DENIED');
   assert.deepEqual(await readdir(config.data),['dreaming-slp.sqlite']);
   await assert.rejects(reopened('snapshot',{run:'not-this-run'}),/SCOPE_DENIED/);
 });

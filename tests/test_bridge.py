@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,44 @@ class BridgeTests(unittest.TestCase):
         ]
         self.assertEqual(self.request("LeadRequests",{})["result"]["requests"],[])
         self.assertEqual(self.request("Snapshot",{})["error"],"SCOPE_DENIED")
+
+    def test_role_inspection_never_creates_or_upgrades_the_store(self):
+        data = Path(self.command[self.command.index("--data")+1])
+        path = data/"dreaming-slp.sqlite"
+        self.command.extend(["--grant","SupervisorOverview@run/R"])
+        self.assertEqual(self.request("SupervisorOverview",{}),{"ok":False,"error":"ROLE_STORE_UNAVAILABLE"})
+        self.assertFalse(path.exists())
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE legacy_fixture(data TEXT)")
+            db.execute("PRAGMA user_version=1")
+        db.close()
+        before = path.read_bytes()
+        self.assertEqual(self.request("SupervisorOverview",{}),{"ok":False,"error":"UNSUPPORTED_SCHEMA"})
+        self.assertEqual(path.read_bytes(),before)
+
+    def test_lead_and_supervisor_read_committed_state_during_an_unrelated_write(self):
+        data = Path(self.command[self.command.index("--data")+1])
+        path = data/"dreaming-slp.sqlite"
+        created = self.request("CreateRun",{"key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}})
+        self.assertTrue(created["ok"])
+        before = path.read_bytes()
+        self.command.extend(["--grant","LeadRequests@run/R","--grant","SupervisorOverview@run/R"])
+        subject = self.command.index("--subject")+1
+        with sqlite3.connect(path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE aggregates SET version=version+50 WHERE stream='run/R'")
+            self.command[subject] = "lead"
+            inbox = self.request("LeadRequests",{})
+            self.assertEqual((inbox["result"]["sequence"],inbox["result"]["requests"]),(1,[]))
+            self.command[subject] = "supervisor"
+            overview = self.request("SupervisorOverview",{})
+            self.assertEqual((overview["result"]["sequence"],overview["result"]["tasks"]),(1,[]))
+            self.assertEqual(overview["result"]["providerTranscript"],"NOT_CONNECTED")
+            self.assertEqual(self.request("LeadRequests",{})["error"],"SCOPE_DENIED")
+            db.rollback()
+        db.close()
+        self.assertEqual(path.read_bytes(),before)
 
     def test_stop_unclaimed_run_fences_launch_without_fabricating_provider_receipt(self):
         from dreaming_slp.effects import Effects

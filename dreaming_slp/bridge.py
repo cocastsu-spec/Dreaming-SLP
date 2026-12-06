@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 from pathlib import Path
+import sqlite3
 import sys
 import time
 
@@ -28,6 +29,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
 
 
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
+ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
 
 
 def _orca_launch(store, principal, run, operation, body):
@@ -276,8 +278,16 @@ def main():
                     runbox_host = Runbox(*dirs)
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
-        response = {"ok": True, "result": dispatch(Store(args.data / "dreaming-slp.sqlite"), actor, request,
-                                                    runbox_host=runbox_host)}
+        role_read = (isinstance(request,dict) and isinstance(request.get("operation"),str) and
+                     request["operation"] in ROLE_READ_ONLY)
+        store = Store(args.data / "dreaming-slp.sqlite", initialize=not role_read)
+        try:
+            result = dispatch(store, actor, request, runbox_host=runbox_host)
+        except sqlite3.Error:
+            if not role_read:
+                raise
+            raise Rejected("ROLE_STORE_UNAVAILABLE") from None
+        response = {"ok": True, "result": result}
     except Rejected as err:
         response = {"ok": False, "error": str(err)}
     except (ValueError, RecursionError):
