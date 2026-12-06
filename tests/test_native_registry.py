@@ -155,3 +155,45 @@ class NativeRegistryTests(unittest.TestCase):
         for observe in (broken, foreign, lambda _target:{"status":"idle","raw":"secret"}):
             activity=self.supervisor_request(observe)["nativeActivity"]
             self.assertEqual(activity,{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
+
+    def another_run(self):
+        run="Neighbor"
+        seq=0
+        for who,action,payload in (
+            ("user","CreateRun",dict(lead="lead",supervisor="supervisor",objective="second fixture")),
+            ("lead","AddTask",dict(taskId="T",criteria=["check"],contract={"goal":"do","scope":"local","output":"fixture"})),
+            ("lead","Assign",dict(taskId="T",peer="peer",reviewer="reviewer",worktree="neighbor-tree")),
+            ("worker","ConfirmNativeBinding",dict(taskId="T",peer="peer",worktree="neighbor-tree",
+                                                 provider="codex",thread="thread",attempt=1)),
+        ):
+            seq=self.kernel.command(Principal(who,frozenset({action+"@run/"+run})),run,action,
+                {"version":seq,"generation":1,"key":str(seq),"payload":payload})["sequence"]
+        return replace(self.target,run=run,worktree="neighbor-tree",agent="another-wrapper",adapter="other-adapter")
+
+    def test_distinct_wrapper_identity_cannot_adopt_the_same_native_thread(self):
+        alternate=self.another_run()
+        self.registry.bind(self.host,self.target)
+        foreign_host=Principal("worker",self.host.grants | {"native.bind@run/Neighbor","native.host@host/other"})
+        reopened=NativeRegistry(Store(self.store.path))
+        with self.assertRaisesRegex(Rejected,"^NATIVE_THREAD_ALREADY_BOUND$"):
+            reopened.bind(foreign_host,alternate)
+        self.assertEqual(reopened.target(self.host,"R","T"),self.target)
+        self.assertEqual(reopened.bind(foreign_host,replace(alternate,host="other"))["run"],"Neighbor")
+
+    def test_legacy_thread_collision_disables_activity_and_exact_stop(self):
+        from dataclasses import asdict
+        from dreaming_slp.store import canonical
+
+        alternate=self.another_run()
+        self.registry.bind(self.host,self.target)
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO native_targets VALUES(?,?,?,?,?,?,'active')",
+                (alternate.run,alternate.task,alternate.host,alternate.adapter,alternate.agent,canonical(asdict(alternate))))
+        reopened=NativeRegistry(Store(self.store.path))
+        with self.assertRaisesRegex(Rejected,"^NATIVE_THREAD_AMBIGUOUS$"):
+            reopened.target(self.host,"R","T")
+        self.assertEqual(self.supervisor_request(lambda _:self.fail("must not read"))["nativeActivity"]["status"],"UNAVAILABLE")
+        self.send("lead","StopPeer",taskId="T",peer="peer",attempt=1)
+        stopper=Principal("worker",self.host.grants | {"native.stop@run/R"})
+        with self.assertRaisesRegex(Rejected,"^STOP_TARGET_UNVERIFIED$"):
+            reopened.target_for_peer_stop(stopper,"R","T",1)

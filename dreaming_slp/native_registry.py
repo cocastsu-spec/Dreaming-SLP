@@ -60,6 +60,10 @@ class NativeRegistry:
             db.execute("""CREATE TABLE IF NOT EXISTS native_targets(
                 run TEXT NOT NULL,task TEXT NOT NULL,host TEXT NOT NULL,adapter TEXT NOT NULL,agent TEXT NOT NULL,
                 record TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run,task),UNIQUE(host,adapter,agent))""")
+            # Non-unique so a legacy collision can be read and fenced without
+            # guessing which of the previously recorded assignments owns it.
+            db.execute("""CREATE INDEX IF NOT EXISTS native_thread_identity ON native_targets(
+                host,json_extract(record,'$.provider'),json_extract(record,'$.thread'))""")
 
     def fence_restored_targets(self, actor):
         """Retain historical bindings without granting authority over live provider handles."""
@@ -81,6 +85,15 @@ class NativeRegistry:
             task.get("binding")!=binding or task.get("attempt")!=target.attempt):
             raise Rejected("NATIVE_BINDING_MISMATCH")
 
+    @staticmethod
+    def _thread_conflict(db,target):
+        # Wrapper agent IDs can differ even when pointing at the same native
+        # session. Include quarantined history so restore never reissues it.
+        return db.execute("""SELECT 1 FROM native_targets WHERE host=?
+                AND json_extract(record,'$.provider')=? AND json_extract(record,'$.thread')=?
+                AND (run<>? OR task<>?) LIMIT 1""",
+                (target.host,target.provider,target.thread,target.run,target.task)).fetchone() is not None
+
     def bind(self, actor, target, *, connection=None):
         if not isinstance(target,NativeTarget):
             raise Rejected("NATIVE_TARGET_INVALID")
@@ -101,6 +114,8 @@ class NativeRegistry:
                              (target.host,target.adapter,target.agent)).fetchone()
             if other and (other["run"],other["task"])!=(target.run,target.task):
                 raise Rejected("NATIVE_AGENT_ALREADY_BOUND")
+            if self._thread_conflict(db,target):
+                raise Rejected("NATIVE_THREAD_ALREADY_BOUND")
             db.execute("INSERT INTO native_targets VALUES(?,?,?,?,?,?,'active') ON CONFLICT(run,task) DO UPDATE SET record=excluded.record",
                        (target.run,target.task,target.host,target.adapter,target.agent,canonical(asdict(target))))
         return {"run":target.run,"task":target.task,"peer":target.peer,"attempt":target.attempt}
@@ -114,6 +129,8 @@ class NativeRegistry:
             target=NativeTarget(**json.loads(row["record"]))
             self.store._authorize(actor,"native.host","host/"+target.host)
             self._assert_current(db,target,allow_stopping=allow_stopping)
+            if self._thread_conflict(db,target):
+                raise Rejected("NATIVE_THREAD_AMBIGUOUS")
             return target
 
     def supervisor_activity(self, principal, host_actor, run, task, observe):
@@ -129,7 +146,7 @@ class NativeRegistry:
         try:
             target = self.target(host_actor, run, task)
         except Rejected as exc:
-            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH"}:
+            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH", "NATIVE_THREAD_AMBIGUOUS"}:
                 raise
             return {**overview, "nativeActivity":unknown}
         if target.run_epoch != overview["generation"] or target.attempt != row["attempt"]:
@@ -144,7 +161,7 @@ class NativeRegistry:
         try:
             current = self.target(host_actor, run, task)
         except Rejected as exc:
-            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH"}:
+            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH", "NATIVE_THREAD_AMBIGUOUS"}:
                 raise
             current = None
         if (current != target or latest["generation"] != target.run_epoch or
@@ -173,6 +190,8 @@ class NativeRegistry:
             target.peer!=task["peer"] or target.worktree!=task["worktree"] or task["binding"]!=
             {"provider":target.provider,"thread":target.thread,"peer":target.peer,"worktree":target.worktree}):
             raise Rejected("NATIVE_BINDING_MISMATCH")
+        if self._thread_conflict(db,target):
+            raise Rejected("NATIVE_THREAD_AMBIGUOUS")
         return target
 
     def targets_for_run_stop(self, actor, run, generation):
@@ -240,7 +259,7 @@ class NativeRegistry:
     @staticmethod
     def _matches_stop_target(db,target,task,run_epoch):
         binding={"provider":target.provider,"thread":target.thread,"peer":target.peer,"worktree":target.worktree}
-        if target.run_epoch!=run_epoch or task.get("binding")!=binding:
+        if target.run_epoch!=run_epoch or task.get("binding")!=binding or NativeRegistry._thread_conflict(db,target):
             return False
         if task["attempt"]==target.attempt:
             return True
