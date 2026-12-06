@@ -1,4 +1,5 @@
 """SLP task lifecycle. Only trusted adapters construct principals."""
+from contextlib import nullcontext
 import json
 import re
 from hashlib import sha256
@@ -77,7 +78,7 @@ class Kernel:
             return {**base,"requests":shown,"pendingCount":len(pending),
                     "nextCursor":{"after":keys[limit-1],"revision":stamp} if len(keys)>limit else None}
 
-    def supervisor_overview(self, principal, run_id, options):
+    def supervisor_overview(self, principal, run_id, options, *, connection=None):
         """Project Kernel task status without attaching to the provider or exposing its transcript."""
         stream = "run/" + identifier(run_id)
         self.store._authorize(principal,"SupervisorOverview",stream)
@@ -96,7 +97,7 @@ class Kernel:
             after,revision = identifier(cursor["after"]),digest(cursor["revision"])
         else:
             after,revision = None,None
-        with self.store.transaction() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             row=db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if not row:
                 raise Rejected("NOT_FOUND")

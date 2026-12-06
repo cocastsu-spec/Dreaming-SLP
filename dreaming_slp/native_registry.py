@@ -36,6 +36,7 @@ class NativeTarget:
 
 _ACTIVITY = frozenset({"idle", "running", "closed", "initializing", "error", "unknown"})
 _TURN = frozenset({"reported_active", "reported_none", "unknown"})
+_UNRESOLVED = frozenset({"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH", "NATIVE_THREAD_AMBIGUOUS"})
 
 
 @dataclass(frozen=True)
@@ -120,9 +121,9 @@ class NativeRegistry:
                        (target.run,target.task,target.host,target.adapter,target.agent,canonical(asdict(target))))
         return {"run":target.run,"task":target.task,"peer":target.peer,"attempt":target.attempt}
 
-    def target(self, actor, run, task, *, allow_stopping=False):
+    def target(self, actor, run, task, *, allow_stopping=False, connection=None):
         self.store._authorize(actor,"native.resolve","run/"+run)
-        with self.store.transaction() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             row=db.execute("SELECT record FROM native_targets WHERE run=? AND task=? AND state='active'",(run,task)).fetchone()
             if not row:
                 raise Rejected("NOT_FOUND")
@@ -133,45 +134,55 @@ class NativeRegistry:
                 raise Rejected("NATIVE_THREAD_AMBIGUOUS")
             return target
 
-    def supervisor_activity(self, principal, host_actor, run, task, observe):
-        """Read live activity for one current assignment through a trusted host callback."""
+    def _supervisor_pin(self, principal, host_actor, run, task):
         from .kernel import Kernel
 
-        kernel = Kernel(self.store)
-        overview = kernel.supervisor_overview(principal, run, {"taskId": task})
-        unknown = {"status":"UNAVAILABLE", "stopProof":"NOT_TESTED"}
-        row = overview["tasks"][0]
-        if row["status"] not in {"IN_PROGRESS", "REVIEWING"} or not row["bindingRecorded"]:
-            return {**overview, "nativeActivity":unknown}
-        try:
-            target = self.target(host_actor, run, task)
-        except Rejected as exc:
-            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH", "NATIVE_THREAD_AMBIGUOUS"}:
-                raise
-            return {**overview, "nativeActivity":unknown}
-        if target.run_epoch != overview["generation"] or target.attempt != row["attempt"]:
-            return {**overview, "nativeActivity":unknown}
+        with self.store.read_snapshot() as db:
+            overview = Kernel(self.store).supervisor_overview(principal, run, {"taskId":task},connection=db)
+            instance = self.store.instance(db)
+            row = overview["tasks"][0]
+            if row["status"] not in {"IN_PROGRESS", "REVIEWING"} or not row["bindingRecorded"]:
+                return overview, instance, None
+            try:
+                target = self.target(host_actor, run, task, connection=db)
+            except Rejected as exc:
+                if str(exc) not in _UNRESOLVED:
+                    raise
+                target = None
+            return overview, instance, target
+
+    @staticmethod
+    def _supervisor_result(overview, pinned, current, observed):
+        if (pinned[1] is None or pinned != current or type(observed) is not NativeActivity or
+                observed.target != pinned[1]):
+            return {**overview, "nativeActivity":{"status":"UNAVAILABLE", "stopProof":"NOT_TESTED"}}
+        activity = {"status":observed.status, "activeTurn":observed.active_turn,
+                    "source":"TRUSTED_HOST_OBSERVATION", "stopProof":"NOT_TESTED"}
+        return {**overview, "nativeActivity":activity}
+
+    def supervisor_activity(self, principal, host_actor, run, task, observe):
+        """Read live activity for one current assignment through a trusted host callback."""
+        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task)
+        if target is None:
+            return self._supervisor_result(overview,(instance,None),(instance,None),None)
         try:
             observed = observe(target)
         except Exception:
             observed = None
-        # Do not hold SQLite locks across SDK I/O. Re-read role, lifecycle, and binding
-        # afterwards; callback failure does not waive any of those validations.
-        latest = kernel.supervisor_overview(principal, run, {"taskId": task})
+        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task)
+        return self._supervisor_result(latest,(instance,target),(current_instance,current),observed)
+
+    async def supervisor_activity_async(self, principal, host_actor, run, task, observe):
+        """Await trusted provider I/O outside SQLite, then recheck a coherent snapshot."""
+        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task)
+        if target is None:
+            return self._supervisor_result(overview,(instance,None),(instance,None),None)
         try:
-            current = self.target(host_actor, run, task)
-        except Rejected as exc:
-            if str(exc) not in {"NOT_FOUND", "STALE_GENERATION", "NATIVE_BINDING_MISMATCH", "NATIVE_THREAD_AMBIGUOUS"}:
-                raise
-            current = None
-        if (current != target or latest["generation"] != target.run_epoch or
-                latest["tasks"][0]["attempt"] != target.attempt or
-                latest["tasks"][0]["status"] not in {"IN_PROGRESS", "REVIEWING"} or
-                type(observed) is not NativeActivity or observed.target != target):
-            return {**latest, "nativeActivity":unknown}
-        activity = {"status":observed.status, "activeTurn":observed.active_turn,
-                    "source":"TRUSTED_HOST_OBSERVATION", "stopProof":"NOT_TESTED"}
-        return {**latest, "nativeActivity":activity}
+            observed = await observe(target)
+        except Exception:
+            observed = None
+        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task)
+        return self._supervisor_result(latest,(instance,target),(current_instance,current),observed)
 
     def revision_target(self, actor, db, *, run, task_id, task, generation):
         """Resolve the previous native handle for a currently claimed revision.

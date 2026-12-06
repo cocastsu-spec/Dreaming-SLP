@@ -333,3 +333,5 @@ recorded trigger owner, Bot owner, trigger kind, target and generation
 inside the collect, claim and wake transactions. A denied transaction
 does not advance a cursor, claim an occurrence, or wake a different Bot.
 No network or provider operation is performed by these local checks.
+
+The local runtime also supports an asynchronous Supervisor activity adapter. The host configures a trusted principal and a map of asynchronous observers keyed by the registered (host, adapter); a view request may select a Run and Task, not an observer or provider handle. The runtime checks the assigned Supervisor and reads the Task and native binding in one SQLite snapshot, releases the snapshot before the observation, and rechecks both plus the store instance afterwards. Stop or restore during that read cannot turn an old observation into live activity. Without a matching observer, activity is unavailable, not idle. This is a local runtime integration fixture, not an installed Orca panel or provider test.

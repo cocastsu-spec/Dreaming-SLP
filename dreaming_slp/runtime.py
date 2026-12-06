@@ -1,4 +1,5 @@
 """Local composition root for deterministic SLP workflows."""
+import asyncio
 from pathlib import Path
 
 from .a2a import A2AGateway
@@ -9,6 +10,7 @@ from .connectors import Connectors
 from .dispatch import Dispatcher
 from .effects import Effects
 from .evaluation import TraceBuffer
+from .kernel import Kernel
 from .mcp import ToolFabric
 from .memory import Memory
 from .migration import Migrations
@@ -22,7 +24,9 @@ from .store import Rejected, Store
 
 class LocalRuntime:
     def __init__(self, db_path, *, resolve_webhook_secret=None, browser_host=None, retain_mcp_artifacts=False,
-                 expected_store_instance=None):
+                 expected_store_instance=None, supervisor_native_host=None):
+        # These are process configuration, never credentials supplied by a view request.
+        self._supervisor_native_host = supervisor_native_host
         self.store = Store(db_path,initialize=expected_store_instance is None,
                            expected_instance=expected_store_instance)
         self.a2a = A2AGateway(self.store)
@@ -42,6 +46,20 @@ class LocalRuntime:
         self.mcp = ToolFabric(self.store, retain_large_results=retain_mcp_artifacts)
         self.migrations = Migrations(self.store)
         self.provider_leases = Leases(self.store)
+
+    async def supervisor_overview(self, principal, run, options):
+        """Read the assigned Supervisor's view; query a configured adapter only for an exact Task."""
+        if (self._supervisor_native_host is None or not isinstance(options,dict) or
+                set(options) != {"taskId"}):
+            return Kernel(self.store).supervisor_overview(principal,run,options)
+        host_actor, observers = self._supervisor_native_host
+        async def observe(target):
+            callback = observers.get((target.host,target.adapter))
+            if callback is None:
+                return None
+            return await asyncio.wait_for(callback(target),timeout=8)
+        return await self.native_registry.supervisor_activity_async(
+            principal,host_actor,run,options["taskId"],observe)
 
     def tick(self, actor, trigger_id, *, now, limit=20, expected_target=None):
         """Collect and drain a bounded number of local occurrences, without provider inference."""
