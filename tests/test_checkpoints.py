@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.memory import Memory
+from dreaming_slp.remote import Remote, Target
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -82,6 +83,52 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(Memory(Store(dest)).search(self.actor,query="synthetic",scopes=["bot/B"])["count"],0)
         with self.assertRaisesRegex(Rejected,"RESTORE_DESTINATION_NOT_FRESH"):
             self.checkpoints.restore(self.actor,"old",destination=dest)
+
+    def test_restore_cannot_reactivate_remote_pair_input_or_claim(self):
+        remote = Remote(self.store)
+        host = Principal("host",frozenset("remote."+right+"@host/H" for right in
+                         ("admin","publish","dispatch","input-admin")))
+        mobile = Principal("device",frozenset({"remote.connect@host/H"}))
+        rights = {"session.view","session.stop","screen.view","screen.input"}
+        identity = "c"*64
+        target = Target("R","P","launch",1,"thread")
+        remote.register_host(host,"H",identity)
+        remote.configure_route(host,"H","direct",transport="lan",priority=1,healthy=True)
+        remote.pair(host,"H",mobile.subject,rights)
+        remote.publish(host,"H",target,cursor=1)
+        conn = remote.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)["connection"]
+        remote.observe_focus(host,"H","editor")
+        lease = remote.grant_input(host,mobile,"H",conn,surface="editor",now=10,ttl_ms=1000)
+        remote.request_stop(mobile,"H",conn,"sent")
+        sent = remote.claim_stop(host,"H","sent")
+        remote.request_stop(mobile,"H",conn,"queued")
+        self.checkpoints.capture(self.actor,"remote-copy")
+        remote.revoke(host,"H",mobile.subject)
+        dest = self.root/"remote-restored.sqlite"
+        result = self.checkpoints.restore(self.actor,"remote-copy",destination=dest)
+        self.assertEqual((result["remotePairsNeedingAuthorization"],result["remoteStopsNeedingReview"]),(1,1))
+        restored = Remote(Store(dest))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            restored.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)
+        with self.assertRaisesRegex(Rejected,"^RECEIPT_MISMATCH$"):
+            restored.complete_stop(host,"H","sent",sent["claim"],target,confirmed=True)
+        self.assertIsNone(restored.claim_stop(host,"H","sent"))
+        self.assertIsNone(restored.claim_stop(host,"H","queued"))
+        self.assertEqual(restored.pair(host,"H",mobile.subject,rights),3)
+        with self.assertRaisesRegex(Rejected,"^ROUTE_OFFLINE$"):
+            restored.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)
+        restored.configure_route(host,"H","direct",transport="lan",priority=1,healthy=True)
+        with self.assertRaisesRegex(Rejected,"^STALE_TARGET$"):
+            restored.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)
+        restored.publish(host,"H",target,cursor=2)
+        new = restored.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)["connection"]
+        self.assertIsNone(restored.view_screen(mobile,"H",new)["surface"])
+        with self.assertRaisesRegex(Rejected,"^CONNECTION_STALE$"):
+            restored.input_permit(mobile,"H",conn,lease,surface="editor",now=11,step=1)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            remote.attach(mobile,"H","direct",target,authenticated_host=identity,cursor=0)
+        # The copied receipt could not act on or modify the original store.
+        self.assertEqual(remote.complete_stop(host,"H","sent",sent["claim"],target,confirmed=False),"uncertain")
 
     def test_restore_refuses_orphaned_sqlite_sidecars_without_overwriting(self):
         self.checkpoints.capture(self.actor, "old")

@@ -72,6 +72,21 @@ class Remote:
             if "run_scope" not in {row["name"] for row in db.execute("PRAGMA table_info(remote_pair)")}:
                 db.execute("ALTER TABLE remote_pair ADD COLUMN run_scope TEXT")
 
+    def fence_restored(self, actor):
+        """Do not carry live remote authority or route observations into a restored store."""
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        with self.store.transaction() as db:
+            pairs = db.execute("UPDATE remote_pair SET active=0,epoch=epoch+1 WHERE active=1").rowcount
+            db.execute("UPDATE remote_connection SET active=0 WHERE active<>0")
+            db.execute("UPDATE remote_lease SET active=0 WHERE active<>0")
+            db.execute("UPDATE remote_route SET healthy=0 WHERE healthy<>0")
+            db.execute("DELETE FROM remote_target")
+            db.execute("UPDATE remote_focus SET surface=NULL,seq=seq+1 WHERE surface IS NOT NULL")
+            db.execute("UPDATE remote_stop SET state='denied' WHERE state='pending'")
+            uncertain = db.execute("UPDATE remote_stop SET claim=NULL WHERE state='uncertain'").rowcount
+            db.execute("UPDATE remote_stop SET claim=NULL WHERE claim IS NOT NULL")
+            return {"remotePairsNeedingAuthorization":pairs,"remoteStopsNeedingReview":uncertain}
+
     @staticmethod
     def _allow(actor, host, permission):
         Store._authorize(actor, "remote." + permission, "host/" + _id(host))

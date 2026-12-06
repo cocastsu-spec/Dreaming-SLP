@@ -17,6 +17,7 @@ from .mcp import ToolFabric
 from .migration import Migrations
 from .memory import Memory
 from .native_registry import NativeRegistry
+from .remote import Remote
 from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
 
@@ -211,6 +212,7 @@ class Checkpoints:
             uncertain = Effects(staged_store).quarantine_restored(actor)
             native_targets = NativeRegistry(staged_store).fence_restored_targets(actor)
             provider_fences = Migrations(staged_store).fence_restored(actor)
+            remote_fences = Remote(staged_store).fence_restored(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
@@ -229,4 +231,4 @@ class Checkpoints:
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
-                "botsPaused":paused_bots, **provider_fences}
+                "botsPaused":paused_bots, **provider_fences, **remote_fences}
