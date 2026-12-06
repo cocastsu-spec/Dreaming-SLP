@@ -112,3 +112,21 @@ class NativeProbeTests(unittest.TestCase):
                 self.assertEqual(result.ephemeral_start,"not_tested")
                 self.assertEqual(result.provider_auth,"not_tested")
                 self.assertNotIn("private",str(result))
+
+    def test_catalog_mode_has_no_thread_start_and_requires_pinned_empty_profile(self):
+        row = {"id":"fixture","model":"fixture","hidden":False,"defaultReasoningEffort":"medium",
+               "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}
+        wire = Wire(HELLO,EMPTY,{"id":3,"result":{"data":[row]}})
+        report = _probe_rpc(Rpc(wire,1),Path("fixture"),"0.172.0-alpha.2",PROFILE,catalog_only=True)
+        self.assertEqual(report.model_catalog,[{"id":"fixture","model":"fixture","efforts":["medium"],
+                                                "defaultEffort":"medium"}])
+        self.assertEqual(report.ephemeral_start,"not_tested")
+        written = [json.loads(line) for line in wire.stdin.getvalue().splitlines()]
+        self.assertEqual(written[-1],{"id":3,"method":"model/list","params":{"includeHidden":False,"limit":100}})
+        self.assertEqual(len(written),4)
+        mismatch = Wire(HELLO,EMPTY)
+        report = _probe_rpc(Rpc(mismatch,1),Path("fixture"),"0.172.0",PROFILE,catalog_only=True)
+        self.assertIsNone(report.model_catalog)
+        self.assertEqual(len(mismatch.stdin.getvalue().splitlines()),1)
+        with self.assertRaisesRegex(ValueError,"exact Codex version pin"):
+            codex_probe(Path("codex"),catalog_only=True)

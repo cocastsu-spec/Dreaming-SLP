@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bridge, providerDiagnostics, register } from '../orca/worker/main.mjs';
+import { bridge, providerDiagnostics, register, validModelOptions } from '../orca/worker/main.mjs';
 import { loadFileChanges, loadWorktreeRetention, summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
@@ -1050,4 +1050,22 @@ from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1])/'dreaming-slp.sqlite') as db:
     assert db.execute('SELECT COUNT(*) FROM provider_leases').fetchone()[0]==0
 `,data],{timeout:10000});
+});
+
+test('catalog options are explicit, bounded and path-free, and the panel cannot select a binary', async () => {
+  const row = {id:'model-a',model:'model-a',efforts:['low','high'],defaultEffort:'low'};
+  assert.equal(validModelOptions([row]),true);
+  for (const bad of [[row,row],[{...row,debug:'private'}],[{...row,efforts:['low','low']}],
+    [{...row,defaultEffort:'other'}],[{...row,model:'model-a\n'}]]) {
+    assert.equal(validModelOptions(bad),false);
+  }
+  const routes = new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{get:()=>undefined,set:()=>{}}},
+    {source:process.cwd(),python:process.execPath,codex:process.execPath});
+  const call = routes.get('dreaming.codexModelOptions');
+  const owner = {panel:{surface:'panel',contributionId:'slp-control'}};
+  assert.deepEqual(await call({},owner),{source:'LOCAL_OFFLINE_CATALOG',status:'NOT_CONFIGURED',
+    models:[],accountAvailability:'NOT_TESTED',execution:'NOT_TESTED'});
+  await assert.rejects(call({codex:process.execPath},owner),/VALIDATION/);
+  await assert.rejects(call({}, {panel:{surface:'panel',contributionId:'neighbor'}}),/SCOPE_DENIED/);
 });

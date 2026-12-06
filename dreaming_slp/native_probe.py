@@ -1,6 +1,6 @@
 """A credential-free Codex App Server probe, separate from live native acceptance."""
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 import re
@@ -11,6 +11,9 @@ import subprocess
 import tempfile
 from threading import Event, Thread
 import time
+
+from .model_catalog import picker_models
+from .store import Rejected
 
 
 MAX_MESSAGE = 1024 * 1024
@@ -28,6 +31,7 @@ class Probe:
     observed_version: str | None = None
     version_pin: str = "unconfigured"
     isolated_profile: str = "not_tested"
+    model_catalog: list | None = None
 
 
 class ProbeError(Exception):
@@ -113,7 +117,7 @@ class Rpc:
                 raise ProbeError("timeout")
 
 
-def _probe_rpc(rpc, workspace, expected_version, isolated_home):
+def _probe_rpc(rpc, workspace, expected_version, isolated_home, *, catalog_only=False):
     greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
     info = greeting.get("result")
     if not isinstance(info, dict):
@@ -141,6 +145,14 @@ def _probe_rpc(rpc, workspace, expected_version, isolated_home):
     if (not isinstance(account, dict) or "account" not in account or account["account"] is not None
             or account.get("userId") is not None or account.get("requiresOpenaiAuth") is not True):
         return result("not_tested", "account_unconfirmed")
+    if catalog_only:
+        if pin != "matched":
+            return result("not_tested")
+        try:
+            reply = rpc.request("model/list", {"includeHidden":False,"limit":100})
+            return replace(result("not_tested"),model_catalog=picker_models(reply.get("result")))
+        except (ProbeError, Rejected):
+            return result("not_tested")
     try:
         reply = rpc.request("thread/start", {"cwd":str(workspace), "ephemeral":True,
                                              "sandbox":"read-only", "approvalPolicy":"never"})
@@ -159,7 +171,9 @@ def _probe_rpc(rpc, workspace, expected_version, isolated_home):
     return result("verified" if valid else "unconfirmed")
 
 
-def codex_probe(executable, *, timeout=5, expected_version=None):
+def codex_probe(executable, *, timeout=5, expected_version=None, catalog_only=False):
+    if catalog_only and expected_version is None:
+        raise ValueError("catalog inspection requires an exact Codex version pin")
     if expected_version is not None and (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)):
         raise ValueError("invalid expected Codex version")
     executable = Path(executable)
@@ -175,6 +189,9 @@ def codex_probe(executable, *, timeout=5, expected_version=None):
                    XDG_CONFIG_HOME=str(root / "home"), XDG_DATA_HOME=str(root / "home"),
                    XDG_CACHE_HOME=str(root / "tmp"), XDG_RUNTIME_DIR=str(root / "runtime"), TEMP=str(root / "tmp"), TMP=str(root / "tmp"),
                    TMPDIR=str(root / "tmp"))
+        if catalog_only:
+            # Do not query any live API or perform a turn for picker suggestions.
+            env["OPENAI_BASE_URL"] = "http://127.0.0.1:0/v1"
         try:
             process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
                                        cwd=root / "project", env=env, stdin=subprocess.PIPE,
@@ -183,7 +200,7 @@ def codex_probe(executable, *, timeout=5, expected_version=None):
             return Probe("unavailable", "not_tested")
         try:
             rpc = Rpc(process, timeout)
-            return _probe_rpc(rpc, root / "project", expected_version, root / "codex")
+            return _probe_rpc(rpc, root / "project", expected_version, root / "codex", catalog_only=catalog_only)
         except ProbeError as err:
             return Probe(str(err), "not_tested")
         finally:
@@ -203,8 +220,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("codex")
     parser.add_argument("--expected-version")
+    parser.add_argument("--catalog-only", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version)), sort_keys=True))
+    print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version,
+                            catalog_only=args.catalog_only)), sort_keys=True))
 
 
 if __name__ == "__main__":

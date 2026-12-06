@@ -153,6 +153,9 @@ type ProviderCell = {state:string, source:string | null, reason:string}
 const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
   observedVersion: string | null, versionPin: string, isolatedProfile: string}[]>([])
 
+type CodexModelOption = {id: string, model: string, efforts: string[], defaultEffort: string}
+const codexModelOptions = atom<{status: string, models: CodexModelOption[]} | null>(null)
+
 type MemoryPreview = {record_id: string, subject: string, source_id: string, source_revision: number,
   effective_at: number, snippet: string, conflict: boolean}
 const memoryQuery = atom('')
@@ -446,6 +449,18 @@ export default function Panel() {
           <Text>Không xác minh được hồ sơ thử trống. Không tạo phiên thử.</Text> : null}
       <Text>Tài khoản, lượng sử dụng và agent con: chưa xác minh.</Text>
     </Stack>)}
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      set(codexModelOptions, null)
+      const report = await plugin.request('dreaming.codexModelOptions', {})
+      if (report?.source !== 'LOCAL_OFFLINE_CATALOG' ||
+          !['OBSERVED','NOT_CONFIGURED','UNCONFIRMED'].includes(report.status) || !Array.isArray(report.models))
+        throw new Error('UNVERIFIED_PROVIDER')
+      set(codexModelOptions, {status:report.status,models:report.models})
+    })}>Đọc model và mức suy luận từ Codex</Button>
+    {read(codexModelOptions)?.status === 'OBSERVED' ?
+      <Text>Danh sách cục bộ, chưa xác minh tài khoản nào chạy được các model này.</Text> :
+      read(codexModelOptions) ? <Text>Chưa đọc được danh sách từ bản Codex đã đặt.</Text> : null}
+    {read(codexModelOptions)?.models.map(row => <Text key={row.id}>{row.model}: {row.efforts.join(', ')} (mặc định: {row.defaultEffort})</Text>)}
     {renderQuota()}
     <Heading>Bot Factory</Heading>
     <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botGoal, v) }} />

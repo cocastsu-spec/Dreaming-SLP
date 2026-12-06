@@ -197,12 +197,14 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
   });
 }
 
-export async function probeCodex(cfg, signal) {
+export async function probeCodex(cfg, signal, {catalogOnly = false} = {}) {
   if (![cfg.python,cfg.source].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   if (typeof cfg.codex !== 'string' || !isAbsolute(cfg.codex)) return {provider:'codex', transport:'unconfigured'};
+  if (catalogOnly && cfg.expectedCodexVersion === undefined) return {provider:'codex',transport:'unconfigured'};
   const args=[...PYTHON_FLAGS,'-m','dreaming_slp.native_probe',cfg.codex];
+  if (catalogOnly) args.push('--catalog-only');
   if (cfg.expectedCodexVersion !== undefined) {
     if (typeof cfg.expectedCodexVersion !== 'string' || !SERVER_VERSION.test(cfg.expectedCodexVersion))
       throw new Error('INVALID_RUNTIME_CONFIG');
@@ -218,6 +220,14 @@ export async function probeCodex(cfg, signal) {
         !VERSION_PINS.has(reply.version_pin) || (reply.observed_version !== null &&
           (typeof reply.observed_version !== 'string' || !SERVER_VERSION.test(reply.observed_version)))) {
       throw new Error('INVALID_BRIDGE_RESPONSE');
+    }
+    if (catalogOnly) {
+      if (reply.model_catalog === null) return {provider:'codex',transport:reply.transport};
+      if (reply.transport !== 'initialized' || reply.version_pin !== 'matched' ||
+          reply.observed_version !== cfg.expectedCodexVersion || reply.isolated_profile !== 'empty_verified' ||
+          reply.ephemeral_start !== 'not_tested' || !validModelOptions(reply.model_catalog))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      return {provider:'codex',transport:reply.transport,models:reply.model_catalog};
     }
     return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start,
       observedVersion:reply.observed_version,versionPin:reply.version_pin,isolatedProfile:reply.isolated_profile};
@@ -254,6 +264,17 @@ export function providerDiagnostics(codex, observedAt = null) {
 const POLICY_REASONS = new Set(['EXCLUDED','AUTH_REQUIRED','MODEL_UNAVAILABLE','LEASE_UNAVAILABLE',
   'OBSERVATION_STALE','ALLOWANCE_UNKNOWN','REFRESH_REQUIRED','DEPLETED','ELIGIBLE']);
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+const MODEL_EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export function validModelOptions(rows) {
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= 100 && rows.every(row =>
+    row && typeof row === 'object' && Object.keys(row).sort().join() === 'defaultEffort,efforts,id,model' &&
+    [row.id,row.model].every(value=>typeof value === 'string' && MODEL_NAME.test(value) && !/\s/.test(value)) &&
+    Array.isArray(row.efforts) && row.efforts.length > 0 && row.efforts.length <= 16 &&
+    row.efforts.every(value=>typeof value === 'string' && MODEL_EFFORT.test(value) && !/\s/.test(value)) &&
+    new Set(row.efforts).size === row.efforts.length && row.efforts.includes(row.defaultEffort)) &&
+    new Set(rows.map(row=>row.id)).size === rows.length && new Set(rows.map(row=>row.model)).size === rows.length;
+}
 
 async function previewAccountPolicy(cfg,model,signal) {
   if (typeof cfg.quotaPolicyFile !== 'string' || !isAbsolute(cfg.quotaPolicyFile))
@@ -480,6 +501,15 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const probe = await probeCodex(cfg,ctx.signal);
       return providerDiagnostics(probe, Math.floor(Date.now()/1000));
     })),
+    orca.panels.handle('dreaming.codexModelOptions', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length) throw new Error('VALIDATION');
+      const probe = await probeCodex(cfg,ctx.signal,{catalogOnly:true});
+      checkContext(ctx);
+      return {source:'LOCAL_OFFLINE_CATALOG',status:probe.models ? 'OBSERVED' :
+        probe.transport === 'unconfigured' ? 'NOT_CONFIGURED' : 'UNCONFIRMED',
+        models:probe.models ?? [],accountAvailability:'NOT_TESTED',execution:'NOT_TESTED'};
+    }),
     orca.panels.handle('dreaming.providerProbe', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'provider' || input.provider !== 'codex') throw new Error('VALIDATION');

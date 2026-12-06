@@ -146,3 +146,10 @@ that no account is present before a read-only ephemeral thread is attempted.
 A wrong home, an unexpected account, or an inconclusive reply stops the probe.
 The panel separates this empty-profile check from authentication of a real
 account. The probe does not log in, run a turn, or verify continuation.
+
+The optional Codex model/effort panel reads only the offline catalog from a
+verified empty profile with the configured exact Codex version. It does not
+read hidden models, use a partial page, expose provider descriptions, select
+a fallback effort, run a model, or attest that an account can use a model.
+This catalog is a candidate chooser input, not saved role configuration,
+an assignment, or proof of the model that actually ran.
