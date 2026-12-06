@@ -186,8 +186,9 @@ try {
     }
 
     $phase = 'cleanSource'
-    $commit = Invoke-Tool $gitExe @('-C', $repo, 'rev-parse', '--verify', 'HEAD')
-    $dirty = Invoke-Tool $gitExe @('-C', $repo, 'status', '--porcelain=v1', '--untracked-files=all')
+    $commit = Invoke-Tool $gitExe @('--no-replace-objects', '-C', $repo, 'rev-parse', '--verify', 'HEAD^{commit}')
+    $dirty = Invoke-Tool $gitExe @('--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', $repo, 'status',
+                                      '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')
     if ($commit.Code -ne 0 -or $commit.Text -cnotmatch '^[a-f0-9]{40}([a-f0-9]{24})?$' -or
         $dirty.Code -ne 0 -or $dirty.Text) {
         throw 'Use a clean Git checkout; do not attribute tests on dirty code to HEAD.'
@@ -248,7 +249,7 @@ try {
     $phase = 'sourceArchive'
     $archive = Join-Path $temporary 'candidate-source.zip'
     $candidateSource = Join-Path $temporary 'source'
-    $archiveResult = Invoke-Tool $gitExe @('-C', $repo, 'archive', '--format=zip', '--output', $archive, $receipt.candidate)
+    $archiveResult = Invoke-Tool $gitExe @('--no-replace-objects', '-C', $repo, 'archive', '--format=zip', '--output', $archive, $receipt.candidate)
     if ($archiveResult.Code -ne 0) { throw 'Could not export the pinned commit.' }
     $archiveCheck = Invoke-Tool $pythonExe @('-I', '-B', (Join-Path $PSScriptRoot 'check_source_archive.py'),
                                           '--source', $archive, '--candidate', $receipt.candidate,

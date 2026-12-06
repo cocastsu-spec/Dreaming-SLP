@@ -123,7 +123,7 @@ def _git(checkout, *argv):
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", str(checkout), *argv], env=env, shell=False,
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(checkout), *argv], env=env, shell=False,
             check=True, capture_output=True, timeout=15,
         )
     except (OSError, subprocess.SubprocessError) as exc:

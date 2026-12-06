@@ -40,7 +40,7 @@ def committed_blobs(git, checkout, candidate):
         raise ArchiveRejected("INVALID_GIT_SOURCE")
     try:
         listed = subprocess.run(
-            [str(git), "-C", str(checkout), "ls-tree", "-rz", "--full-tree", candidate],
+            [str(git), "--no-replace-objects", "-C", str(checkout), "ls-tree", "-rz", "--full-tree", candidate],
             check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15, shell=False,
         ).stdout
         rows = listed.split(b"\0")
@@ -113,7 +113,7 @@ def verify_archive(path, candidate, *, expected_blobs=None):
                     raise ArchiveRejected("GIT_TREE_INVENTORY_MISMATCH")
                 result["gitBlobs"] = "MATCHED"
             return result
-    except (BadZipFile, OSError, UnicodeError) as exc:
+    except (BadZipFile, OSError, UnicodeError, RuntimeError) as exc:
         raise ArchiveRejected("INVALID_ARCHIVE") from exc
 
 

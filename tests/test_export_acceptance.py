@@ -136,3 +136,21 @@ class ExportAcceptanceTests(unittest.TestCase):
                 self.git("update-index","--no-"+flag,"--","fixture.py")
                 source.write_bytes(original)
                 self.rows(self.run_cli())
+
+    def test_fixture_checkout_cannot_follow_git_replacement_commit(self):
+        original = self.candidate
+        changed = self.worktree / "replacement-only.py"
+        changed.write_text("CHANGED = True\n", encoding="utf-8")
+        self.commit()
+        replacement = self.candidate
+        self.git("update-ref", "HEAD", original)
+        self.git("replace", original, replacement)
+        self.assertEqual(self.git("status", "--porcelain=v1"), "")
+        result = self.run_cli()
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"clean Git checkout", result.stderr)
+        self.assertNotIn(b"replacement-only", result.stderr)
+        self.git("replace", "-d", original)
+        self.git("reset", "--hard", original)
+        self.candidate = original
+        self.rows(self.run_cli())

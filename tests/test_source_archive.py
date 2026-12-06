@@ -78,3 +78,41 @@ class SourceArchiveTests(TestCase):
                         verify_archive(self.path, head, expected_blobs=expected)
                 else:
                     self.assertEqual(verify_archive(self.path, head, expected_blobs=expected)["gitBlobs"], "MATCHED")
+
+    def test_archive_verification_ignores_local_git_replacement_refs(self):
+        from shutil import which
+        import subprocess
+        from scripts.check_source_archive import committed_blobs
+
+        git = which("git")
+        if not git:
+            self.skipTest("Git unavailable")
+        git = Path(git).resolve()
+        repo = self.path.parent / "checkout"
+        repo.mkdir()
+
+        def call(*args):
+            return subprocess.check_output([str(git), "-C", str(repo), *args], stderr=subprocess.DEVNULL)
+
+        def commit(value):
+            source.write_text(value, encoding="utf-8")
+            call("add", "--all")
+            call("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+            return call("rev-parse", "HEAD").decode("ascii").strip()
+
+        call("init")
+        source = repo / "scripts" / "stage_orca.py"
+        source.parent.mkdir()
+        (repo / "orca").mkdir()
+        (repo / "orca" / "orca-plugin.json").write_text("{}", encoding="utf-8")
+        intended, substitute = commit("original"), commit("replacement")
+        call("replace", intended, substitute)
+        self.assertIn(b"replacement", call("show", intended + ":scripts/stage_orca.py"))
+        actual = self.path
+        call("--no-replace-objects", "archive", "--format=zip", "--output", str(actual), intended)
+        expected = committed_blobs(git, repo, intended)
+        self.assertEqual(verify_archive(actual, intended, expected_blobs=expected)["gitBlobs"], "MATCHED")
+        call("archive", "--format=zip", "--output", str(actual), intended)
+        with self.assertRaisesRegex(ArchiveRejected, "^GIT_BLOB_MISMATCH$"):
+            verify_archive(actual, intended, expected_blobs=expected)
