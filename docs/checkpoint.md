@@ -212,3 +212,13 @@ Schedule confirmation binds the exact three upcoming UTC occurrences and the
 current Bot policy epoch. If either changes before save or retry, the owner
 must preview again. Reconfirming an identical existing schedule does not
 create a duplicate or change that schedule's generation.
+
+For a dated correction to a private owner note, use the same local command
+with a new `--source` and the `revise` operation. Standard input is one JSON
+object with `subject`, `content`, `parentSource`, `parentRecord`, and
+`effectiveAt` (UTC epoch seconds). The subject must match the original, and
+the exact parent must still be an accessible owner note of the same Bot. The
+new and old sources need their own worker read grants for as-of comparisons.
+Revoking the old source hides its history even in an as-of query; a separately
+authorized correction remains visible. This local path does not grant scopes
+or pass note text to a provider.

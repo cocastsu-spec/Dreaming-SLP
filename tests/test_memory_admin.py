@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from dreaming_slp.bots import Bots
@@ -48,3 +49,34 @@ class MemoryAdminTests(unittest.TestCase):
         self.assertEqual(self.invoke("B","memo","ingest",self.note)["error"],"SOURCE_REVOKED")
         with self.assertRaisesRegex(Rejected,"^NOT_FOUND$"):
             dispatch(self.store,human,request)
+
+    def test_owner_correction_preserves_as_of_history_and_requires_the_exact_parent(self):
+        first = self.invoke("B", "original", "ingest", self.note)["result"]
+        effective = int(time.time()) + 600
+        correction = {"subject": self.note["subject"], "content": "Nhật ký đã hiệu chỉnh",
+                      "parentSource": "original", "parentRecord": first["recordId"], "effectiveAt": effective}
+
+        self.assertEqual(self.invoke("C", "revised", "revise", correction)["error"], "NOT_FOUND")
+        self.assertEqual(self.invoke("B", "revised", "revise",
+                                     {**correction, "parentSource": "wrong"})["error"], "NOT_FOUND")
+        self.assertEqual(self.invoke("B", "revised", "revise",
+                                     {**correction, "effectiveAt": 1})["error"], "VALIDATION")
+        saved = self.invoke("B", "revised", "revise", correction)["result"]
+        self.assertTrue(saved["created"])
+        self.assertEqual(self.invoke("B", "revised", "revise", correction)["result"], {**saved, "created": False})
+
+        viewer = Principal("human", frozenset({"bot.read@bot/B", "memory.read@bot/B",
+                                              "memory.source.read@source/original",
+                                              "memory.source.read@source/revised"}))
+
+        def search(as_of):
+            result = dispatch(self.store, viewer, dict(schemaVersion=1, stream="bot/B",
+                operation="BotMemorySearch", body={"query": "Nhật ký", "asOf": as_of}))
+            return [(item["record_id"], item["source_id"]) for item in result["items"]]
+
+        self.assertEqual(search(effective - 1), [(first["recordId"], "original")])
+        self.assertEqual(search(effective), [(saved["recordId"], "revised")])
+        self.invoke("B", "original", "revoke")
+        self.assertEqual(search(effective - 1), [])
+        self.assertEqual(self.invoke("B", "revised", "revise", correction)["error"], "NOT_FOUND")
+        self.assertEqual(search(effective), [(saved["recordId"], "revised")])
