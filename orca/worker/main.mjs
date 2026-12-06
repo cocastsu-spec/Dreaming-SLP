@@ -16,6 +16,14 @@ const BOT_CREATE_KEY = 'portable.bot-create.v1';
 const ACTIVITY_PREF_KEY = 'portable.activity-filter.v1';
 const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
 const LIMIT = 1024 * 1024;
+const MIGRATION_COUNTS = ['fenced','legacyUnattributed','logical','native','pendingUnconfirmed',
+  'reconciledUnchanged','unknown'];
+
+function validMigrationCounts(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).sort().join() === MIGRATION_COUNTS.join() &&
+    MIGRATION_COUNTS.every(name => Number.isSafeInteger(value[name]) && value[name] >= 0);
+}
 const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
 
 function checkContext(context) {
@@ -44,7 +52,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'AttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'Snapshot': 'read', 'GoalStatus':'read', 'OwnerAttemptTimeline':'read', 'Events': 'read', 'StopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
@@ -449,11 +457,12 @@ export function register(orca, cfg) {
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !Number.isSafeInteger(input.attempt) || input.attempt < 1 ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.run,'AttemptTimeline',
+      const result = await bridge(cfg,input.run,'OwnerAttemptTimeline',
         {taskId:input.taskId,attempt:input.attempt},ctx.signal);
       const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
+          !validMigrationCounts(result.migrationOutcomes) ||
           !Array.isArray(result.events) || result.events.some(row => !row ||
             (Object.hasOwn(row,'loadedSkills') && (row.event !== 'ConfirmNativeBinding' ||
               !Array.isArray(row.loadedSkills) || !row.loadedSkills.length || row.loadedSkills.length > 16 ||

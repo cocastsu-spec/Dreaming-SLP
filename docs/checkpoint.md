@@ -282,3 +282,9 @@ binding instead carries the observed native session epoch. A completed
 native move must match that exact source binding before a subsequent
 reservation. Reset still requires a fresh eligible quota observation.
 Fixture replay of this sequence is not evidence of live failback.
+
+The Orca attempt history displays a point-in-time, identity-free count of
+recorded migration outcomes for the selected Run, Task and attempt. A Run
+refresh invalidates the previous observation even if no Kernel event was
+added. Open the attempt history again for a new reading. A recorded
+same-thread outcome is not a provider liveness check or installed proof.

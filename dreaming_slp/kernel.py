@@ -130,7 +130,7 @@ class Kernel:
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 
-    def attempt_timeline(self, principal, run_id, options):
+    def attempt_timeline(self, principal, run_id, options, *, owner_only=False):
         """Read exact attempt receipts without inferring ownership from time or current state."""
         stream = "run/" + identifier(run_id)
         self.store._authorize(principal,"read",stream)
@@ -143,9 +143,11 @@ class Kernel:
                 type(limit) is int and 1<=limit<=80):
             raise Rejected("VALIDATION")
         events = "event IN ('Assign','ConfirmNativeBinding','Handback','Review','RequestRevision','AcceptTask')"
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             row = db.execute("SELECT version,generation,state FROM aggregates WHERE stream=?", (stream,)).fetchone()
             state = {} if row is None else json.loads(row["state"])
+            if row is not None and owner_only and state.get("createdBy") != principal.subject:
+                raise Rejected("SCOPE_DENIED")
             task = state.get("tasks",{}).get(task_id)
             if task is None or attempt>task.get("attempt",0):
                 raise Rejected("NOT_FOUND")

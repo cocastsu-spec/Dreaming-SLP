@@ -762,3 +762,67 @@ test('Orca host readiness reports only declared APIs and exposes no action or en
   assert.ok(Object.values(old.methods).every(state=>state==='UNKNOWN'));
   assert.equal(probes.length,5);
 });
+
+test('attempt timeline re-reads migration counts at an unchanged Kernel sequence without exposing identities', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming SLP migration-'));
+  t.after(() => rm(data,{recursive:true,force:true}));
+  const python = process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const routes = new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+    get:key=>key==='portable.runs.v1'?['left','right','foreign']:null}}, {python,data,source:process.cwd()});
+  const context = {panel:{surface:'panel',contributionId:'slp-control'}};
+  const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt},context);
+  const runFixture = (source,...args) => execFileSync(python,['-B','-c',source,data,...args],
+    {timeout:10000,encoding:'utf8'}).trim();
+  const move = runFixture(`
+from pathlib import Path
+import sys
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.migration import Migrations
+from dreaming_slp.providers import Binding
+from dreaming_slp.store import Principal, Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+kernel=Kernel(store)
+for run in ('left','right','foreign'):
+    def send(subject,action,version,payload):
+        actor=Principal(subject,frozenset({action+'@run/'+run}))
+        kernel.command(actor,run,action,dict(version=version,generation=1,key=action,payload=payload))
+    send('different-owner' if run=='foreign' else 'human','CreateRun',0,
+         dict(lead='lead',supervisor='supervisor',objective='fixture'))
+    send('lead','AddTask',1,dict(taskId='same',criteria=['fixture'],
+         contract=dict(goal='fixture',scope='local',output='text')))
+    send('lead','Assign',2,dict(taskId='same',peer='peer',reviewer='reviewer',worktree='fixture-tree-'+run))
+    send('adapter','ConfirmNativeBinding',3,dict(taskId='same',peer='peer',worktree='fixture-tree-'+run,
+         provider='codex',thread='fixture-private-thread',attempt=1))
+actor=Principal('adapter',frozenset({'migration.manage@run/left'}))
+before=Binding('left','same','peer','fixture-tree-left','codex','fixture-private-thread','fixture-old',1)
+print(Migrations(store).begin(actor,before,target_account='fixture-new',session_epoch=2,
+      operation_key='fixture-move')['migrationId'])
+`);
+  const actual = await query('left');
+  const empty = {fenced:0,legacyUnattributed:0,logical:0,native:0,pendingUnconfirmed:0,reconciledUnchanged:0,unknown:0};
+  assert.deepEqual(actual.migrationOutcomes,{...empty,pendingUnconfirmed:1});
+  assert.deepEqual((await query('right')).migrationOutcomes,empty);
+  await assert.rejects(query('foreign'),/SCOPE_DENIED/);
+  await assert.rejects(query('left',2),/NOT_FOUND/);
+  runFixture(`
+from pathlib import Path
+import sys
+from dreaming_slp.migration import Migrations
+from dreaming_slp.providers import Binding
+from dreaming_slp.store import Principal, Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+actor=Principal('adapter',frozenset({'migration.attest@run/left'}))
+observed=Binding('left','same','peer','fixture-tree-left','codex','fixture-private-thread','fixture-new',2)
+assert Migrations(store).commit(actor,sys.argv[2],observed,marker_equal=True,
+                               native_readback=True)['verdict']=='native_verified'
+`,move);
+  const checked = await query('left');
+  assert.equal(checked.through,actual.through);
+  assert.equal(checked.generation,actual.generation);
+  assert.deepEqual(checked.migrationOutcomes,{...empty,native:1});
+  for(const value of ['fixture-tree','fixture-private-thread','fixture-old','fixture-new',move]) {
+    assert.ok(!JSON.stringify(checked).includes(value));
+  }
+});

@@ -139,6 +139,8 @@ async function selectRun(run: string) {
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
+  // Migration observations can change without a new Kernel event or generation.
+  set(attemptTimeline, null)
   let snapshot
   let overview
   try {
@@ -159,8 +161,6 @@ async function selectRun(run: string) {
     set(worktreeChanges, null)
     set(worktreePage, 0)
   }
-  if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence ||
-      read(attemptTimeline)?.generation !== snapshot.generation) set(attemptTimeline,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
@@ -592,7 +592,7 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
       </Stack>)}
       {current.legacyUnattributed ? <Text>Bản ghi cũ chưa xác định được lần làm: {current.legacyUnattributed}</Text> : null}
       {current.migrationOutcomes && Object.values(current.migrationOutcomes).some(n => n>0) ? <Stack gap="sm">
-        <Text>Chuyển tài khoản đã ghi nhận: cùng phiên {current.migrationOutcomes.native},
+        <Text>Chuyển tài khoản tại lần đọc gần nhất: cùng phiên {current.migrationOutcomes.native},
           {' '}nối tiếp logic {current.migrationOutcomes.logical}, chưa xác nhận {current.migrationOutcomes.pendingUnconfirmed}.</Text>
         <Text>Đã chặn {current.migrationOutcomes.fenced}, đối soát không đổi {current.migrationOutcomes.reconciledUnchanged},
           {' '}chưa phân loại {current.migrationOutcomes.unknown + current.migrationOutcomes.legacyUnattributed}.</Text>

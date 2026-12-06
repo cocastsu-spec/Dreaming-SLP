@@ -175,8 +175,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if set(body) == {"taskSubmission"} and body["taskSubmission"] is True:
             return store.snapshot(principal, stream, include_instance=True)
         raise Rejected("VALIDATION")
-    if action == "AttemptTimeline":
-        return Kernel(store).attempt_timeline(principal,run_id,body)
+    if action in {"AttemptTimeline","OwnerAttemptTimeline"}:
+        return Kernel(store).attempt_timeline(principal,run_id,body,owner_only=action=="OwnerAttemptTimeline")
     if action in {"ReserveTaskSubmission","PendingTaskSubmission","CommitTaskSubmission","CancelTaskSubmission"}:
         required = {"storeInstance"} | ({"payload"} if action == "ReserveTaskSubmission" else
                                        {"requestId"} if action in {"CommitTaskSubmission","CancelTaskSubmission"} else set())
