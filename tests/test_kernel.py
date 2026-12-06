@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 import tempfile
 import unittest
 
@@ -140,6 +142,107 @@ class KernelTests(unittest.TestCase):
         stored = self.store.snapshot(reader,"run/R")
         self.assertEqual(stored["state"]["tasks"]["last"]["dependencies"],["parallel","next"])
         self.assertEqual(stored["state"]["tasks"]["job"]["dependencies"],[])
+
+    def test_one_branch_advances_before_the_other_root_is_accepted(self):
+        self.add("B")
+        self.add("C",["job"])
+        self.add("D",["B"])
+        self.add("E",["C","D"])
+
+        def assign(task):
+            return self.send("lead","Assign",taskId=task,peer="peer-"+task,reviewer="reviewer",worktree="wt-"+task)
+
+        def review(task):
+            peer,worktree = "peer-"+task,"wt-"+task
+            self.actions[peer] = {"Handback"}
+            self.send("worker","ConfirmNativeBinding",taskId=task,peer=peer,worktree=worktree,
+                      provider="codex",thread="native-"+task,attempt=1)
+            self.send(peer,"Handback",taskId=task,digest="a"*64,attempt=1,evidence=["test"])
+            self.send("reviewer","Review",taskId=task,attempt=1,digest="a"*64,checks={"correct":True})
+
+        def accept(task):
+            self.send("lead","AcceptTask",taskId=task,attempt=1,digest="a"*64)
+
+        assign("job")
+        assign("B")
+        review("job")
+        review("B")
+        accept("job")
+        self.assertIsNotNone(assign("C")["effectId"])
+        for waiting in ("D","E"):
+            with self.assertRaisesRegex(Rejected,"^WAITING_FOR_DEPENDENCIES$"):
+                assign(waiting)
+        review("C")
+        accept("C")
+        accept("B")
+        assign("D")
+        with self.assertRaisesRegex(Rejected,"^WAITING_FOR_DEPENDENCIES$"):
+            assign("E")
+        review("D")
+        accept("D")
+        self.assertIsNotNone(assign("E")["effectId"])
+        with Store(self.store.path).transaction() as db:
+            effects = [tuple(row) for row in db.execute(
+                "SELECT json_extract(body,'$.taskId'), count(*) FROM effects WHERE stream='run/R' "
+                "AND json_extract(body,'$.kind')='launch' GROUP BY 1 ORDER BY 1")]
+        self.assertEqual(effects,[("B",1),("C",1),("D",1),("E",1),("job",1)])
+
+    def test_dependency_edit_and_assignment_serialize_on_separate_connections(self):
+        lead = Principal("lead",frozenset({"AddTask@run/R","Assign@run/R","SetTaskDependencies@run/R","read@run/R"}))
+        for first,second in (("edit","assign"),("assign","edit")):
+            with self.subTest(winner=first),tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/"race.sqlite"
+                store=Store(path)
+                kernel=Kernel(store)
+                owner=Principal("owner",frozenset({"CreateRun@run/R"}))
+                kernel.command(owner,"R","CreateRun",{"version":0,"generation":1,"key":"create",
+                    "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}})
+                for version,task_id in enumerate(("target","prerequisite"),1):
+                    kernel.command(lead,"R","AddTask",{"version":version,"generation":1,"key":task_id,
+                        "payload":{"taskId":task_id,"criteria":["correct"],
+                                   "contract":{"goal":"fixture","scope":"local","output":"receipt"}}})
+                choices={
+                    "edit":("SetTaskDependencies",{"taskId":"target","dependencies":["prerequisite"]}),
+                    "assign":("Assign",{"taskId":"target","peer":"peer","reviewer":"reviewer","worktree":"isolated"}),
+                }
+
+                def command(db_store,choice,version=3,connection=None):
+                    action,payload=choices[choice]
+                    return Kernel(db_store).command(lead,"R",action,{"version":version,"generation":1,
+                        "key":f"{choice}-{version}","payload":payload},connection=connection)
+
+                entered,attempting = Event(),Event()
+                competing=Store(path)
+
+                def win():
+                    with store.transaction() as conn:
+                        receipt=command(store,first,connection=conn)
+                        entered.set()
+                        self.assertTrue(attempting.wait(5))
+                        return receipt
+
+                def lose():
+                    self.assertTrue(entered.wait(5))
+                    attempting.set()
+                    return command(competing,second)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    winning,losing=pool.submit(win),pool.submit(lose)
+                    accepted=winning.result(timeout=10)
+                    with self.assertRaisesRegex(Rejected,"^VERSION_CONFLICT$"):
+                        losing.result(timeout=10)
+                self.assertEqual(accepted["sequence"],4)
+                reopened=Store(path)
+                reason="WAITING_FOR_DEPENDENCIES" if first=="edit" else "INVALID_TRANSITION"
+                with self.assertRaisesRegex(Rejected,f"^{reason}$"):
+                    command(reopened,second,version=4)
+                snapshot=reopened.snapshot(lead,"run/R")
+                self.assertEqual(snapshot["sequence"],4)
+                target=snapshot["state"]["tasks"]["target"]
+                with reopened.transaction() as db:
+                    effect_count=db.execute("SELECT count(*) FROM effects WHERE stream='run/R'").fetchone()[0]
+                self.assertEqual((target["status"],target["dependencies"],effect_count),
+                    ("READY",["prerequisite"],0) if first=="edit" else ("ASSIGNED",[],1))
 
     def test_stop_fences_already_enqueued_launch(self):
         self.assign()
