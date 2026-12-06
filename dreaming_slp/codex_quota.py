@@ -14,6 +14,7 @@ from .store import Rejected
 
 
 CODEX_VERSION = "0.172.0-alpha.2"
+QUOTA_RPC_METHOD = "account/rateLimits/read"
 _MAX_REPLY = 64 * 1024
 
 
@@ -26,14 +27,20 @@ class QuotaRead:
     requested_at: int
     runtime_version: str
     attempt: int
+    rpc_session: object = field(repr=False)
+    rpc_method: str
 
 
-def recovery_gate(leases, actor, *, current, reservation, read, raw, wait_started_at, received_at, now, connection):
+def recovery_gate(leases, actor, *, current, reservation, read, raw, response_session, wait_started_at, received_at, now,
+                  connection):
     """Check under the caller's current transaction, before authorizing a wake.
 
     Receipt, account ID and timestamps come from the trusted host, never page,
-    model or panel input. A caller must recheck in the transaction that claims
-    a continuation; this verdict is not a portable permission/token.
+    model or panel input. The RPC transport holds a fresh opaque object per
+    started process and uses monotonically increasing IDs within that process.
+    Neither the object nor the raw reply can come from an imported receipt. A
+    caller must recheck in the transaction that claims a continuation; this
+    verdict is not a portable permission/token.
     """
     if (not isinstance(leases, Leases) or not isinstance(current, Binding) or current.provider != "codex"
             or type(read) is not QuotaRead or type(read.request_id) is not int or read.request_id < 1
@@ -42,7 +49,8 @@ def recovery_gate(leases, actor, *, current, reservation, read, raw, wait_starte
             or any(type(x) is not int for x in (wait_started_at, read.requested_at, received_at, now))):
         raise Rejected("VALIDATION")
     leases.assert_active(actor, current, reservation, now=now, connection=connection)
-    if read.binding != current or read.lease != reservation:
+    if (read.binding != current or read.lease != reservation or read.rpc_session is None
+            or read.rpc_session is not response_session or read.rpc_method != QUOTA_RPC_METHOD):
         return "WAIT_CONTEXT_CHANGED"
     snapshot = connection.execute("SELECT state FROM aggregates WHERE stream=?", ("run/" + current.run,)).fetchone()
     task = json.loads(snapshot["state"]).get("tasks", {}).get(current.task, {})

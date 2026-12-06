@@ -127,3 +127,14 @@ native effect prevents creating the migration. The hold does not affect
 Stop or unrelated assignments. A logical-only result stays held pending
 explicit session handoff; it is not permission to reuse the old thread.
 These guards do not implement or verify a live vendor account switch.
+
+For Codex quota recovery, only a full `account/rateLimits/read` reply from the
+same App Server process and outstanding request can provide the backend
+`ordinaryUsageAllowed` verdict. The host must bind that read to the verified
+account and active lease. A restarted process can reuse the same numeric
+request ID; it cannot finish the previous process's pending read. Sparse
+notifications and elapsed reset clocks only trigger a new read. The pinned
+`0.172.0-alpha.2` schemas can be inspected with
+`codex app-server generate-json-schema --out <isolated-directory>` without
+account access. Schema or fixture checks do not verify live usage or wake a
+native Peer.

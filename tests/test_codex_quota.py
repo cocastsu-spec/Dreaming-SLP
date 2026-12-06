@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dreaming_slp.codex_quota import CODEX_VERSION, QuotaRead, recovery_gate
+from dreaming_slp.codex_quota import CODEX_VERSION, QUOTA_RPC_METHOD, QuotaRead, recovery_gate
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.providers import Binding, Leases
 from dreaming_slp.store import Principal, Rejected, Store
@@ -30,7 +30,9 @@ class CodexQuotaTests(unittest.TestCase):
         self.command(worker, "ConfirmNativeBinding", 3, {"taskId":"T","provider":"codex","peer":"P",
                      "thread":"provider-thread","worktree":"W","attempt":1})
         self.receipt = self.leases.acquire(self.actor, self.binding, now=1, expires=180)
-        self.read = QuotaRead(self.binding, self.receipt, "verified-account-a", 9, 102, CODEX_VERSION, 1)
+        self.rpc_session = object()
+        self.read = QuotaRead(self.binding, self.receipt, "verified-account-a", 9, 102, CODEX_VERSION, 1,
+                             self.rpc_session, QUOTA_RPC_METHOD)
 
     def command(self, actor, action, version, payload):
         return self.kernel.command(actor, "R", action, {"version":version,"generation":1,
@@ -41,11 +43,12 @@ class CodexQuotaTests(unittest.TestCase):
         return {"id": request_id, "result": {"accountId": account, "ordinaryUsageAllowed": allowed,
                 "rateLimits": {"primary": {"usedPercent": 10, "resetsAt": 100}}}}
 
-    def gate(self, message, *, read=None, current=None, receipt=None, now=105):
+    def gate(self, message, *, read=None, current=None, receipt=None, now=105, response_session=None):
         with self.store.transaction() as db:
             return recovery_gate(self.leases, self.actor, current=current or self.binding,
                                  reservation=receipt or self.receipt, read=read or self.read,
                                  raw=json.dumps(message).encode(), wait_started_at=100, received_at=104,
+                                 response_session=self.rpc_session if response_session is None else response_session,
                                  now=now, connection=db)
 
     def test_only_affirmative_full_matching_read_confirms_usage(self):
@@ -88,3 +91,11 @@ class CodexQuotaTests(unittest.TestCase):
         self.assertEqual(self.gate(self.full(True), now=133), "WAIT_STALE")
         self.assertEqual(self.gate(self.full(True), read=replace(self.read, runtime_version="0.173.0")),
                          "WAIT_UNSUPPORTED_VERSION")
+
+    def test_recycled_ids_and_other_methods_cannot_supply_a_full_quota_reply(self):
+        reply = self.full(True)
+        self.assertEqual(self.gate(reply, response_session=object()), "WAIT_CONTEXT_CHANGED")
+        self.assertEqual(self.gate(reply, read=replace(self.read, rpc_session=None)), "WAIT_CONTEXT_CHANGED")
+        wrong = replace(self.read, rpc_method="account/read")
+        self.assertEqual(self.gate(reply, read=wrong), "WAIT_CONTEXT_CHANGED")
+        self.assertEqual(self.gate(reply), "USAGE_CONFIRMED")
