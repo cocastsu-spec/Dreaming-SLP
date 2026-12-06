@@ -4,7 +4,7 @@ This module is the host-side policy boundary, not a browser driver. Only the
 trusted driver may supply native targets, call dispatch hooks or report bytes.
 """
 from dataclasses import dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
 import json
@@ -81,6 +81,21 @@ def _safe_name(name):
             or name.split(".", 1)[0].rstrip().lower() in _RESERVED):
         raise Rejected("UNSAFE_DOWNLOAD_NAME")
     return name
+
+
+def _plain_path(path, *, directory, missing_allowed, rejection):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if missing_allowed:
+            return None
+        raise Rejected("DOWNLOAD_MISSING") from None
+    except OSError as exc:
+        raise Rejected(rejection) from exc
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected(info.st_mode) or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise Rejected(rejection)
+    return info
 
 
 def _completed_digest(path, size):
@@ -352,15 +367,17 @@ class Browser:
     def return_control(self, actor, *, profile_lease, tab_lease):
         return self._control(actor, profile_lease, tab_lease, "return")
 
-    def _artifact_path(self, profile, item, *, pending):
+    def _artifact_path(self, profile, item, *, pending, create=False):
         base = self._dir(profile) / "downloads"
-        base.mkdir(exist_ok=True, mode=0o700)
+        info = _plain_path(base, directory=True, missing_allowed=create, rejection="UNSAFE_DOWNLOAD_PATH")
+        if info is None:
+            base.mkdir(exist_ok=True, mode=0o700)
+            _plain_path(base, directory=True, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
         if base.resolve() != base:
             raise Rejected("UNSAFE_DOWNLOAD_PATH")
         filename = ".part-" + _id(item["id"]) if pending else _id(item["id"]) + "-" + _safe_name(item["filename"])
         path = base / filename
-        if path.resolve() != path or (path.exists() and not path.is_file()):
-            raise Rejected("UNSAFE_DOWNLOAD_PATH")
+        _plain_path(path, directory=False, missing_allowed=True, rejection="UNSAFE_DOWNLOAD_PATH")
         return path
 
     def begin_download(self, actor, *, profile_lease, tab_lease, url, filename):
@@ -373,7 +390,7 @@ class Browser:
                 raise Rejected("SCOPE_DENIED")
             self._route(profile, url)
             item = {"id": str(uuid4()), "filename": filename}
-            part = self._artifact_path(profile["id"], item, pending=True)
+            part = self._artifact_path(profile["id"], item, pending=True, create=True)
             os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             db.execute("INSERT INTO browser_downloads VALUES(?,?,?,?,?,'pending',0,NULL)",
                        (item["id"], profile["id"], tab["id"], tab["generation"], filename))
@@ -398,13 +415,25 @@ class Browser:
         with self.store.transaction() as db:
             row = self._pending(db, actor, profile_lease, tab_lease, download_id)
             path = self._artifact_path(row["profile"], row, pending=True)
-            identity = path.stat()
+            identity = _plain_path(path, directory=False, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
             if offset != row["size"] or identity.st_size != offset or identity.st_nlink != 1 or offset + len(data) > _MAX_DOWNLOAD:
                 raise Rejected("DOWNLOAD_OFFSET_MISMATCH")
-            with open(path, "ab") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+            flags = (os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                with os.fdopen(os.open(path, flags), "ab") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(identity, opened) or
+                            opened.st_size != offset or opened.st_nlink != 1):
+                        raise Rejected("DOWNLOAD_CHANGED")
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    final = _plain_path(path, directory=False, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
+                    if final.st_size != offset + len(data) or final.st_nlink != 1 or not os.path.samestat(opened,final):
+                        raise Rejected("DOWNLOAD_CHANGED")
+            except OSError as exc:
+                raise Rejected("DOWNLOAD_WRITE_FAILED") from exc
             db.execute("UPDATE browser_downloads SET size=? WHERE id=?", (offset + len(data), download_id))
             return offset + len(data)
 
@@ -414,11 +443,9 @@ class Browser:
         with self.store.transaction() as db:
             row = self._pending(db, actor, profile_lease, tab_lease, download_id)
             part = self._artifact_path(row["profile"], row, pending=True)
-            identity = part.stat()
-            if size != row["size"] or identity.st_size != size or identity.st_nlink != 1:
+            if size != row["size"]:
                 raise Rejected("DOWNLOAD_INCOMPLETE")
-            with open(part, "rb") as stream:
-                actual = file_digest(stream, "sha256").hexdigest()
+            actual = _completed_digest(part,size)
             if actual != digest:
                 raise Rejected("DOWNLOAD_DIGEST_MISMATCH")
             target = self._artifact_path(row["profile"], row, pending=False)

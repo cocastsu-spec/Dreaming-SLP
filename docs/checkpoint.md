@@ -177,3 +177,9 @@ sidecar files, and flushes the staged main file. If any of those steps fails,
 no restored file is published. The Linux test reopens the single published
 file after a staged WAL write and separately tests a failed flush. This is
 not a power-loss guarantee or proof of Windows filesystem behavior.
+
+The browser artifact store now rejects redirected download directories and
+non-regular files before reading or writing, and rechecks the file identity
+around append and digest verification. Reading a missing artifact no longer
+recreates its directory. This covers the managed host-side artifact store;
+it does not enable native browser downloads or establish Windows UI behavior.

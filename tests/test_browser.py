@@ -2,8 +2,10 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 import tempfile
+import stat
 from threading import Event
 import unittest
+from unittest.mock import Mock, patch
 
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.store import Principal, Rejected, Store
@@ -119,6 +121,29 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["state"], "interrupted")
         self.assertNotIn("artifact", result)
         self.assertEqual(recovered.download(self.human, profile=self.pid, download_id=first)["artifact"], first)
+
+    def test_download_preflight_refuses_windows_reparse_metadata(self):
+        pretend_redirect = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        original = Path.lstat
+        def lstat(path, *args, **kwargs):
+            return pretend_redirect if path.name=="downloads" else original(path,*args,**kwargs)
+        with patch.object(Path,"lstat",lstat):
+            with self.assertRaisesRegex(Rejected,"^UNSAFE_DOWNLOAD_PATH$"):
+                self.browser.begin_download(self.agent,profile_lease=self.profile,tab_lease=self.tab,
+                                            url=self.site,filename="fixture.txt")
+        self.assertFalse((self.root/self.pid/"downloads").exists())
+
+    def test_read_of_missing_artifact_directory_does_not_recreate_it(self):
+        item = self.browser.begin_download(self.agent,profile_lease=self.profile,tab_lease=self.tab,
+                                           url=self.site,filename="fixture.txt")
+        self.browser.finish_download(self.agent,profile_lease=self.profile,tab_lease=self.tab,
+                                      download_id=item,size=0,digest=sha256(b"").hexdigest())
+        base = self.root/self.pid/"downloads"
+        (base/(item+"-fixture.txt")).unlink()
+        base.rmdir()
+        with self.assertRaisesRegex(Rejected,"^DOWNLOAD_MISSING$"):
+            self.browser.download(self.human,profile=self.pid,download_id=item)
+        self.assertFalse(base.exists())
 
     def test_driver_output_is_not_an_authority_and_cross_profile_lease_rejected(self):
         second = self.new_profile(persistence=False)
