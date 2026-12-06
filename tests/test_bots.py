@@ -107,11 +107,11 @@ class BotTests(unittest.TestCase):
         self.assertEqual(reopened.history(self.owner, "B", panel_summary=True)["openRunCount"], 1)
 
     def test_message_cannot_inherit_sender_tool_or_cycle(self):
-        self.bots.connect(self.owner, "A", "B")
-        self.bots.connect(self.owner, "B", "A")
+        link=self.bots.connect(self.owner, "A", "B")
+        reverse=self.bots.connect(self.owner, "B", "A")
         source = self.wake()["runId"]
         sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
-        message = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"parent_run":source,"payload_ref":"fixture-ref"}
+        message = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"link_incarnation":link,"parent_run":source,"payload_ref":"fixture-ref"}
         with self.assertRaisesRegex(Rejected, "^POLICY_DENIED$"):
             self.bots.wake(sender, "B", "outside-policy", **message, requested_tools=["read"])
         with self.assertRaisesRegex(Rejected, "^CAUSE_CHAIN_MISMATCH$"):
@@ -124,7 +124,7 @@ class BotTests(unittest.TestCase):
         run_b = result["runId"]
         replying = Principal("B", frozenset({"bot.wake@bot/A", "bot.send@bot/B", "read@run/"+run_b}))
         with self.assertRaisesRegex(Rejected, "^CAUSE_CHAIN_LIMIT$"):
-            self.bots.wake(replying, "A", "reply", **{**message,"sender":"B","parent_run":run_b}, ancestors=["B"])
+            self.bots.wake(replying, "A", "reply", **{**message,"sender":"B","link_incarnation":reverse,"parent_run":run_b}, ancestors=["B"])
         self.assertEqual(self.bots.history(self.owner, "A")["consumed"], 1)
         self.assertEqual(self.bots.history(self.owner, "B")["consumed"], 1)
         result_row, = self.bots.history(self.owner, "B")["runs"]
@@ -136,10 +136,10 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.bots.history(self.owner, "A")["runs"][0]["wakeOrigin"], "local")
 
     def test_bot_message_requires_exact_parent_run_and_cannot_claim_other_bots_run(self):
-        self.bots.connect(self.owner, "A", "B")
+        link=self.bots.connect(self.owner, "A", "B")
         source = self.bots.wake(self.owner, "B", "start", epoch=1, now=1, expires=10)["runId"]
         sender = Principal("A", frozenset({"bot.wake@bot/B", "bot.send@bot/A", "read@run/"+source}))
-        controls = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"payload_ref":"fixture-ref"}
+        controls = {"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,"link_incarnation":link,"payload_ref":"fixture-ref"}
         with self.assertRaisesRegex(Rejected, "^MESSAGE_PROVENANCE_REQUIRED$"):
             self.bots.wake(sender, "B", "missing", **controls)
         with self.assertRaisesRegex(Rejected, "^MESSAGE_PARENT_UNAVAILABLE$"):
@@ -166,10 +166,10 @@ class BotTests(unittest.TestCase):
         self.assertEqual([(row["run"],row["wakeOrigin"]) for row in rows], [(local,"local"),(legacy,"unknown")])
 
     def test_sender_generation_fences_pending_handoff_through_restart(self):
-        self.bots.connect(self.owner,"A","B")
+        link=self.bots.connect(self.owner,"A","B")
         parent=self.wake()["runId"]
         actor=Principal("A",frozenset({"bot.send@bot/A","bot.wake@bot/B","read@run/"+parent}))
-        packet={"epoch":1,"now":1,"expires":10,"sender":"A","parent_run":parent,"payload_ref":"fixture-ref"}
+        packet={"epoch":1,"now":1,"expires":10,"sender":"A","link_incarnation":link,"parent_run":parent,"payload_ref":"fixture-ref"}
         with self.assertRaisesRegex(Rejected,"^MESSAGE_PROVENANCE_REQUIRED$"):
             self.bots.wake(actor,"B","queued",**packet)
         self.bots.set_enabled(self.owner,"A",False,expected_epoch=1)
@@ -182,4 +182,22 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.bots.history(self.owner,"B")["consumed"],0)
         fresh=self.bots.wake(actor,"B","fresh",**packet,sender_epoch=3)
         self.assertEqual(self.bots.wake(actor,"B","fresh",**packet,sender_epoch=3),fresh)
+        self.assertEqual(self.bots.history(self.owner,"B")["consumed"],1)
+
+    def test_legacy_link_requires_explicit_owner_reissue(self):
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE bot_links")
+            db.execute("CREATE TABLE bot_links(sender TEXT, recipient TEXT, PRIMARY KEY(sender,recipient))")
+            db.execute("INSERT INTO bot_links VALUES('A','B')")
+        self.bots=Bots(Store(self.path))
+        parent=self.wake()["runId"]
+        actor=Principal("A",frozenset({"bot.send@bot/A","bot.wake@bot/B","read@run/"+parent}))
+        packet={"epoch":1,"now":1,"expires":10,"sender":"A","sender_epoch":1,
+                "parent_run":parent,"payload_ref":"fixture-ref"}
+        with self.assertRaisesRegex(Rejected,"^STALE_BOT_LINK$"):
+            self.bots.wake(actor,"B","old",**packet,link_incarnation="0"*32)
+        self.assertEqual(self.bots.history(self.owner,"B")["consumed"],0)
+        link=self.bots.connect(self.owner,"A","B")
+        self.assertEqual(self.bots.connect(self.owner,"A","B"),link)
+        self.bots.wake(actor,"B","fresh",**packet,link_incarnation=link)
         self.assertEqual(self.bots.history(self.owner,"B")["consumed"],1)

@@ -35,9 +35,10 @@ class BotHandoffCliTests(unittest.TestCase):
 
             packet = ("--parent-run",parent,"--message-id","handoff","--payload-ref","private-ref",
                       "--sender-epoch","1","--epoch","1","--expires",str(now+300))
-            self.assertEqual(invoke("send",*packet)["error"],"SCOPE_DENIED")
+            self.assertEqual(invoke("send","--link-incarnation","0"*32,*packet)["error"],"SCOPE_DENIED")
             self.assertEqual(invoke("link",recipient="C")["error"],"SCOPE_DENIED")
-            self.assertTrue(invoke("link")["result"]["linked"])
+            link=invoke("link")["result"]["linkIncarnation"]
+            packet=("--link-incarnation",link,*packet)
             self.assertEqual(invoke("send",*packet[:-1],str(now-1))["error"],"EXPIRED_OR_INVALID")
             self.assertEqual(invoke("send",*packet[:-3],"2",*packet[-2:])["error"],"STALE_GENERATION")
             first = invoke("send",*packet)
@@ -48,4 +49,11 @@ class BotHandoffCliTests(unittest.TestCase):
             self.assertEqual(readback["runs"][0]["wakeOrigin"],"handoff")
             self.assertTrue(invoke("unlink")["result"]["removed"])
             self.assertEqual(invoke("send",*packet)["error"],"SCOPE_DENIED")
+            new_link=invoke("link")["result"]["linkIncarnation"]
+            self.assertNotEqual(new_link,link)
+            queued=tuple("queued" if arg=="handoff" else arg for arg in packet)
+            self.assertEqual(invoke("send",*queued)["error"],"STALE_BOT_LINK")
             self.assertEqual(bots.history(owner,"B")["consumed"],1)
+            fresh=tuple(new_link if arg==link else arg for arg in queued)
+            self.assertTrue(invoke("send",*fresh)["ok"])
+            self.assertEqual(bots.history(owner,"B")["consumed"],2)
