@@ -26,10 +26,10 @@ What is actually exercised:
 
 Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification `STAGING_ONLY`, `nativeGui=NOT_RUN`, `provider=NOT_RUN` and `cleanOrcaInstall=NOT_RUN`. Unknown states are never inferred from a manifest checksum or a passed fixture.
 
-If the test machine already has the exact trusted Orca version, add `-Orca 'C:\path\to\orca-ide.exe'` to the wrapper command. The path must be explicit and absolute; the wrapper never looks up Orca on PATH. It runs only the official offline `plugin validate` command against a fresh copy of the validated staged bytes. It does not run `plugin check`, install the plugin, or open the desktop. The receipt records `orcaOfflineValidate=PASS` and `package.canonicalStageSha256` on success. If the flag is absent the gate stays `NOT_RUN`; if it is requested and fails the wrapper exits nonzero. None of these outcomes changes an installed acceptance verdict.
+If the test machine already has the exact trusted Orca version, add `-Orca 'C:\path\to\Orca\resources\bin\orca.exe'` to the wrapper command. The path must be explicit and absolute; the wrapper never looks up Orca on PATH. It runs only the official offline `plugin validate` command against a fresh copy of the validated staged bytes. It does not run `plugin check`, install the plugin, or open the desktop. The receipt records `orcaOfflineValidate=PASS` and `package.canonicalStageSha256` on success. If the flag is absent the gate stays `NOT_RUN`; if it is requested and fails the wrapper exits nonzero. None of these outcomes changes an installed acceptance verdict.
 
 To pin the CLI bytes, also pass `-OrcaSha256` with an independently verified
-SHA-256 of the exact `orca-ide.exe` (not the installer/archive digest). A
+SHA-256 of the exact console CLI (not the Desktop executable or installer digest). A
 mismatch prevents the CLI from being run and fails the wrapper. A match records
 `package.orcaCliSha256`. This assumes the test installation is trusted and
 not being changed concurrently; it does not authenticate neighboring binaries
@@ -44,10 +44,19 @@ or prove the desktop used that executable.
    | `orca-windows-setup.exe` (x64) | `3b5ce75890158f4fcccddda3b2f9487f3bd2b621f4107fb98b52354273546b8d` |
    | `orca-windows-setup-arm64.exe` | `263727b65e69852362df45578bc44b3e0179b9170a4eee888acbf3c003a36d02` |
 
-2. Obtain the reference payload from that verified installer using a supported offline extraction or a clean install in an isolated test environment. Do not install over the user's existing desktop. Identify the actual CLI executable from the reference, then use `Get-FileHash` on **that file** to populate `-OrcaSha256` or `--orca-sha256`. Never pass the outer setup digest or use the candidate executable's own hash as its expected value.
-3. Record the installer identity, the reference architecture, and the reference CLI digest separately. For desktop testing, separately record which desktop executable and profile were observed. If the CLI matches but its observed behavior suggests a mixed installation, compare only the relevant executable and companion resources against the same clean reference. A [historical Orca report](https://github.com/stablyai/orca/issues/39044) describes an older executable beside newer resources; it is not evidence of a mismatch on v1.4.290. Preserve the installed state on mismatch rather than replacing files piecemeal.
+2. Use the reference CLI digest for `-OrcaSha256` or `--orca-sha256`. These values were derived by downloading both official setup files, matching their published outer digests, and extracting only the named payloads offline. The x64 installer contains `$PLUGINSDIR/app-64.7z`; ARM64 contains `$PLUGINSDIR/app-arm64.7z`. Both inner archives contain the following distinct PE files, with the corresponding architecture and console/GUI subsystem:
 
-These are reference and diagnostic steps, not extra acceptance gates. No Windows CLI or Desktop payload digest has been independently established here yet.
+   | Architecture | Entry | Payload SHA-256 |
+   |---|---|---|
+   | x64 | `resources/bin/orca.exe` (CLI) | `87218ecde18345310965f073743a8098b60a62f424a083ce1b0745d46a504d0a` |
+   | x64 | `Orca.exe` (Desktop) | `f932b0e74175447fb8d0e1d47e28296cfecd87f656acf1c11e3cb221e0a1361a` |
+   | ARM64 | `resources/bin/orca.exe` (CLI) | `a86c55affb8e390f3a5434c0d9fa40b06e4df1087757cc63cdf77284f413a26e` |
+   | ARM64 | `Orca.exe` (Desktop) | `116cb7b9b16d19a575f28921e4495c45e8a29d8899e0e291f9f63bf80922e57a` |
+
+   Match the CLI at `resources\bin\orca.exe` under the chosen installation with `Get-FileHash`. Do not use the similarly named Desktop executable or an `orcad-template` copy. Never pass the outer setup digest or substitute the installed candidate's own hash as its expected value.
+3. Record installer identity, architecture, and CLI digest separately. For desktop testing, separately record which Desktop executable and profile were observed. If the CLI matches but behavior suggests a mixed installation, compare only the relevant executable and companion resources against the same clean reference. A [historical Orca report](https://github.com/stablyai/orca/issues/39044) describes an older executable beside newer resources; it is not evidence of a mismatch on v1.4.290. Preserve the installed state on mismatch rather than replacing files piecemeal.
+
+These hashes establish published payload reference bytes, not Authenticode verification, an installed CLI run, or native GUI acceptance. No Windows executable was run during the offline comparison.
 
 ## Installed Windows acceptance, a separate supervised phase
 
