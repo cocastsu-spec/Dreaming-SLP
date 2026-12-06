@@ -28,6 +28,13 @@ Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification 
 
 If the test machine already has the exact trusted Orca version, add `-Orca 'C:\path\to\orca-ide.exe'` to the wrapper command. The path must be explicit and absolute; the wrapper never looks up Orca on PATH. It runs only the official offline `plugin validate` command against a fresh copy of the validated staged bytes. It does not run `plugin check`, install the plugin, or open the desktop. The receipt records `orcaOfflineValidate=PASS` and `package.canonicalStageSha256` on success. If the flag is absent the gate stays `NOT_RUN`; if it is requested and fails the wrapper exits nonzero. None of these outcomes changes an installed acceptance verdict.
 
+To pin the CLI bytes, also pass `-OrcaSha256` with an independently verified
+SHA-256 of the exact `orca-ide.exe` (not the installer/archive digest). A
+mismatch prevents the CLI from being run and fails the wrapper. A match records
+`package.orcaCliSha256`. This assumes the test installation is trusted and
+not being changed concurrently; it does not authenticate neighboring binaries
+or prove the desktop used that executable.
+
 ## Installed Windows acceptance, a separate supervised phase
 
 - Retain the exact validated stage for the test; record candidate SHA, installed Orca version, provider runtime versions, and digest. Use a fresh isolated Orca user-data/profile, empty data, an isolated fixture project/worktree and explicitly authorized native provider accounts; never import a live user profile, credentials or logs. Resolve the tested Orca version's documented test profile mechanism before launching it. Keep production unchanged.

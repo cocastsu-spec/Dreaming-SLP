@@ -4,7 +4,7 @@ Orca plugin CLI reference:
 https://github.com/stablyai/orca/blob/main/skill-guides/orca-plugin-authoring/references/cli.md
 """
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -227,13 +227,19 @@ def _isolated_check(orca, staged, timeout):
             "evidence": "ISOLATED_MOCK_PANEL"}
 
 
-def verify(stage, *, orca=None, expected_sha=None, check=False, timeout=15.0):
+def verify(stage, *, orca=None, expected_sha=None, expected_orca_sha=None, check=False, timeout=15.0):
     result = {"mode": "STAGING_ONLY", "host": platform.system().lower(), "manifest": "NOT_RUN", "hashes": "NOT_RUN",
               "expected_stage_sha256": expected_sha.lower() if isinstance(expected_sha, str) and _SHA.fullmatch(expected_sha) else None,
               "stage_sha256": None, "orca_validate": {"status": "NOT_RUN"}, "orca_check": {"status": "NOT_RUN"},
+              "orca_cli_sha256": None, "orca_cli_identity": "UNPINNED",
               "native_gui": "NOT_RUN", "native_provider": "NOT_RUN", "status": "BLOCKED"}
     if expected_sha is not None and result["expected_stage_sha256"] is None:
         result["reason"] = "INVALID_EXPECTED_SHA256"
+        return result
+    if expected_orca_sha is not None and (
+        not isinstance(expected_orca_sha, str) or not _SHA.fullmatch(expected_orca_sha)
+    ):
+        result["reason"] = "INVALID_ORCA_CLI_SHA256"
         return result
     if type(timeout) not in (float, int) or not 0.1 <= timeout <= 60:
         result["reason"] = "INVALID_TIMEOUT"
@@ -267,6 +273,21 @@ def verify(stage, *, orca=None, expected_sha=None, check=False, timeout=15.0):
     except (OSError, RuntimeError):
         result["reason"] = "EXPLICIT_ORCA_CLI_INVALID"
         return result
+    if expected_orca_sha is not None:
+        # Use an independently trusted installation directory. A file digest is
+        # not a signature for adjacent runtime files or a protection from writers.
+        try:
+            with exe.open("rb") as candidate:
+                measured = file_digest(candidate, "sha256").hexdigest()
+        except OSError:
+            result["reason"] = "ORCA_CLI_HASH_UNAVAILABLE"
+            return result
+        result["orca_cli_sha256"] = measured
+        if expected_orca_sha.lower() != measured:
+            result["status"], result["reason"] = "FAILED", "ORCA_CLI_SHA256_MISMATCH"
+            result["orca_cli_identity"] = "MISMATCH"
+            return result
+        result["orca_cli_identity"] = "MATCHED_EXPECTED_SHA256"
     try:
         with TemporaryDirectory(prefix="dreaming-orca-verify-") as work:
             root = Path(work)
@@ -309,10 +330,12 @@ def main():
     parser.add_argument("--stage", required=True, type=Path, help="absolute staged plugin directory")
     parser.add_argument("--orca", type=Path, help="explicit trusted Orca CLI executable; never resolved from PATH")
     parser.add_argument("--expected-sha", help="independently trusted canonical SHA-256 of the staged path/hash map")
+    parser.add_argument("--expected-orca-sha", help="independently trusted SHA-256 of the exact Orca CLI executable")
     parser.add_argument("--check", action="store_true", help="request additionally isolated mock check, requiring --expected-sha")
     parser.add_argument("--timeout", type=float, default=15)
     args = parser.parse_args()
-    result = verify(args.stage, orca=args.orca, expected_sha=args.expected_sha, check=args.check, timeout=args.timeout)
+    result = verify(args.stage, orca=args.orca, expected_sha=args.expected_sha,
+                    expected_orca_sha=args.expected_orca_sha, check=args.check, timeout=args.timeout)
     print(json.dumps(result, ensure_ascii=True, sort_keys=True))
     return {"PASSED": 0, "FAILED": 2, "BLOCKED": 3}[result["status"]]
 

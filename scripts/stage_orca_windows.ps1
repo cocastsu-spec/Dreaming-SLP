@@ -6,7 +6,9 @@ param(
     [string]$Git = 'git',
     [string]$ScratchRoot,
     [switch]$KeepStage,
-    [string]$Orca
+    [string]$Orca,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$OrcaSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -164,6 +166,7 @@ try {
     $pythonExe = Get-Executable $Python
     $nodeExe = Get-Executable $Node
     $gitExe = Get-Executable $Git
+    if ($OrcaSha256 -and -not $Orca) { throw 'OrcaSha256 requires an explicit Orca executable.' }
     $orcaExe = $null
     if ($PSBoundParameters.ContainsKey('Orca')) {
         $phase = 'orcaOfflineValidate'
@@ -275,8 +278,10 @@ try {
         $phase = 'orcaOfflineValidate'
         Push-Location -LiteralPath $candidateSource
         try {
-            $offline = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.verify_worker_install',
-                                               '--stage', $plugin, '--orca', $orcaExe)
+            $verifyArgs = @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.verify_worker_install',
+                            '--stage', $plugin, '--orca', $orcaExe)
+            if ($OrcaSha256) { $verifyArgs += @('--expected-orca-sha', $OrcaSha256) }
+            $offline = Invoke-Tool $pythonExe $verifyArgs
             if ($offline.Code -ne 0) { throw 'Orca offline validation did not pass.' }
             $validation = $offline.Text | ConvertFrom-Json
             if ($validation.status -cne 'PASSED' -or $validation.host -cne 'windows' -or
@@ -286,6 +291,13 @@ try {
                 $validation.orca_check.status -cne 'NOT_RUN' -or $validation.native_gui -cne 'NOT_RUN' -or
                 $validation.native_provider -cne 'NOT_RUN' -or $validation.stage_sha256 -cnotmatch '^[a-f0-9]{64}$') {
                 throw 'Orca offline validation emitted an unexpected receipt.'
+            }
+            if ($OrcaSha256) {
+                if ($validation.orca_cli_identity -cne 'MATCHED_EXPECTED_SHA256' -or
+                    $validation.orca_cli_sha256 -cne $OrcaSha256.ToLowerInvariant()) {
+                    throw 'Orca offline validation did not verify the requested executable digest.'
+                }
+                $receipt.package.orcaCliSha256 = $validation.orca_cli_sha256
             }
             $receipt.package.canonicalStageSha256 = $validation.stage_sha256
             $receipt.evidence.orcaOfflineValidate = 'PASS'

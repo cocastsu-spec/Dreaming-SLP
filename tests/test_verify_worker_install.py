@@ -77,6 +77,26 @@ class VerifyWorkerInstallTests(unittest.TestCase):
         self.assertNotIn("private-token", json.dumps(result))
         self.evidence_not_native(result)
 
+    def test_orca_cli_pin_is_verified_before_any_child_process(self):
+        candidate = self.root / "orca-test.exe"
+        candidate.write_bytes(b"test executable bytes; mocked process")
+        pin = sha256(candidate.read_bytes()).hexdigest()
+        with patch("scripts.verify_worker_install.subprocess.run",
+                   return_value=subprocess.CompletedProcess([], 0)) as run:
+            invalid = verify(self.package, orca=candidate, expected_orca_sha="bad")
+            self.assertEqual(invalid["reason"], "INVALID_ORCA_CLI_SHA256")
+            mismatch = verify(self.package, orca=candidate, expected_orca_sha="0"*64)
+            self.assertEqual(mismatch["reason"], "ORCA_CLI_SHA256_MISMATCH")
+            self.assertEqual(mismatch["orca_cli_identity"], "MISMATCH")
+            self.assertEqual(mismatch["orca_validate"]["status"], "NOT_RUN")
+            run.assert_not_called()
+            passed = verify(self.package, orca=candidate, expected_orca_sha=pin.upper())
+            run.assert_called_once()
+        self.assertEqual((passed["status"], passed["orca_cli_identity"], passed["orca_cli_sha256"]),
+                         ("PASSED", "MATCHED_EXPECTED_SHA256", pin))
+        self.assertNotIn(str(candidate), json.dumps(passed))
+        self.evidence_not_native(passed)
+
     def test_tampered_files_and_independent_sha_prevent_execution(self):
         actual = verify(self.package)["stage_sha256"]
         script = self.package / "worker" / "main.mjs"
