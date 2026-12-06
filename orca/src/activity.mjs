@@ -166,20 +166,33 @@ export function fileChangesPage(observation, scope, requestedPage) {
     pending: observation.pending.slice(start, start + size)};
 }
 
-/** Verify a Git observation without reselecting its Run after an asynchronous read. */
-export async function loadFileChanges({active, observe, confirm}) {
+/** Return an observation only if its requesting view survives both awaits. */
+async function readConfirmed({active, observe, confirm, matches, stale}) {
   if (!active()) return null;
   try {
     const observation = await observe();
     if (!active()) return null;
     const scope = await confirm();
     if (!active()) return null;
-    if (!fileChangesPage(observation, scope, 0)) throw new Error('STALE_WORKTREE_READ');
+    if (!matches(observation, scope)) throw new Error(stale);
     return observation;
   } catch (error) {
     if (!active()) return null;
     throw error;
   }
+}
+
+/** Verify a Git observation without reselecting its Run after an asynchronous read. */
+export function loadFileChanges(request) {
+  return readConfirmed({...request, matches: (observation, scope) => fileChangesPage(observation, scope, 0),
+    stale:'STALE_WORKTREE_READ'});
+}
+
+export function loadAttemptTimeline(request) {
+  return readConfirmed({...request, matches: (row, scope) => (
+    row && scope && row.run === scope.run && row.taskId === scope.taskId && row.attempt === scope.attempt &&
+    row.generation === scope.generation && row.through === scope.sequence
+  ), stale:'STALE_ATTEMPT_TIMELINE'});
 }
 
 /** Refresh only the selected Run; an authoritative list may remove it. */

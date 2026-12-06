@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  loadFileChanges, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  loadAttemptTimeline, loadFileChanges, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const observation = {id: 'peer-A', taskId: 'A', execution: 'RUNNING', connected: true, observedAt: 100, generation: 1};
 const snapshot = (state, sequence, agents) => useSnapshot(state, {runId: 'run-A', sequence, agents});
@@ -323,4 +323,17 @@ test('late File Changes replies cannot replace the second visit to an unchanged 
   await waitingConfirmation;
   assert.equal(display,'tệp-mới.md');
   assert.equal(confirmations,2);
+});
+
+test('attempt timeline requires the current Run generation and never applies after a view change', async () => {
+  const scope={run:'A',taskId:'T',attempt:1,generation:2,sequence:6};
+  const row={run:'A',taskId:'T',attempt:1,generation:2,through:6,currentUncertainOperations:['launch']};
+  const load=(observation, active=()=>true, confirm=async()=>scope) =>
+    loadAttemptTimeline({observe:async()=>observation, active, confirm});
+  assert.equal(await load(row),row);
+  for (const different of [{generation:1},{attempt:2},{taskId:'Other'},{run:'B'},{through:5}]) {
+    await assert.rejects(load({...row,...different}),/STALE_ATTEMPT_TIMELINE/);
+  }
+  let visible=true;
+  assert.equal(await load(row,()=>visible,async()=>{ visible=false; return scope; }),null);
 });

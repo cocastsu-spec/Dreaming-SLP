@@ -379,6 +379,7 @@ print(receipt['status'])
   const trace=await human('attemptTimeline',attemptTarget);
   assert.deepEqual(trace.events,[{event:'Assign',sequence:assignment.result.sequence,generation:1}]);
   assert.equal(trace.through,assignment.result.sequence);
+  assert.equal(trace.generation,1);
   assert.equal(trace.legacyUnattributed,0);
   assert.deepEqual(trace.currentUncertainOperations,[]);
   assert.ok(!JSON.stringify(trace).includes('box1'));

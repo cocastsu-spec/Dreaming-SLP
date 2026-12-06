@@ -453,7 +453,8 @@ export function register(orca, cfg) {
         {taskId:input.taskId,attempt:input.attempt},ctx.signal);
       const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
-          !Number.isSafeInteger(result.through) || !Array.isArray(result.events) ||
+          !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
+          !Array.isArray(result.events) ||
           (operations !== null && (!Array.isArray(operations) || operations.length > 3 ||
            operations.some(value => !['launch','revise','stop-peer'].includes(value)) ||
            new Set(operations).size !== operations.length))) throw new Error('INVALID_BRIDGE_RESPONSE');

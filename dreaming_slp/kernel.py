@@ -166,7 +166,7 @@ class Kernel:
             if event["event"]=="Review":
                 item["passed"] = body["data"]["passed"]
             projected.append(item)
-        return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"events":projected,
+        return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 

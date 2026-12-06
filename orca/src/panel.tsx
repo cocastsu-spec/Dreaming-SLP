@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadFileChanges, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -57,12 +57,13 @@ const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đ
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
-type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, legacyUnattributed:number,
+type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
   currentUncertainOperations: AttemptOperation[] | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
   events:{event:string, sequence:number, passed?:boolean}[]}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
+const attemptViewRevision = atom(0)
 const attemptOperationLabels: Record<AttemptOperation,string> = {
   launch:'Khởi chạy agent', revise:'Gửi yêu cầu sửa', 'stop-peer':'Dừng Peer',
 }
@@ -121,6 +122,7 @@ function clearRunSelection() {
   set(peerTools, null)
   set(revokeToolDraft,null)
   set(worktreePage, 0)
+  set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(attemptTimeline, null)
   // Keep per-Run drafts: a retry must preserve the original request key.
 }
@@ -131,6 +133,7 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string) {
+  set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   let snapshot
   let overview
@@ -152,7 +155,8 @@ async function selectRun(run: string) {
     set(worktreeChanges, null)
     set(worktreePage, 0)
   }
-  if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence) set(attemptTimeline,null)
+  if (read(attemptTimeline)?.run !== run || read(attemptTimeline)?.through !== snapshot.sequence ||
+      read(attemptTimeline)?.generation !== snapshot.generation) set(attemptTimeline,null)
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
@@ -536,11 +540,25 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
   const loaded = read(attemptTimeline)
   const current = loaded?.run === run && loaded.taskId === taskId ? loaded : null
   const load = (attempt:number) => void act(async () => {
+    const selected = read(runOverview)
+    if (selected?.runId !== run || read(selectedRun) !== run || attempt > latest ||
+        selected.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return
+    const revision = read(attemptViewRevision) + 1
+    set(attemptViewRevision,revision)
     set(attemptTimeline,null)
-    const result = await plugin.request('dreaming.attemptTimeline',{run,taskId,attempt})
-    await selectRun(run)
-    if (read(runOverview)?.sequence !== result.through) throw new Error('STALE_ATTEMPT_TIMELINE')
-    set(attemptTimeline,result)
+    const active = () => read(attemptViewRevision) === revision && read(selectedRun) === run
+    const result = await loadAttemptTimeline({
+      active,
+      observe: () => plugin.request('dreaming.attemptTimeline',{run,taskId,attempt}),
+      confirm: async () => {
+        const snapshot = await plugin.request('dreaming.snapshot',{run})
+        const confirmed = summarizeRun(snapshot,run,read(lastRunReceipt))
+        if (confirmed.sequence !== selected.sequence || confirmed.generation !== selected.generation ||
+            confirmed.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return null
+        return {run,taskId,attempt,sequence:confirmed.sequence,generation:confirmed.generation}
+      },
+    })
+    if (result && active()) set(attemptTimeline,result)
   })
   return <Stack gap="sm">
     <Button disabled={read(busy)} onPress={() => load(latest)}>Xem lịch sử lần làm {latest}</Button>
