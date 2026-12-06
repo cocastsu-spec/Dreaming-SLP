@@ -253,3 +253,9 @@ local operator entry point assumes an owner-controlled, static source and
 private SQLite directory. It does not follow links, read unlisted files,
 install into provider profiles, grant capabilities, or activate a version.
 Registration still requires separate review and promotion before use.
+
+Use `skill_import status --data <private-data-dir> --scope <scope>
+--expected-digest <digest>` with no source directory or input to read back
+an exact registered version. The status distinguishes the stored default
+pointer from revocation, checks the stored package graph if not revoked,
+and never claims that any provider loaded the skill.

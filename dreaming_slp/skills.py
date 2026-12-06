@@ -414,6 +414,23 @@ class SkillRegistry:
         for capability in self._required(artifacts):
             self._auth(actor, scope, "capability:" + capability)
 
+    def inspect_version(self, actor, scope, digest):
+        self._auth(actor, scope, "skill.inspect")
+        digest = _digest(digest)
+        with self.store.transaction() as db:
+            row = db.execute("""SELECT skill,version,revoked FROM skill_versions
+                                WHERE scope=? AND digest=?""", (scope,digest)).fetchone()
+            if row is None:
+                raise Rejected("SKILL_PACKAGE_MISSING")
+            selected = self._active(db, scope, row["skill"]) == digest
+            status = "REVOKED" if row["revoked"] else "ACTIVE" if selected else "REGISTERED"
+            if not row["revoked"]:
+                self._graph(db, scope, digest, row["skill"])
+            return {"skillId":row["skill"], "version":row["version"], "digest":digest,
+                    "status":status, "selectedDefault":selected,
+                    "packageIntegrity":"NOT_CHECKED" if row["revoked"] else "VERIFIED",
+                    "nativeLoad":"NOT_TESTED"}
+
     def catalog(self, actor, scope):
         self._auth(actor, scope, "skill.inspect")
         with self.store.transaction() as db:

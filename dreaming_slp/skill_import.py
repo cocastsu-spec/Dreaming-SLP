@@ -52,8 +52,8 @@ def _read(root, name, remaining):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("inspect", "register"))
-    parser.add_argument("--source-dir", type=Path, required=True)
+    parser.add_argument("operation", choices=("inspect", "register", "status"))
+    parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--scope")
     parser.add_argument("--expected-digest")
@@ -61,7 +61,7 @@ def main():
     try:
         register = args.operation == "register"
         db = None
-        if register:
+        if register or args.operation == "status":
             _name(args.scope)
             _digest(args.expected_digest)
             if args.data is None:
@@ -72,8 +72,15 @@ def main():
             _plain(db, directory=False)
         elif any(value is not None for value in (args.data, args.scope, args.expected_digest)):
             raise Rejected("VALIDATION")
+        if args.operation == "status":
+            if args.source_dir is not None:
+                raise Rejected("VALIDATION")
+            actor = Principal("local-skill-status", frozenset({"skill.inspect@skills/" + args.scope}))
+            version = SkillRegistry(Store(db)).inspect_version(actor, args.scope, args.expected_digest)
+            print(canonical({"ok":True,"result":version}))
+            return 0
         root = args.source_dir
-        if not root.is_absolute() or root.resolve(strict=True) != root:
+        if root is None or not root.is_absolute() or root.resolve(strict=True) != root:
             raise Rejected("SKILL_IMPORT_UNSAFE_PATH")
         _plain(root, directory=True)
         raw = sys.stdin.buffer.read(128 * 1024 + 1)

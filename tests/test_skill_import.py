@@ -102,3 +102,36 @@ class LocalSkillImportTests(unittest.TestCase):
         (self.source / "template.md").unlink()
         (self.source / "template.md").write_bytes(b"#! do not run")
         self.assertEqual(self.invoke(self.manifest)["error"],"SKILL_DOCUMENT_ONLY")
+
+    def test_status_observes_registry_selection_and_integrity_without_source_files(self):
+        inspected = self.invoke(self.manifest)["result"]
+        digest = inspected["digest"]
+        self.assertTrue(self.invoke(self.manifest,expected=digest)["ok"])
+        (self.source / "template.md").unlink()
+
+        def status(scope="project"):
+            proc = subprocess.run([sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.skill_import",
+                                   "status","--data",str(self.data),"--scope",scope,"--expected-digest",digest],
+                                  cwd=self.stage/"runtime",capture_output=True,timeout=15)
+            self.assertIn(proc.returncode,(0,2),proc.stderr.decode(errors="replace"))
+            return json.loads(proc.stdout)
+
+        author = Principal("author",frozenset({"skill.propose@skills/project"}))
+        reviewer = Principal("reviewer",frozenset({"skill.review@skills/project"}))
+        operator = Principal("operator",frozenset({"skill.promote@skills/project","skill.revoke@skills/project"}))
+        record = status()["result"]
+        self.assertEqual(record,{"skillId":"local-doc","version":"1.0.0","digest":digest,"status":"REGISTERED",
+                                 "selectedDefault":False,"packageIntegrity":"VERIFIED","nativeLoad":"NOT_TESTED"})
+        self.assertEqual(status("other")["error"],"SKILL_PACKAGE_MISSING")
+        proposal = self.registry.propose(author,"project","local-doc",digest,suite_digest="1"*64,objective="fixture")
+        self.registry.review(reviewer,"project",proposal,suite_digest="1"*64,result_digest="2"*64,
+                             candidate_digest=digest,baseline_digest=None,passed=True)
+        self.registry.promote(operator,"project",proposal)
+        self.assertEqual(status()["result"],{**record,"status":"ACTIVE","selectedDefault":True})
+        with self.store.transaction() as db:
+            db.execute("UPDATE skill_files SET content=? WHERE scope=? AND digest=? AND path=?",
+                       (b"changed", "project", digest, "template.md"))
+        self.assertEqual(status()["error"],"SKILL_INTEGRITY")
+        self.registry.revoke(operator,"project","local-doc",digest,reason="fixture withdrawn")
+        self.assertEqual(status()["result"],{**record,"status":"REVOKED","selectedDefault":True,
+                                             "packageIntegrity":"NOT_CHECKED"})
