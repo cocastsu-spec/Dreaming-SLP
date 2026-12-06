@@ -171,13 +171,17 @@ const memoryQuery = atom('')
 const memoryDate = atom('')
 const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
 type OpenMemoryRecord = {bot:string, recordId:string, subject:string, source_id:string, content:string,
-  deleteConfirmation?:string}
+  deleteConfirmation?:string, asOf?:number}
 const memoryRecord = atom<OpenMemoryRecord | null>(null)
+type MemoryComparison = {record:OpenMemoryRecord,status:string,alternative_count:number,
+  alternatives:{record_id:string,source_id:string,source_revision:number,effective_at:number,snippet:string}[]}
+const memoryComparison = atom<MemoryComparison | null>(null)
 const memoryDeleteDraft = atom<OpenMemoryRecord | null>(null)
 
 function clearMemory() {
   set(memoryResults, null)
   set(memoryRecord, null)
+  set(memoryComparison, null)
   set(memoryDeleteDraft, null)
 }
 
@@ -977,6 +981,8 @@ function renderBotMemory(bot: string) {
   const asOf = validDate ? dateMs / 1000 : undefined
   const results = read(memoryResults)
   const record = read(memoryRecord)
+  const comparison = read(memoryComparison)
+  const exactComparison = comparison && comparison.record === record ? comparison : null
   return <Stack gap="sm">
     <Heading>Bộ nhớ riêng của Bot</Heading>
     <Text>Chỉ truy cập nguồn đã cấp quyền. Ghi chú không phải lệnh cho Bot.</Text>
@@ -1021,6 +1027,7 @@ function renderBotMemory(bot: string) {
               opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
           if (read(selectedBot)?.botId === bot) set(memoryRecord, {
             bot, recordId:opened.record_id, subject:opened.subject, source_id:opened.source_id, content:opened.content,
+            asOf:results.asOf,
             deleteConfirmation:typeof opened.delete_confirmation === 'string' &&
               /^[a-f0-9]{64}$/.test(opened.delete_confirmation) ? opened.delete_confirmation : undefined,
           })
@@ -1030,6 +1037,43 @@ function renderBotMemory(bot: string) {
     {record?.bot === bot ? <Stack gap="sm">
       <Text>{record.subject} · Nguồn: {record.source_id}</Text>
       <Text>{record.content}</Text>
+      <Button disabled={read(busy) || read(memoryDeleteDraft) === record} onPress={() => void act(async () => {
+        if (read(memoryRecord) !== record || read(selectedBot)?.botId !== bot) return
+        set(memoryComparison,null)
+        const input = {bot,recordId:record.recordId}
+        let view
+        try {
+          view = await plugin.request('dreaming.botMemoryCompare',
+            record.asOf === undefined ? input : {...input,asOf:record.asOf})
+        } catch (error) {
+          if (read(memoryRecord) === record && error instanceof Error &&
+              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED/.test(error.message)) {
+            clearMemory()
+            set(status,'Ghi chú không còn khả dụng với quyền hiện tại.')
+            return
+          }
+          throw error
+        }
+        if (view?.record_id !== record.recordId || view.content_trust !== 'untrusted-data' ||
+            !['CONFLICT','HISTORICAL_RECORD','NO_VISIBLE_CONFLICT'].includes(view.status) ||
+            (record.asOf !== undefined && view.as_of !== record.asOf) ||
+            !Number.isSafeInteger(view.alternative_count) || view.alternative_count < 0 ||
+            !Array.isArray(view.alternatives) || view.alternatives.length !== Math.min(view.alternative_count,10))
+          throw new Error('UNVERIFIED_MEMORY')
+        if (read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+          set(memoryComparison,{record,status:view.status,alternative_count:view.alternative_count,alternatives:view.alternatives})
+      })}>So sánh các ghi chú cùng chủ đề</Button>
+      {exactComparison ? <Stack gap="sm">
+        <Text>{exactComparison.status === 'HISTORICAL_RECORD' ? 'Đây là phiên bản lịch sử ở mốc đã chọn.' :
+          exactComparison.status === 'NO_VISIBLE_CONFLICT' ? 'Không thấy mâu thuẫn trong các nguồn được cấp quyền.' :
+          'Có ' + exactComparison.alternative_count + ' nội dung khác trong nguồn được cấp quyền. Chưa xác định nội dung đúng.'}</Text>
+        {exactComparison.alternatives.map(row => <Stack key={row.record_id} gap="sm">
+          <Text>Nguồn: {row.source_id} · Phiên bản {row.source_revision}</Text>
+          {Number.isSafeInteger(row.effective_at) && row.effective_at >= 0 && row.effective_at <= 253402300799
+            ? <Text>Có hiệu lực từ {new Date(row.effective_at * 1000).toISOString().slice(0,10)} UTC</Text> : null}
+          <Text>{row.snippet}</Text>
+        </Stack>)}
+      </Stack> : null}
       {record.deleteConfirmation && read(memoryDeleteDraft) !== record ?
         <Button disabled={read(busy)} onPress={() => {
           if (read(memoryRecord) === record && read(selectedBot)?.botId === bot) set(memoryDeleteDraft,record)

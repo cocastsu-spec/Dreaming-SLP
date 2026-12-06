@@ -190,6 +190,32 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "^NOT_FOUND$"):
             self.memory.fetch(self.bot, record_id=rid, scopes=["project/P"], as_of=100)
 
+    def test_compare_visible_conflicts_is_scoped_deduplicated_and_as_of(self):
+        old = self.write("project/P","P","X",effective_at=90)["record_id"]
+        current = self.write("project/P","P","Y",effective_at=150,supersedes=old)["record_id"]
+        other = self.write("project/P","Q","Z",effective_at=151)["record_id"]
+        self.write("project/P","Q","Z",effective_at=152)
+        self.write("bot/B","B","Unrelated scope",effective_at=91)
+        self.now = 200
+        def compare(a,record,when=200):
+            return self.memory.compare(a,record_id=record,scopes=self.scopes,as_of=when)
+        self.assertEqual(compare(self.owner,old,149)["status"],"NO_VISIBLE_CONFLICT")
+        self.assertEqual(compare(self.owner,old)["status"],"HISTORICAL_RECORD")
+        self.assertEqual(compare(self.owner,current,150)["status"],"NO_VISIBLE_CONFLICT")
+        visible = compare(self.owner,current)
+        self.assertEqual(visible["status"],"CONFLICT")
+        self.assertEqual(visible["alternative_count"],1)
+        self.assertEqual(visible["alternatives"][0]["snippet"],"Z")
+        self.assertNotIn("fixture:",repr(visible))
+        self.assertEqual(compare(self.bot,current)["alternative_count"],0)
+        with self.assertRaisesRegex(Rejected,"NOT_FOUND"):
+            compare(self.bot,other)
+        self.set_source("Q","project/P",enabled=False)
+        self.assertEqual(compare(self.owner,current)["alternative_count"],0)
+        self.memory.delete(self.owner,record_id=current,scope="project/P")
+        with self.assertRaisesRegex(Rejected,"NOT_FOUND"):
+            compare(self.owner,current,150)
+
 
 if __name__ == "__main__":
     unittest.main()

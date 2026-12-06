@@ -177,3 +177,10 @@ session ID must match the bound native thread, and agent-level choice fields
 are not proof. For host bindings with an explicit configuration pin, an
 unknown or mismatched runtime comparison blocks send. This remains daemon
 readback, not a turn model, account entitlement or a new native launch path.
+
+The Bot memory panel compares visible alternate notes for the opened record's
+scope, subject and kind at the same requested date. Every comparison checks
+the Bot owner, current source grants, expiry and tombstones again. It shows
+at most ten distinct alternatives with source aliases and version numbers,
+not private paths or counts of hidden content. Those notes are data, not
+instructions or an automated decision about which source is correct.

@@ -23,7 +23,7 @@ MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotRunOverview": "bot.read",
-                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
+                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryCompare": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
 
@@ -108,7 +108,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
             history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
-        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryDelete"}:
+        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must
             # independently authorize every source; payload cannot add scopes.
@@ -130,11 +130,13 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                         raise Rejected("SCOPE_DENIED")
                     return memory.delete_confirmed(memory_actor,record_id=body["recordId"],scope=stream,
                                                    confirmation=body["confirmation"],connection=db)
-            if action == "BotMemoryOpen" and fields == {"recordId"}:
+            if action in {"BotMemoryOpen", "BotMemoryCompare"} and fields == {"recordId"}:
                 memory = Memory(store)
                 with store.read_snapshot() as db:
                     if Bots._profile(db,bot_id)["owner"] != principal.subject:
                         raise Rejected("SCOPE_DENIED")
+                    if action == "BotMemoryCompare":
+                        return memory.compare(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,connection=db)
                     return memory.fetch(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,
                                         connection=db,confirm_delete=True)
             if action == "BotMemorySearch" and fields == {"query"}:

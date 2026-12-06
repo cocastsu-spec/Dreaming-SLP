@@ -180,7 +180,7 @@ class Memory:
         return sorted({s for s in (_checked(scope, _SCOPE) for scope in scopes)
                        if "memory.read@" + s in actor.grants})
 
-    def _visible(self, db, actor, scopes, as_of, now, *, record_id=None):
+    def _visible(self, db, actor, scopes, as_of, now, *, record_id=None, same_fact=None):
         if not scopes:
             return []
         source_ids = sorted({grant.split("@source/", 1)[1] for grant in actor.grants
@@ -207,6 +207,9 @@ class Memory:
         if record_id is not None:
             sql += " AND r.record_id=?"
             args.append(record_id)
+        if same_fact is not None:
+            sql += " AND r.scope=? AND r.kind=? AND r.subject=?"
+            args.extend(same_fact)
         return db.execute(sql, args).fetchall()
 
     @staticmethod
@@ -262,6 +265,42 @@ class Memory:
             if confirm_delete and as_of is None and "memory.manage@" + row["scope"] in actor.grants:
                 value["delete_confirmation"] = self._delete_confirmation(db,actor,row)
             return value
+
+    def compare(self, actor, *, record_id, scopes, as_of=None, connection=None):
+        """Compare visible active alternatives from one current ACL snapshot.
+
+        A hidden or deleted anchor has no comparison surface at all. A
+        visible but superseded record is historical, not an active conflict.
+        Do not return full notes, source paths, or hidden alternatives/counts.
+        """
+        _checked(record_id, _ID)
+        now = self._now()
+        instant = now if as_of is None else _date(as_of)
+        permit = self._scopes(actor, scopes)
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
+            anchors = self._visible(db, actor, permit, instant, now, record_id=record_id)
+            if not anchors:
+                raise Rejected("NOT_FOUND")
+            anchor = anchors[0]
+            rows = self._visible(db, actor, permit, instant, now,
+                                 same_fact=tuple(anchor[key] for key in ("scope", "kind", "subject")))
+            replaced = {row["supersedes"] for row in rows if row["supersedes"]}
+            current = anchor["record_id"] not in replaced
+            known = {anchor["digest"]}
+            alternatives = []
+            count = 0
+            for row in sorted(rows,key=lambda r:(-_TRUST[r["trust"]],-r["effective_at"],r["record_id"])):
+                if not current or row["record_id"] in replaced or row["digest"] in known:
+                    continue
+                known.add(row["digest"])
+                count += 1
+                if len(alternatives) < 10:
+                    alternatives.append({key:row[key] for key in
+                        ("record_id","source_id","source_revision","effective_at","trust")} |
+                        {"snippet":row["content"][:240]})
+            return {"record_id":record_id,"as_of":instant,
+                    "status":"HISTORICAL_RECORD" if not current else "CONFLICT" if count else "NO_VISIBLE_CONFLICT",
+                    "alternative_count":count,"alternatives":alternatives,"content_trust":"untrusted-data"}
 
     def _delete_confirmation(self, db, actor, row):
         return sha256(canonical(["delete",self.store.instance(db),actor.subject,row["scope"],row["record_id"],

@@ -60,7 +60,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
-    'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryDelete':'bot.read',
+    'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryCompare':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment',
@@ -73,10 +73,10 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
-  if (['BotMemorySearch','BotMemoryOpen','BotMemoryDelete'].includes(operation)) {
+  if (['BotMemorySearch','BotMemoryOpen','BotMemoryCompare','BotMemoryDelete'].includes(operation)) {
     if (operation === 'BotMemoryDelete' && cfg.botMemoryManage !== run) throw new Error('SCOPE_DENIED');
     args.push('--grant', 'memory.read@' + stream);
-    if (operation !== 'BotMemorySearch' && cfg.botMemoryManage === run) args.push('--grant','memory.manage@'+stream);
+    if (['BotMemoryOpen','BotMemoryDelete'].includes(operation) && cfg.botMemoryManage === run) args.push('--grant','memory.manage@'+stream);
     for (const source of botMemorySources(cfg, run)) args.push('--grant', 'memory.source.read@source/' + source);
   }
   const readsChanges = ['WorktreeChanges','WorktreeRetention'].includes(operation);
@@ -464,6 +464,19 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       });
     } catch {return {registered: true, backend: 'unavailable'};}
   }
+  const readMemoryRecord = operation => async (input,ctx) => {
+      checkContext(ctx);
+      const fields = input ? Object.keys(input).sort().join() : '';
+      if (!['bot,recordId','asOf,bot,recordId'].includes(fields) || typeof input.recordId !== 'string' ||
+          !ID.test(input.recordId) || (fields.startsWith('asOf') && !validMemoryTime(input.asOf)) ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      const body = fields.startsWith('asOf') ? {recordId:input.recordId, asOf:input.asOf} : {recordId:input.recordId};
+      checkContext(ctx);
+      const result = await bridge(cfg,input.bot,operation,body,ctx.signal);
+      checkContext(ctx);
+      return result;
+  };
+
   return [
     orca.panels.handle('dreaming.activityFilter', async (input,ctx) => {
       checkContext(ctx);
@@ -886,15 +899,8 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const body = fields.startsWith('asOf') ? {query: input.query, asOf:input.asOf} : {query: input.query};
       return bridge(cfg, input.bot, 'BotMemorySearch', body, ctx.signal);
     }),
-    orca.panels.handle('dreaming.botMemoryOpen', async (input, ctx) => {
-      checkContext(ctx);
-      const fields = input ? Object.keys(input).sort().join() : '';
-      if (!['bot,recordId','asOf,bot,recordId'].includes(fields) || typeof input.recordId !== 'string' ||
-          !ID.test(input.recordId) || (fields.startsWith('asOf') && !validMemoryTime(input.asOf)) ||
-          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      const body = fields.startsWith('asOf') ? {recordId:input.recordId, asOf:input.asOf} : {recordId:input.recordId};
-      return bridge(cfg, input.bot, 'BotMemoryOpen', body, ctx.signal);
-    }),
+    orca.panels.handle('dreaming.botMemoryOpen', readMemoryRecord('BotMemoryOpen')),
+    orca.panels.handle('dreaming.botMemoryCompare', readMemoryRecord('BotMemoryCompare')),
     orca.panels.handle('dreaming.botMemoryDelete', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,confirmation,recordId' ||
