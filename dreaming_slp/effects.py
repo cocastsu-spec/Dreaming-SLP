@@ -84,12 +84,14 @@ class Effects:
             db.execute("UPDATE effects SET state='claimed',claim=? WHERE id=?", (token, selected["id"]))
             return Claim(selected["id"], stream, selected["generation"], token, payload)
 
-    def confirm(self, actor, claim, outcome):
+    def confirm(self, actor, claim, outcome, *, expected_instance=None):
         """Call only after authenticated adapter readback. An ACK alone is not verification."""
         self.store._authorize(actor, "dispatch", claim.stream)
         if outcome not in {"applied", "not_applied", "uncertain"}:
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
+            if expected_instance is not None and self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             row = db.execute("SELECT state FROM effects WHERE id=? AND stream=? AND generation=? AND claim=?",
                              (claim.effect_id, claim.stream, claim.generation, claim.token)).fetchone()
             if row is None:

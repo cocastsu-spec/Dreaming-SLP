@@ -13,7 +13,7 @@ from .effects import Effects
 from .evaluation import Trace
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
-from .skills import DISPATCH_BLOCK_REASONS, SkillRegistry
+from .skills import SkillRegistry, dispatch_block_reason, record_dispatch_block
 from .store import Rejected
 
 
@@ -110,6 +110,7 @@ class Dispatcher:
         tasks = None
         blocked_reason = None
         move_held = False
+        claim_instance = None
         assessments = []
         def eligible(db,payload):
             nonlocal tasks, blocked_reason, move_held
@@ -124,8 +125,7 @@ class Dispatcher:
             try:
                 skills_for(db,task)
             except Rejected as exc:
-                cause = str(exc)
-                safe = cause if cause in DISPATCH_BLOCK_REASONS else "SKILL_POLICY_DENIED"
+                safe = dispatch_block_reason(exc)
                 assessments.append(safe)
                 if blocked_reason is None:
                     blocked_reason = safe
@@ -134,16 +134,16 @@ class Dispatcher:
             return True
 
         def record_assessments(db,effects):
+            nonlocal claim_instance
             if not effects:
                 return
             instance = self.store.instance(db)
+            claim_instance = instance
             for effect,reason in zip(effects,assessments,strict=True):
                 if reason is None:
                     db.execute("DELETE FROM skill_dispatch_blocks WHERE effect=?",(effect,))
                 else:
-                    db.execute("""INSERT INTO skill_dispatch_blocks VALUES(?,?,?)
-                        ON CONFLICT(effect) DO UPDATE SET instance=excluded.instance,reason=excluded.reason""",
-                        (effect,instance,reason))
+                    record_dispatch_block(db,effect,instance,reason)
 
         claim = self.effects.claim(host,stream,kinds=("launch","revise"),eligible=eligible,after_scan=record_assessments)
         if claim is None:
@@ -154,8 +154,22 @@ class Dispatcher:
             return {"status":"idle"}
         try:
             with self.store.transaction() as db:
+                if self.store.instance(db) != claim_instance:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
                 _, task = self._intent(db,claim)
-                required_skills=skills_for(db,task)
+                try:
+                    required_skills=skills_for(db,task)
+                except Rejected as exc:
+                    # Only this code path has both the exact live claim and
+                    # proof from control flow that the adapter was never called.
+                    reason = dispatch_block_reason(exc)
+                    changed = db.execute("""UPDATE effects SET state='pending',claim=NULL
+                        WHERE id=? AND stream=? AND generation=? AND state='claimed' AND claim=?""",
+                        (claim.effect_id,claim.stream,claim.generation,claim.token)).rowcount
+                    if changed != 1:
+                        raise Rejected("DISPATCH_FENCED") from None
+                    record_dispatch_block(db,claim.effect_id,self.store.instance(db),reason)
+                    return {"status":"skill_blocked","reason":reason}
                 operation=claim.payload["kind"]
                 previous = None
                 if operation == "revise":
@@ -179,6 +193,8 @@ class Dispatcher:
                     previous.host,previous.adapter,previous.agent,previous.provider,previous.thread):
                 raise Rejected("NATIVE_READBACK_UNVERIFIED")
             with self.store.transaction() as db:
+                if self.store.instance(db) != claim_instance:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
                 aggregate, current = self._intent(db,claim)
                 if skills_for(db,current) != required_skills:
                     raise Rejected("SKILL_LOAD_READBACK_UNVERIFIED")
@@ -201,7 +217,7 @@ class Dispatcher:
         except Exception:
             # Do not leak a prompt, path, account, thread or provider exception.
             try:
-                self.effects.confirm(host,claim,"uncertain")
+                self.effects.confirm(host,claim,"uncertain",expected_instance=claim_instance)
             except Rejected:
                 pass
             self._trace_task_effect(run,claim,"unknown")

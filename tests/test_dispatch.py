@@ -498,6 +498,66 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(view["currentUncertainOperations"], ["launch"])
         self.assertFalse(any("loadedSkills" in event for event in view["events"]))
 
+    def test_skill_check_can_requeue_exact_claim_only_before_adapter_call(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        queued = self.prepare_required_skill_task()
+        dispatcher = Dispatcher(self.store)
+        digest,_ = self.install_required_fixture_pin(dispatcher)
+        claim = dispatcher.effects.claim
+
+        def lose_pin(*args,**kwargs):
+            result = claim(*args,**kwargs)
+            self.assertEqual(result.effect_id,queued["effectId"])
+            with self.store.transaction() as db:
+                db.execute("DELETE FROM skill_pins WHERE scope='project' AND run='R' AND skill='docs-guide'")
+            return result
+
+        def unexpected(_):
+            self.fail("pre-adapter skill check must prevent provider work")
+
+        with patch.object(dispatcher.effects,"claim",side_effect=lose_pin):
+            self.assertEqual(dispatcher.launch_once(self.host,"R",unexpected,skill_scope="project",skill_runtime="codex"),
+                             {"status":"skill_blocked","reason":"SKILL_BINDING_NOT_FOUND"})
+        with self.store.read_snapshot() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",(queued["effectId"],)).fetchone()),
+                             ("pending",None))
+        view = self.kernel.attempt_timeline(self.host,"R",{"taskId":"with-skill","attempt":1})
+        self.assertEqual(view["currentSkillBlock"],"SKILL_BINDING_NOT_FOUND")
+        self.assertEqual(view["currentUncertainOperations"],[])
+        dispatcher.skills.pin(self.host,"project","R","docs-guide",runtime="codex")
+
+        def launch(request):
+            self.assertEqual(request["effectId"],queued["effectId"])
+            self.assertEqual(request["requiredSkills"],(("docs-guide",digest),))
+            return replace(self.launch(request),loaded_skills=request["requiredSkills"])
+
+        result = dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
+        self.assertEqual((result["status"],result["effectId"]),("applied",queued["effectId"]))
+
+    def test_launch_claim_from_an_old_store_instance_is_not_sent_or_mutated(self):
+        from unittest.mock import patch
+
+        queued = self.prepare_required_skill_task()
+        dispatcher = Dispatcher(self.store)
+        self.install_required_fixture_pin(dispatcher)
+        claim = dispatcher.effects.claim
+
+        def rotate(*args,**kwargs):
+            result = claim(*args,**kwargs)
+            self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            return result
+
+        def unexpected(_):
+            self.fail("do not send from a claim made on the old store")
+
+        with patch.object(dispatcher.effects,"claim",side_effect=rotate):
+            result = dispatcher.launch_once(self.host,"R",unexpected,skill_scope="project",skill_runtime="codex")
+        self.assertEqual(result,{"status":"uncertain","effectId":queued["effectId"]})
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT state FROM effects WHERE id=?",(queued["effectId"],)).fetchone()[0],"claimed")
+
     def test_blocked_skill_does_not_starve_independent_assignments(self):
         from dataclasses import replace
         blocked=self.prepare_required_skill_task()

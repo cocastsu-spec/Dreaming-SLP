@@ -173,6 +173,15 @@ DISPATCH_BLOCK_REASONS = frozenset({
     "SKILL_DEPENDENCY_CONFLICT", "SKILL_DEPENDENCY_LIMIT", "SKILL_POLICY_DENIED",
 })
 
+def dispatch_block_reason(error):
+    value = str(error)
+    return value if value in DISPATCH_BLOCK_REASONS else "SKILL_POLICY_DENIED"
+
+def record_dispatch_block(db, effect, instance, reason):
+    db.execute("""INSERT INTO skill_dispatch_blocks VALUES(?,?,?)
+        ON CONFLICT(effect) DO UPDATE SET instance=excluded.instance,reason=excluded.reason""",
+        (effect,instance,reason))
+
 
 def pending_skill_block(db, store, stream, generation, task, attempt):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_dispatch_blocks'").fetchone():
