@@ -198,4 +198,5 @@ using the Bot owner's separate `bot.budget@bot/<id>` grant. Supply the current
 epoch and the new limit. An actual edit advances the epoch and audits the old
 limit, new limit, and consumed count in one transaction. Lowering the limit
 does not refund prior Runs or stop active Runs; queued wakes with the old epoch
-cannot create another Run. This operation is not exposed in the Orca panel.
+cannot create another Run. The Orca panel only permits edits to a registered
+local Bot, reads back the saved limit, and asks the owner to review stale edits.

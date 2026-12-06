@@ -150,6 +150,16 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   assert.equal(pausedBot.state, 'PAUSED');
   assert.equal(pausedBot.openRunCount, 0);
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
+  const editBudget={bot:bot.botId,epoch:pausedBot.epoch,budget:0};
+  await assert.rejects(call('botSetBudget',{...editBudget,bot:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(call('botSetBudget',editBudget,{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
+  await assert.rejects(call('botSetBudget',{...editBudget,budget:'0'}),/VALIDATION/);
+  const budgetReceipt=await call('botSetBudget',editBudget);
+  assert.equal(budgetReceipt.epoch,pausedBot.epoch+1);
+  await assert.rejects(call('botSetBudget',{...editBudget,budget:2}),/STALE_GENERATION/);
+  const afterBudget=await call('botHistory',{bot:bot.botId});
+  assert.deepEqual([afterBudget.budget,afterBudget.remaining,afterBudget.consumed,afterBudget.enabled],[0,0,0,false]);
+  assert.equal((await call('botHistory',{bot:otherBot.botId})).budget,1);
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
 });
 

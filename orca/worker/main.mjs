@@ -49,7 +49,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'CancelTaskSubmission':'RequestTask',
     'StopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read',
-    'BotPause': 'bot.manage', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
+    'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
@@ -652,6 +652,15 @@ export function register(orca, cfg) {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.bot, 'BotPause', {epoch: input.epoch, enabled: input.enabled}, ctx.signal);
+    })),
+    orca.panels.handle('dreaming.botSetBudget', (input, ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,budget,epoch' ||
+          !validBotBudget(input.budget) || !Number.isSafeInteger(input.epoch) || input.epoch < 1) {
+        throw new Error('VALIDATION');
+      }
+      if (!(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      return bridge(cfg, input.bot, 'BotSetBudget', {epoch:input.epoch,budget:input.budget}, ctx.signal);
     })),
     orca.panels.handle('dreaming.botScheduleSetEnabled', (input, ctx) => serialize(async () => {
       checkContext(ctx);

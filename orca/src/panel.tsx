@@ -6,6 +6,7 @@ const goal = atom('')
 const pendingCreate = atom<{run: string, objective: string} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
+const budgetDraft = atom<{bot: string, epoch: number, raw: string} | null>(null)
 const pendingBot = atom<{bot: string, objective: string, budget: number} | null>(null)
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
@@ -347,7 +348,10 @@ export default function Panel() {
       set(memoryDate, '')
       const view = await plugin.request('dreaming.botHistory', {bot})
       if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
-      if (read(selectedBot)?.botId !== bot) set(schedulePreview, null)
+      if (read(selectedBot)?.botId !== bot) {
+        set(schedulePreview, null)
+        set(budgetDraft, null)
+      }
       set(selectedBot, view)
     })}>{bot}</Button>)}
     {renderBot()}
@@ -572,9 +576,39 @@ const botRunLabels: Record<string,string> = {OPEN:'Run đang mở', STOPPING:'Ch
 function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
+  const draft = read(budgetDraft)
+  const edit = draft?.bot === bot.botId && draft.epoch === bot.epoch ? draft : null
+  const nextBudget = edit && /^(?:0|[1-9]\d{0,3}|10000)$/.test(edit.raw) ? Number(edit.raw) : null
   return <Stack gap="sm">
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'}</Text>
     <Text>Ngân sách Run: đã dùng {bot.consumed}/{bot.budget} · Còn {bot.remaining}</Text>
+    <Input label="Giới hạn Run mới (0–10000)" value={edit?.raw ?? String(bot.budget)} onChange={raw => {
+      if (!read(busy)) set(budgetDraft, {bot:bot.botId,epoch:bot.epoch,raw})
+    }} />
+    {nextBudget !== null && nextBudget < bot.consumed
+      ? <Text>Giới hạn mới không hoàn lượt đã dùng. Bot sẽ không mở Run mới.</Text> : null}
+    <Button disabled={read(busy) || nextBudget === null || nextBudget === bot.budget}
+      onPress={() => void act(async () => {
+        if (nextBudget === null) return
+        try {
+          const receipt = await plugin.request('dreaming.botSetBudget',{bot:bot.botId,epoch:bot.epoch,budget:nextBudget})
+          if (receipt.botId !== bot.botId || receipt.budget !== nextBudget || receipt.epoch !== bot.epoch+1)
+            throw new Error('UNVERIFIED_BOT')
+          const view = await plugin.request('dreaming.botHistory',{bot:bot.botId})
+          if (view.botId !== bot.botId || view.epoch !== receipt.epoch || view.budget !== nextBudget)
+            throw new Error('UNVERIFIED_BOT')
+          set(selectedBot,view)
+          set(budgetDraft,null)
+          set(status,'Đã lưu giới hạn Run. Không dừng các Run đã mở.')
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.includes('STALE_GENERATION')) throw err
+          const current = await plugin.request('dreaming.botHistory',{bot:bot.botId})
+          if (current.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
+          set(selectedBot,current)
+          set(budgetDraft,null)
+          set(status,'Giới hạn hoặc trạng thái Bot đã thay đổi. Hãy xem lại trước khi lưu.')
+        }
+      })}>Lưu giới hạn Run{nextBudget === null ? '' : ': ' + nextBudget}</Button>
     <Text>Đang xem {bot.runs.length} trong {bot.runCount} Run lưu được.</Text>
     <Text>Đang mở: {bot.openRunCount} · Chờ dừng: {bot.stoppingRunCount}
       {bot.unverifiedRunCount ? ' · Chưa rõ: ' + bot.unverifiedRunCount : ''}</Text>
