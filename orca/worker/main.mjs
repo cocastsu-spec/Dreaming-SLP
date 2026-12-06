@@ -546,12 +546,17 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     })),
     orca.panels.handle('dreaming.taskSkillPins', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,run,sequence,storeInstance,taskId' ||
-          typeof input.run !== 'string' || !ID.test(input.run) ||
+      const fields = input ? Object.keys(input).sort().join() : '';
+      const base = 'attempt,generation,run,sequence,storeInstance,taskId';
+      const verifying = fields === base+',verifyDigest,verifySkill';
+      if (!input || (!verifying && fields !== base) || typeof input.run !== 'string' || !ID.test(input.run) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
           !Number.isSafeInteger(input.attempt) || input.attempt < 0 ||
-          !['generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key] > 0))
+          !['generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key] > 0) ||
+          (verifying && (typeof input.verifySkill !== 'string' || /\s/.test(input.verifySkill) ||
+            !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(input.verifySkill) ||
+            typeof input.verifyDigest !== 'string' || !/^[a-f0-9]{64}$/.test(input.verifyDigest))))
         throw new Error('VALIDATION');
       const {run,...body}=input;
       const result=await bridge(cfg,run,'InspectTaskSkillPins',body,ctx.signal);

@@ -323,3 +323,35 @@ class SkillTests(unittest.TestCase):
         self.store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
         with self.assertRaisesRegex(Rejected,"STORE_INSTANCE_CHANGED"):
             inspect_task_pins(self.store,owner,"run/r1",self.scope,{**target,"sequence":3,"attempt":1})
+
+    def test_owner_checks_bound_skill_only_and_reports_bad_dependencies_without_contents(self):
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.skills import inspect_task_pins
+        dep = self.put(make_manifest(skill="dependency"))
+        pinned = self.put(make_manifest(deps={"dependency":dep}))
+        self.activate(pinned)
+        self.pin("r1")
+        owner = Principal("human",frozenset({"CreateRun@run/r1","read@run/r1","skill.inspect_task@run/r1",
+                                             "skill.inspect@skills/project"}))
+        kernel = Kernel(self.store)
+        kernel.command(owner,"r1","CreateRun",{"version":0,"generation":1,"key":"create",
+            "payload":{"objective":"Fixture","lead":"lead","supervisor":"super"}})
+        kernel.command(Principal("lead",frozenset({"AddTask@run/r1"})),"r1","AddTask",{
+            "version":1,"generation":1,"key":"task","payload":{"taskId":"T","criteria":["local"],
+            "contract":{"goal":"fixture","scope":"local","output":"note"},"requiredSkills":["guide"]}})
+        target = {"taskId":"T","attempt":0,"generation":1,"sequence":2,"verifySkill":"guide","verifyDigest":pinned,
+                  "storeInstance":self.store.snapshot(owner,"run/r1",include_instance=True)["storeInstance"]}
+        def inspect(change=None):
+            return inspect_task_pins(self.store,owner,"run/r1",self.scope,{**target,**(change or {})})["skills"][0]
+        with self.assertRaisesRegex(Rejected,"SKILL_TARGET_CHANGED"):
+            inspect({"verifySkill":"dependency","verifyDigest":dep})
+        self.assertEqual(inspect()["packageIntegrity"],"VERIFIED")
+        self.assertEqual(inspect()["declaredRuntime"],"SUPPORTED")
+        self.assertEqual(inspect()["nativeLoad"],"NOT_TESTED")
+        with self.store.transaction() as db:
+            db.execute("UPDATE skill_files SET content=zeroblob(4194305) WHERE scope=? AND digest=? AND path=?",
+                       (self.scope,dep,"docs/sample.txt"))
+        bad = inspect()
+        self.assertEqual((bad["packageIntegrity"],bad["integrityReason"]),("FAILED","SKILL_INTEGRITY"))
+        self.assertNotIn("docs",repr(bad))
+        self.assertNotIn("declaredRuntime",bad)

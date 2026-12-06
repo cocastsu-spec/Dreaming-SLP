@@ -196,8 +196,10 @@ def pending_skill_block(db, store, stream, generation, task, attempt):
 
 class SkillRegistry:
     """Requires skill.* grants scoped to skills/<scope>; no grant is implicit."""
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store = store
+        if not initialize:
+            return
         with store.transaction() as db:
             for sql in (
                 """CREATE TABLE IF NOT EXISTS skill_versions (
@@ -236,11 +238,19 @@ class SkillRegistry:
 
     @staticmethod
     def _artifact(db, scope, digest, skill=None):
-        row = db.execute("SELECT * FROM skill_versions WHERE scope=? AND digest=?", (scope, digest)).fetchone()
+        row = db.execute("""SELECT skill,version,revoked,
+            CASE WHEN length(CAST(manifest AS BLOB)) <= 131072 THEN manifest END AS manifest
+            FROM skill_versions WHERE scope=? AND digest=?""", (scope,digest)).fetchone()
         if row is None or (skill is not None and row["skill"] != skill):
             raise Rejected("SKILL_PACKAGE_MISSING")
         if row["revoked"]:
             raise Rejected("SKILL_REVOKED")
+        sizes = db.execute("""SELECT count(*),coalesce(sum(size),0),coalesce(max(bad),0) FROM (
+            SELECT length(content) AS size, CASE WHEN typeof(content)!='blob' OR
+                length(CAST(path AS BLOB))>960 THEN 1 ELSE 0 END AS bad
+            FROM skill_files WHERE scope=? AND digest=? LIMIT ?)""",(scope,digest,_MAX_FILES+1)).fetchone()
+        if row["manifest"] is None or sizes[0] > _MAX_FILES or sizes[1] > _MAX_BYTES or sizes[2]:
+            raise Rejected("SKILL_INTEGRITY")
         files = {r["path"]: r["content"] for r in
                  db.execute("SELECT path,content FROM skill_files WHERE scope=? AND digest=?", (scope, digest))}
         try:
@@ -583,9 +593,13 @@ class SkillRegistry:
 
 
 def inspect_task_pins(store, actor, stream, scope, target):
-    """Owner-only view of exact saved Task pins, with no package payloads."""
-    if set(target) != {"taskId","attempt","generation","sequence","storeInstance"}:
+    """Owner-only view; optionally hash one exact pin, never expose payloads."""
+    base = {"taskId","attempt","generation","sequence","storeInstance"}
+    fields = set(target)
+    verifying = fields == base | {"verifySkill","verifyDigest"}
+    if not verifying and fields != base:
         raise Rejected("VALIDATION")
+    selected = (_name(target["verifySkill"]),_digest(target["verifyDigest"])) if verifying else None
     from .kernel import identifier
     task_id = identifier(target["taskId"])
     run = identifier(stream.removeprefix("run/"))
@@ -611,6 +625,8 @@ def inspect_task_pins(store, actor, stream, scope, target):
         if required is None:
             raise Rejected("SKILL_REQUIREMENTS_UNVERIFIED")
         _list(required,_name,16)
+        if selected and selected[0] not in required:
+            raise Rejected("SKILL_TARGET_CHANGED")
         count = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
                               AND name IN ('skill_versions','skill_pins','skill_active')""").fetchone()[0]
         result = []
@@ -629,5 +645,16 @@ def inspect_task_pins(store, actor, stream, scope, target):
                         item.update(version=row["version"],digest=digest,
                                     runtime=pin["runtime"] if pin and _valid(_NAME,pin["runtime"]) else None,
                                     state="REVOKED" if row["revoked"] else "PINNED" if pin else "UNPINNED_DEFAULT")
+            if selected and selected[0] == skill:
+                if item["state"] != "PINNED" or item["digest"] != selected[1]:
+                    raise Rejected("SKILL_TARGET_CHANGED")
+                try:
+                    artifacts = SkillRegistry(store,initialize=False)._graph(db,scope,selected[1],skill)
+                except Rejected as exc:
+                    item.update(packageIntegrity="FAILED", integrityReason=dispatch_block_reason(exc))
+                else:
+                    item.update(packageIntegrity="VERIFIED",
+                                declaredRuntime="SUPPORTED" if all(item["runtime"] in manifest["runtimes"]
+                                    for manifest,_ in artifacts.values()) else "UNSUPPORTED")
             result.append(item)
         return {**target,"run":run,"skills":result}

@@ -201,3 +201,9 @@ defaults, revocation, missing packages and an unavailable registry. The
 panel cannot supply a registry scope, load files, invoke skills, or prove
 artifact integrity. It binds the read to the Run owner, store instance,
 sequence, generation and exact Task attempt.
+
+An explicit package check can hash one exact pinned skill and its bounded
+dependency graph. It returns a digest result and declared runtime
+compatibility without exporting bytes, staging files, or granting load
+permission. A package or dependency changed after pin is not accepted.
+The runtime still must recheck integrity and authorization at dispatch.

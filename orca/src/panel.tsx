@@ -92,7 +92,8 @@ const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đ
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
 type SkillPinView = {run:string,taskId:string,attempt:number,generation:number,sequence:number,storeInstance:string,
-  skills:{skillId:string,state:string,version:string|null,digest:string|null,runtime:string|null}[]}
+  skills:{skillId:string,state:string,version:string|null,digest:string|null,runtime:string|null,
+    packageIntegrity?:string,integrityReason?:string,declaredRuntime?:string}[]}
 const taskSkillPins = atom<SkillPinView | null>(null)
 const skillPinStateLabels: Record<string,string> = {
   PINNED:'Đã ghim cho Run', UNPINNED_DEFAULT:'Có bản mặc định, Run chưa ghim',
@@ -1256,11 +1257,29 @@ function renderTaskSkillPins(view: ReturnType<typeof summarizeRun>, taskId: stri
       report.generation !== view.generation || report.sequence !== view.sequence ||
       report.storeInstance !== view.storeInstance) return null
   return <Stack gap="sm">
-    <Text>Bản ghi registry. Chưa kiểm tra package hoặc xác nhận runtime đã nạp.</Text>
+    <Text>Bản ghi registry. Kiểm tra package không xác nhận runtime đã nạp skill.</Text>
     {report.skills.map(row => <Stack key={row.skillId} gap="sm">
       <Text>{row.skillId} · {skillPinStateLabels[row.state] ?? 'Chưa xác minh'}
         {row.version ? ' · ' + row.version : ''}{row.runtime ? ' · ' + row.runtime : ''}</Text>
       {row.digest ? <Text>SHA-256 {row.digest}</Text> : null}
+      {row.packageIntegrity === 'VERIFIED' ?
+        <Text>SHA-256 và gói phụ thuộc khớp.{row.declaredRuntime === 'UNSUPPORTED'
+          ? ' Package không khai báo hỗ trợ runtime đã ghim.' : ''}</Text> :
+        row.packageIntegrity === 'FAILED' ? <Text>Package không đạt: {row.integrityReason ?? 'chưa xác minh'}.</Text> : null}
+      {row.state === 'PINNED' && row.digest ? <Button disabled={read(busy)}
+        onPress={() => void act(async () => {
+          if (read(runOverview) !== view || read(taskSkillPins) !== report || !row.digest) return
+          const input = {run:report.run,taskId,attempt,generation:report.generation,
+            sequence:report.sequence,storeInstance:report.storeInstance,verifySkill:row.skillId,verifyDigest:row.digest}
+          const checked = await plugin.request('dreaming.taskSkillPins',input)
+          if (read(runOverview) !== view || read(taskSkillPins) !== report) return
+          if (checked?.verifySkill !== input.verifySkill || checked?.verifyDigest !== input.verifyDigest ||
+              checked?.run !== input.run || checked?.taskId !== taskId || checked?.attempt !== attempt ||
+              checked?.generation !== input.generation || checked?.storeInstance !== input.storeInstance ||
+              checked?.sequence !== input.sequence || !Array.isArray(checked.skills))
+            throw new Error('UNVERIFIED_SKILL_PINS')
+          set(taskSkillPins,checked)
+        })}>Kiểm tra package {row.skillId}</Button> : null}
     </Stack>)}
   </Stack>
 }

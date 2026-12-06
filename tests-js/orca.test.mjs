@@ -1197,4 +1197,35 @@ Kernel(store).command(Principal(lead,frozenset({'AddTask@run/'+run})),run,'AddTa
     runtime:null,packageIntegrity:'NOT_CHECKED',nativeLoad:'NOT_TESTED'}]);
   await assert.rejects(call('taskSkillPins',{...args,attempt:1}),/SKILL_TARGET_CHANGED/);
   await assert.rejects(call('taskSkillPins',{...args,storeInstance:'0'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
+  const installed=execFileSync(python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.store import Store,Principal
+from dreaming_slp.skills import SkillRegistry,package_digest
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+run=sys.argv[2]
+scope='notes-scope'
+def actor(name,*ops):
+    return Principal(name,frozenset({v+'@skills/'+scope for v in ops}|{'skill.use@run/'+run}))
+registry=SkillRegistry(store)
+manifest={'id':'notes','version':'1.0.0','source':'fixture:local','entry':'SKILL.md','resources':['SKILL.md'],
+          'runtimes':['codex'],'dependencies':{},'requires':[],'trust':'reviewed-source','license':'MIT'}
+files={'SKILL.md':b'fixture document, not a command'}
+digest=registry.register(actor('author','skill.register'),scope,manifest,files,
+                         expected_digest=package_digest(manifest,files))
+proposal=registry.propose(actor('author','skill.propose'),scope,'notes',digest,suite_digest='a'*64,objective='fixture')
+registry.review(actor('reviewer','skill.review'),scope,proposal,suite_digest='a'*64,
+                candidate_digest=digest,baseline_digest=None,result_digest='b'*64,passed=True)
+registry.promote(actor('operator','skill.promote'),scope,proposal)
+registry.pin(actor('host','skill.pin'),scope,run,'notes',runtime='codex')
+print(digest)
+`,data,run],{timeout:10000,encoding:'utf8'}).trim();
+  const exact={...args,verifySkill:'notes',verifyDigest:installed};
+  await assert.rejects(call('taskSkillPins',{...exact,verifyDigest:'0'.repeat(64)}),/SKILL_TARGET_CHANGED/);
+  const tested=await call('taskSkillPins',exact);
+  assert.equal(tested.skills[0].packageIntegrity,'VERIFIED');
+  assert.equal(tested.skills[0].declaredRuntime,'SUPPORTED');
+  assert.equal(tested.skills[0].nativeLoad,'NOT_TESTED');
+  assert.ok(!JSON.stringify(tested).includes('fixture document'));
+
 });
