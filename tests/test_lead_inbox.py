@@ -11,7 +11,8 @@ class LeadInboxTest(unittest.TestCase):
     def setUp(self):
         directory=tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store=Store(Path(directory.name)/"state.sqlite")
+        self.path_db=Path(directory.name)/"state.sqlite"
+        self.store=Store(self.path_db)
         self.kernel=Kernel(self.store)
         self.human=Principal("human",frozenset({"CreateRun@run/R","RequestTask@run/R","read@run/R"}))
         self.lead=Principal("lead",frozenset({"LeadRequests@run/R","ApproveTaskRequest@run/R"}))
@@ -47,11 +48,45 @@ class LeadInboxTest(unittest.TestCase):
     def test_paging_rejects_stale_cursor_after_lead_approves(self):
         first=self.inbox(self.lead,{"limit":1})
         self.assertEqual(first["requests"],[{"requestId":"A","goalPreview":"first"}])
-        self.assertEqual(first["nextAfter"],"A")
-        following=self.inbox(self.lead,{"after":"A","sequence":first["sequence"]})
+        self.assertEqual(first["pendingCount"],2)
+        cursor=first["nextCursor"]
+        self.assertEqual(cursor["after"],"A")
+        following=self.inbox(self.lead,{"cursor":cursor})
+        self.assertIsNone(following["nextCursor"])
         self.assertEqual(following["requests"],[{"requestId":"B","goalPreview":"second"}])
         self.send(self.lead,"ApproveTaskRequest",3,{"requestId":"A","taskId":"TA"})
         with self.assertRaisesRegex(Rejected,"STALE_INBOX"):
-            self.inbox(self.lead,{"after":"A","sequence":first["sequence"]})
+            self.inbox(self.lead,{"cursor":cursor})
         self.assertEqual(self.inbox(self.lead,{"requestId":"A"})["request"]["status"],"ACCEPTED_BY_LEAD")
         self.assertEqual(self.inbox(self.lead,{})["requests"],[{"requestId":"B","goalPreview":"second"}])
+
+    def test_cursor_survives_reopen_but_not_cross_run_or_restored_store(self):
+        cursor=self.inbox(self.lead,{"limit":1})["nextCursor"]
+        reopened=Store(self.path_db)
+        self.assertEqual(Kernel(reopened).lead_requests(self.lead,"R",{"cursor":cursor})["requests"][0]["requestId"],"B")
+        human=Principal("human",frozenset({"CreateRun@run/R2","RequestTask@run/R2"}))
+        lead=Principal("lead",frozenset({"LeadRequests@run/R","LeadRequests@run/R2"}))
+        self.kernel.command(human,"R2","CreateRun",{"key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"different fixture"}})
+        for sequence,key in enumerate(("A","B"),1):
+            self.kernel.command(human,"R2","RequestTask",{"key":key,"version":sequence,"generation":1,
+                "payload":{"requestId":key,"goal":"other","scope":"local","output":"report",
+                           "criteria":["fixture"],"paths":[]}})
+        self.assertEqual(self.inbox(lead,{},run="R2")["sequence"],self.inbox(lead,{})["sequence"])
+        with self.assertRaisesRegex(Rejected,"^STALE_INBOX$"):
+            self.inbox(lead,{"cursor":cursor},run="R2")
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"^STALE_INBOX$"):
+            self.inbox(lead,{"cursor":cursor})
+        self.assertEqual(self.inbox(lead,{"requestId":"A"})["request"]["paths"],[self.path])
+
+    def test_cursor_does_not_grant_access_and_legacy_paging_cannot_bypass_fence(self):
+        cursor=self.inbox(self.lead,{"limit":1})["nextCursor"]
+        impostor=Principal("human",frozenset({"LeadRequests@run/R"}))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.inbox(impostor,{"cursor":cursor})
+        for invalid in ({"after":"A","sequence":3},{"cursor":None},{"cursor":cursor,"requestId":"A"}):
+            with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+                self.inbox(self.lead,invalid)
+        with self.assertRaisesRegex(Rejected,"^STALE_INBOX$"):
+            self.inbox(self.lead,{"cursor":{**cursor,"after":"missing"}})

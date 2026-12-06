@@ -27,6 +27,11 @@ class Kernel:
     def __init__(self, store):
         self.store = store
 
+    def _read_revision(self, db, operation, stream, principal, row):
+        # A pagination consistency token, not an authorization credential.
+        return sha256(canonical([operation,self.store.instance(db),stream,principal.subject,
+                                 row["version"],row["generation"]]).encode("utf-8")).hexdigest()
+
     def lead_requests(self, principal, run_id, options):
         """Read a Run's review inbox through the authenticated Lead host only."""
         stream = "run/" + identifier(run_id)
@@ -36,7 +41,7 @@ class Kernel:
         detail = "requestId" in options
         if detail and set(options) != {"requestId"}:
             raise Rejected("VALIDATION")
-        if not detail and not set(options) <= {"after", "limit", "sequence"}:
+        if not detail and not set(options) <= {"cursor", "limit"}:
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
             row = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
@@ -53,20 +58,24 @@ class Kernel:
                     raise Rejected("NOT_FOUND")
                 safe = {key:item[key] for key in ("status","goal","scope","output","criteria","paths")}
                 return {**base,"request":{"requestId":request_id,**safe}}
-            limit, after = options.get("limit",20), options.get("after")
+            limit = options.get("limit",20)
             if type(limit) is not int or not 1<=limit<=40:
                 raise Rejected("VALIDATION")
-            if after is not None:
-                identifier(after)
-            if "sequence" in options:
-                if type(options["sequence"]) is not int or options["sequence"]!=row["version"]:
+            after = None
+            stamp = self._read_revision(db,"LeadRequests",stream,principal,row)
+            if "cursor" in options:
+                cursor = options["cursor"]
+                if not isinstance(cursor,dict) or set(cursor)!={"after","revision"}:
+                    raise Rejected("VALIDATION")
+                after = identifier(cursor["after"])
+                if (digest(cursor["revision"])!=stamp or after not in requests or
+                        requests[after]["status"]!="PENDING_LEAD"):
                     raise Rejected("STALE_INBOX")
-            elif after is not None:
-                raise Rejected("VALIDATION")
-            keys = sorted(key for key,item in requests.items() if item["status"]=="PENDING_LEAD"
-                          and (after is None or key>after))
+            pending = sorted(key for key,item in requests.items() if item["status"]=="PENDING_LEAD")
+            keys = [key for key in pending if after is None or key>after]
             shown = [{"requestId":key,"goalPreview":requests[key]["goal"][:160]} for key in keys[:limit]]
-            return {**base,"requests":shown,"nextAfter":keys[limit-1] if len(keys)>limit else None}
+            return {**base,"requests":shown,"pendingCount":len(pending),
+                    "nextCursor":{"after":keys[limit-1],"revision":stamp} if len(keys)>limit else None}
 
     def supervisor_overview(self, principal, run_id, options):
         """Project Kernel task status without attaching to the provider or exposing its transcript."""
@@ -97,10 +106,7 @@ class Kernel:
             tasks=state.get("tasks",{})
             if selected is not None and selected not in tasks:
                 raise Rejected("NOT_FOUND")
-            # Tie pagination to the same actor, Run, generation and physical
-            # store instance. The cursor is a consistency token, not a grant.
-            stamp = sha256(canonical([self.store.instance(db),stream,principal.subject,
-                                      row["version"],row["generation"]]).encode("utf-8")).hexdigest()
+            stamp = self._read_revision(db,"SupervisorOverview",stream,principal,row)
             if after is not None and (revision != stamp or after not in tasks):
                 raise Rejected("STALE_SUPERVISOR_OVERVIEW")
             keys = sorted(task for task in tasks if after is None or task > after) if selected is None else [selected]
