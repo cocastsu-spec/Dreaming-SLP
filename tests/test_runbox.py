@@ -591,3 +591,40 @@ with socket.socket() as listener:
                                        option.replace("--","--no-",1),"seed"])
                 self.assertEqual(self.box.changes(key)["pending"],
                                  [{"path":"seed","index":" ","workingTree":"M"}])
+
+    def test_non_posix_snapshot_uses_committed_exec_bit_not_host_stat(self):
+        def git(work, *args):
+            subprocess.check_call(["git","-C",str(work),*args])
+        git(self.repo,"update-index","--chmod=+x","--","seed")
+        git(self.repo,"-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","mode")
+        base = self.git("rev-parse","HEAD")
+        work = self.box.allocate("source",base)
+        # Emulate Git for Windows ignoring filesystem exec metadata. The Git
+        # object and index are real; changing the policy here isn't a Windows test.
+        git(self.repo,"config","core.filemode","false")
+        if os.name != "nt":
+            (work/"seed").chmod(0o644)
+        (work/"untracked").write_bytes(b"new")
+        if os.name != "nt":
+            (work/"untracked").chmod(0o755)
+        with patch("dreaming_slp.runbox._native_posix_modes",return_value=False):
+            manifest = self.box.snapshot("source")
+            self.assertEqual({row["path"]:row["executable"] for row in manifest["entries"]},
+                             {"seed":True,"untracked":False})
+            restored = self.box.restore("target",manifest)
+            for path in ("seed","untracked"):
+                self.assertEqual((restored/path).read_bytes(),(work/path).read_bytes())
+
+    def test_non_posix_restore_refuses_to_drop_exec_delta_before_creating_worktree(self):
+        work = self.box.allocate("source",self.commit)
+        manifest = self.box.snapshot("source")
+        manifest["entries"][0]["executable"] = True
+        before = self.git("worktree","list","--porcelain")
+        with patch("dreaming_slp.runbox._native_posix_modes",return_value=False):
+            with self.assertRaisesRegex(RunboxError,"^EXECUTABLE_DELTA_UNSUPPORTED$"):
+                self.box.restore("target",manifest)
+        self.assertFalse((work.parent.parent/"target").exists())
+        self.assertEqual(self.git("worktree","list","--porcelain"),before)
+        if os.name != "nt":
+            restored=self.box.restore("valid-posix",manifest)
+            self.assertTrue((restored/"seed").stat().st_mode & stat.S_IXUSR)

@@ -72,6 +72,26 @@ def _change_fields(work, *args):
         raise RunboxError("INVALID_GIT_STATUS")
     return fields
 
+def _git_file_modes(work, *args, index):
+    """Git records executable bits that Windows filesystem stat cannot recover."""
+    fields = _change_fields(work, *args)
+    modes = {}
+    for field in fields:
+        header, sep, path = field.partition("\t")
+        parts = header.split(" ")
+        if (not sep or not path or len(parts)!=3 or path in modes or
+                parts[0] not in {"100644","100755"} or
+                (index and (not _COMMIT.fullmatch(parts[1]) or parts[2]!="0")) or
+                (not index and (parts[1]!="blob" or not _COMMIT.fullmatch(parts[2])))):
+            raise RunboxError("UNSUPPORTED_ENTRY")
+        modes[path] = parts[0]=="100755"
+    return modes
+
+
+def _native_posix_modes():
+    return os.name != "nt"
+
+
 def _check_index(work):
     result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false",
                              "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--"],
@@ -379,6 +399,10 @@ class Runbox:
         _check_index(work)
 
         tracked = _listed_paths(work, "ls-files", "-z", "--cached")
+        posix_modes = _native_posix_modes()
+        indexed_modes = {} if posix_modes else _git_file_modes(work,"ls-files","-z","--stage",index=True)
+        if not posix_modes and indexed_modes.keys()!=tracked:
+            raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
         owned = sorted(tracked | _listed_paths(work, "ls-files", "-z", "--others", "--exclude-standard"))
         _reject_known_secret_paths(owned)
         _portable_casing(owned)
@@ -409,7 +433,8 @@ class Runbox:
             remaining -= len(data)
             if remaining < 0:
                 raise RunboxError("SNAPSHOT_LIMIT")
-            entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": bool(info.st_mode & 0o100),
+            executable = bool(after.st_mode & 0o100) if posix_modes else indexed_modes.get(name,False)
+            entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": executable,
                             "data": b64encode(data).decode("ascii")})
             captured[name] = after
         live_tracked = _listed_paths(work, "ls-files", "-z", "--cached")
@@ -426,7 +451,8 @@ class Runbox:
                        (current.st_size, current.st_mtime_ns, current.st_ctime_ns, current.st_mode)):
                 raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
         _check_index(work)
-        if _git(work, "rev-parse", "HEAD") != base:
+        if (_git(work, "rev-parse", "HEAD") != base or (not posix_modes and
+                _git_file_modes(work,"ls-files","-z","--stage",index=True)!=indexed_modes)):
             raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
         return {"schema": 1, "base": base, "entries": entries}
 
@@ -483,6 +509,15 @@ class Runbox:
         _portable_casing([*names, *tracked])
         if not tracked.issubset(names) or any(data is None and name not in tracked for name, data, _ in prepared):
             raise RunboxError("SNAPSHOT_COVERAGE_MISMATCH")
+        if not _native_posix_modes():
+            modes = _git_file_modes(self.repo,"ls-tree","-r","-z",base,index=False)
+            if modes.keys()!=tracked:
+                raise RunboxError("SNAPSHOT_COVERAGE_MISMATCH")
+            # A Windows worktree cannot faithfully carry an unstaged POSIX
+            # executable change. Do not stage it implicitly or lose it silently.
+            if any(data is not None and executable!=modes.get(name,False)
+                   for name,data,executable in prepared):
+                raise RunboxError("EXECUTABLE_DELTA_UNSUPPORTED")
         return self._allocate(key, base, reuse=False, prepare=lambda work: self._apply_restore(work, prepared))
 
     @staticmethod
@@ -499,7 +534,7 @@ class Runbox:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-                if os.name != "nt":
+                if _native_posix_modes():
                     target.chmod(0o755 if executable else 0o644)
 
 

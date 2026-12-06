@@ -91,6 +91,15 @@ For the File Changes portion of M05-T01, prepare a disposable Git repository and
 
 On each Task, press `Xem file thay đổi`. Compare only that Task's list against independently captured Git base-to-HEAD and working-tree status for its registered worktree. As a control, edit the committed file back to its allocated base bytes without committing again. The path should appear in both lists even though its current bytes match the base. Advance the default branch in the disposable repository independently; it must not change either Run's allocated base. Select the other Run and verify no first-Run filenames or prior list remain. An unauthorized neighboring Run must not expose filenames even if it has the same Task ID. Keep synthetic filenames in screenshots and report only sanitized receipts. To close M05-T01 also verify genuinely overlapping host execution, each Run's cwd, temp/data directory, live port and exit, and that the base checkout's dirty state stayed unchanged. The portable test obtains distinct loopback ports from the OS; it does not verify a host port allocator or certify this installed flow.
 
+For M05-T04, include a tracked script whose executable bit is recorded in the
+base Git tree. A Windows capture must carry that bit from the Git index rather
+than from filesystem metadata. For a Linux snapshot containing a new executable
+or an unstaged executable-bit change, Windows restore must report
+`EXECUTABLE_DELTA_UNSUPPORTED` without creating a target worktree. Verify the
+same snapshot on Linux and record the restored file mode. The portable
+regression exercises real Git metadata but does not run the Windows product.
+
+
 ### Native private-marker continuity is separate from the SLP Goal
 
 For M03-T02 use a fresh synthetic marker and an authorized disposable native thread. Verify the exact worktree and native thread, recover the intended terminal if it is still connected but orphaned, then read its fresh stream cursor before consuming a one-use input claim. If readiness cannot be established, do not consume that claim. Verify first-turn delivery exactly once from the selected stream, request recall in a second turn on that same native thread without supplying the marker again, and compare the response in memory. Do not write the marker to test files, local checkpoints, acceptance artifacts, or screenshots; record only the permitted digest and scoped evidence. A prior result on another version is not a result for this build.
