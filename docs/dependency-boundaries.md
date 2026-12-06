@@ -44,6 +44,8 @@ Browser download storage marks an existing download interrupted if its managed p
 
 SQLite checkpoint restore does not copy browser profile data or the browser download directory. Copied profile IDs cannot be opened; create a new scoped profile and authorize it independently. Old tab leases are stale, partial downloads are interrupted, and completed download rows keep their historical metadata but are unavailable as artifacts after restore. A restored service never reads the original profile or download bytes, even if configured with the same storage root. Original live contexts are unchanged. Playwright's [persistent context storage](https://playwright.dev/docs/api/class-browsertype#browser-type-launch-persistent-context) and [context-managed downloads](https://playwright.dev/docs/api/class-download) are separate from the application database.
 
+On checkpoint restore, connector grants are disabled and their old vault references are removed from the restored active ledger. The owner must explicitly authorize new references. A queued permit is bound to the issuing store instance, even when a restored and original grant reach the same epoch. This is not secure erasure of the original checkpoint, not a vault restore, and not an external OAuth or connector call.
+
 ### Account lease clock boundary
 
 An active reservation is bounded by its persisted issue time (inclusive)

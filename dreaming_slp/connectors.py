@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import re
 
-from .store import Rejected
+from .store import Rejected, Store
 
 
 _ID = re.compile(r"[a-zA-Z0-9._-]{1,100}\Z")
@@ -27,6 +27,7 @@ class Permit:
     scope: str
     epoch: int
     subject: str
+    store_instance: str = field(repr=False)
 
 
 class Connectors:
@@ -37,6 +38,15 @@ class Connectors:
                 id TEXT NOT NULL,scope TEXT NOT NULL,owner TEXT NOT NULL,
                 reference TEXT NOT NULL,epoch INTEGER NOT NULL,enabled INTEGER NOT NULL,
                 PRIMARY KEY(id,scope))""")
+
+    def fence_restored(self, actor):
+        """A database copy does not carry access to the original vault."""
+        self.store._authorize(actor,"checkpoint.restore","system")
+        with self.store.transaction() as db:
+            count = db.execute("SELECT count(*) FROM connector_grants WHERE enabled=1").fetchone()[0]
+            db.execute("""UPDATE connector_grants SET enabled=0,reference='',epoch=epoch+1
+                WHERE enabled=1 OR reference<>''""")
+            return count
 
     def configure(self, actor, connector, scope, reference, *, expected_epoch=0):
         connector, scope, reference = _id(connector), _id(scope), _id(reference, _REF)
@@ -76,9 +86,11 @@ class Connectors:
             row = db.execute("SELECT epoch,enabled FROM connector_grants WHERE id=? AND scope=?", (connector, scope)).fetchone()
             if not row or not row["enabled"]:
                 raise Rejected("CREDENTIAL_REVOKED")
-            return Permit(connector, scope, row["epoch"], worker.subject)
+            return Permit(connector, scope, row["epoch"], worker.subject, Store.instance(db))
 
     def _check(self, db, permit):
+        if permit.store_instance != Store.instance(db):
+            raise Rejected("CREDENTIAL_REVOKED")
         row = db.execute("SELECT * FROM connector_grants WHERE id=? AND scope=?", (permit.connector, permit.scope)).fetchone()
         if not row or not row["enabled"] or row["epoch"] != permit.epoch:
             raise Rejected("CREDENTIAL_REVOKED")

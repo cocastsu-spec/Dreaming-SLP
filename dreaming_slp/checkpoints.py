@@ -13,6 +13,7 @@ from .a2a import audit_stored_artifacts
 from .automation import Automation
 from .bots import Bots
 from .browser import Browser
+from .connectors import Connectors
 from .effects import Effects
 from .mcp import ToolFabric
 from .migration import Migrations
@@ -215,6 +216,7 @@ class Checkpoints:
             provider_fences = Migrations(staged_store).fence_restored(actor)
             remote_fences = Remote(staged_store).fence_restored(actor)
             browser_fences = Browser.fence_restored(staged_store,actor)
+            connectors_paused = Connectors(staged_store).fence_restored(actor)
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
@@ -233,4 +235,5 @@ class Checkpoints:
         return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
-                "botsPaused":paused_bots, **provider_fences, **remote_fences, **browser_fences}
+                "botsPaused":paused_bots, "connectorsNeedingAuthorization":connectors_paused,
+                **provider_fences, **remote_fences, **browser_fences}
