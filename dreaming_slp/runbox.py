@@ -153,7 +153,10 @@ def _reject_known_secret_paths(paths):
 class Runbox:
     tiers = frozenset({"worktree"})
 
-    def __init__(self, repo, root):
+    def __init__(self, repo, root, *, max_active=32):
+        if type(max_active) is not int or not 1 <= max_active <= 128:
+            raise RunboxError("INVALID_ALLOCATION_CAPACITY")
+        self.max_active = max_active
         self.repo = Path(repo).resolve(strict=True)
         self.root = Path(root).resolve()
         if self.root == self.repo or self.root.is_relative_to(self.repo) or self.repo.is_relative_to(self.root):
@@ -209,6 +212,52 @@ class Runbox:
     def allocate(self, key, commit, *, tier="worktree", reuse=True):
         return self._allocate(key, commit, tier=tier, reuse=reuse)
 
+    def _reserve_directory(self, location, key, commit, reuse):
+        # Hold the root guard only through reservation. The new directory
+        # consumes a slot before checkout/setup, including after interruption.
+        with self._operation(self.root):
+            if _optional_lstat(location) is not None:
+                self._dir(key)
+                if not reuse:
+                    raise RunboxError("FRESH_ALLOCATION_REQUIRED")
+                if self._registered_allocation(location,key)["base"]!=commit:
+                    raise RunboxError("ALLOCATION_CONFLICT")
+                self._runtime_dirs(location)
+                return False
+            active = 0
+            registered = self._registered_paths()
+            unaccounted = {path.parent for path in registered
+                           if path.name == "work" and path.parent.parent == self.root}
+            for count, candidate in enumerate(self.root.iterdir(),1):
+                if count > 4096:
+                    raise RunboxError("ALLOCATION_INVENTORY_UNVERIFIED")
+                # Ignore dot-metadata and operation.guard; only legal keys are
+                # counted, including broken or partially initialized entries.
+                if not _KEY.fullmatch(candidate.name) or candidate.name.casefold() in _WINDOWS_DEVICE_NAMES:
+                    continue
+                if _optional_lstat(candidate) is None:
+                    continue
+                unaccounted.discard(candidate)
+                try:
+                    safe = self._dir(candidate.name)
+                    receipt = safe/"release.json"
+                    work = safe/"work"
+                    if (_optional_lstat(receipt) is not None and _optional_lstat(safe/"release.pending") is None
+                            and _optional_lstat(safe/"operation.guard") is None and _optional_lstat(work) is None):
+                        self._read_release_receipt(receipt,
+                            {"key":candidate.name,"allocation":self._allocation_receipt(safe,candidate.name),"version":1})
+                        if work not in registered:
+                            continue
+                except RunboxError:
+                    pass  # uncertain records cannot be used as free capacity
+                active += 1
+                if active >= self.max_active:
+                    raise RunboxError("ALLOCATION_CAPACITY_EXHAUSTED")
+            if active+len(unaccounted) >= self.max_active:
+                raise RunboxError("ALLOCATION_CAPACITY_EXHAUSTED")
+            location.mkdir(mode=0o700)
+            return True
+
     def _allocate(self, key, commit, *, tier="worktree", reuse=True, prepare=None):
         if prepare is not None and reuse:
             raise RunboxError("FRESH_ALLOCATION_REQUIRED")
@@ -220,14 +269,7 @@ class Runbox:
         commit = _git(self.repo, "rev-parse", "--verify", commit + "^{commit}")
         work = location / "work"
         manifest = location / "allocation.json"
-        try:
-            location.mkdir(mode=0o700)
-        except FileExistsError:
-            if not reuse:
-                raise RunboxError("FRESH_ALLOCATION_REQUIRED")
-            if self._registered_allocation(location,key)["base"]!=commit:
-                raise RunboxError("ALLOCATION_CONFLICT")
-            self._runtime_dirs(location)
+        if not self._reserve_directory(location,key,commit,reuse):
             return work
         try:
             for name in ("data", "tmp"):
@@ -339,12 +381,15 @@ class Runbox:
         if json.dumps(prior, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise RunboxError("RELEASE_RECONCILE_REQUIRED")
 
-    def _verify_worktree_absent(self, work):
-        if _optional_lstat(work) is not None:
-            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+    def _registered_paths(self):
         entries = _listed_paths(self.repo,"worktree","list","--porcelain","-z")
         paths = [Path(entry[9:]) for entry in entries if entry.startswith("worktree ")]
-        if not paths or any(not path.is_absolute() or path.resolve() == work for path in paths):
+        if not paths or any(not path.is_absolute() for path in paths):
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+        return {path.resolve() for path in paths}
+
+    def _verify_worktree_absent(self, work):
+        if _optional_lstat(work) is not None or work in self._registered_paths():
             raise RunboxError("RELEASE_RECONCILE_REQUIRED")
 
     def _release_worktree(self, location, key):

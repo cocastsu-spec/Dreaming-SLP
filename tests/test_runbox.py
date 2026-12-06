@@ -6,7 +6,9 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -54,6 +56,53 @@ class RunboxTests(unittest.TestCase):
         with self.assertRaisesRegex(RunboxError, "^UNSAFE_PATH$"):
             self.box.release_worktree("existing")
         self.assertEqual(candidate.read_text(encoding="utf-8"), "untouched")
+
+    def test_capacity_reserves_incomplete_setup_across_processes(self):
+        box = Runbox(self.repo,self.box.root,max_active=1)
+        started,finish = Event(),Event()
+        def prepare(work):
+            started.set()
+            if not finish.wait(8):
+                raise RuntimeError("fixture did not release")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(box._allocate,"first",self.commit,reuse=False,prepare=prepare)
+            try:
+                self.assertTrue(started.wait(5))
+                denial = subprocess.run([sys.executable,"-B","-c", """
+import sys
+from dreaming_slp.runbox import Runbox,RunboxError
+try:
+    Runbox(sys.argv[1],sys.argv[2],max_active=1).allocate("second",sys.argv[3])
+except RunboxError as exc:
+    print(exc)
+    raise SystemExit(3)
+""",str(self.repo),str(box.root),self.commit],capture_output=True,text=True,timeout=5,check=False)
+                self.assertEqual((denial.returncode,denial.stdout.strip()),(3,"ALLOCATION_CAPACITY_EXHAUSTED"))
+                self.assertFalse((box.root/"second").exists())
+                self.assertFalse((box.root/"first"/"allocation.json").exists())
+            finally:
+                finish.set()
+            first = pending.result()
+        self.assertEqual(box.allocate("first",self.commit),first)
+        (first/"seed").write_text("retained work",encoding="utf-8")
+        self.assertEqual(box.release_worktree("first")["status"],"retained")
+        with self.assertRaisesRegex(RunboxError,"^ALLOCATION_CAPACITY_EXHAUSTED$"):
+            box.allocate("second",self.commit)
+        (first/"seed").write_text("base",encoding="utf-8")
+        self.assertEqual(box.release_worktree("first")["status"],"released")
+        self.assertTrue((first.parent/"data").is_dir())
+        self.assertTrue(box.allocate("second",self.commit).is_dir())
+
+    def test_uncertain_inventory_does_not_free_a_capacity_slot(self):
+        box = Runbox(self.repo,self.box.root,max_active=1)
+        def abort(_):
+            raise RuntimeError("fixture interrupted setup")
+        with self.assertRaisesRegex(RuntimeError,"fixture interrupted"):
+            box._allocate("incomplete",self.commit,reuse=False,prepare=abort)
+        with self.assertRaisesRegex(RunboxError,"^ALLOCATION_CAPACITY_EXHAUSTED$"):
+            box.allocate("new",self.commit)
+        self.assertFalse((box.root/"new").exists())
+        self.assertIn("incomplete",self.git("worktree","list","--porcelain"))
 
     def test_reparse_directory_metadata_is_rejected_before_resolution(self):
         flags = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
