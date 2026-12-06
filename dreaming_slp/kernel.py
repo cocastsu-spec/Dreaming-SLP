@@ -119,8 +119,12 @@ class Kernel:
                              "status":task["status"],"bindingRecorded":task.get("binding") is not None,
                              "reviewPassed":None if review is None else review["passed"]})
             stop=state.get("stopReceipt")
+            detail = ({} if selected is None else {
+                "uncertainOperations": sorted(kind for _,kind in self._current_uncertain_operations(
+                    db,stream,row["generation"],state,task_id=selected)),
+            })
             return {"run":run_id,"sequence":row["version"],"generation":row["generation"],
-                    "lead":state["lead"],"tasks":rows,"taskCount":len(tasks),
+                    "lead":state["lead"],"tasks":rows,"taskCount":len(tasks),**detail,
                     "nextCursor":{"after":keys[limit-1],"revision":stamp} if len(keys)>limit else None,
                     "completed":state["completed"],
                     "stopStatus":None if stop is None else stop["status"],
@@ -163,6 +167,28 @@ class Kernel:
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
+    @staticmethod
+    def _current_uncertain_operations(db, stream, generation, state, *, task_id=None):
+        """Only allow-listed operations for the current attempt or an in-progress Run stop."""
+        tasks = state.get("tasks",{})
+        query = """SELECT json_extract(body,'$.kind'), json_extract(body,'$.taskId'),
+            json_extract(body,'$.attempt') FROM effects
+            WHERE stream=? AND generation=? AND state='uncertain'"""
+        args = (stream,generation)
+        if task_id is not None:
+            query += " AND json_extract(body,'$.taskId')=?"
+            args += (task_id,)
+        operations = set()
+        for kind,task,attempt in db.execute(query,args):
+            if kind=="stop" and task_id is None and (state.get("stopReceipt") or {}).get("status")=="STOPPING":
+                operations.add((None,kind))
+            elif kind in ("launch","revise","stop-peer") and isinstance(task,str):
+                current = tasks.get(task,{})
+                expected = "STOPPING" if kind=="stop-peer" else "ASSIGNED"
+                if type(attempt) is int and current.get("attempt")==attempt and current.get("status")==expected:
+                    operations.add((task,kind))
+        return operations
+
     def goal_progress(self, principal, run_id):
         """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
         stream = "run/" + identifier(run_id)
@@ -170,19 +196,7 @@ class Kernel:
             snapshot = self.store.snapshot(principal,stream,connection=db)
             state = snapshot["state"]
             tasks = state.get("tasks",{})
-            uncertain = set()
-            for row in db.execute("""SELECT json_extract(body,'$.kind') AS kind,
-                    json_extract(body,'$.taskId') AS task, json_extract(body,'$.attempt') AS attempt
-                    FROM effects WHERE stream=? AND generation=? AND state='uncertain'""",
-                    (stream,snapshot["generation"])):
-                kind,task_id,attempt = tuple(row)
-                if kind=="stop" and (state.get("stopReceipt") or {}).get("status")=="STOPPING":
-                    uncertain.add((None,kind))
-                elif kind in {"launch","revise","stop-peer"}:
-                    task = tasks.get(task_id,{})
-                    expected = "STOPPING" if kind=="stop-peer" else "ASSIGNED"
-                    if type(attempt) is int and task.get("attempt")==attempt and task.get("status")==expected:
-                        uncertain.add((task_id,kind))
+            uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
         accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
         pending = sum(request["status"]=="PENDING_LEAD" for request in state.get("taskRequests",{}).values())
         proof = state.get("verification") or {}

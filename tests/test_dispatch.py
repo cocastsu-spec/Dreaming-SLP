@@ -204,6 +204,17 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual((blocked["status"],blocked["uncertainEffectCount"]),("NEEDS_EFFECT_RECONCILIATION",1))
         self.assertNotIn(results[loser]["effectId"],str(blocked))
         self.assertNotIn("private-shared-thread",str(blocked))
+        supervisor=Principal("super",frozenset({"SupervisorOverview@run/"+run for run in (winner,loser)}))
+        clean=reopened.kernel.supervisor_overview(supervisor,winner,{"taskId":"job"})
+        uncertain=reopened.kernel.supervisor_overview(supervisor,loser,{"taskId":"job"})
+        self.assertEqual(clean["uncertainOperations"],[])
+        self.assertEqual(uncertain["uncertainOperations"],["launch"])
+        self.assertNotIn(results[loser]["effectId"],str(uncertain))
+        self.assertNotIn("private-shared-thread",str(uncertain))
+        self.assertNotIn("uncertainOperations",reopened.kernel.supervisor_overview(supervisor,loser,{}))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            reopened.kernel.supervisor_overview(
+                Principal("peer",supervisor.grants),loser,{"taskId":"job"})
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
             reopened.kernel.goal_progress(Principal("viewer",frozenset({"read@run/"+winner})),loser)
         for run in (winner,loser):
