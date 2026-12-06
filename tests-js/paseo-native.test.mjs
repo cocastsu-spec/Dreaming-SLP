@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PaseoNative, localPaseo, probeLocalPaseo } from '../orca/worker/paseo-native.mjs';
+import { PaseoNative, localPaseo, probeLocalPaseo, workspacePathKey } from '../orca/worker/paseo-native.mjs';
 
 function fixture() {
   const binding = {run:'R',task:'T',peer:'E',generation:1,cwd:process.cwd(),workspaceId:'W',serverId:'H',providerModel:'codex/model',approvalMode:'approved'};
@@ -315,4 +315,25 @@ test('disposable probe requires exact workspace and listed model before no-promp
   assert.deepEqual(ops,['connect','closed','connect','closed','connect','closed']);
   f.snapshot.options.sandbox_mode='unexpected';
   assert.equal((await runProbe(packet,{connect})).status,'RECORD_OUTCOME_UNCERTAIN');
+});
+
+
+test('workspace identity preserves case and rejects Windows and Linux path aliases', async () => {
+  const win = value => workspacePathKey(value,'win32');
+  assert.equal(win('c:/Dự án/Run'),String.raw`C:\Dự án\Run`);
+  assert.notEqual(win('C:/Dự án/Run'),win('C:/Dự án/run'));
+  assert.notEqual(win('//Host/share/Run'),win('//Host/share/run'));
+  assert.equal(win('//Host/share/Dự án'),String.raw`\\Host\share\Dự án`);
+  for (const bad of ['C:relative','/drive-relative','C:/box/../Run','C:/Run.','C:/Run ',
+                     'C:/box/Run:stream','//?/C:/Run','//./pipe/Test','//Host','C:/Run\u0000']) {
+    assert.equal(win(bad),null,bad);
+  }
+  assert.equal(workspacePathKey('/srv/Run/../Other','linux'),null);
+  assert.equal(workspacePathKey('//srv/Run','linux'),null);
+  assert.notEqual(workspacePathKey('/srv/Run','linux'),workspacePathKey('/srv/run','linux'));
+  const f = fixture();
+  f.workspace.directory=f.binding.cwd+'/../'+f.binding.cwd.split(/[/\\]/).at(-1);
+  await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),
+    /WORKSPACE_MISMATCH/);
+  assert.equal(f.created.length,0);
 });

@@ -301,3 +301,11 @@ rotates the identity between the read and write, the old request is
 rejected even when the Run generation and event sequence are unchanged.
 The panel does not receive this private identity value or resend Stop
 automatically after a rejected or uncertain result.
+
+Paseo workspace and agent readback compare absolute path spellings. On
+Windows, drive-letter case and separator style can differ, but directory
+and UNC endpoint case must match the trusted Runbox binding. A
+case-sensitive folder must not be mistaken for its neighbor. Dot
+segments, device path namespaces and alternate data stream spellings
+are not accepted as workspace readback. This comparison does not prove
+physical filesystem identity or replace Runbox authority.

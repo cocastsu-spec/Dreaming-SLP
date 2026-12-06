@@ -3,19 +3,45 @@
  * supplies a preconnected client plus the Runbox authority and capability data.
  * No credentials, prompt, path or opaque session are written to public logs.
  */
-import { isAbsolute, normalize } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const KEY = /^[A-Za-z0-9_-]{1,120}$/;
 const MODEL = /^(codex|claude|gemini|pi|omp|opencode|copilot)\/[A-Za-z0-9][A-Za-z0-9._:/-]{0,179}$/;
 const quietLogger = Object.freeze({debug(){}, info(){}, warn(){}, error(){}});
 const oid = value => typeof value === 'string' && KEY.test(value);
-const pathKey = item => typeof item === 'string' && isAbsolute(item)
-  ? (process.platform === 'win32' ? normalize(item).toLowerCase() : normalize(item)) : null;
+/** Compare the spelling of an already-authorized path, not aliases or realpaths. */
+export function workspacePathKey(item, platform=process.platform) {
+  if (typeof item !== 'string' || !item.length || item.length > 32767 ||
+      /[\x00-\x1f\x7f]/.test(item)) return null;
+  if (platform === 'win32') {
+    const value = item.replaceAll('/',String.fromCharCode(92));
+    // Only anchored drive paths or ordinary UNC paths. Reject device namespaces,
+    // drive-relative paths, ADS and dot/trailing-space alias spellings.
+    const drive = /^[A-Za-z]:\\/.test(value);
+    const parts = value.split(String.fromCharCode(92));
+    const unc = parts[0] === '' && parts[1] === '' && !!parts[2] && !!parts[3];
+    if (!drive && !unc) return null;
+    if (parts.slice(drive ? 1 : 2).some(part=>part && (/[ .]$/.test(part) || /[<>:"|?*]/.test(part)))) return null;
+    const normalized = win32.normalize(value);
+    // A Windows directory may have case sensitivity enabled. Do not fold any
+    // directory or UNC endpoint component when checking the daemon readback.
+    return drive ? normalized[0].toUpperCase()+normalized.slice(1) : normalized;
+  }
+  if (!posix.isAbsolute(item) || item.startsWith('//') ||
+      item.split('/').some(part=>part==='.' || part==='..')) return null;
+  return posix.normalize(item);
+}
+
+const pathKey = item => workspacePathKey(item);
+const sameWorkspacePath = (observed, expected) => {
+  const key = pathKey(expected);
+  return key !== null && pathKey(observed) === key;
+};
 
 function ensureBinding(handle, pin) {
   if (!handle || !oid(handle.id) || handle.workspaceId !== pin.workspaceId ||
-      pathKey(handle.cwd) !== pathKey(pin.cwd) || handle.address?.serverId !== pin.serverId ||
+      !sameWorkspacePath(handle.cwd,pin.cwd) || handle.address?.serverId !== pin.serverId ||
       (pin.agentId !== undefined && handle.id !== pin.agentId)) throw new Error('PASEO_BINDING_MISMATCH');
 }
 
@@ -59,7 +85,7 @@ export class PaseoNative {
     this.checkHost(binding);
     const workspace = this.client.workspaces.ref(binding.workspaceId);
     if (!await workspace.refresh() || workspace.id !== binding.workspaceId ||
-        pathKey(workspace.directory) !== pathKey(binding.cwd)) throw new Error('PASEO_WORKSPACE_MISMATCH');
+        !sameWorkspacePath(workspace.directory,binding.cwd)) throw new Error('PASEO_WORKSPACE_MISMATCH');
     this.checkHost(binding);
     return workspace;
   }
@@ -117,7 +143,7 @@ export class PaseoNative {
     await this.check(binding,'probe-read-only-codex');
     this.checkHost(binding);
     if (snapshot?.provider!=='codex' || snapshot.id!==handle.id ||
-        snapshot.workspaceId!==binding.workspaceId || pathKey(snapshot.cwd)!==pathKey(binding.cwd)) {
+        snapshot.workspaceId!==binding.workspaceId || !sameWorkspacePath(snapshot.cwd,binding.cwd)) {
       throw new Error('PASEO_BINDING_MISMATCH');
     }
     if (snapshot.options?.sandbox_mode!=='read-only') throw new Error('PASEO_SANDBOX_SETTING_UNVERIFIED');
@@ -159,7 +185,7 @@ export class PaseoNative {
     if (!snapshot) throw new Error('PASEO_AGENT_MISSING');
     ensureBinding(handle,binding);
     if (snapshot.id!==binding.agentId || snapshot.workspaceId!==binding.workspaceId ||
-        pathKey(snapshot.cwd)!==pathKey(binding.cwd)) throw new Error('PASEO_BINDING_MISMATCH');
+        !sameWorkspacePath(snapshot.cwd,binding.cwd)) throw new Error('PASEO_BINDING_MISMATCH');
     const provider = binding.providerModel.slice(0,binding.providerModel.indexOf('/'));
     if (snapshot.provider!==provider) throw new Error('PASEO_PROVIDER_MISMATCH');
     await this.check(binding,action);
