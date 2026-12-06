@@ -412,6 +412,7 @@ class Browser:
     def append_download(self, actor, *, profile_lease, tab_lease, download_id, offset, data):
         if not isinstance(data, bytes) or not 0 < len(data) <= _MAX_CHUNK or type(offset) is not int:
             raise Rejected("VALIDATION")
+        failure = None
         with self.store.transaction() as db:
             row = self._pending(db, actor, profile_lease, tab_lease, download_id)
             path = self._artifact_path(row["profile"], row, pending=True)
@@ -432,10 +433,19 @@ class Browser:
                     final = _plain_path(path, directory=False, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
                     if final.st_size != offset + len(data) or final.st_nlink != 1 or not os.path.samestat(opened,final):
                         raise Rejected("DOWNLOAD_CHANGED")
-            except OSError as exc:
-                raise Rejected("DOWNLOAD_WRITE_FAILED") from exc
-            db.execute("UPDATE browser_downloads SET size=? WHERE id=?", (offset + len(data), download_id))
-            return offset + len(data)
+            except (OSError, Rejected) as exc:
+                # The failed write or flush may have left a prefix on disk.
+                # Keep size at the last verified offset and fence this ID before
+                # returning the failure. Recovery is an explicit new download.
+                db.execute("UPDATE browser_downloads SET state='interrupted' WHERE id=?", (download_id,))
+                failure = exc
+            else:
+                db.execute("UPDATE browser_downloads SET size=? WHERE id=?", (offset + len(data), download_id))
+        if isinstance(failure, Rejected):
+            raise failure
+        if failure is not None:
+            raise Rejected("DOWNLOAD_WRITE_FAILED") from failure
+        return offset + len(data)
 
     def finish_download(self, actor, *, profile_lease, tab_lease, download_id, size, digest):
         if type(size) is not int or not 0 <= size <= _MAX_DOWNLOAD or not isinstance(digest, str) or not _DIGEST.fullmatch(digest):

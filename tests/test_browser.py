@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import errno
 from hashlib import sha256
+import os
 from pathlib import Path
 import tempfile
 import stat
@@ -121,6 +123,64 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["state"], "interrupted")
         self.assertNotIn("artifact", result)
         self.assertEqual(recovered.download(self.human, profile=self.pid, download_id=first)["artifact"], first)
+
+    def test_partial_enospc_fences_retries_and_preserves_verified_artifact(self):
+        def begin():
+            return self.browser.begin_download(self.agent, profile_lease=self.profile,
+                                               tab_lease=self.tab, url=self.site, filename="fixture.txt")
+
+        def append(browser, item, offset, data):
+            return browser.append_download(self.agent, profile_lease=self.profile, tab_lease=self.tab,
+                                           download_id=item, offset=offset, data=data)
+
+        def finish(browser, item, data):
+            return browser.finish_download(self.agent, profile_lease=self.profile, tab_lease=self.tab,
+                                           download_id=item, size=len(data), digest=sha256(data).hexdigest())
+
+        good, failed = begin(), begin()
+        base = self.profile.storage_root / "downloads"
+        append(self.browser, good, 0, b"verified")
+        finish(self.browser, good, b"verified")
+        append(self.browser, failed, 0, b"prefix")
+        real_fdopen = os.fdopen
+
+        class PartialWrite:
+            def __init__(self, fd, mode):
+                self.stream = real_fdopen(fd, mode)
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+            def fileno(self):
+                return self.stream.fileno()
+            def write(self, data):
+                self.stream.write(data[:2])
+                self.stream.flush()
+                raise OSError(errno.ENOSPC, "fixture storage full")
+
+        with patch("dreaming_slp.browser.os.fdopen", side_effect=PartialWrite) as open_write:
+            with self.assertRaisesRegex(Rejected, "^DOWNLOAD_WRITE_FAILED$") as error:
+                append(self.browser, failed, 6, b"tail")
+            self.assertEqual(error.exception.__cause__.errno, errno.ENOSPC)
+            reopened = Browser(Store(self.store.path), self.root)
+            result = reopened.download(self.human, profile=self.pid, download_id=failed)
+            self.assertEqual((result["state"], result["size"], result["digest"]), ("interrupted", 6, None))
+            self.assertNotIn("artifact", result)
+            self.assertEqual((base / (".part-" + failed)).read_bytes(), b"prefixta")
+            self.assertFalse((base / (failed + "-fixture.txt")).exists())
+            with self.assertRaisesRegex(Rejected, "^DOWNLOAD_NOT_PENDING$"):
+                append(reopened, failed, 6, b"tail")
+            with self.assertRaisesRegex(Rejected, "^DOWNLOAD_NOT_PENDING$"):
+                finish(reopened, failed, b"prefixta")
+            open_write.assert_called_once()
+
+        fresh = begin()
+        self.assertNotEqual(fresh, failed)
+        append(reopened, fresh, 0, b"prefixtail")
+        finish(reopened, fresh, b"prefixtail")
+        self.assertEqual(reopened.download(self.human, profile=self.pid, download_id=good)["artifact"], good)
+        self.assertEqual((base / (good + "-fixture.txt")).read_bytes(), b"verified")
 
     def test_download_preflight_refuses_windows_reparse_metadata(self):
         pretend_redirect = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
