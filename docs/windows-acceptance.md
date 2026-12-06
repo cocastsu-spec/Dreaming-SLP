@@ -54,6 +54,17 @@ Use only disposable accounts, devices or test clients and Runs provisioned for t
 
 For M12-T05, leave one Run already open from the disposable schedule, then pause after the worker claims a later occurrence. The schedule should show the already-open Run (or one waiting for Stop confirmation) and navigate to its exact Run panel. A second schedule and a manual wake on the same Bot should not appear in that schedule's list. Pause must not issue Stop; use the selected Run's normal Stop path separately. The fixture verifies this readback through SQLite and the bridge, not through installed Orca.
 
+### Rehearse a local database checkpoint on a disposable profile
+
+Run from the staged plugin's `runtime` directory or the exact source checkout. Create three separate private directories first. The source must contain the disposable worker database, and the restore destination must be empty. Use explicit absolute paths:
+
+```powershell
+python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture' --backups 'D:\SLP backups' capture fixture
+python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture' --backups 'D:\SLP backups' restore fixture --destination-data 'D:\SLP restore'
+```
+
+The report contains a checksum on capture and fence counts on restore, with no local paths. The backup database itself is private and must not be uploaded to a public repository. No worker, provider, browser, remote device or scheduler is started. The restored file is a database only, not a copied worktree, browser profile, external artifact directory or vault. The CLI reports native resume and installed acceptance as `NOT_RUN`. Observing the isolated runtime and testing native rollback remain separate.
+
 ### Separate the visible desktop from worker IPC
 
 Observe the isolated Orca window independently, then use the actual test worker context (same user, elevation and profile) to read its local runtime status. Explicitly select the local runtime, never a paired server. From the candidate checkout, sanitize the private result:

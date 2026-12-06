@@ -2,6 +2,7 @@
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
+from pathlib import Path
 import sqlite3
 from dataclasses import dataclass
 from uuid import uuid4
@@ -23,8 +24,11 @@ class Principal:
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, initialize=True):
         self.path = path
+        self._existing_only = not initialize
+        if not initialize:
+            return
         with self.transaction() as db:
             schema = db.execute("PRAGMA user_version").fetchone()[0]
             if schema not in (0, 1, 2):
@@ -60,7 +64,8 @@ class Store:
 
     @contextmanager
     def transaction(self):
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        source = Path(self.path).absolute().as_uri() + "?mode=rw" if self._existing_only else self.path
+        db = sqlite3.connect(source, timeout=10, isolation_level=None, uri=self._existing_only)
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN IMMEDIATE")
