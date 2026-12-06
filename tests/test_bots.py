@@ -69,7 +69,14 @@ class BotTests(unittest.TestCase):
         self.assertEqual((view["runCount"],view["consumed"],view["budget"],view["remaining"]), (42,45,50,5))
         self.assertNotIn("private-proof", str(view))
         self.assertNotIn("evidence", view["runs"][-1])
-        self.assertEqual(self.bots.history(owner,"C")["runs"][-1]["evidence"], ["private-proof"])
+        self.assertNotIn("evidence",self.bots.history(owner,"C")["runs"][-1])
+        reader=Principal("owner",owner.grants | {"read@run/"+runs[-1]})
+        self.assertEqual(self.bots.history(reader,"C")["runs"][-1]["evidence"], ["private-proof"])
+        wrong=Principal("owner",owner.grants | {"read@run/"+runs[-2]})
+        self.assertNotIn("private-proof",str(self.bots.history(wrong,"C")))
+        with self.store.transaction() as db:
+            db.execute("UPDATE bot_run_results SET bot='A' WHERE run=?",(runs[-1],))
+        self.assertEqual(self.bots.history(reader,"C")["runs"][-1]["evidence"],[])
         newer = self.bots.wake(owner, "C", "newer-event", epoch=1, now=2, expires=10)["runId"]
         self.assertNotIn(newer, runs)
         older = dispatch(self.store, owner, {**request,"body":{"before":view["nextBefore"]}})

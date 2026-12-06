@@ -28,7 +28,7 @@ class BotEvidenceIntegration(unittest.TestCase):
             scope = "run/"+run
             viewer = Principal("operator", frozenset({"bot.read@bot/B"}))
             wake_row, = runtime.bots.history(viewer, "B")["runs"]
-            self.assertEqual(wake_row, {"run":run, "epoch":1, "wakeOrigin":"schedule", "evidence":[]})
+            self.assertEqual(wake_row, {"run":run, "epoch":1, "wakeOrigin":"schedule"})
 
             memory_owner = Principal("curator",frozenset(f"memory.{x}@{s}" for s in ("bot/B","bot/Other")
                        for x in ("manage","read","write")) | frozenset(f"memory.source.{x}@source/{s}"
@@ -132,4 +132,15 @@ class BotEvidenceIntegration(unittest.TestCase):
             closed = runtime.bots.history(viewer, "B", panel_summary=True)
             self.assertEqual(closed["openRunCount"], 0)
             self.assertEqual(closed["runs"][0]["phase"], "COMPLETED")
+            with self.assertRaisesRegex(Rejected,"^BOT_EVIDENCE_MISMATCH$"):
+                runtime.bots.record_result(run_reader,"B",run,["unverified-ref"])
+            with self.assertRaisesRegex(Rejected,"^BOT_EVIDENCE_MISMATCH$"):
+                runtime.bots.record_result(run_reader,"B",run,[pending["callId"],"extra-ref"])
             runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])
+
+            runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])  # exact replay
+            open_view=Principal(viewer.subject,viewer.grants | {"read@"+scope})
+            from dreaming_slp.bots import Bots
+            reopened=Bots(Store(path))
+            self.assertEqual(reopened.history(open_view,"B")["runs"][0]["evidence"],[pending["callId"]])
+            self.assertNotIn("evidence",reopened.history(viewer,"B")["runs"][0])

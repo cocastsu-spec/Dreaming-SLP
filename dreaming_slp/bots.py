@@ -239,10 +239,19 @@ class Bots:
             if not known:
                 raise Rejected("NOT_FOUND")
             aggregate = db.execute("SELECT state FROM aggregates WHERE stream=?", ("run/"+run,)).fetchone()
-            if not aggregate or not json.loads(aggregate["state"]).get("completed"):
+            if not aggregate:
                 raise Rejected("RUN_NOT_COMPLETED")
-            prior = db.execute("SELECT evidence FROM bot_run_results WHERE run=?", (run,)).fetchone()
-            if prior is not None and prior["evidence"] != canonical(refs):
+            state = json.loads(aggregate["state"])
+            if state.get("completed") is not True or state.get("stopped") is not False:
+                raise Rejected("RUN_NOT_COMPLETED")
+            proof = state.get("verification") or {}
+            if (proof.get("candidate")!=self.kernel._accepted_digest(state) or
+                    set(proof.get("checks",{}))!=set(state.get("requiredGates",["integration"])) or
+                    not proof.get("checks") or any(value is not True for value in proof["checks"].values()) or
+                    proof.get("evidence")!=refs):
+                raise Rejected("BOT_EVIDENCE_MISMATCH")
+            prior = db.execute("SELECT bot,evidence FROM bot_run_results WHERE run=?", (run,)).fetchone()
+            if prior is not None and tuple(prior) != (bot,canonical(refs)):
                 raise Rejected("IDEMPOTENCY_CONFLICT")
             db.execute("INSERT OR IGNORE INTO bot_run_results VALUES(?,?,?)", (run, bot, canonical(refs)))
 
@@ -270,7 +279,7 @@ class Bots:
                 if before is not None:
                     raise Rejected("VALIDATION")
                 rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
-                           FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run
+                           FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run AND r.bot=w.bot
                            LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
             counts, total = self._run_totals(db, bot) if panel_summary else ({}, len(rows))
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
@@ -290,7 +299,8 @@ class Bots:
                 if panel_summary:
                     item["phase"] = row["phase"]
                 else:
-                    item["evidence"] = json.loads(row["evidence"]) if row["evidence"] else []
+                    if "read@run/" + row["run"] in actor.grants:
+                        item["evidence"] = json.loads(row["evidence"]) if row["evidence"] else []
                     if row["parent_run"] and "read@run/" + row["parent_run"] in actor.grants:
                         item["parentRun"] = row["parent_run"]
                 history.append(item)
