@@ -159,6 +159,48 @@ class DispatcherTests(unittest.TestCase):
         native=Dispatcher(Store(self.path)).native.target(scoped,"R","job")
         self.assertEqual((native.agent,native.thread),("agent-1","native"))
 
+    def test_competing_native_wrappers_have_one_durable_launch_and_no_retry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        other="Other"
+        for version,(name,command,payload) in enumerate((
+            ("human","CreateRun",dict(lead="lead",supervisor="super",objective="other fixture")),
+            ("lead","AddTask",dict(taskId="job",criteria=["check"],contract={"goal":"run","scope":"local","output":"receipt"})),
+            ("lead","Assign",dict(taskId="job",peer="peer",reviewer="review",worktree="other-box")),
+        )):
+            grant=Principal(name,frozenset({command+"@run/"+other}))
+            self.kernel.command(grant,other,command,{"version":version,"generation":1,"key":str(version),"payload":payload})
+        host=Principal("adapter",frozenset({"native.host@host/local"} |
+            {action+"@run/"+run for action in ("ConfirmNativeBinding","native.bind","native.resolve","dispatch","read")
+             for run in ("R",other)}))
+        ready=Barrier(2)
+        def dispatch_run(run):
+            dispatcher=Dispatcher(Store(self.path))
+            def wrapper(request):
+                ready.wait(timeout=5)
+                return NativeLaunch(request["effectId"],request["peer"],request["worktree"],
+                                    "codex","private-shared-thread",True,"local","paseo","wrapper-"+run)
+            return dispatcher.launch_once(host,run,wrapper)
+
+        with ThreadPoolExecutor(2) as pool:
+            results=dict(zip(("R",other),pool.map(dispatch_run,("R",other))))
+        self.assertCountEqual([result["status"] for result in results.values()],["applied","uncertain"])
+        self.assertNotIn("private-shared-thread",str(results))
+        winner=next(run for run,result in results.items() if result["status"]=="applied")
+        loser=other if winner=="R" else "R"
+        reopened=Dispatcher(Store(self.path))
+        self.assertEqual(reopened.native.target(host,winner,"job").agent,"wrapper-"+winner)
+        with self.assertRaisesRegex(Rejected,"^NOT_FOUND$"):
+            reopened.native.target(host,loser,"job")
+        task=reopened.store.snapshot(host,"run/"+loser)["state"]["tasks"]["job"]
+        self.assertEqual((task["status"],task["binding"]),("ASSIGNED",None))
+        with reopened.store.transaction() as db:
+            states=dict(db.execute("SELECT stream,state FROM effects WHERE json_extract(body,'$.kind')='launch'"))
+        self.assertEqual(states,{"run/"+winner:"applied","run/"+loser:"uncertain"})
+        for run in (winner,loser):
+            self.assertEqual(reopened.launch_once(host,run,lambda _:self.fail("must not replay"))["status"],"idle")
+
     def test_unapproved_native_host_leaves_kernel_ack_uncommitted(self):
         scoped = Principal("adapter",self.host.grants | {"native.bind@run/R","native.resolve@run/R","native.host@host/local"})
         result=Dispatcher(self.store).launch_once(scoped,"R",lambda r: NativeLaunch(r["effectId"],"peer","box","codex","native",
