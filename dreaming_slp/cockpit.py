@@ -11,7 +11,7 @@ import subprocess
 from threading import Thread
 
 from .accounts import Observation, select
-from .migration import leased_move_holds_account, leased_move_holds_dispatch
+from .migration import leased_move_holds_account, leased_move_holds_dispatch, require_current_migration_source
 from .providers import Binding, Leases
 from .store import Rejected, canonical
 
@@ -274,11 +274,12 @@ class QuotaCache:
             return decision,"OBSERVED_ONLY"
 
 
-    def reserve_selection(self, actor, viewer, current, candidates, *, expected_attempt, model, now,
-                          expires, maximum_age=120):
-        """Reserve one eligible alternate slot, not authority to send a provider turn."""
+    def reserve_selection(self, actor, viewer, current, candidates, *, expected_attempt, expected_run_generation,
+                          model, now, expires, maximum_age=120):
+        """Reserve an alternate scoped to the Run; current carries the native session epoch."""
         if (viewer!="human" or type(current) is not Binding or current.provider!="codex" or type(expected_attempt) is not int or
-                expected_attempt<1 or not isinstance(candidates,(tuple,list)) or
+                expected_attempt<1 or type(expected_run_generation) is not int or expected_run_generation<1 or
+                not isinstance(candidates,(tuple,list)) or
                 len(candidates)>30 or not all(type(item) is CockpitCandidate for item in candidates) or
                 any(item.alias==current.account for item in candidates)):
             raise Rejected("VALIDATION")
@@ -289,7 +290,7 @@ class QuotaCache:
         leases._check_window(current,now,expires)
         aliases = frozenset(item.alias for item in candidates)
         with self.store.transaction() as db:
-            leases._check_run(db,current)
+            leases._check_run(db,replace(current,generation=expected_run_generation))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_restore_fence'").fetchone() and db.execute(
                     "SELECT 1 FROM provider_restore_fence WHERE run=?",(current.run,)).fetchone():
                 raise Rejected("MIGRATION_RESTORE_RECONCILIATION_REQUIRED")
@@ -298,16 +299,17 @@ class QuotaCache:
             if (task.get("attempt")!=expected_attempt or task.get("status") not in {"IN_PROGRESS","REVIEWING"} or
                     task.get("binding")!={key:getattr(current,key) for key in ("provider","thread","peer","worktree")}):
                 raise Rejected("BINDING_MISMATCH")
+            require_current_migration_source(db,current,expected_run_generation)
             if db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=? AND
                     state IN ('claimed','uncertain') AND
                     (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
-                    (stream,current.generation,current.task)).fetchone():
+                    (stream,expected_run_generation,current.task)).fetchone():
                 raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
             live = db.execute("SELECT * FROM provider_leases WHERE provider=? AND expires>?",
                               (current.provider,now)).fetchall()
             owned = [row for row in live if row["account"]!=current.account and
                      (row["run"],row["task"],row["peer"],row["generation"])==
-                     (current.run,current.task,current.peer,current.generation)]
+                     (current.run,current.task,current.peer,expected_run_generation)]
             if len(owned)>1 or (owned and (owned[0]["holder"]!=actor.subject or owned[0]["account"] not in aliases or
                     (owned[0]["worktree"],owned[0]["thread"])!=(current.worktree,current.thread))):
                 raise Rejected("MIGRATION_LEASE_UNAVAILABLE")
@@ -325,7 +327,7 @@ class QuotaCache:
                                               reserved=frozenset(blocked & aliases),connection=db)
             if decision.account is None:
                 return decision,None
-            chosen = replace(current,account=decision.account)
+            chosen = replace(current,account=decision.account,generation=expected_run_generation)
             return decision,leases.acquire(actor,chosen,now=now,expires=expires,connection=db)
 
 

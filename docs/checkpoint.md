@@ -275,3 +275,10 @@ eligible accounts in the same quota snapshot. This returns `OBSERVED_ONLY`
 or `NO_LEASE_LEDGER`, not an allocation or a guarantee of availability. It
 does not return owner, Run, account ID or lease details, refresh quota, switch
 accounts, or validate native authentication. It cannot authorize a send.
+
+For the broker's internal `reserve_selection` call, pass the Run generation
+from the current Kernel snapshot as `expected_run_generation`. The source
+binding instead carries the observed native session epoch. A completed
+native move must match that exact source binding before a subsequent
+reservation. Reset still requires a fresh eligible quota observation.
+Fixture replay of this sequence is not evidence of live failback.

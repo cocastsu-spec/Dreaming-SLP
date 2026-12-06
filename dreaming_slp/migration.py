@@ -52,6 +52,25 @@ def leased_move_holds_dispatch(db, run, task, peer):
         (run,task,peer)).fetchone() is not None
 
 
+def require_current_migration_source(db, current, run_epoch):
+    """Compare native session identity independently of the Kernel generation."""
+    columns = {column["name"] for column in db.execute("PRAGMA table_info(provider_moves)")}
+    if not columns:
+        return
+    if "observed" not in columns:
+        raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+    recent = db.execute("""SELECT observed,verdict FROM provider_moves WHERE run=? AND task=? AND peer=?
+        AND run_epoch=? AND json_extract(original,'$.provider')=? AND json_extract(original,'$.thread')=?
+        AND json_extract(original,'$.worktree')=? AND state='completed'
+        ORDER BY session_epoch DESC LIMIT 1""",
+        (current.run,current.task,current.peer,run_epoch,current.provider,current.thread,current.worktree)).fetchone()
+    if recent:
+        if recent["verdict"] != "native_verified" or recent["observed"] is None:
+            raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+        if recent["observed"] != canonical(asdict(current)):
+            raise Rejected("STALE_MIGRATION_SOURCE")
+
+
 @dataclass(frozen=True)
 class NativeUnchangedMove:
     migration_id: str
@@ -254,16 +273,7 @@ class Migrations:
                                   (current.run,current.task,current.peer,current.provider,current.thread,current.worktree)).fetchone()
             if doubtful:
                 raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
-            recent = db.execute("SELECT observed,verdict FROM provider_moves WHERE run=? AND task=? AND peer=? "
-                                "AND run_epoch=? AND json_extract(original,'$.provider')=? AND json_extract(original,'$.thread')=? "
-                                "AND json_extract(original,'$.worktree')=? AND state='completed' "
-                                "ORDER BY session_epoch DESC LIMIT 1",
-                                (current.run,current.task,current.peer,run_epoch,current.provider,current.thread,current.worktree)).fetchone()
-            if recent:
-                if recent["verdict"] != "native_verified" or recent["observed"] is None:
-                    raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
-                if recent["observed"] != original:
-                    raise Rejected("STALE_MIGRATION_SOURCE")
+            require_current_migration_source(db,current,run_epoch)
             if reservation is not None:
                 lease_binding = replace(current,account=target_account,generation=run_epoch)
                 self.leases.assert_active(actor,lease_binding,reservation,now=now,connection=db)

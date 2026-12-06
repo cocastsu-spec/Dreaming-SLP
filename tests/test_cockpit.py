@@ -281,7 +281,7 @@ class CockpitTests(unittest.TestCase):
                 if wait:
                     barrier.wait(timeout=5)
                 return replica.reserve_selection(scope[0],"human",scope[1],(candidate,),
-                                                 expected_attempt=1,model="model",now=105,expires=108)
+                                                 expected_attempt=1,expected_run_generation=1,model="model",now=105,expires=108)
             with ThreadPoolExecutor(2) as pool:
                 all_results = list(pool.map(lambda state:reserve(state,wait=True),scopes))
             winner, = [i for i,(_,receipt) in enumerate(all_results) if receipt]
@@ -307,13 +307,13 @@ class CockpitTests(unittest.TestCase):
                 alias="alternate",expected_account_id="other-account"),now=100,started_ns=101)
             with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
                 cache.reserve_selection(actor,"human",binding,(candidate,alternate),
-                                        expected_attempt=1,model="model",now=109,expires=112)
+                                        expected_attempt=1,expected_run_generation=1,model="model",now=109,expires=112)
             preview, mode = cache.preview_observed_reservations(actor,"human",(candidate,alternate),model="model",now=109)
             self.assertEqual((preview.account,mode),("alternate","OBSERVED_ONLY"))
             self.assertEqual(dict(preview.reasons)["target"],"LEASE_UNAVAILABLE")
             third,third_binding = setup("C")
             decision, receipt = cache.reserve_selection(third,"human",third_binding,(candidate,alternate),
-                                        expected_attempt=1,model="model",now=109,expires=112)
+                                        expected_attempt=1,expected_run_generation=1,model="model",now=109,expires=112)
             self.assertEqual(dict(decision.reasons)["target"],"LEASE_UNAVAILABLE")
             self.assertEqual(decision.account,"alternate")
             self.assertIsNotNone(receipt)

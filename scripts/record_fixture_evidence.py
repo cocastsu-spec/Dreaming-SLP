@@ -21,7 +21,7 @@ DOMAIN = {
     "test_multi_run.py": ("M01-T01","M01-T04"),
     "test_kernel.py": ("M01-T02","M01-T05"),
     "test_store.py": ("M01-T03",),
-    "test_review_failover_integration.py": ("E02","E03","E04"),
+    "test_review_failover_integration.py": ("E02","E03","E04","M04-T02"),
     # M04 policy projection only: depleted primary, eligible secondary,
     # exclusions/auth reasons. No live identity, migration or native reauth.
     "test_quota_preview.py": ("M04-T01","M04-T06"),
