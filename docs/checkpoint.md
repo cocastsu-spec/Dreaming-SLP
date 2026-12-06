@@ -183,3 +183,10 @@ non-regular files before reading or writing, and rechecks the file identity
 around append and digest verification. Reading a missing artifact no longer
 recreates its directory. This covers the managed host-side artifact store;
 it does not enable native browser downloads or establish Windows UI behavior.
+
+An MCP server version change requires explicit review of grants even if the
+advertised schemas are identical. A changed catalog renders calls queued
+under that server's older revision denied; it does not cancel a call
+already sent or invalidate an unrelated server's queue. A regrant never
+replays an old operation key. This is a local policy-ledger check, not proof
+of an installed MCP integration.

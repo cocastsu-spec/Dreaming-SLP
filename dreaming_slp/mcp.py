@@ -244,10 +244,16 @@ class ToolFabric:
             db.execute("DELETE FROM mcp_tools WHERE scope=? AND server=?", (scope, server))
             for name, (digest, advertisement) in ads.items():
                 db.execute("INSERT INTO mcp_tools VALUES(?,?,?,?,?)", (scope, server, name, digest, advertisement))
+            runtime_changed = row is not None and (row["version"], row["transport"]) != (version, transport)
             db.execute("UPDATE mcp_grants SET enabled=0, revision=revision+1 WHERE scope=? AND server=? AND enabled=1"
-                       " AND NOT EXISTS (SELECT 1 FROM mcp_tools t WHERE t.scope=mcp_grants.scope"
-                       " AND t.server=mcp_grants.server AND t.name=mcp_grants.name AND t.schema=mcp_grants.schema)",
-                       (scope, server))
+                       " AND (? OR NOT EXISTS (SELECT 1 FROM mcp_tools t WHERE t.scope=mcp_grants.scope"
+                       " AND t.server=mcp_grants.server AND t.name=mcp_grants.name AND t.schema=mcp_grants.schema))",
+                       (scope, server, runtime_changed))
+            # Every queued call was bound to its old server revision. Do not
+            # leave it looking runnable or replay it after an explicit regrant.
+            db.execute("UPDATE mcp_calls SET status='denied' WHERE scope=? AND server=? "
+                       "AND status='queued' AND server_revision<>?",
+                       (scope, server, revision))
             self._audit(db, scope, actor, "catalog", server, revision)
         return tuple(ToolRef(server, n, ad[0]) for n, ad in sorted(ads.items()))
 

@@ -69,6 +69,31 @@ class ToolFabricTests(unittest.TestCase):
         self.assertIsNone(claim)
         self.assertEqual(denied["status"], "denied")
 
+    def test_server_upgrade_requires_review_even_when_schema_is_identical(self):
+        first_grant = self.grant(self.ref_b)
+        self.grant(self.ref_a)
+        queued = self.enqueue()
+        neighbor = self.fabric.enqueue(self.peer,self.scope,self.ref_a,"neighbor",self.args)
+        inflight = self.fabric.enqueue(self.peer,self.scope,self.ref_b,"inflight",self.args)
+        _, ticket = self.fabric.claim(self.peer,self.scope,inflight["callId"],self.args)
+        same, = self.fabric.register(self.lead,self.scope,"B",[self.tool()],version="1")
+        self.assertEqual(same,self.ref_b)
+        self.assertEqual(self.fabric.status(self.peer,self.scope,queued["callId"])["status"],"queued")
+        updated, = self.fabric.register(self.lead,self.scope,"B",[self.tool()],version="2")
+        self.assertEqual(updated,self.ref_b)
+        self.assertEqual([row["ref"] for row in self.fabric.discover(self.peer,self.scope)],[self.ref_a])
+        self.fabric = ToolFabric(Store(self.path), now=lambda: self.policy_time)
+        self.assertEqual(self.fabric.status(self.peer,self.scope,queued["callId"])["status"],"denied")
+        self.assertEqual(self.fabric.status(self.peer,self.scope,neighbor["callId"])["status"],"queued")
+        self.assertEqual(self.fabric.status(self.peer,self.scope,inflight["callId"])["status"],"in_flight")
+        self.fabric.finish(self.worker,self.scope,inflight["callId"],ticket,outcome="completed",result="old output")
+        with self.assertRaisesRegex(Rejected,"GRANT_DENIED"):
+            self.fabric.result(self.peer,self.scope,inflight["callId"])
+        self.assertGreater(self.grant(updated),first_grant)
+        self.assertEqual(self.enqueue()["status"],"denied")
+        fresh = self.fabric.enqueue(self.peer,self.scope,updated,"explicit-new",self.args)
+        self.assertEqual(fresh["status"],"queued")
+
     def test_disable_and_enable_fences_pending_calls(self):
         self.grant(self.ref_b)
         queued = self.enqueue()
