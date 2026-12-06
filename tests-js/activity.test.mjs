@@ -268,3 +268,23 @@ test('compose keeps ordered distinct criteria intact across pending restore and 
   const again=freezeDraft(restored,'A','22345678-1234-1234-1234-123456789abc');
   assert.deepEqual(draftFor(again,'A').pending.criteria,payload.criteria);
 });
+
+test('Task graph shows prerequisite layers and refuses a cycle instead of partial controls', () => {
+  const tasks={
+    'A-final':{dependencies:['Y-prepare','B-verify'],status:'READY'},
+    'B-verify':{dependencies:['Z-root'],status:'REVIEWING',attempt:1,history:[{attempt:1,review:{passed:true}}]},
+    'Y-prepare':{dependencies:[],status:'ACCEPTED'},
+    'Z-root':{dependencies:[],status:'ACCEPTED'},
+  };
+  const source={stream:'run/A',sequence:2,generation:1,state:{lead:'L',supervisor:'S',tasks}};
+  const view=summarizeRun(source,'A');
+  assert.deepEqual(view.taskRows.map(row=>[row.taskId,row.dependencyLevel]),[
+    ['Y-prepare',1],['Z-root',1],['B-verify',2],['A-final',3],
+  ]);
+  assert.deepEqual(view.taskRows.at(-1).waitingOn,['B-verify']);
+  assert.equal(view.taskRows.at(-1).status,'WAITING_FOR_DEPENDENCIES');
+  tasks['B-verify'].status='ACCEPTED';
+  assert.deepEqual(summarizeRun(source,'A').taskRows.at(-1).waitingOn,[]);
+  tasks['Z-root'].dependencies=['A-final'];
+  assert.throws(()=>summarizeRun(source,'A'),/INVALID_TASK_GRAPH/);
+});

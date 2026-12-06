@@ -394,7 +394,7 @@ function renderRunOverview() {
     {renderGoalStatus(view.runId)}
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
-      <Text>{row.taskId} · {row.status} · Review: {row.review}</Text>
+      <Text>Tầng phụ thuộc {row.dependencyLevel} · {row.taskId} · {row.status} · Review: {row.review}</Text>
       {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
         set(peerTools,null)

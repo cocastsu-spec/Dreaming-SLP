@@ -367,3 +367,14 @@ reports `display: missing` when that process has no visible window station,
 and `unknown` if the station cannot be queried. A `possible` result is only
 a prerequisite: it does not prove an unlocked desktop, a visible Orca window,
 or access to Orca's runtime. Record the GUI and IPC gates separately.
+
+### Task dependency layers
+
+From an authorized fixture Run, add Tasks whose IDs sort in reverse dependency
+order. With the Run selected, confirm prerequisites appear first by dependency
+layer, including parallel Tasks at the same layer. A passed review alone must
+not clear a waiting dependency: accept the prerequisite explicitly, refresh,
+and confirm only its dependents leave the waiting state. Switch to a second
+Run and check that none of the first Run's rows are present. A portable
+snapshot test covers ordering and rejecting invalid graphs, not the
+installed renderer.

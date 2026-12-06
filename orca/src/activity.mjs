@@ -88,6 +88,33 @@ export function fromKernelSnapshot(snapshot) {
   return useSnapshot(start(runId), {runId, sequence: snapshot.sequence, agents: projected});
 }
 
+function orderTaskGraph(rows) {
+  const outstanding = new Map(rows.map(row=>[row.taskId,row.dependencies.length]));
+  const dependents = new Map(rows.map(row=>[row.taskId,[]]));
+  const byId = new Map(rows.map(row=>[row.taskId,row]));
+  for (const row of rows) {
+    for (const dep of row.dependencies) dependents.get(dep).push(row.taskId);
+  }
+  let cohort=rows.filter(row=>row.dependencies.length===0).map(row=>row.taskId);
+  const ordered=[];
+  let level=1;
+  while (cohort.length) {
+    const next=[];
+    for (const id of cohort.sort()) {
+      ordered.push({...byId.get(id),dependencyLevel:level});
+      for (const successor of dependents.get(id)) {
+        const count=outstanding.get(successor)-1;
+        outstanding.set(successor,count);
+        if (count===0) next.push(successor);
+      }
+    }
+    cohort=next;
+    level++;
+  }
+  if (ordered.length!==rows.length) throw new Error('INVALID_TASK_GRAPH');
+  return ordered;
+}
+
 export function summarizeRun(snapshot, runId, previous = null) {
   if (!snapshot || snapshot.stream !== 'run/' + runId || !validSequence(snapshot.sequence) ||
       !snapshot.state?.tasks || typeof snapshot.state.tasks !== 'object' || Array.isArray(snapshot.state.tasks)) {
@@ -114,7 +141,7 @@ export function summarizeRun(snapshot, runId, previous = null) {
     return {taskId, peer: typeof task.peer === 'string' ? task.peer : null, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
-  return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows,
+  return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows:orderTaskGraph(taskRows),
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 
