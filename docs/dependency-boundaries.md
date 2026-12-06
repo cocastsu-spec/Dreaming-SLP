@@ -193,3 +193,11 @@ source or change permissions. A correction creates a new linked version
 and retains the old note, its source and its effective history. Changing
 either source, restoring the store or superseding the note invalidates a
 stale correction. New text is still untrusted data, not executable policy.
+
+The Task graph can inspect metadata for required skills with
+`DREAMING_SLP_SKILL_SCOPES`, a trusted host JSON map from exact Run IDs to
+approved registry scopes. It distinguishes pinned versions, unpinned
+defaults, revocation, missing packages and an unavailable registry. The
+panel cannot supply a registry scope, load files, invoke skills, or prove
+artifact integrity. It binds the read to the Run owner, store instance,
+sequence, generation and exact Task attempt.

@@ -64,7 +64,8 @@ export async function bridge(cfg, run, operation, body, signal) {
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment',
-    'ReadRoleProfiles':'role_profile.read','SaveRoleProfile':'role_profile.write'};
+    'ReadRoleProfiles':'role_profile.read','SaveRoleProfile':'role_profile.write',
+    'InspectTaskSkillPins':'skill.inspect_task'};
   if (!Object.hasOwn(grants, operation)) throw new Error('UNSUPPORTED');
   const realm = grants[operation].startsWith('bot.') ? 'bot/' : operation==='QuotaOverview' ? 'quota/' : 'run/';
   const stream = realm + run;
@@ -94,6 +95,18 @@ export async function bridge(cfg, run, operation, body, signal) {
       throw new Error('WORKTREE_HOST_UNCONFIGURED');
     }
     args.push('--runbox-repo',cfg.runboxRepo,'--runbox-root',cfg.runboxRoot);
+  }
+  if (operation === 'InspectTaskSkillPins') {
+    const raw = cfg.skillScopes;
+    let mapping;
+    try {
+      if (typeof raw !== 'string' || raw.length > 8192) throw new Error();
+      mapping=JSON.parse(raw);
+    } catch { throw new Error('SKILL_HOST_UNCONFIGURED'); }
+    const scope = mapping && !Array.isArray(mapping) && Object.hasOwn(mapping,run) ? mapping[run] : null;
+    if (typeof scope !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scope) || /\s/.test(scope))
+      throw new Error('SKILL_HOST_UNCONFIGURED');
+    args.push('--grant','read@'+stream,'--grant','skill.inspect@skills/'+scope,'--skill-scope',scope);
   }
   if (operation === 'ReadRoleProfiles' || operation === 'SaveRoleProfile') args.push('--grant','read@'+stream);
   if (operation === 'SaveRoleProfile' && !(body?.model === null && body?.effort === null)) {
@@ -531,6 +544,22 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const probe = await probeCodex(cfg,ctx.signal);
       return providerDiagnostics(probe, Math.floor(Date.now()/1000));
     })),
+    orca.panels.handle('dreaming.taskSkillPins', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,run,sequence,storeInstance,taskId' ||
+          typeof input.run !== 'string' || !ID.test(input.run) ||
+          typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
+          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
+          !Number.isSafeInteger(input.attempt) || input.attempt < 0 ||
+          !['generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key] > 0))
+        throw new Error('VALIDATION');
+      const {run,...body}=input;
+      const result=await bridge(cfg,run,'InspectTaskSkillPins',body,ctx.signal);
+      checkContext(ctx);
+      if (result?.run !== run || Object.keys(body).some(key=>result[key] !== body[key]) ||
+          !Array.isArray(result.skills) || result.skills.length > 16) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
     orca.panels.handle('dreaming.readRoleProfiles', async (input,ctx) => {
       checkContext(ctx);
       if (!input || Object.keys(input).join() !== 'run' || typeof input.run !== 'string' || !ID.test(input.run))
@@ -1002,6 +1031,7 @@ export default function activate(orca) {
     botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES,
     botMemoryManage: process.env.DREAMING_SLP_BOT_MEMORY_MANAGE,
     botMemoryCorrectionSource: process.env.DREAMING_SLP_BOT_MEMORY_CORRECTION_SOURCE,
+    skillScopes: process.env.DREAMING_SLP_SKILL_SCOPES,
     quotaPolicyFile: process.env.DREAMING_SLP_QUOTA_POLICY_FILE,
     expectedCodexVersion: process.env.DREAMING_SLP_CODEX_VERSION});
 }

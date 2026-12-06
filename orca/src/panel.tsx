@@ -91,6 +91,14 @@ const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đ
   INVOKE_GRANTED:'Đã cấp quyền gọi', DISCOVERY_ONLY:'Chỉ được tìm'}
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
+type SkillPinView = {run:string,taskId:string,attempt:number,generation:number,sequence:number,storeInstance:string,
+  skills:{skillId:string,state:string,version:string|null,digest:string|null,runtime:string|null}[]}
+const taskSkillPins = atom<SkillPinView | null>(null)
+const skillPinStateLabels: Record<string,string> = {
+  PINNED:'Đã ghim cho Run', UNPINNED_DEFAULT:'Có bản mặc định, Run chưa ghim',
+  NOT_INSTALLED:'Chưa cài', PACKAGE_MISSING:'Không tìm thấy package',
+  REVOKED:'Đã thu hồi', REGISTRY_UNAVAILABLE:'Chưa có registry',
+}
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
   currentUncertainOperations: AttemptOperation[] | null,
@@ -196,6 +204,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(taskSkillPins,null)
   set(roleView,null)
   set(roleDraft,null)
   set(roleProblem,'')
@@ -617,6 +626,26 @@ function renderRunOverview() {
       {row.requiredSkills === null ? <Text>Chưa xác nhận danh sách skill bắt buộc.</Text>
         : row.requiredSkills.length ? <Text>Skill bắt buộc: {row.requiredSkills.join(', ')}. Chưa xác nhận runtime đã nạp.</Text>
         : null}
+      {row.requiredSkills?.length && view.storeInstance ? <Button disabled={read(busy)}
+        onPress={() => void act(async () => {
+          if (read(selectedRun) !== view.runId || read(runOverview) !== view || !view.storeInstance) return
+          set(taskSkillPins,null)
+          try {
+            const report = await plugin.request('dreaming.taskSkillPins',{run:view.runId,taskId:row.taskId,
+              attempt:row.attempt,generation:view.generation,sequence:view.sequence,storeInstance:view.storeInstance})
+            if (read(runOverview) !== view || read(selectedRun) !== view.runId) return
+            if (report?.taskId !== row.taskId || report?.run !== view.runId ||
+                report?.storeInstance !== view.storeInstance || report?.attempt !== row.attempt ||
+                report?.generation !== view.generation || report?.sequence !== view.sequence ||
+                !Array.isArray(report.skills)) throw new Error('UNVERIFIED_SKILL_PINS')
+            set(taskSkillPins,report)
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('SKILL_HOST_UNCONFIGURED'))
+              set(status,'Host chưa cấp registry skill cho Run này.')
+            else throw error
+          }
+        })}>Xem phiên bản skill của Task</Button> : null}
+      {renderTaskSkillPins(view,row.taskId,row.attempt)}
       {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
         const revision = read(peerToolsRevision) + 1
@@ -1218,6 +1247,21 @@ function renderOrcaHostCheck() {
     {(Object.keys(orcaHostMethods) as (keyof typeof orcaHostMethods)[]).map(id =>
       <Text key={id}>{orcaHostMethods[id]}: {orcaMethodLabels[report.methods[id]]}</Text>)}
     <Text>Chỉ kiểm tra API khả dụng. Chưa xác minh runtime, quyền mở cửa sổ hay khởi chạy.</Text>
+  </Stack>
+}
+
+function renderTaskSkillPins(view: ReturnType<typeof summarizeRun>, taskId: string, attempt: number) {
+  const report = read(taskSkillPins)
+  if (!report || report.run !== view.runId || report.taskId !== taskId || report.attempt !== attempt ||
+      report.generation !== view.generation || report.sequence !== view.sequence ||
+      report.storeInstance !== view.storeInstance) return null
+  return <Stack gap="sm">
+    <Text>Bản ghi registry. Chưa kiểm tra package hoặc xác nhận runtime đã nạp.</Text>
+    {report.skills.map(row => <Stack key={row.skillId} gap="sm">
+      <Text>{row.skillId} · {skillPinStateLabels[row.state] ?? 'Chưa xác minh'}
+        {row.version ? ' · ' + row.version : ''}{row.runtime ? ' · ' + row.runtime : ''}</Text>
+      {row.digest ? <Text>SHA-256 {row.digest}</Text> : null}
+    </Stack>)}
   </Stack>
 }
 

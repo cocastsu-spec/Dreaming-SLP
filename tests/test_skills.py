@@ -282,3 +282,44 @@ class SkillTests(unittest.TestCase):
         for name in ("DOCS/other.txt","docs/CONIN$.txt","docs/AUX .txt","docs/FOLDER~1/data.txt"):
             with self.subTest(name=name),self.assertRaisesRegex(Rejected,"INVALID_SKILL_PATH"):
                 package_digest({**make_manifest(),"resources":[*self.files,name]}, {})
+
+    def test_task_pin_metadata_respects_exact_run_scope_and_does_not_read_packages(self):
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.skills import inspect_task_pins
+        first = self.put()
+        self.activate(first)
+        self.pin("r1")
+        second = self.put(make_manifest(version="1.1.0"),files={**self.files,"docs/sample.txt":b"version two"})
+        self.activate(second)
+        kernel = Kernel(self.store)
+        grants = frozenset({"CreateRun@run/r1","CreateRun@run/r2","read@run/r1","read@run/r2",
+                            "skill.inspect_task@run/r1","skill.inspect_task@run/r2","skill.inspect@skills/project"})
+        owner = Principal("owner",grants)
+        leads = Principal("lead",frozenset({"AddTask@run/r1","AddTask@run/r2","Assign@run/r1"}))
+        for run in ("r1","r2"):
+            kernel.command(owner,run,"CreateRun",{"key":"r","version":0,"generation":1,
+                           "payload":{"objective":"Fixture","lead":"lead","supervisor":"review"}})
+            kernel.command(leads,run,"AddTask",{"key":"t","version":1,"generation":1,
+                           "payload":{"taskId":"T","criteria":["fixture"],"requiredSkills":["guide","unknown"],
+                                      "contract":{"goal":"local","scope":"fixture","output":"note"}}})
+        slot = self.store.snapshot(owner,"run/r1",include_instance=True)["storeInstance"]
+        target = {"taskId":"T","attempt":0,"generation":1,"sequence":2,"storeInstance":slot}
+        with mock.patch.object(SkillRegistry,"_artifact",side_effect=AssertionError("read-only must not read bytes")):
+            one = inspect_task_pins(self.store,owner,"run/r1",self.scope,target)
+            two = inspect_task_pins(self.store,owner,"run/r2",self.scope,target)
+        self.assertEqual((one["skills"][0]["state"],one["skills"][0]["digest"]),("PINNED",first))
+        self.assertEqual((two["skills"][0]["state"],two["skills"][0]["digest"]),("UNPINNED_DEFAULT",second))
+        self.assertEqual(one["skills"][1]["state"],"NOT_INSTALLED")
+        self.assertEqual(one["skills"][0]["packageIntegrity"],"NOT_CHECKED")
+        self.assertNotIn("docs",repr(one))
+        self.registry.revoke(self.operator,self.scope,"guide",first,reason="fixture")
+        self.assertEqual(inspect_task_pins(self.store,owner,"run/r1",self.scope,target)["skills"][0]["state"],"REVOKED")
+        with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
+            inspect_task_pins(self.store,Principal("foreign",grants),"run/r1",self.scope,target)
+        kernel.command(leads,"r1","Assign",{"key":"a","version":2,"generation":1,
+                       "payload":{"taskId":"T","peer":"P","worktree":"W","reviewer":"other-reviewer"}})
+        with self.assertRaisesRegex(Rejected,"SKILL_TARGET_CHANGED"):
+            inspect_task_pins(self.store,owner,"run/r1",self.scope,target)
+        self.store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"STORE_INSTANCE_CHANGED"):
+            inspect_task_pins(self.store,owner,"run/r1",self.scope,{**target,"sequence":3,"attempt":1})

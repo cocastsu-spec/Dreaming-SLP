@@ -77,7 +77,7 @@ def _orca_launch(store, principal, run, operation, body):
     return registry.launch_ack(principal, intent)
 
 
-def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None):
+def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -180,6 +180,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     run_id = identifier(stream.removeprefix("run/"))
     if action in ORCA_LAUNCH_OPERATIONS:
         return _orca_launch(store,principal,run_id,action,body)
+    if action == "InspectTaskSkillPins":
+        from .skills import inspect_task_pins
+        return inspect_task_pins(store,principal,stream,skill_scope_host,body)
     if action in PROFILE_OPERATIONS:
         from .role_profiles import read_profiles, save_profile
         if action == "ReadRoleProfiles":
@@ -295,17 +298,19 @@ def main():
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-version")
     parser.add_argument("--memory-correction-source")
+    parser.add_argument("--skill-scope")
     parser.add_argument("--grant", action="append", default=[])
     args = parser.parse_args()
     subject = identifier(args.subject)
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus","skill.inspect_task"})) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage","memory.write"})) or
                                         (kind == "source" and action == "memory.source.read") or
-                                        (kind == "quota" and action == "quota.read")):
+                                        (kind == "quota" and action == "quota.read") or
+                                        (kind == "skills" and action == "skill.inspect")):
             parser.error("invalid host grant")
         identifier(resource)
     if args.memory_correction_source is not None:
@@ -334,7 +339,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview",*PROFILE_OPERATIONS}
+            "BotRunOverview","InspectTaskSkillPins",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -345,12 +350,14 @@ def main():
                 return None
         store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
         try:
-            result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog, memory_correction_source=args.memory_correction_source)
+            result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog, memory_correction_source=args.memory_correction_source,
+                              skill_scope_host=args.skill_scope)
         except sqlite3.Error:
             if not existing_read:
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
-                      "BOT_STORE_UNAVAILABLE" if read_operation == "BotRunOverview" else "WORKTREE_UNAVAILABLE")
+                      "BOT_STORE_UNAVAILABLE" if read_operation == "BotRunOverview" else
+                      "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None
         response = {"ok": True, "result": result}
     except Rejected as err:

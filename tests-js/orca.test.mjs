@@ -1159,3 +1159,42 @@ mem.ingest(owner,scope=scope,source_id='original',subject='Bằng chứng cũ',k
   assert.equal(old.record_id,spec.recordId);
   assert.equal((await call('botMemoryOpen',{...spec,asOf:100})).correction_confirmation,undefined);
 });
+
+test('Task skill metadata route uses only the trusted Run registry and exact store snapshot', async t=>{
+  const data=await mkdtemp(join(tmpdir(),'Dreaming Skill Pins-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const routes=new Map(), storage=new Map();
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const cfg={python,source:process.cwd(),data,skillScopes:'{}'};
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+    get:key=>storage.get(key),set:(key,value)=>storage.set(key,value),
+  }},cfg);
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const call=(op,input)=>routes.get('dreaming.'+op)(input,ctx);
+  const run=await call('create',{objective:'Task skill scope fixture'});
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Store,Principal
+from dreaming_slp.kernel import Kernel
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+run=sys.argv[2]
+owner=Principal('human',frozenset({'read@run/'+run}))
+lead=store.snapshot(owner,'run/'+run)['state']['lead']
+Kernel(store).command(Principal(lead,frozenset({'AddTask@run/'+run})),run,'AddTask',{
+ 'key':'test','version':1,'generation':1,'payload':{'taskId':'fixture','criteria':['safe'],
+ 'contract':{'goal':'local','scope':'fixture','output':'receipt'},'requiredSkills':['notes']}})
+`,data,run],{timeout:10000});
+  const snapshot=await call('snapshot',{run});
+  const args={run,taskId:'fixture',attempt:0,generation:snapshot.generation,sequence:snapshot.sequence,
+    storeInstance:snapshot.storeInstance};
+  await assert.rejects(call('taskSkillPins',args),/SKILL_HOST_UNCONFIGURED/);
+  cfg.skillScopes=JSON.stringify({[run]:'notes-scope'});
+  await assert.rejects(call('taskSkillPins',{...args,scope:'other-project'}),/VALIDATION/);
+  const report=await call('taskSkillPins',args);
+  assert.deepEqual(report.skills,[{skillId:'notes',state:'REGISTRY_UNAVAILABLE',version:null,digest:null,
+    runtime:null,packageIntegrity:'NOT_CHECKED',nativeLoad:'NOT_TESTED'}]);
+  await assert.rejects(call('taskSkillPins',{...args,attempt:1}),/SKILL_TARGET_CHANGED/);
+  await assert.rejects(call('taskSkillPins',{...args,storeInstance:'0'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
+});

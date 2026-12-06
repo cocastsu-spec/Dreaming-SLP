@@ -580,3 +580,54 @@ class SkillRegistry:
             with self.store.transaction() as db:
                 self._document_binding_graph(db, actor, binding)
             yield StagedSkill(binding,root,root/binding.digest/binding.entry,dependencies)
+
+
+def inspect_task_pins(store, actor, stream, scope, target):
+    """Owner-only view of exact saved Task pins, with no package payloads."""
+    if set(target) != {"taskId","attempt","generation","sequence","storeInstance"}:
+        raise Rejected("VALIDATION")
+    from .kernel import identifier
+    task_id = identifier(target["taskId"])
+    run = identifier(stream.removeprefix("run/"))
+    store._authorize(actor,"skill.inspect_task",stream)
+    if scope is None:
+        raise Rejected("SKILL_HOST_UNCONFIGURED")
+    store._authorize(actor,"skill.inspect","skills/" + _name(scope))
+    if (not _valid(re.compile(r"[a-f0-9]{32}\Z"),target["storeInstance"])
+            or any(type(target[k]) is not int or target[k] < 0 for k in ("attempt","generation","sequence"))):
+        raise Rejected("VALIDATION")
+
+    with store.read_snapshot() as db:
+        snap = store.snapshot(actor,stream,include_instance=True,connection=db,owner_only=True)
+        if snap["storeInstance"] != target["storeInstance"]:
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        task = snap["state"].get("tasks",{}).get(task_id)
+        if task is None:
+            raise Rejected("NOT_FOUND")
+        if ((snap["sequence"],snap["generation"],task.get("attempt")) !=
+                (target["sequence"],target["generation"],target["attempt"])):
+            raise Rejected("SKILL_TARGET_CHANGED")
+        required = task.get("requiredSkills")
+        if required is None:
+            raise Rejected("SKILL_REQUIREMENTS_UNVERIFIED")
+        _list(required,_name,16)
+        count = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                              AND name IN ('skill_versions','skill_pins','skill_active')""").fetchone()[0]
+        result = []
+        for skill in required:
+            item = {"skillId":skill,"state":"REGISTRY_UNAVAILABLE","version":None,"digest":None,
+                    "runtime":None,"packageIntegrity":"NOT_CHECKED","nativeLoad":"NOT_TESTED"}
+            if count == 3:
+                pin = db.execute("SELECT digest,runtime FROM skill_pins WHERE scope=? AND run=? AND skill=?",
+                                 (scope,run,skill)).fetchone()
+                digest = pin["digest"] if pin else SkillRegistry._active(db,scope,skill)
+                item["state"] = "NOT_INSTALLED" if digest is None else "PACKAGE_MISSING"
+                if _valid(_DIGEST,digest):
+                    row = db.execute("""SELECT version,revoked FROM skill_versions
+                                         WHERE scope=? AND skill=? AND digest=?""", (scope,skill,digest)).fetchone()
+                    if row is not None and _valid(_VERSION,row["version"]) and len(row["version"]) <= 64:
+                        item.update(version=row["version"],digest=digest,
+                                    runtime=pin["runtime"] if pin and _valid(_NAME,pin["runtime"]) else None,
+                                    state="REVOKED" if row["revoked"] else "PINNED" if pin else "UNPINNED_DEFAULT")
+            result.append(item)
+        return {**target,"run":run,"skills":result}
