@@ -134,3 +134,12 @@ Runbox allocation keys reject reserved Windows device names on both platforms
 before calling Git. The allocation directory must not be a file or reparse
 point. Linux tests cover the rejection and an injected reparse attribute;
 they do not establish Windows junction handling in the installed product.
+
+The portable CI matrix exports a sanitized JSON receipt from each Linux and
+Windows job after its tests and staging checks. The comparison job downloads both
+receipts from that workflow run, reconstructs them against the same clean candidate,
+and publishes `slp-fixture-comparison` for 14 days. A discrepancy or a skipped
+fixture is visible in the artifact; a successful comparison means the packet was
+valid, not that every fixture matched or passed. A missing input or wrong candidate
+fails the comparison job. The workflow neither installs Orca Desktop nor promotes
+installed acceptance rows.

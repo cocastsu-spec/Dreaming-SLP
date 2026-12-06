@@ -10,6 +10,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -85,3 +87,55 @@ jobs:
               $receipt.cleanOrcaInstall -cne 'NOT_RUN' -or $receipt.stageCleanup -cne 'REMOVED') {
             throw 'The offline check did not prove pre-execution digest rejection.'
           }
+
+      - name: Export sanitized fixture observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m scripts.record_fixture_evidence |
+            python -m scripts.export_acceptance --fixtures-stdin > "$RUNNER_TEMP/slp-fixtures.json"
+
+      - name: Store fixture export
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-fixtures-${{ runner.os }}
+          path: ${{ runner.temp }}/slp-fixtures.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  fixture-comparison:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Retrieve both fixture exports from this run
+        uses: actions/download-artifact@v5
+        with:
+          pattern: slp-fixtures-*
+          path: ${{ runner.temp }}/slp-exports
+      - name: Compare the exact candidate without certifying installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            printf '['
+            cat "$RUNNER_TEMP/slp-exports/slp-fixtures-Linux/slp-fixtures.json"
+            printf ','
+            cat "$RUNNER_TEMP/slp-exports/slp-fixtures-Windows/slp-fixtures.json"
+            printf ']\n'
+          } | python -m scripts.compare_fixture_platforms > "$RUNNER_TEMP/slp-fixture-comparison.json"
+
+      - name: Store the comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-fixture-comparison
+          path: ${{ runner.temp }}/slp-fixture-comparison.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
