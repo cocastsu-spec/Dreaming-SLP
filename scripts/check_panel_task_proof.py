@@ -7,7 +7,7 @@ MAX_PACKET = 4 * 1024 * 1024
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 SHA = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 FIELDS = ("goal", "scope", "output", "criteria", "paths")
-ACTION_COUNT = 7  # select Run, fill five fields, submit
+BASE_ACTION_COUNT = 5  # select Run, fill goal/scope/output, submit
 
 
 class ProofError(ValueError):
@@ -29,15 +29,23 @@ def check(packet):
     require(isinstance(shot, dict) and "scenario" not in shot and shot.get("replay", False) is False and
             shot.get("settled") is True and shot.get("restored") is True and shot.get("errors") == [] and
             type(shot.get("pendingRequests")) is int and shot["pendingRequests"] == 0, "SHOT_NOT_SETTLED")
-    actions = shot.get("actions")
-    require(isinstance(actions, list) and len(actions) == ACTION_COUNT and
-            all(isinstance(action, dict) and action.get("ok") is True and not action.get("error")
-                for action in actions), "SHOT_ACTIONS")
     expected = packet["expected"]
     require(isinstance(expected, dict) and set(expected) == set(FIELDS) and
-            all(isinstance(expected.get(k), str) and expected[k].strip() for k in FIELDS[:3]) and
-            all(isinstance(expected[k], list) and len(expected[k]) == 1 and
-                isinstance(expected[k][0], str) and expected[k][0].strip() for k in FIELDS[3:]), "EXPECTED_PAYLOAD")
+            all(isinstance(expected[k], str) and expected[k].strip() and len(expected[k]) <= 4096
+                for k in FIELDS[:3]), "EXPECTED_PAYLOAD")
+    criteria, paths = expected["criteria"], expected["paths"]
+    require(isinstance(criteria, list) and 1 <= len(criteria) <= 100 and
+            all(isinstance(value, str) and value.strip() and len(value) <= 512 for value in criteria) and
+            len(set(criteria)) == len(criteria) and isinstance(paths, list) and len(paths) <= 16 and
+            all(isinstance(value, str) and value.strip() and len(value) <= 1024 and
+                all(ord(char) >= 32 for char in value) for value in paths), "EXPECTED_PAYLOAD")
+    # One typed input per row. Each row after the first also requires an
+    # explicit add action. Edits/removals require a separate manual check.
+    action_count = BASE_ACTION_COUNT + len(criteria) + len(paths) + len(criteria) - 1 + max(0,len(paths) - 1)
+    actions = shot.get("actions")
+    require(isinstance(actions, list) and len(actions) == action_count and
+            all(isinstance(action, dict) and action.get("ok") is True and not action.get("error")
+                for action in actions), "SHOT_ACTIONS")
 
     def snapshot(value):
         require(isinstance(value, dict) and value.get("stream") == "run/" + run and

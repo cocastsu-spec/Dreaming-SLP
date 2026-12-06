@@ -51,6 +51,36 @@ class PanelProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ProofError, "REQUEST_MISMATCH"):
             check(data)
 
+    def test_multiple_criteria_and_attachments_require_exact_order_and_action_budget(self):
+        data = packet()
+        data["expected"]["criteria"] = ["Giữ dấu", "Kiểm tra đầu ra", "Giữ bản gốc"]
+        data["expected"]["paths"] = [r"D:\Dự án thử\đầu vào.md", "/tmp/đầu ra.md"]
+        for row in (next(iter(data["after"]["state"]["taskRequests"].values())), data["lead"]["request"]):
+            row.update(data["expected"])
+        data["shot"]["actions"] = [{"ok":True}] * 13
+        receipt = check(data)
+        self.assertEqual(receipt["status"], "CONSISTENT")
+        self.assertNotIn("Giữ dấu", repr(receipt))
+        self.assertFalse(receipt["releaseReady"])
+        data["shot"]["actions"].pop()
+        with self.assertRaisesRegex(ProofError, "SHOT_ACTIONS"):
+            check(data)
+        data["shot"]["actions"].append({"ok":True})
+        data["lead"]["request"]["criteria"] = list(reversed(data["expected"]["criteria"]))
+        with self.assertRaisesRegex(ProofError, "LEAD_MISMATCH"):
+            check(data)
+        data["expected"]["criteria"] = ["duplicate", "duplicate"]
+        with self.assertRaisesRegex(ProofError, "EXPECTED_PAYLOAD"):
+            check(data)
+
+    def test_optional_attachments_can_be_omitted(self):
+        data = packet()
+        data["expected"]["paths"] = []
+        next(iter(data["after"]["state"]["taskRequests"].values()))["paths"] = []
+        data["lead"]["request"]["paths"] = []
+        data["shot"]["actions"].pop()
+        self.assertEqual(check(data)["status"], "CONSISTENT")
+
     def test_cli_rejects_duplicate_fields_without_returning_private_data(self):
         out = subprocess.run([sys.executable, "scripts/check_panel_task_proof.py"],
                              input=b'{"path": "private-token", "path": null}', capture_output=True)

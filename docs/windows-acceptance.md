@@ -61,8 +61,11 @@ After the shot, read the exact Run snapshot again and the exact request through 
 
 In a separate disposable Run, use `Thêm đường dẫn` to enter multiple
 references with spaces and Vietnamese text, then remove one middle row.
-Compare the complete ordered literal list in Lead's inbox. The single-path
-evidence checker above is not the action checker for these extra UI steps.
+Compare the complete ordered literal list in Lead's inbox. To use the evidence checker for multiple untouched rows, log one add action
+per row after the first and one fill per retained row; leave the first path
+untouched if supplying no attachments. Run any edit/remove journey separately:
+the checker expects the direct compose-and-submit sequence and does not prove
+which controls were clicked.
 Also add distinct **Tiêu chí** rows, remove a middle row, and verify the Lead
 inbox and the approved Task preserve the remaining order. Check that an empty
 or duplicate criterion cannot be submitted, and that a pending draft keeps
