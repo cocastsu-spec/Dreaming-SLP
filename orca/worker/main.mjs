@@ -454,7 +454,13 @@ export function register(orca, cfg) {
       const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
-          !Array.isArray(result.events) ||
+          !Array.isArray(result.events) || result.events.some(row => !row ||
+            (Object.hasOwn(row,'loadedSkills') && (row.event !== 'ConfirmNativeBinding' ||
+              !Array.isArray(row.loadedSkills) || !row.loadedSkills.length || row.loadedSkills.length > 16 ||
+              row.loadedSkills.some(skill => !skill || Object.keys(skill).sort().join() !== 'digest,id' ||
+                typeof skill.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(skill.id) ||
+                typeof skill.digest !== 'string' || !/^[a-f0-9]{64}$/.test(skill.digest)) ||
+              new Set(row.loadedSkills.map(skill => skill.id)).size !== row.loadedSkills.length))) ||
           (operations !== null && (!Array.isArray(operations) || operations.length > 3 ||
            operations.some(value => !['launch','revise','stop-peer'].includes(value)) ||
            new Set(operations).size !== operations.length))) throw new Error('INVALID_BRIDGE_RESPONSE');

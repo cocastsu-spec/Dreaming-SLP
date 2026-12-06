@@ -469,6 +469,10 @@ class DispatcherTests(unittest.TestCase):
 
         result=dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
         self.assertEqual(result["status"],"applied")
+        view = Kernel(Store(self.store.path)).attempt_timeline(self.host, "R", {"taskId":"with-skill", "attempt":1})
+        binding = next(event for event in view["events"] if event["event"] == "ConfirmNativeBinding")
+        self.assertEqual(binding["loadedSkills"], [{"id":"docs-guide", "digest":digest}])
+        self.assertEqual(set(binding), {"event","sequence","generation","loadedSkills"})
 
     def test_required_skill_readback_without_digest_is_uncertain(self):
         self.prepare_required_skill_task()
@@ -478,6 +482,9 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(result["status"],"uncertain")
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["with-skill"]
         self.assertIsNone(task["binding"])
+        view = self.kernel.attempt_timeline(self.host, "R", {"taskId":"with-skill", "attempt":1})
+        self.assertEqual(view["currentUncertainOperations"], ["launch"])
+        self.assertFalse(any("loadedSkills" in event for event in view["events"]))
 
     def test_blocked_skill_does_not_starve_independent_assignments(self):
         from dataclasses import replace

@@ -168,7 +168,9 @@ class Dispatcher:
                 receipt=self.kernel.command(host,run,"ConfirmNativeBinding",{
                     "key":"native-"+claim.effect_id,"version":aggregate["version"],"generation":claim.generation,
                     "payload":{"taskId":claim.payload["taskId"],"peer":native.peer,"worktree":native.worktree,
-                               "provider":native.provider,"thread":native.thread,"attempt":claim.payload["attempt"]},
+                               "provider":native.provider,"thread":native.thread,"attempt":claim.payload["attempt"],
+                               **({"loadedSkills":[{"id":name,"digest":value} for name,value in required_skills]}
+                                  if required_skills else {})},
                 },connection=db)
                 if any(field is not None for field in (native.host,native.adapter,native.agent)):
                     self.native.bind(host,NativeTarget(

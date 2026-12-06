@@ -165,6 +165,8 @@ class Kernel:
             item = {"event":event["event"],"sequence":body["sequence"],"generation":body["generation"]}
             if event["event"]=="Review":
                 item["passed"] = body["data"]["passed"]
+            if event["event"]=="ConfirmNativeBinding" and "loadedSkills" in body["data"]:
+                item["loadedSkills"] = body["data"]["loadedSkills"]
             projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
@@ -271,7 +273,7 @@ class Kernel:
                 raise Rejected("STOPPED")
             if name == "ConfirmNativeBinding" and connection is None:
                 tid = identifier(payload.get("taskId"))
-                if state.get("tasks",{}).get(tid,{}).get("requiredSkills"):
+                if "loadedSkills" in payload or state.get("tasks",{}).get(tid,{}).get("requiredSkills"):
                     raise Rejected("REQUIRED_SKILL_DISPATCH_ONLY")
             if name == "RequestTask":
                 if principal.subject != state["createdBy"]:
@@ -556,8 +558,18 @@ class Kernel:
             raise Rejected("BINDING_MISMATCH")
         if task["binding"] is not None and task["binding"] != binding:
             raise Rejected("NATIVE_THREAD_MISMATCH")
+        required = task.get("requiredSkills", [])
+        loaded = p.get("loadedSkills", [])
+        if not isinstance(loaded, list) or len(loaded) != len(required) or any(
+            not isinstance(item, dict) or set(item) != {"id", "digest"} or item["id"] != skill
+            for item, skill in zip(loaded, required)
+        ):
+            raise Rejected("SKILL_LOAD_READBACK_UNVERIFIED")
+        if loaded:
+            loaded = [{"id":item["id"], "digest":digest(item["digest"])} for item in loaded]
         task.update(binding=binding, status="IN_PROGRESS")
-        return state, {"taskId": tid, "attempt": task["attempt"]}, None, False
+        return state, {"taskId": tid, "attempt": task["attempt"],
+                       **({"loadedSkills":loaded} if loaded else {})}, None, False
 
     def _handback(self, actor, state, p):
         tid, task = self._task(state, p, {"IN_PROGRESS"})

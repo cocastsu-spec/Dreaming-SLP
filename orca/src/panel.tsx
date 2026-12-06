@@ -581,10 +581,14 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
       {current.attempt === latest && current.currentUncertainOperations?.length
         ? <Text>Lần đọc gần nhất chưa xác minh được: {current.currentUncertainOperations.map(
           operation => attemptOperationLabels[operation]).join(', ')}. Hệ thống không tự gửi lại.</Text> : null}
-      {current.events.map(row => <Text key={row.sequence}>
-        #{row.sequence} · {attemptLabels[row.event] ?? row.event}
-        {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}
-      </Text>)}
+      {current.events.map(row => <Stack key={row.sequence} gap="sm">
+        <Text>#{row.sequence} · {attemptLabels[row.event] ?? row.event}
+          {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}</Text>
+        {row.event === 'ConfirmNativeBinding' && row.loadedSkills?.length
+          ? <Text>Skill adapter báo đã nạp lúc đó: {row.loadedSkills.map(
+            (skill:{id:string,digest:string}) => skill.id + ' · SHA-256 ' + skill.digest).join(', ')}</Text>
+          : null}
+      </Stack>)}
       {current.legacyUnattributed ? <Text>Bản ghi cũ chưa xác định được lần làm: {current.legacyUnattributed}</Text> : null}
       {current.migrationOutcomes && Object.values(current.migrationOutcomes).some(n => n>0) ? <Stack gap="sm">
         <Text>Chuyển tài khoản đã ghi nhận: cùng phiên {current.migrationOutcomes.native},

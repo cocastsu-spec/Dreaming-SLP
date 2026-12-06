@@ -235,3 +235,9 @@ before dispatch. This is a declaration, not a loaded digest, capability
 selection, or proof of a native load. Absent or malformed declarations
 display as unverified rather than as an empty list. The native dispatcher
 still verifies installed pins and reports mismatches separately.
+
+Successful dispatch saves the exact matched skill IDs and SHA-256 digests with
+the attempt's native-binding event, in the same transaction that settles the
+effect. The attempt timeline labels these as the adapter's historical readback,
+not a current entitlement or a fresh provider check. Unconfirmed dispatch and
+older events without recorded digests do not acquire proof retroactively.
