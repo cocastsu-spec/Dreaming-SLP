@@ -72,9 +72,21 @@ class Kernel:
         """Project Kernel task status without attaching to the provider or exposing its transcript."""
         stream = "run/" + identifier(run_id)
         self.store._authorize(principal,"SupervisorOverview",stream)
-        if not isinstance(options,dict) or not set(options)<={"taskId"}:
+        if not isinstance(options,dict) or not set(options)<={"taskId","cursor","limit"}:
             raise Rejected("VALIDATION")
         selected = identifier(options["taskId"]) if "taskId" in options else None
+        if selected is not None and set(options) != {"taskId"}:
+            raise Rejected("VALIDATION")
+        limit = options.get("limit",40)
+        if type(limit) is not int or not 1 <= limit <= 80:
+            raise Rejected("VALIDATION")
+        cursor = options.get("cursor")
+        if "cursor" in options and (not isinstance(cursor,dict) or set(cursor)!={"after","revision"}):
+            raise Rejected("VALIDATION")
+        if cursor is not None:
+            after,revision = identifier(cursor["after"]),digest(cursor["revision"])
+        else:
+            after,revision = None,None
         with self.store.transaction() as db:
             row=db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?", (stream,)).fetchone()
             if not row:
@@ -85,8 +97,15 @@ class Kernel:
             tasks=state.get("tasks",{})
             if selected is not None and selected not in tasks:
                 raise Rejected("NOT_FOUND")
+            # Tie pagination to the same actor, Run, generation and physical
+            # store instance. The cursor is a consistency token, not a grant.
+            stamp = sha256(canonical([self.store.instance(db),stream,principal.subject,
+                                      row["version"],row["generation"]]).encode("utf-8")).hexdigest()
+            if after is not None and (revision != stamp or after not in tasks):
+                raise Rejected("STALE_SUPERVISOR_OVERVIEW")
+            keys = sorted(task for task in tasks if after is None or task > after) if selected is None else [selected]
             rows=[]
-            for task_id in sorted(tasks if selected is None else [selected]):
+            for task_id in keys[:limit]:
                 task=tasks[task_id]
                 latest=task["history"][-1] if task["history"] else {}
                 review=latest.get("review") if latest.get("attempt")==task["attempt"] else None
@@ -95,7 +114,9 @@ class Kernel:
                              "reviewPassed":None if review is None else review["passed"]})
             stop=state.get("stopReceipt")
             return {"run":run_id,"sequence":row["version"],"generation":row["generation"],
-                    "lead":state["lead"],"tasks":rows,"completed":state["completed"],
+                    "lead":state["lead"],"tasks":rows,"taskCount":len(tasks),
+                    "nextCursor":{"after":keys[limit-1],"revision":stamp} if len(keys)>limit else None,
+                    "completed":state["completed"],
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 

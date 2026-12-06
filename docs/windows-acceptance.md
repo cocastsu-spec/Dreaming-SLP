@@ -385,3 +385,13 @@ then try adding an ancestor-to-descendant edge that would create a cycle, a
 prerequisite from a different Run, and an edit after assignment. Each rejected
 operation must leave the graph and dispatch queue unchanged. This command
 does not allow a Human panel to act as Lead.
+
+### Supervisor Task overview pages
+
+The trusted assigned Supervisor can request up to 80 Task summaries per
+page (40 by default). Pass the exact `nextCursor` back to
+`SupervisorOverview`; do not build one from the newest selected Run.
+After a change, restore, or switch to another Run, discard stale pages
+and read the first page again. Exact single-Task diagnostics still take
+`taskId` only; the list does not read native provider transcripts or infer
+connectivity.

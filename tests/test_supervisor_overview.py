@@ -65,3 +65,32 @@ class SupervisorOverviewTest(unittest.TestCase):
         row=self.read(self.observer,taskId="T")["tasks"][0]
         self.assertEqual(row["attempt"],2)
         self.assertIsNone(row["reviewPassed"])
+
+    def test_pages_never_mix_runs_snapshots_or_restored_instance(self):
+        for version, task_id in enumerate(("A1","A2","A3"),4):
+            self.send("A","lead","AddTask",version,taskId=task_id,criteria=["check"],
+                      contract={"goal":"private-new","scope":"fixture","output":"receipt"})
+        first=self.read(self.observer,limit=2)
+        self.assertEqual(first["taskCount"],4)
+        self.assertEqual([row["taskId"] for row in first["tasks"]],["A1","A2"])
+        cursor=first["nextCursor"]
+        second=self.read(self.observer,limit=2,cursor=cursor)
+        self.assertEqual([row["taskId"] for row in second["tasks"]],["A3","T"])
+        self.assertIsNone(second["nextCursor"])
+        self.assertEqual(second["sequence"],first["sequence"])
+        self.assertNotIn("private",json.dumps(second))
+        other=Principal("supervisorB",frozenset({"SupervisorOverview@run/B"}))
+        with self.assertRaisesRegex(Rejected,"^STALE_SUPERVISOR_OVERVIEW$"):
+            self.read(other,"B",cursor=cursor)
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            self.read(self.observer,taskId="T",cursor=cursor)
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            self.read(self.observer,limit=81)
+        self.send("A","lead","SetTaskDependencies",7,taskId="A2",dependencies=["A1"])
+        with self.assertRaisesRegex(Rejected,"^STALE_SUPERVISOR_OVERVIEW$"):
+            self.read(self.observer,cursor=cursor)
+        newest=self.read(self.observer,limit=1)["nextCursor"]
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"^STALE_SUPERVISOR_OVERVIEW$"):
+            self.read(self.observer,cursor=newest)
+        self.assertEqual(self.read(self.observer,taskId="T")["tasks"][0]["taskId"],"T")
