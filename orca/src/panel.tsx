@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -33,6 +33,9 @@ const orcaMethodLabels = {EXPOSED:'có trong API', NOT_EXPOSED:'worker không th
 const selectedRun = atom<string | null>(null)
 const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
+const retiredStores = atom(new Set<string>())
+const activeStore = atom<string | null>(null)
+const taskRecoveryBlocked = atom(false)
 const timeline = atom(emptyTimeline(null))
 const activity = atom<ReturnType<typeof activityRows>>([])
 const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', attention:'Peer cần chú ý'} as const
@@ -40,7 +43,7 @@ type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
-type RunReceipt = {runId: string, sequence: number, observedAt: number, tasks: number, accepted: number}
+type RunReceipt = {runId: string, storeInstance: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
@@ -141,6 +144,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(taskRecoveryBlocked,false)
   set(stopPeerDraft,null)
   set(lastRunReceipt, null)
   set(offlineRun, null)
@@ -175,19 +179,28 @@ async function selectRun(run: string) {
   set(worktreeRetention, null)
   // Migration observations can change without a new Kernel event or generation.
   set(attemptTimeline, null)
-  let snapshot
-  let overview
+  const previous = read(lastRunReceipt)
+  const oldStore = read(activeStore)
+  let loaded
   try {
-    snapshot = await plugin.request('dreaming.snapshot', {run})
-    overview = summarizeRun(snapshot, run, read(lastRunReceipt))
+    loaded = await loadRunSelection(run,previous ?? {storeInstance:oldStore},read(retiredStores),
+      () => plugin.request('dreaming.snapshot',{run}))
   } catch (err) {
     dropLiveRun(run,err)
     throw err
   }
+  const {snapshot,overview,rotated} = loaded
+  if (rotated && oldStore) {
+    set(retiredStores,new Set(read(retiredStores)).add(oldStore))
+    clearRunSelection()
+  }
+  const storeInstance = overview.storeInstance
+  if (!storeInstance) throw new Error('STORE_INSTANCE_UNVERIFIED')
+  set(activeStore,storeInstance)
   set(offlineRun,null)
   set(peerTools,null)
   set(revokeToolDraft,null)
-  set(lastRunReceipt,{runId:run,sequence:snapshot.sequence,observedAt:Date.now(),
+  set(lastRunReceipt,{runId:run,storeInstance,sequence:snapshot.sequence,observedAt:Date.now(),
     tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
   if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   const changes = read(worktreeChanges)
@@ -198,31 +211,36 @@ async function selectRun(run: string) {
   set(timeline, observeTimelineHead(read(timeline), run, snapshot.sequence))
   set(selectedRun, run)
   set(runOverview, overview)
-  const pending = draftFor(read(taskDrafts), run).pending
+  const draftKey = storeInstance + ":" + run
+  const pending = draftFor(read(taskDrafts), draftKey).pending
   if (pending && Object.hasOwn(snapshot.state.taskRequests ?? {}, pending.requestId)) {
-    set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
+    set(taskDrafts, ackDraft(read(taskDrafts), draftKey, pending.requestId))
   }
   // The worker's private submission journal survives renderer and worker restarts.
   // A missing advisory read never clears an unresolved local payload.
+  set(taskRecoveryBlocked,false)
   try {
     const recovery = pending
-      ? await plugin.request('dreaming.pendingTaskRequest',{run,requestId:pending.requestId})
+      ? await plugin.request('dreaming.pendingTaskRequest',{run,storeInstance,requestId:pending.requestId})
       : null
     if (pending && recovery?.cancelledRequestId === pending.requestId)
-      set(taskDrafts,unlockDraft(read(taskDrafts),run,pending.requestId))
-    const saved = pending ? recovery?.pending : await plugin.request('dreaming.pendingTaskRequest',{run})
-    if (saved) set(taskDrafts,restorePendingDraft(read(taskDrafts),run,saved))
+      set(taskDrafts,unlockDraft(read(taskDrafts),draftKey,pending.requestId))
+    const saved = pending ? recovery?.pending : await plugin.request('dreaming.pendingTaskRequest',{run,storeInstance})
+    if (saved) set(taskDrafts,restorePendingDraft(read(taskDrafts),draftKey,saved,run))
     else if (pending && (snapshot.state.stopped || snapshot.state.completed ||
         Object.keys(snapshot.state.taskRequests ?? {}).length >= 500)) {
-      set(taskDrafts,ackDraft(read(taskDrafts),run,pending.requestId))
+      set(taskDrafts,ackDraft(read(taskDrafts),draftKey,pending.requestId))
     }
-  } catch { /* Snapshot still renders; a retry is fenced by the worker. */ }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') set(taskRecoveryBlocked,true)
+  }
   set(requests, Object.entries(snapshot.state.taskRequests ?? {}).map(([requestId, row]) => {
     const item = row as {status: string, goal: string}
     return {requestId, status: item.status, goal: item.goal}
   }))
   set(activity, activityRows(fromKernelSnapshot(snapshot), Date.now(), {reducedMotion: true}))
-  set(status, snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
+  set(status, rotated ? 'Đã mở dữ liệu vừa khôi phục. Không gửi lại yêu cầu từ bản trước.' :
+    snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
 }
 async function refresh() {
   let result
@@ -980,17 +998,21 @@ function renderOrcaHostCheck() {
 
 function renderTaskRequest() {
   const run = read(selectedRun)
-  if (!run) return null
-  const draft = draftFor(read(taskDrafts), run)
-  const canEdit = () => read(selectedRun) === run && !read(busy)
+  const storeInstance = read(runOverview)?.storeInstance
+  if (!run || !storeInstance) return null
+  if (read(taskRecoveryBlocked)) return <Text>Chưa thể đối soát yêu cầu Task từ dữ liệu trước. Không tự gửi lại.</Text>
+  const draftKey = storeInstance + ":" + run
+  const draft = draftFor(read(taskDrafts), draftKey)
+  const sameSelection = () => read(selectedRun) === run && read(runOverview)?.storeInstance === storeInstance
+  const canEdit = () => sameSelection() && !read(busy)
   const edit = (field: string, value: string) => {
-    if (canEdit()) set(taskDrafts, editDraft(read(taskDrafts), run, field, value))
+    if (canEdit()) set(taskDrafts, editDraft(read(taskDrafts), draftKey, field, value))
   }
   const pathAction = (action: string, id?: number, value?: string) => {
-    if (canEdit()) set(taskDrafts, changePath(read(taskDrafts), run, action, id, value))
+    if (canEdit()) set(taskDrafts, changePath(read(taskDrafts), draftKey, action, id, value))
   }
   const criterionAction = (action: string, id?: number, value?: string) => {
-    if (canEdit()) set(taskDrafts,changeCriterion(read(taskDrafts),run,action,id,value))
+    if (canEdit()) set(taskDrafts,changeCriterion(read(taskDrafts),draftKey,action,id,value))
   }
   return <Stack gap="sm">
     <Heading>Gửi yêu cầu Task cho Lead</Heading>
@@ -1018,11 +1040,11 @@ function renderTaskRequest() {
     {draft.pending ? <Text>Đang chờ xác nhận. Gửi lại sẽ dùng đúng yêu cầu đã lưu của Run này.</Text> : null}
     {draft.pending ? <Button disabled={read(busy)} onPress={() => void act(async () => {
       const key = draft.pending.requestId
-      if (read(selectedRun) !== run || draftFor(read(taskDrafts),run).pending?.requestId !== key) return
+      if (!sameSelection() || draftFor(read(taskDrafts),draftKey).pending?.requestId !== key) return
       try {
-        const receipt = await plugin.request('dreaming.cancelTaskRequest',{run,requestId:key})
+        const receipt = await plugin.request('dreaming.cancelTaskRequest',{run,storeInstance,requestId:key})
         if (receipt.requestId !== key || receipt.status !== 'CANCELLED') throw new Error('UNVERIFIED_CANCELLATION')
-        set(taskDrafts,unlockDraft(read(taskDrafts),run,key))
+        set(taskDrafts,unlockDraft(read(taskDrafts),draftKey,key))
         set(status,'Đã bỏ lượt gửi chưa tới Lead. Nội dung vẫn còn để sửa.')
       } catch (err) {
         if (!(err instanceof Error) || err.message !== 'TASK_ALREADY_SUBMITTED') throw err
@@ -1032,17 +1054,17 @@ function renderTaskRequest() {
     })}>Bỏ lượt gửi và sửa bản nháp</Button> : null}
     <Button disabled={read(busy) || (!draft.pending && !draftReady(draft))}
       onPress={() => void act(async () => {
-        if (read(selectedRun) !== run) return
-        if (!draftFor(read(taskDrafts), run).pending) {
+        if (!sameSelection()) return
+        if (!draftFor(read(taskDrafts), draftKey).pending) {
           const requestId = await plugin.request('dreaming.requestTaskId', {})
-          if (read(selectedRun) !== run) return
-          set(taskDrafts, freezeDraft(read(taskDrafts), run, requestId))
+          if (!sameSelection()) return
+          set(taskDrafts, freezeDraft(read(taskDrafts), draftKey, requestId,run))
         }
-        const pending = draftFor(read(taskDrafts), run).pending
+        const pending = draftFor(read(taskDrafts), draftKey).pending
         if (!pending || pending.run !== run) return
-        const reply = await plugin.request('dreaming.requestTask', pending)
+        const reply = await plugin.request('dreaming.requestTask', {...pending,storeInstance})
         if (reply.requestId !== pending.requestId) throw new Error('UNVERIFIED_REQUEST')
-        set(taskDrafts, ackDraft(read(taskDrafts), run, pending.requestId))
+        set(taskDrafts, ackDraft(read(taskDrafts), draftKey, pending.requestId))
         await selectRun(run)
         set(status, 'Đã gửi yêu cầu. Chờ Lead duyệt; chưa giao Peer.')
       })}>{draft.pending ? 'Gửi lại đúng yêu cầu' : 'Gửi cho Lead'}</Button>

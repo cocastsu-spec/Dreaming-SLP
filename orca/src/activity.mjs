@@ -124,6 +124,8 @@ export function summarizeRun(snapshot, runId, previous = null) {
       !snapshot.state?.tasks || typeof snapshot.state.tasks !== 'object' || Array.isArray(snapshot.state.tasks)) {
     throw new Error('RUN_SCOPE_MISMATCH');
   }
+  if (verifiedInstance(previous?.storeInstance) &&
+      snapshot.storeInstance !== previous.storeInstance) throw new Error('STORE_INSTANCE_CHANGED');
   if (previous?.runId === runId && snapshot.sequence < previous.sequence) {
     throw new Error('RUN_SNAPSHOT_STALE');
   }
@@ -155,10 +157,27 @@ export function summarizeRun(snapshot, runId, previous = null) {
     status: stopped === true ? 'STOP_FENCED' : completed === true ? 'COMPLETED' : 'OPEN'};
 }
 
+/** Only a fresh selection may adopt a replacement database; projections may not. */
+export async function loadRunSelection(runId, previous, retired, readSnapshot) {
+  let snapshot = await readSnapshot();
+  let overview = summarizeRun(snapshot,runId);
+  if (!overview.storeInstance || retired.has(overview.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
+  const rotated = !!verifiedInstance(previous?.storeInstance) && previous.storeInstance !== overview.storeInstance;
+  if (rotated) {
+    // A delayed response must not reset the UI or unlock a stale cursor. Require
+    // a second read of the new token at a nonregressing sequence.
+    snapshot = await readSnapshot();
+    overview = summarizeRun(snapshot,runId,overview);
+  } else {
+    overview = summarizeRun(snapshot,runId,previous);
+  }
+  return {snapshot,overview,rotated};
+}
+
 /** Keep a noninteractive, content-free receipt only for a known transport interruption. */
 export function staleRunReceipt(receipt, requestedRun, error) {
   if (!receipt || receipt.runId !== requestedRun ||
-      !['BRIDGE_UNAVAILABLE','OUTCOME_UNCERTAIN','RUN_SNAPSHOT_STALE'].includes(error?.message)) return null;
+      !['BRIDGE_UNAVAILABLE','OUTCOME_UNCERTAIN','RUN_SNAPSHOT_STALE','STORE_INSTANCE_CHANGED','STORE_INSTANCE_UNVERIFIED'].includes(error?.message)) return null;
   return receipt;
 }
 

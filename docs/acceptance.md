@@ -156,3 +156,11 @@ database instance in the selected Run snapshot. A replaced database with the
 same sequence, generation and attempt does not reuse an old observation. The
 stale token is rejected before reading Git; the panel also rejects an older
 observation if the database was replaced before its confirmation read.
+
+On refresh, a lower Run sequence is still stale in the same database. The panel
+only resets its selected-Run timeline and observations after a second consistent
+read confirms a different database instance. Panel drafts remain isolated by
+instance, and pending lookup, send and cancellation in the panel carry the
+observed instance. No old submission is retried automatically. An unresolved
+private submission journal from the previous database remains blocked rather
+than being cleared by refresh.

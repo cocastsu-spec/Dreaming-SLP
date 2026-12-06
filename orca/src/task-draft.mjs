@@ -66,17 +66,17 @@ export function draftReady(draft) {
   return true;
 }
 
-export function freezeDraft(drafts, run, requestId) {
+export function freezeDraft(drafts, run, requestId, targetRun = run) {
   const draft=draftFor(drafts,run);
   if (draft.pending) return drafts;
   if (!draftReady(draft) || !/^[a-f0-9-]{36}$/.test(requestId)) throw new Error('INVALID_DRAFT');
-  const pending=Object.freeze({run,requestId,goal:draft.goal,scope:draft.scope,output:draft.output,
+  const pending=Object.freeze({run:targetRun,requestId,goal:draft.goal,scope:draft.scope,output:draft.output,
     criteria:Object.freeze(criteriaValues(draft)),paths:Object.freeze(pathValues(draft).filter(path => path.trim()))});
   return new Map(drafts).set(run,{...draft,pending});
 }
 
-export function restorePendingDraft(drafts, run, payload) {
-  if (!payload || payload.run !== run) return drafts;
+export function restorePendingDraft(drafts, run, payload, targetRun = run) {
+  if (!payload || payload.run !== targetRun) return drafts;
   const {goal,scope,output,criteria,paths} = payload;
   const extraCriteria = criteria.slice(1).map((value,index) => ({id:index + 1,value}));
   const extraPaths = paths.slice(1).map((value,index) => ({id:index + 1,value}));

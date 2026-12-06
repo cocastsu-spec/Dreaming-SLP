@@ -732,6 +732,12 @@ cp.capture(actor,"snapshot")
 cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
 `,data,clonedData],{timeout:10000});
   const clone = worker(false,{...cfg,data:clonedData});
+  const standaloneRestore = worker(false,{...cfg,data:clonedData},new Map([['portable.runs.v1',[a]]]));
+  const storeInstance=(await call('snapshot',{run:a})).storeInstance;
+  await assert.rejects(standaloneRestore('pendingTaskRequest',{run:a,storeInstance}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(standaloneRestore('requestTask',{...payload,storeInstance}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(standaloneRestore('cancelTaskRequest',{run:a,requestId,storeInstance}),/STORE_INSTANCE_CHANGED/);
+  assert.deepEqual((await standaloneRestore('snapshot',{run:a})).state.taskRequests,{});
   await assert.rejects(clone('pendingTaskRequest',{run:a}),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(clone('requestTask',payload),/STORE_INSTANCE_CHANGED/);
   assert.deepEqual((await clone('snapshot',{run:a})).state.taskRequests,{});

@@ -290,7 +290,12 @@ export function register(orca, cfg) {
         !/^[a-f0-9]{32}$/.test(value.storeInstance)) throw new Error('STORE_INSTANCE_UNVERIFIED');
     return value;
   }
-  const taskContext = (run, signal) => ownerStoreSnapshot(run,{taskSubmission:true},signal);
+  async function taskContext(run, signal, expectedInstance = undefined) {
+    const snapshot = await ownerStoreSnapshot(run,{taskSubmission:true},signal);
+    if (expectedInstance !== undefined && snapshot.storeInstance !== expectedInstance)
+      throw new Error('STORE_INSTANCE_CHANGED');
+    return snapshot;
+  }
   function taskPayload(input) {
     if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
         typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
@@ -544,12 +549,12 @@ export function register(orca, cfg) {
     orca.panels.handle('dreaming.requestTaskId', (_, ctx) => {checkContext(ctx); return randomUUID();}),
     orca.panels.handle('dreaming.pendingTaskRequest', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      const fields = input ? Object.keys(input).sort().join() : '';
+      const fields = input ? Object.keys(input).filter(key => key !== 'storeInstance').sort().join() : '';
       const explicit = fields === 'requestId,run';
       if ((!explicit && fields !== 'run') ||
           (explicit && (typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId))) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const current = await taskContext(input.run,ctx.signal);
+      const current = await taskContext(input.run,ctx.signal,input.storeInstance);
       let local = await taskIntent(input.run,current.storeInstance);
       const request = {storeInstance:current.storeInstance};
       const checkedId = input.requestId ?? local?.requestId;
@@ -586,10 +591,10 @@ export function register(orca, cfg) {
     })),
     orca.panels.handle('dreaming.cancelTaskRequest', (input,ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'requestId,run' ||
+      if (!input || Object.keys(input).filter(key => key !== 'storeInstance').sort().join() !== 'requestId,run' ||
           typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const current = await taskContext(input.run,ctx.signal);
+      const current = await taskContext(input.run,ctx.signal,input.storeInstance);
       const local = await taskIntent(input.run,current.storeInstance);
       const request = {storeInstance:current.storeInstance,requestId:input.requestId};
       let receipt;
@@ -610,9 +615,10 @@ export function register(orca, cfg) {
     })),
     orca.panels.handle('dreaming.requestTask', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      const task = taskPayload(input);
+      const {storeInstance:expectedInstance,...payload} = input ?? {};
+      const task = taskPayload(payload);
       if (!(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const snapshot = await taskContext(input.run,ctx.signal);
+      const snapshot = await taskContext(input.run,ctx.signal,expectedInstance);
       const local = await taskIntent(input.run,snapshot.storeInstance);
       const acknowledged = current => ({requestId:task.requestId,status:current.state.taskRequests[task.requestId].status,
         lead:current.state.lead});

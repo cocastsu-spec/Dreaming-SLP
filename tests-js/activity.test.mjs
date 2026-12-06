@@ -398,3 +398,40 @@ test('Peer Stop stays pinned when 20 Peer rows reorder and unrelated attempts ad
   reversed.T16 = {...tasks.T16,attempt:2};
   assert.equal(peerStopInput(clicked,summarizeRun(next,'A')),null);
 });
+
+test('only confirmed store replacement can reset the sequence floor', async () => {
+  const {loadRunSelection} = await import('../orca/src/activity.mjs');
+  const original = {stream:'run/A',sequence:50,storeInstance:OWN_STORE,
+    state:{lead:'L',supervisor:'S',tasks:{}}};
+  const previous = summarizeRun(original,'A');
+  const restored = {...original,sequence:12,storeInstance:'2'.repeat(32)};
+  assert.throws(()=>summarizeRun(restored,'A',previous),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(loadRunSelection('A',previous,new Set(),async()=>({...original,sequence:12})),
+    /RUN_SNAPSHOT_STALE/);
+  const samples = [restored, {...restored,sequence:13}];
+  const verified = await loadRunSelection('A',previous,new Set(),async()=>samples.shift());
+  assert.equal(samples.length,0);
+  assert.equal(verified.rotated,true);
+  assert.equal(verified.overview.sequence,13);
+  assert.equal(verified.overview.storeInstance,restored.storeInstance);
+  const race = [restored,original];
+  await assert.rejects(loadRunSelection('A',previous,new Set(),async()=>race.shift()),/STORE_INSTANCE_CHANGED/);
+  const regressed = [restored,{...restored,sequence:11}];
+  await assert.rejects(loadRunSelection('A',previous,new Set(),async()=>regressed.shift()),/RUN_SNAPSHOT_STALE/);
+  await assert.rejects(loadRunSelection('A',verified.overview,new Set([OWN_STORE]),async()=>original),
+    /STORE_INSTANCE_UNVERIFIED/);
+});
+
+test('a task draft keyed by database stays private and only emits the Run id on submission', async () => {
+  const {draftFor,editDraft,freezeDraft,restorePendingDraft} = await import('../orca/src/task-draft.mjs');
+  const first=OWN_STORE+':A', second='2'.repeat(32)+':A';
+  let drafts=new Map();
+  for (const key of ['goal','scope','output','criterion']) drafts=editDraft(drafts,first,key,key);
+  drafts=freezeDraft(drafts,first,'12345678-1234-1234-1234-123456789abc','A');
+  const payload=draftFor(drafts,first).pending;
+  assert.equal(payload.run,'A');
+  assert.equal(draftFor(drafts,second).pending,null);
+  assert.equal(draftFor(drafts,second).goal,'');
+  assert.equal(restorePendingDraft(drafts,second,{...payload,run:'B'},'A'),drafts);
+  assert.equal(draftFor(restorePendingDraft(drafts,second,payload,'A'),second).pending.run,'A');
+});
