@@ -99,6 +99,14 @@ or an unstaged executable-bit change, Windows restore must report
 same snapshot on Linux and record the restored file mode. The portable
 regression exercises real Git metadata but does not run the Windows product.
 
+Also use repo-local `text eol=crlf` and `text eol=lf` attributes for two
+synthetic Vietnamese-named files. A CRLF file can have an LF index blob and
+still show clean in Git. After editing it in two separate worktrees, capture
+and restore only one of them. Compare both Git status and independent SHA-256
+hashes of disk bytes. The selected edit must be restored without changing the
+base checkout or the neighboring worktree, and the LF control must stay LF.
+
+
 
 ### Native private-marker continuity is separate from the SLP Goal
 

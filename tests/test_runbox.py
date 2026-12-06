@@ -628,3 +628,46 @@ with socket.socket() as listener:
         if os.name != "nt":
             restored=self.box.restore("valid-posix",manifest)
             self.assertTrue((restored/"seed").stat().st_mode & stat.S_IXUSR)
+
+    def test_restore_keeps_checkout_eol_bytes_and_neighbor_changes(self):
+        from hashlib import sha256
+
+        def git(work,*args):
+            return subprocess.check_output(["git","-C",str(work),*args])
+
+        crlf,lf="Nhật ký.txt","Ghi chú.txt"
+        base_bytes=b"first\nsecond\n"
+        (self.repo/".gitattributes").write_bytes(b"*.txt text eol=crlf\n"+f'"{lf}" text eol=lf\n'.encode())
+        # Write the requested checkout forms up front; Git normalizes the index.
+        (self.repo/crlf).write_bytes(base_bytes.replace(b"\n",b"\r\n"))
+        (self.repo/lf).write_bytes(base_bytes)
+        self.git("add","--all")
+        self.git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","EOL fixture")
+        base=self.git("rev-parse","HEAD")
+        selected,neighbor=(self.box.allocate(key,base) for key in ("eol-selected","eol-neighbor"))
+        status=lambda work: git(work,"status","--porcelain=v1","-z")
+        blob=lambda work,path: git(work,"show",":"+path)
+        disk_hash=lambda work,path: sha256((work/path).read_bytes()).hexdigest()
+
+        self.assertEqual(status(selected),b"")
+        self.assertEqual(blob(selected,crlf),base_bytes)
+        self.assertEqual((selected/crlf).read_bytes(),base_bytes.replace(b"\n",b"\r\n"))
+        self.assertNotEqual(disk_hash(selected,crlf),sha256(blob(selected,crlf)).hexdigest())
+        self.assertEqual((selected/lf).read_bytes(),base_bytes)
+
+        (neighbor/crlf).write_bytes(b"neighbor only\r\n")
+        (selected/crlf).write_bytes(b"selected only\r\nsecond\r\n")
+        before_neighbor=(status(neighbor),disk_hash(neighbor,crlf))
+        before_base=(status(self.repo),disk_hash(self.repo,crlf))
+        expected_status=b" M "+crlf.encode()+b"\0"
+        self.assertEqual(status(selected),expected_status)
+        manifest=self.box.snapshot("eol-selected")
+        restored=self.box.restore("eol-restored",manifest)
+        self.assertEqual(status(restored),expected_status)
+        for path in (crlf,lf):
+            self.assertEqual(disk_hash(restored,path),disk_hash(selected,path))
+            self.assertEqual(blob(restored,path),base_bytes)
+        self.assertEqual((restored/crlf).read_bytes(),b"selected only\r\nsecond\r\n")
+        self.assertEqual((restored/lf).read_bytes(),base_bytes)
+        self.assertEqual((status(neighbor),disk_hash(neighbor,crlf)),before_neighbor)
+        self.assertEqual((status(self.repo),disk_hash(self.repo,crlf)),before_base)
