@@ -241,6 +241,33 @@ class QuotaCache:
                 refresh_failed=bool(verified and row["check_state"]!="confirmed")))
         return select(observed,provider="codex",model=model,now=now,maximum_age=maximum_age,reserved=reserved)
 
+    def preview_observed_reservations(self, actor, viewer, candidates, *, model, now):
+        """Preview cached quota plus existing global holds; never reserve an account."""
+        self.store._authorize(actor,"quota.plan",self._scope(viewer))
+        if viewer!="human":
+            raise Rejected("SCOPE_DENIED")
+        with self.store.transaction() as db:
+            # Validate candidate identities before using any alias for a lookup.
+            baseline = self.preview_selection(actor,viewer,candidates,model=model,now=now,connection=db)
+            tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('provider_leases','provider_moves')""")}
+            if not tables:
+                return baseline,"NO_LEASE_LEDGER"
+            reserved = set()
+            # Do not reveal hold status for an alias whose identity and
+            # eligibility could not already be verified by the quota policy.
+            for alias,reason in baseline.reasons:
+                if reason!="ELIGIBLE":
+                    continue
+                live_lease = "provider_leases" in tables and db.execute("""SELECT 1 FROM provider_leases
+                    WHERE provider='codex' AND account=? AND expires>?""",(alias,now)).fetchone()
+                migration_hold = "provider_moves" in tables and leased_move_holds_account(db,"codex",alias)
+                if live_lease or migration_hold:
+                    reserved.add(alias)
+            decision = self.preview_selection(actor,viewer,candidates,model=model,now=now,
+                                              reserved=frozenset(reserved),connection=db) if reserved else baseline
+            return decision,"OBSERVED_ONLY"
+
 
     def reserve_selection(self, actor, viewer, current, candidates, *, expected_attempt, model, now,
                           expires, maximum_age=120):

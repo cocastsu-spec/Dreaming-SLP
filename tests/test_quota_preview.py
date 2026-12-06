@@ -7,6 +7,8 @@ import time
 import unittest
 
 from dreaming_slp.cockpit import QuotaCache, parse_quota
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.providers import Binding, Leases
 from dreaming_slp.store import Principal, Store
 from scripts.stage_orca import stage
 
@@ -41,9 +43,9 @@ class QuotaPreviewTests(unittest.TestCase):
                      "excluded":alias=="excluded"}
                     for i,alias in enumerate(("excluded","logged-out","primary","secondary"))]
 
-            def run(candidates):
+            def run(candidates,*flags):
                 command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.quota_preview",
-                           "--data",str(data),"--model","fixture-model"]
+                           "--data",str(data),"--model","fixture-model",*flags]
                 r = subprocess.run(command,cwd=plugin/"runtime",input=json.dumps(candidates).encode(),
                                    capture_output=True,timeout=15)
                 self.assertIn(r.returncode,(0,2),r.stderr.decode(errors="replace"))
@@ -59,9 +61,23 @@ class QuotaPreviewTests(unittest.TestCase):
                              {"excluded":"EXCLUDED","logged-out":"AUTH_REQUIRED",
                               "primary":"DEPLETED","secondary":"ELIGIBLE"})
             self.assertEqual(run(rows[:-1])["result"]["state"],"WAITING_FOR_ACCOUNT")
-            rows[-1]["accountId"] = "private-wrong-account"
-            self.assertIsNone(run(rows)["result"]["selectedAlias"])
-            rows[-1]["accountId"] = rows[-2]["accountId"]
-            self.assertEqual(run(rows)["error"],"VALIDATION")
+            self.assertEqual(run(rows,"--check-reservations")["result"]["leaseEvaluation"],"NO_LEASE_LEDGER")
             with store.transaction() as db:
                 self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='provider_leases'").fetchone())
+            holder = Principal("private-owner",frozenset({"CreateRun@run/PrivateRun","account.lease@run/PrivateRun"}))
+            Kernel(store).command(holder,"PrivateRun","CreateRun",{"version":0,"generation":1,"key":"fixture",
+                "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}})
+            leases = Leases(store)
+            binding = Binding("PrivateRun","FixtureTask","FixturePeer","FixtureWorktree","codex","fixture-thread","secondary",1)
+            lease = leases.acquire(holder,binding,now=now,expires=now+120)
+            observed = run(rows,"--check-reservations")["result"]
+            self.assertEqual((observed["leaseEvaluation"],observed["state"]),("OBSERVED_ONLY","WAITING_FOR_ACCOUNT"))
+            self.assertEqual(observed["reasons"][-1],{"alias":"secondary","reason":"LEASE_UNAVAILABLE"})
+            self.assertNotIn("PrivateRun",str(observed))
+            self.assertNotIn(lease.lease_id,str(observed))
+            self.assertEqual(leases.acquire(holder,binding,now=now,expires=now+60),lease)
+            rows[-1]["accountId"] = "private-wrong-account"
+            self.assertIsNone(run(rows)["result"]["selectedAlias"])
+            self.assertEqual(run(rows,"--check-reservations")["result"]["reasons"][-1]["reason"],"OBSERVATION_STALE")
+            rows[-1]["accountId"] = rows[-2]["accountId"]
+            self.assertEqual(run(rows)["error"],"VALIDATION")

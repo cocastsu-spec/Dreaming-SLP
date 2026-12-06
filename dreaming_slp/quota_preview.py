@@ -42,6 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data",type=Path,required=True,help="existing isolated Dreaming-SLP data directory")
     parser.add_argument("--model",required=True)
+    parser.add_argument("--check-reservations",action="store_true",help="read recorded leases and migration holds without acquiring")
     args = parser.parse_args()
     try:
         db = args.data / "dreaming-slp.sqlite"
@@ -49,12 +50,18 @@ def main():
             raise Rejected("QUOTA_STORE_UNAVAILABLE")
         candidates = _candidates()
         actor = Principal("local-quota-preview",frozenset({"quota.plan@quota/human"}))
-        decision = QuotaCache(Store(db)).preview_selection(
-            actor,"human",candidates,model=args.model,now=int(time.time()))
+        cache = QuotaCache(Store(db))
+        now = int(time.time())
+        if args.check_reservations:
+            decision, lease_evaluation = cache.preview_observed_reservations(
+                actor,"human",candidates,model=args.model,now=now)
+        else:
+            decision = cache.preview_selection(actor,"human",candidates,model=args.model,now=now)
+            lease_evaluation = "NOT_RUN"
         print(canonical({"ok":True,"result":{"mode":"CACHE_PREVIEW_ONLY","selectedAlias":decision.account,
                          "state":decision.state,"reasons":[{"alias":alias,"reason":reason}
                                                           for alias,reason in decision.reasons],
-                         "leaseEvaluation":"NOT_RUN","nativeAuth":"NOT_TESTED","migration":"NOT_RUN"}}))
+                         "leaseEvaluation":lease_evaluation,"nativeAuth":"NOT_TESTED","migration":"NOT_RUN"}}))
         return 0
     except Rejected as error:
         print(canonical({"ok":False,"error":str(error)}))

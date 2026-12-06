@@ -308,6 +308,9 @@ class CockpitTests(unittest.TestCase):
             with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
                 cache.reserve_selection(actor,"human",binding,(candidate,alternate),
                                         expected_attempt=1,model="model",now=109,expires=112)
+            preview, mode = cache.preview_observed_reservations(actor,"human",(candidate,alternate),model="model",now=109)
+            self.assertEqual((preview.account,mode),("alternate","OBSERVED_ONLY"))
+            self.assertEqual(dict(preview.reasons)["target"],"LEASE_UNAVAILABLE")
             third,third_binding = setup("C")
             decision, receipt = cache.reserve_selection(third,"human",third_binding,(candidate,alternate),
                                         expected_attempt=1,model="model",now=109,expires=112)

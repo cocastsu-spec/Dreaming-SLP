@@ -266,5 +266,9 @@ policy for explicit local inputs. Pipe a private JSON array on stdin. Each row
 has `alias`, `accountId`, `models`, `priority`, `authenticated` and
 `excluded`. Use a non-sensitive alias and independently observed login
 verdicts; never pass credentials. The result contains only aliases and reasons.
-It deliberately does not account for live leases, refresh quota, switch
+By default it does not account for leases. Pass `--check-reservations` to
+read existing local lease and unresolved migration holds for otherwise
+eligible accounts in the same quota snapshot. This returns `OBSERVED_ONLY`
+or `NO_LEASE_LEDGER`, not an allocation or a guarantee of availability. It
+does not return owner, Run, account ID or lease details, refresh quota, switch
 accounts, or validate native authentication. It cannot authorize a send.
