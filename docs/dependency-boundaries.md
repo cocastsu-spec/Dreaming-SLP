@@ -38,6 +38,8 @@ A trusted Runbox host can use `reconcile_release(key)` to finish an interrupted 
 
 The local remote authority model supports session-only pairing for one exact Run via `Remote.pair(..., run=run_id)`. The same device cannot attach to another Run on the same host via a different route, and a Run-scoped pair cannot hold desktop-screen rights. Re-pairing to another Run invalidates old connections and denies unclaimed Stops; an in-flight Stop remains subject to exact host readback. Omitting `run` on an existing pair preserves its scope. Legacy host-wide pairs retain prior authority; explicitly passing `run=None` selects host-wide authority and is an administrator operation. These are persisted fixture guarantees, not a T3 connection, native Stop, or desktop effect.
 
+Browser download storage marks an existing download interrupted if its managed partial file diverges from the committed byte count or publication fails. The receipt keeps the last verified byte count and exposes no artifact, even if an interrupted publication left a file on disk. Do not reuse that ID or remove unclear files automatically; start a new explicitly authorized download. This verifies local storage behavior, not native browser download events or installed recovery.
+
 ### Account lease clock boundary
 
 An active reservation is bounded by its persisted issue time (inclusive)

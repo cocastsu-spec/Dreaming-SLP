@@ -409,19 +409,29 @@ class Browser:
             raise Rejected("DOWNLOAD_NOT_PENDING")
         return row
 
+    def _verified_partial(self, row):
+        path = self._artifact_path(row["profile"], row, pending=True)
+        info = _plain_path(path, directory=False, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
+        if info.st_size != row["size"] or info.st_nlink != 1:
+            raise Rejected("DOWNLOAD_CHANGED")
+        return path, info
+
+    @staticmethod
+    def _interrupt_download(db, download_id):
+        db.execute("UPDATE browser_downloads SET state='interrupted' WHERE id=?", (download_id,))
+
     def append_download(self, actor, *, profile_lease, tab_lease, download_id, offset, data):
         if not isinstance(data, bytes) or not 0 < len(data) <= _MAX_CHUNK or type(offset) is not int:
             raise Rejected("VALIDATION")
         failure = None
         with self.store.transaction() as db:
             row = self._pending(db, actor, profile_lease, tab_lease, download_id)
-            path = self._artifact_path(row["profile"], row, pending=True)
-            identity = _plain_path(path, directory=False, missing_allowed=False, rejection="UNSAFE_DOWNLOAD_PATH")
-            if offset != row["size"] or identity.st_size != offset or identity.st_nlink != 1 or offset + len(data) > _MAX_DOWNLOAD:
+            if offset != row["size"] or offset + len(data) > _MAX_DOWNLOAD:
                 raise Rejected("DOWNLOAD_OFFSET_MISMATCH")
             flags = (os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
                      | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
             try:
+                path, identity = self._verified_partial(row)
                 with os.fdopen(os.open(path, flags), "ab") as stream:
                     opened = os.fstat(stream.fileno())
                     if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(identity, opened) or
@@ -437,7 +447,7 @@ class Browser:
                 # The failed write or flush may have left a prefix on disk.
                 # Keep size at the last verified offset and fence this ID before
                 # returning the failure. Recovery is an explicit new download.
-                db.execute("UPDATE browser_downloads SET state='interrupted' WHERE id=?", (download_id,))
+                self._interrupt_download(db, download_id)
                 failure = exc
             else:
                 db.execute("UPDATE browser_downloads SET size=? WHERE id=?", (offset + len(data), download_id))
@@ -450,22 +460,33 @@ class Browser:
     def finish_download(self, actor, *, profile_lease, tab_lease, download_id, size, digest):
         if type(size) is not int or not 0 <= size <= _MAX_DOWNLOAD or not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
             raise Rejected("VALIDATION")
+        failure = None
         with self.store.transaction() as db:
             row = self._pending(db, actor, profile_lease, tab_lease, download_id)
-            part = self._artifact_path(row["profile"], row, pending=True)
             if size != row["size"]:
                 raise Rejected("DOWNLOAD_INCOMPLETE")
-            actual = _completed_digest(part,size)
-            if actual != digest:
-                raise Rejected("DOWNLOAD_DIGEST_MISMATCH")
-            target = self._artifact_path(row["profile"], row, pending=False)
             try:
-                os.link(part, target)  # Atomic publication to a new name; never overwrite.
-            except OSError as exc:
-                raise Rejected("DOWNLOAD_PUBLICATION_FAILED") from exc
-            part.unlink()
-            db.execute("UPDATE browser_downloads SET state='complete',digest=? WHERE id=?", (digest, download_id))
-            return {"id": download_id, "size": size, "digest": digest, "name": row["filename"]}
+                part, _ = self._verified_partial(row)
+                actual = _completed_digest(part,size)
+            except Rejected as exc:
+                self._interrupt_download(db, download_id)
+                failure = exc
+            else:
+                if actual != digest:
+                    raise Rejected("DOWNLOAD_DIGEST_MISMATCH")
+                try:
+                    target = self._artifact_path(row["profile"], row, pending=False)
+                    os.link(part, target)  # Atomic publication to a new name; never overwrite.
+                    part.unlink()
+                except (OSError, Rejected):
+                    # Do not expose a possibly published file without a
+                    # committed receipt, and do not overwrite it on retry.
+                    self._interrupt_download(db, download_id)
+                    failure = Rejected("DOWNLOAD_PUBLICATION_FAILED")
+                else:
+                    db.execute("UPDATE browser_downloads SET state='complete',digest=? WHERE id=?", (digest, download_id))
+                    return {"id": download_id, "size": size, "digest": digest, "name": row["filename"]}
+        raise failure
 
     def download(self, actor, *, profile, download_id):
         self._auth(actor, "read", profile)

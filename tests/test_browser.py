@@ -182,6 +182,46 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(reopened.download(self.human, profile=self.pid, download_id=good)["artifact"], good)
         self.assertEqual((base / (good + "-fixture.txt")).read_bytes(), b"verified")
 
+    def test_disk_bytes_ahead_of_ledger_are_fenced_after_restart(self):
+        for next_operation in ("append","finish"):
+            with self.subTest(operation=next_operation):
+                args = {"profile_lease":self.profile,"tab_lease":self.tab}
+                item = self.browser.begin_download(self.agent,**args,url=self.site,filename="restart.txt")
+                self.browser.append_download(self.agent,**args,download_id=item,offset=0,data=b"saved")
+                path = self.profile.storage_root / "downloads" / (".part-" + item)
+                with path.open("ab") as handle:
+                    handle.write(b"uncommitted")
+                reopened = Browser(Store(self.store.path),self.root)
+                with self.assertRaisesRegex(Rejected,"^DOWNLOAD_CHANGED$"):
+                    if next_operation=="append":
+                        reopened.append_download(self.agent,**args,download_id=item,offset=5,data=b"later")
+                    else:
+                        reopened.finish_download(self.agent,**args,download_id=item,size=5,digest=sha256(b"saved").hexdigest())
+                result = reopened.download(self.human,profile=self.pid,download_id=item)
+                self.assertEqual((result["state"],result["size"]),("interrupted",5))
+                self.assertNotIn("artifact",result)
+                self.assertEqual(path.read_bytes(),b"saveduncommitted")
+                with self.assertRaisesRegex(Rejected,"^DOWNLOAD_NOT_PENDING$"):
+                    reopened.append_download(self.agent,**args,download_id=item,offset=5,data=b"later")
+
+    def test_incomplete_publication_cannot_be_replayed_or_read_as_artifact(self):
+        args = {"profile_lease":self.profile,"tab_lease":self.tab}
+        item = self.browser.begin_download(self.agent,**args,url=self.site,filename="retained.txt")
+        self.browser.append_download(self.agent,**args,download_id=item,offset=0,data=b"fixture")
+        with patch.object(Path,"unlink",side_effect=OSError("fixture publication interrupted")):
+            with self.assertRaisesRegex(Rejected,"^DOWNLOAD_PUBLICATION_FAILED$"):
+                self.browser.finish_download(self.agent,**args,download_id=item,size=7,digest=sha256(b"fixture").hexdigest())
+        reopened = Browser(Store(self.store.path),self.root)
+        self.assertEqual(reopened.download(self.human,profile=self.pid,download_id=item)["state"],"interrupted")
+        self.assertNotIn("artifact",reopened.download(self.human,profile=self.pid,download_id=item))
+        with self.assertRaisesRegex(Rejected,"^DOWNLOAD_NOT_PENDING$"):
+            reopened.finish_download(self.agent,**args,download_id=item,size=7,digest=sha256(b"fixture").hexdigest())
+        fresh = reopened.begin_download(self.agent,**args,url=self.site,filename="retained.txt")
+        self.assertNotEqual(fresh,item)
+        reopened.append_download(self.agent,**args,download_id=fresh,offset=0,data=b"fresh")
+        receipt = reopened.finish_download(self.agent,**args,download_id=fresh,size=5,digest=sha256(b"fresh").hexdigest())
+        self.assertEqual(receipt["id"],fresh)
+
     def test_download_preflight_refuses_windows_reparse_metadata(self):
         pretend_redirect = Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
         original = Path.lstat
