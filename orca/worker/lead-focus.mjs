@@ -18,18 +18,26 @@ export async function focusLeadPane(orca, binding, resolveCurrent) {
     const current = await resolveCurrent();
     return current && KEYS.every(key => exact[key] === current[key]);
   };
+  const sameWorkspace = async () => {
+    const reply = await orca.host.call('workspace.list',{});
+    if (reply?.truncated !== false || !Array.isArray(reply.workspaces) || reply.workspaces.length > 4096) return false;
+    const matching = reply.workspaces.filter(row => row?.id === exact.workspaceId);
+    return matching.length === 1 && matching[0].hostId === 'local' && matching[0].kind === 'worktree';
+  };
+  const samePane = async () => {
+    const list = await orca.host.call('agents.list',{workspaceId:exact.workspaceId});
+    if (!Array.isArray(list?.agents) || list.agents.length > 4096) return false;
+    const terminals = list.agents.filter(row => row?.terminalId === exact.terminalId);
+    const sessions = list.agents.filter(row => row?.sessionId === exact.sessionId);
+    return terminals.length === 1 && sessions.length === 1 && terminals[0] === sessions[0];
+  };
   let invoked = false;
   try {
     if (orca?.api?.major !== 1 || !Number.isSafeInteger(orca.api.minor) || orca.api.minor < 10 ||
-        !['agents.list','terminal.focus','workspace.readContext'].every(method => orca.host.has(method)) ||
-        !await same()) return available('UNAVAILABLE');
+        !['workspace.list','agents.list','terminal.focus','workspace.readContext'].every(method => orca.host.has(method)) ||
+        !await same() || !await sameWorkspace() || !await samePane() ||
+        !await sameWorkspace() || !await same()) return available('UNAVAILABLE');
 
-    const matches = await orca.host.call('agents.list',{workspaceId:exact.workspaceId});
-    if (!Array.isArray(matches?.agents) || matches.agents.length > 4096) return available('UNAVAILABLE');
-    const rows = matches.agents.filter(row => row?.terminalId === exact.terminalId);
-    if (rows.length !== 1 || rows[0].sessionId !== exact.sessionId || !await same()) {
-      return available('UNAVAILABLE');
-    }
     // Do not retry a focus response that was lost or superseded; the person
     // may already have switched to another native pane intentionally.
     invoked = true;
@@ -39,7 +47,7 @@ export async function focusLeadPane(orca, binding, resolveCurrent) {
     const context = await orca.host.call('workspace.readContext',{});
     if (context?.workspaceId !== exact.workspaceId || !Array.isArray(context.terminals) ||
         context.terminals.filter(row => row?.id === exact.terminalId).length !== 1 ||
-        !await same()) return available('UNVERIFIED');
+        !await sameWorkspace() || !await samePane() || !await same()) return available('UNVERIFIED');
     // The pinned API reports which workspace is active and its members,
     // not which pane has keyboard focus. Don't turn vendor ACK into readback.
     return available('WORKSPACE_CONFIRMED');

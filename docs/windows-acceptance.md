@@ -265,7 +265,10 @@ accepts a terminal ID and can report that it did not focus it. The
 preparatory adapter is fixture-only and is not wired or granted the extra
 capability. A product button needs the current owner-bound Lead launch
 receipt, with exact local workspace, terminal and Orca session. Do not select
-by title, profile, or whichever workspace is already in front.
+by title, profile, or whichever workspace is already in front. The adapter
+requires a complete workspace inventory that resolves the exact workspace as
+a local worktree. It refuses duplicate session bindings and checks the same
+terminal and session again after a focus acknowledgment.
 
 In the installed candidate with two disposable active Leads, start from
 Lead A's window and click Jump for Lead B once. Observe the actual focused
