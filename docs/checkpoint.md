@@ -259,3 +259,12 @@ Use `skill_import status --data <private-data-dir> --scope <scope>
 an exact registered version. The status distinguishes the stored default
 pointer from revocation, checks the stored package graph if not revoked,
 and never claims that any provider loaded the skill.
+
+From the source checkout or staged runtime, `python -m dreaming_slp.quota_preview
+--data <private-data-dir> --model <configured-model>` explains the cached quota
+policy for explicit local inputs. Pipe a private JSON array on stdin. Each row
+has `alias`, `accountId`, `models`, `priority`, `authenticated` and
+`excluded`. Use a non-sensitive alias and independently observed login
+verdicts; never pass credentials. The result contains only aliases and reasons.
+It deliberately does not account for live leases, refresh quota, switch
+accounts, or validate native authentication. It cannot authorize a send.

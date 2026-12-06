@@ -1,0 +1,67 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from dreaming_slp.cockpit import QuotaCache, parse_quota
+from dreaming_slp.store import Principal, Store
+from scripts.stage_orca import stage
+
+
+class QuotaPreviewTests(unittest.TestCase):
+    def test_staged_preview_explains_exact_quota_without_selecting_unverified_accounts(self):
+        with tempfile.TemporaryDirectory(prefix="Quota thử ") as scratch:
+            root = Path(scratch).resolve()
+            data = root / "private"
+            data.mkdir()
+            plugin = root / "Orca thử"
+            stage(plugin, data, Path(sys.executable))
+            store = Store(data / "dreaming-slp.sqlite")
+            cache = QuotaCache(store)
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            now = int(time.time())
+
+            def seed(alias, hourly):
+                account = "private-" + alias
+                payload = {"platform":"codex","accountId":account,"quota":{"status":"available","updatedAt":now-10,
+                           "data":{"hourly":{"remainingPercent":hourly,"resetAt":now+1000},
+                                   "weekly":{"remainingPercent":80,"resetAt":now+2000}}}}
+                receipt = parse_quota(json.dumps(payload).encode(),alias=alias,expected_account_id=account)
+                cache.record(writer,"human",receipt,now=now,started_ns=1)
+
+            seed("primary",0)
+            seed("secondary",50)
+            seed("excluded",90)
+
+            rows = [{"alias":alias,"accountId":"private-"+alias,"priority":i,
+                     "models":["fixture-model"],"authenticated":alias!="logged-out",
+                     "excluded":alias=="excluded"}
+                    for i,alias in enumerate(("excluded","logged-out","primary","secondary"))]
+
+            def run(candidates):
+                command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.quota_preview",
+                           "--data",str(data),"--model","fixture-model"]
+                r = subprocess.run(command,cwd=plugin/"runtime",input=json.dumps(candidates).encode(),
+                                   capture_output=True,timeout=15)
+                self.assertIn(r.returncode,(0,2),r.stderr.decode(errors="replace"))
+                self.assertNotIn(b"private-",r.stdout)
+                return json.loads(r.stdout)
+
+            report = run(rows)["result"]
+            self.assertEqual(report["selectedAlias"],"secondary")
+            self.assertEqual(report["leaseEvaluation"],"NOT_RUN")
+            self.assertEqual(report["nativeAuth"],"NOT_TESTED")
+            self.assertEqual(report["migration"],"NOT_RUN")
+            self.assertEqual({r["alias"]:r["reason"] for r in report["reasons"]},
+                             {"excluded":"EXCLUDED","logged-out":"AUTH_REQUIRED",
+                              "primary":"DEPLETED","secondary":"ELIGIBLE"})
+            self.assertEqual(run(rows[:-1])["result"]["state"],"WAITING_FOR_ACCOUNT")
+            rows[-1]["accountId"] = "private-wrong-account"
+            self.assertIsNone(run(rows)["result"]["selectedAlias"])
+            rows[-1]["accountId"] = rows[-2]["accountId"]
+            self.assertEqual(run(rows)["error"],"VALIDATION")
+            with store.transaction() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='provider_leases'").fetchone())
