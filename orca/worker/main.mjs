@@ -18,6 +18,9 @@ const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
 const LIMIT = 1024 * 1024;
 const MIGRATION_COUNTS = ['fenced','legacyUnattributed','logical','native','pendingUnconfirmed',
   'reconciledUnchanged','unknown'];
+const SKILL_BLOCKS = new Set(['SKILL_HOST_UNCONFIGURED','SKILL_BINDING_NOT_FOUND','SKILL_RUNTIME_UNSUPPORTED',
+  'SKILL_REVOKED','SKILL_INTEGRITY','SKILL_PACKAGE_MISSING','SKILL_DEPENDENCY_CYCLE',
+  'SKILL_DEPENDENCY_CONFLICT','SKILL_DEPENDENCY_LIMIT','SKILL_POLICY_DENIED']);
 
 function validMigrationCounts(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -465,6 +468,7 @@ export function register(orca, cfg) {
       const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
+          (result.currentSkillBlock !== null && !SKILL_BLOCKS.has(result.currentSkillBlock)) ||
           !validMigrationCounts(result.migrationOutcomes) ||
           !Array.isArray(result.events) || result.events.some(row => !row ||
             (Object.hasOwn(row,'loadedSkills') && (row.event !== 'ConfirmNativeBinding' ||

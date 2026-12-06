@@ -72,11 +72,24 @@ const worktreeViewRevision = atom(0)
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
   currentUncertainOperations: AttemptOperation[] | null,
+  currentSkillBlock: string | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
   events:{event:string, sequence:number, passed?:boolean}[]}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
 const attemptViewRevision = atom(0)
+const skillBlockLabels: Record<string,string> = {
+  SKILL_HOST_UNCONFIGURED:'Host chưa cấu hình nạp skill.',
+  SKILL_BINDING_NOT_FOUND:'Chưa ghim phiên bản skill bắt buộc cho Run.',
+  SKILL_RUNTIME_UNSUPPORTED:'Runtime được chọn không tương thích.',
+  SKILL_REVOKED:'Phiên bản skill đã bị thu hồi.',
+  SKILL_INTEGRITY:'Nội dung skill không khớp bản đã ghim.',
+  SKILL_PACKAGE_MISSING:'Thiếu gói skill hoặc phụ thuộc.',
+  SKILL_DEPENDENCY_CYCLE:'Các skill phụ thuộc lẫn nhau tạo thành vòng.',
+  SKILL_DEPENDENCY_CONFLICT:'Các bản skill phụ thuộc không khớp.',
+  SKILL_DEPENDENCY_LIMIT:'Các phụ thuộc vượt giới hạn.',
+  SKILL_POLICY_DENIED:'Host không có đủ quyền để nạp skill.',
+}
 const attemptOperationLabels: Record<AttemptOperation,string> = {
   launch:'Khởi chạy agent', revise:'Gửi yêu cầu sửa', 'stop-peer':'Dừng Peer',
 }
@@ -625,6 +638,9 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     <Button disabled={read(busy)} onPress={() => load(latest)}>Xem lịch sử lần làm {latest}</Button>
     {current ? <Stack gap="sm">
       <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
+      {current.attempt === latest && current.currentSkillBlock
+        ? <Text>Lần kiểm tra skill gần nhất chưa cho chạy: {skillBlockLabels[current.currentSkillBlock]} Tải lại sau khi sửa.</Text>
+        : null}
       {current.attempt === latest && current.currentUncertainOperations?.length
         ? <Text>Lần đọc gần nhất chưa xác minh được: {current.currentUncertainOperations.map(
           operation => attemptOperationLabels[operation]).join(', ')}. Hệ thống không tự gửi lại.</Text> : null}

@@ -167,6 +167,24 @@ def _check_document_package(manifest, files):
             raise Rejected("SKILL_DOCUMENT_ONLY") from None
 
 
+DISPATCH_BLOCK_REASONS = frozenset({
+    "SKILL_HOST_UNCONFIGURED", "SKILL_BINDING_NOT_FOUND", "SKILL_RUNTIME_UNSUPPORTED",
+    "SKILL_REVOKED", "SKILL_INTEGRITY", "SKILL_PACKAGE_MISSING", "SKILL_DEPENDENCY_CYCLE",
+    "SKILL_DEPENDENCY_CONFLICT", "SKILL_DEPENDENCY_LIMIT", "SKILL_POLICY_DENIED",
+})
+
+
+def pending_skill_block(db, store, stream, generation, task, attempt):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_dispatch_blocks'").fetchone():
+        return None
+    row = db.execute("""SELECT b.reason FROM skill_dispatch_blocks b JOIN effects e ON b.effect=e.id
+        WHERE b.instance=? AND e.stream=? AND e.generation=? AND e.state='pending'
+          AND json_extract(e.body,'$.taskId')=? AND json_extract(e.body,'$.attempt')=?
+          AND json_extract(e.body,'$.kind') IN ('launch','revise') ORDER BY e.rowid DESC LIMIT 1""",
+        (store.instance(db),stream,generation,task,attempt)).fetchone()
+    return row["reason"] if row is not None and row["reason"] in DISPATCH_BLOCK_REASONS else None
+
+
 class SkillRegistry:
     """Requires skill.* grants scoped to skills/<scope>; no grant is implicit."""
     def __init__(self, store):
@@ -194,6 +212,8 @@ class SkillRegistry:
                 """CREATE TABLE IF NOT EXISTS skill_audit (
                     seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, skill TEXT NOT NULL,
                     action TEXT NOT NULL, actor TEXT NOT NULL, digest TEXT NOT NULL, detail TEXT NOT NULL)""",
+                """CREATE TABLE IF NOT EXISTS skill_dispatch_blocks (
+                    effect TEXT PRIMARY KEY, instance TEXT NOT NULL, reason TEXT NOT NULL)""",
             ):
                 db.execute(sql)
 

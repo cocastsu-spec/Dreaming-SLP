@@ -453,6 +453,10 @@ class DispatcherTests(unittest.TestCase):
 
         self.assertEqual(dispatcher.launch_once(self.host,"R",should_not_launch),
                          {"status":"skill_blocked","reason":"SKILL_HOST_UNCONFIGURED"})
+        def last_block():
+            return Kernel(Store(self.store.path)).attempt_timeline(self.host,"R",
+                {"taskId":"with-skill","attempt":1})["currentSkillBlock"]
+        self.assertEqual(last_block(),"SKILL_HOST_UNCONFIGURED")
         with self.store.transaction() as db:
             self.assertEqual(db.execute("SELECT state FROM effects WHERE id=?",(receipt["effectId"],)).fetchone()[0],
                              "pending")
@@ -462,14 +466,22 @@ class DispatcherTests(unittest.TestCase):
         digest,_ = self.install_required_fixture_pin(dispatcher)
         self.assertEqual(dispatcher.launch_once(self.host,"R",should_not_launch,skill_scope="project",skill_runtime="pi"),
                          {"status":"skill_blocked","reason":"SKILL_RUNTIME_UNSUPPORTED"})
+        self.assertEqual(last_block(),"SKILL_RUNTIME_UNSUPPORTED")
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        self.assertIsNone(last_block())
+        self.assertEqual(dispatcher.launch_once(self.host,"R",should_not_launch,skill_scope="project",skill_runtime="pi"),
+                         {"status":"skill_blocked","reason":"SKILL_RUNTIME_UNSUPPORTED"})
+        self.assertEqual(last_block(),"SKILL_RUNTIME_UNSUPPORTED")
 
         def launch(req):
             self.assertEqual(req["requiredSkills"],(("docs-guide",digest),))
+            self.assertIsNone(last_block())
             return replace(self.launch(req),loaded_skills=req["requiredSkills"])
 
         result=dispatcher.launch_once(self.host,"R",launch,skill_scope="project",skill_runtime="codex")
         self.assertEqual(result["status"],"applied")
         view = Kernel(Store(self.store.path)).attempt_timeline(self.host, "R", {"taskId":"with-skill", "attempt":1})
+        self.assertIsNone(view["currentSkillBlock"])
         binding = next(event for event in view["events"] if event["event"] == "ConfirmNativeBinding")
         self.assertEqual(binding["loadedSkills"], [{"id":"docs-guide", "digest":digest}])
         self.assertEqual(set(binding), {"event","sequence","generation","loadedSkills"})

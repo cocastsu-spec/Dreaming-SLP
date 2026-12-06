@@ -43,7 +43,7 @@ class Effects:
                           WHERE state IN ('pending','claimed','uncertain')""")
             return db.execute("SELECT count(*) FROM effects WHERE state='uncertain'").fetchone()[0]
 
-    def claim(self, actor, stream, *, kinds=None, eligible=None):
+    def claim(self, actor, stream, *, kinds=None, eligible=None, after_scan=None):
         """Claim the oldest eligible current-generation effect under the write lock."""
         self.store._authorize(actor, "dispatch", stream)
         params = [stream]
@@ -62,20 +62,27 @@ class Effects:
             if eligible is None:
                 query += " LIMIT 1"
             with_payload = db.execute(query, params)
+            selected = None
+            scanned = [] if after_scan is not None else None
             try:
                 for row in with_payload:
                     payload = json.loads(row["body"])
+                    if scanned is not None:
+                        scanned.append(row["id"])
                     # The in-process eligibility check only reads domain state.
                     # It must not perform external I/O or mutate this cursor's rows.
                     if eligible is None or eligible(db, payload):
+                        selected = row
                         break
-                else:
-                    return None
             finally:
                 with_payload.close()
+            if after_scan is not None:
+                after_scan(db,scanned)
+            if selected is None:
+                return None
             token = str(uuid4())
-            db.execute("UPDATE effects SET state='claimed',claim=? WHERE id=?", (token, row["id"]))
-            return Claim(row["id"], stream, row["generation"], token, payload)
+            db.execute("UPDATE effects SET state='claimed',claim=? WHERE id=?", (token, selected["id"]))
+            return Claim(selected["id"], stream, selected["generation"], token, payload)
 
     def confirm(self, actor, claim, outcome):
         """Call only after authenticated adapter readback. An ACK alone is not verification."""

@@ -13,7 +13,7 @@ from .effects import Effects
 from .evaluation import Trace
 from .kernel import Kernel, identifier
 from .native_registry import NativeRegistry, NativeTarget
-from .skills import SkillRegistry
+from .skills import DISPATCH_BLOCK_REASONS, SkillRegistry
 from .store import Rejected
 
 
@@ -110,6 +110,7 @@ class Dispatcher:
         tasks = None
         blocked_reason = None
         move_held = False
+        assessments = []
         def eligible(db,payload):
             nonlocal tasks, blocked_reason, move_held
             if tasks is None:
@@ -118,17 +119,33 @@ class Dispatcher:
             task = tasks.get(payload.get("taskId"),{})
             if leased_move_holds_dispatch(db,run,payload.get("taskId"),task.get("peer")):
                 move_held = True
+                assessments.append(None)
                 return False
             try:
                 skills_for(db,task)
             except Rejected as exc:
+                cause = str(exc)
+                safe = cause if cause in DISPATCH_BLOCK_REASONS else "SKILL_POLICY_DENIED"
+                assessments.append(safe)
                 if blocked_reason is None:
-                    cause = str(exc)
-                    blocked_reason = cause if cause.startswith("SKILL_") else "SKILL_POLICY_DENIED"
+                    blocked_reason = safe
                 return False
+            assessments.append(None)
             return True
 
-        claim = self.effects.claim(host,stream,kinds=("launch","revise"),eligible=eligible)
+        def record_assessments(db,effects):
+            if not effects:
+                return
+            instance = self.store.instance(db)
+            for effect,reason in zip(effects,assessments,strict=True):
+                if reason is None:
+                    db.execute("DELETE FROM skill_dispatch_blocks WHERE effect=?",(effect,))
+                else:
+                    db.execute("""INSERT INTO skill_dispatch_blocks VALUES(?,?,?)
+                        ON CONFLICT(effect) DO UPDATE SET instance=excluded.instance,reason=excluded.reason""",
+                        (effect,instance,reason))
+
+        claim = self.effects.claim(host,stream,kinds=("launch","revise"),eligible=eligible,after_scan=record_assessments)
         if claim is None:
             if move_held:
                 return {"status":"migration_held"}

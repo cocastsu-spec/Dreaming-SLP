@@ -796,14 +796,14 @@ test('Orca host readiness reports only declared APIs and exposes no action or en
   assert.equal(probes.length,5);
 });
 
-test('attempt timeline re-reads migration counts at an unchanged Kernel sequence without exposing identities', async t => {
+test('attempt timeline re-reads migration and pending skill checks without exposing identities', async t => {
   const data = await mkdtemp(join(tmpdir(),'Dreaming SLP migration-'));
   t.after(() => rm(data,{recursive:true,force:true}));
   const python = process.env.TEST_PYTHON ??
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
   const routes = new Map();
   register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
-    get:key=>key==='portable.runs.v1'?['left','right','foreign']:null}}, {python,data,source:process.cwd()});
+    get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked']:null}}, {python,data,source:process.cwd()});
   const context = {panel:{surface:'panel',contributionId:'slp-control'}};
   const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt},context);
   const runFixture = (source,...args) => execFileSync(python,['-B','-c',source,data,...args],
@@ -811,21 +811,27 @@ test('attempt timeline re-reads migration counts at an unchanged Kernel sequence
   const move = runFixture(`
 from pathlib import Path
 import sys
+from dreaming_slp.dispatch import Dispatcher
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.migration import Migrations
 from dreaming_slp.providers import Binding
 from dreaming_slp.store import Principal, Store
 store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
 kernel=Kernel(store)
-for run in ('left','right','foreign'):
+for run in ('left','right','foreign','blocked'):
     def send(subject,action,version,payload):
         actor=Principal(subject,frozenset({action+'@run/'+run}))
         kernel.command(actor,run,action,dict(version=version,generation=1,key=action,payload=payload))
     send('different-owner' if run=='foreign' else 'human','CreateRun',0,
          dict(lead='lead',supervisor='supervisor',objective='fixture'))
-    send('lead','AddTask',1,dict(taskId='same',criteria=['fixture'],
+    send('lead','AddTask',1,dict(taskId='same',criteria=['fixture'],requiredSkills=['fixture-private-skill'] if run=='blocked' else [],
          contract=dict(goal='fixture',scope='local',output='text')))
     send('lead','Assign',2,dict(taskId='same',peer='peer',reviewer='reviewer',worktree='fixture-tree-'+run))
+    if run=='blocked':
+        host=Principal('adapter',frozenset({'dispatch@run/blocked','ConfirmNativeBinding@run/blocked'}))
+        receipt=Dispatcher(store).launch_once(host,run,lambda _request: (_ for _ in ()).throw(AssertionError('no launch')))
+        assert receipt=={'status':'skill_blocked','reason':'SKILL_HOST_UNCONFIGURED'}
+        continue
     send('adapter','ConfirmNativeBinding',3,dict(taskId='same',peer='peer',worktree='fixture-tree-'+run,
          provider='codex',thread='fixture-private-thread',attempt=1))
 actor=Principal('adapter',frozenset({'migration.manage@run/left'}))
@@ -836,6 +842,10 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   const actual = await query('left');
   const empty = {fenced:0,legacyUnattributed:0,logical:0,native:0,pendingUnconfirmed:0,reconciledUnchanged:0,unknown:0};
   assert.deepEqual(actual.migrationOutcomes,{...empty,pendingUnconfirmed:1});
+  assert.equal(actual.currentSkillBlock,null);
+  const blocked = await query('blocked');
+  assert.equal(blocked.currentSkillBlock,'SKILL_HOST_UNCONFIGURED');
+  assert.ok(!JSON.stringify(blocked).includes('fixture-private-skill'));
   assert.deepEqual((await query('right')).migrationOutcomes,empty);
   await assert.rejects(query('foreign'),/SCOPE_DENIED/);
   const call = (method,body)=>routes.get('dreaming.'+method)(body,context);
@@ -845,6 +855,8 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   }
   assert.equal((await call('snapshot',{run:'left'})).stream,'run/left');
   assert.equal((await call('goalStatus',{run:'left'})).run,'left');
+  await call('stop',{run:'blocked'});
+  assert.equal((await query('blocked')).currentSkillBlock,null);
   assert.deepEqual((await call('events',{run:'left',after:3})),[
     {type:'ConfirmNativeBinding',sequence:4,generation:1},
   ]);

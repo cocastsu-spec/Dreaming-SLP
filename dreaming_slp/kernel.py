@@ -167,6 +167,9 @@ class Kernel:
                 db,stream,row["generation"],state,task_id=task_id)) if attempt==task["attempt"] else None)
             from .migration import attempt_move_summary
             moves = attempt_move_summary(db,run_id,task_id,attempt)
+            from .skills import pending_skill_block
+            skill_block = (pending_skill_block(db,self.store,stream,row["generation"],task_id,attempt)
+                           if task["attempt"]==attempt and task["status"]=="ASSIGNED" and not state["stopped"] else None)
             rows = db.execute(f"""SELECT event,body FROM events WHERE stream=? AND {events}
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
@@ -181,6 +184,7 @@ class Kernel:
             projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
+                "currentSkillBlock":skill_block,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
     @staticmethod
