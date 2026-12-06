@@ -195,6 +195,8 @@ class Automation:
                 WHERE state='suppressed'""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_run
                 ON automation_occurrences(run_id) WHERE state='woken'""")
+            db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_schedule
+                ON automation_occurrences(trigger_id,instant DESC) WHERE state='woken'""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_bot_schedules
                 ON automation_triggers(target_bot,owner,kind,id)""")
             db.execute("""CREATE TABLE IF NOT EXISTS automation_sweeps (
@@ -480,6 +482,7 @@ class Automation:
                       WHERE trigger_id=? AND generation=? AND state='suppressed'
                       ORDER BY instant DESC,event_key DESC LIMIT 3""",
                       (row["id"],row["generation"])).fetchall() for row in rows}
+            active_runs = {row["id"]: Bots._active_schedule_runs(db,bot,row["id"]) for row in rows}
         result = []
         for row in rows:
             rule = Daily(**json.loads(row["rule"]))
@@ -494,6 +497,7 @@ class Automation:
             skipped = json.loads(row["last_skipped"]) if row["last_skipped"] else []
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
                            "timezone":rule.timezone,"missed":rule.missed,"next":future,
+                           **active_runs[row["id"]],
                            "pendingCount":row["pending"],"claimedCount":row["claimed"],
                            "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None,
                            "recentSuppressions":[{"instant":item["instant"],

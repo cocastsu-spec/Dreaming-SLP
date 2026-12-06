@@ -133,6 +133,8 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   assert.equal(visible.length,1);
   assert.equal(visible[0].triggerId,'local-schedule');
   assert.equal(visible[0].status,'SCHEDULED');
+  assert.equal(visible[0].activeRunCount,0);
+  assert.deepEqual(visible[0].activeRuns,[]);
   assert.match(visible[0].next.local,/T12:30:00\+00:00$/);
   const pause={bot:bot.botId,triggerId:'local-schedule',enabled:false,generation:visible[0].generation};
   for (const bad of [{...pause,bot:otherBot.botId},{...pause,triggerId:'foreign-schedule'},

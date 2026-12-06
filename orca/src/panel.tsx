@@ -12,6 +12,7 @@ const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null,
   pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
+  activeRunCount?: number, activeRuns?: {run: string, phase: 'OPEN' | 'STOPPING'}[],
   recentSuppressions?: {instant: number, reason: string}[]}
 const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
@@ -690,6 +691,13 @@ function renderBot() {
         schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>
       {schedule.pendingCount > 0 || schedule.claimedCount > 0
         ? <Text>Chờ xử lý: {schedule.pendingCount} · Worker đã nhận: {schedule.claimedCount}</Text> : null}
+      {schedule.activeRuns?.length ? <Stack gap="sm">
+        <Text>Run đang mở hoặc chờ dừng từ lịch này: {schedule.activeRunCount}. Hiện {schedule.activeRuns.length} Run gần nhất.</Text>
+        {schedule.activeRuns.map(({run,phase}) => <Button key={run} disabled={read(busy)}
+          onPress={() => void act(() => selectRun(run))}>
+          Xem Run {run} · {botRunLabels[phase] ?? botRunLabels.UNVERIFIED}
+        </Button>)}
+      </Stack> : null}
       {schedule.recentSuppressions?.length ? <Stack gap="sm">
         <Text>Lần chặn gần nhất của lịch hiện tại (tối đa 3, UTC):</Text>
         {schedule.recentSuppressions.map(({instant,reason}) =>

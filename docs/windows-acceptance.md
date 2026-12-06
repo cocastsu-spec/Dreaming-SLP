@@ -50,6 +50,10 @@ Do not mark the complete harness DONE from this runbook or its staging receipt. 
 
 Use only disposable accounts, devices or test clients and Runs provisioned for the test. Keep the normal same-Peer route handoff for M09-T01 separate. For the denial control, prove the two configured routes reach the same host and establish a separate client pairing scoped to a second disposable Run. Revoke only the first test pairing while the host is reachable. Both routes must deny the revoked pairing, and queued, unclaimed Stops from it must not dispatch or be inherited by the independently paired client. Confirm the second client can view only its own Run. Compare a denial with an actual temporary route interruption. If there is a client recovery UI, verify that revoked access requires new authorization rather than repeated connection retries or an “offline host” verdict. The synthetic test covers the authority decisions only, not a handset, network handoff, retry UI or live Stop.
 
+### Schedule pause: verify which Runs continue
+
+For M12-T05, leave one Run already open from the disposable schedule, then pause after the worker claims a later occurrence. The schedule should show the already-open Run (or one waiting for Stop confirmation) and navigate to its exact Run panel. A second schedule and a manual wake on the same Bot should not appear in that schedule's list. Pause must not issue Stop; use the selected Run's normal Stop path separately. The fixture verifies this readback through SQLite and the bridge, not through installed Orca.
+
 ### Separate the visible desktop from worker IPC
 
 Observe the isolated Orca window independently, then use the actual test worker context (same user, elevation and profile) to read its local runtime status. Explicitly select the local runtime, never a paired server. From the candidate checkout, sanitize the private result:

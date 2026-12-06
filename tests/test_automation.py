@@ -312,6 +312,40 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(paused["lastSkipped"], view["lastSkipped"])
         self.assertEqual(self.count_runs(), 0)
 
+    def test_paused_schedule_projects_only_its_own_open_or_stopping_runs(self):
+        from dreaming_slp.bridge import dispatch
+        from dreaming_slp.runtime import LocalRuntime
+
+        runtime = LocalRuntime(self.path)
+        scopes = {"bot.manage@bot/B", "bot.read@bot/B", "bot.wake@bot/B", "wake@bot/B"}
+        for trigger in ("main", "other"):
+            scopes |= {f"{operation}@trigger/{trigger}"
+                       for operation in ("manage","collect","claim","dispatch")}
+        owner = Principal("owner",frozenset(scopes))
+        runtime.bots.create(owner,"B","Schedule-scoped fixture",budget=10)
+        for trigger in ("main", "other"):
+            runtime.automation.save_schedule(owner,trigger,"B",Daily("UTC",12,0),now=self.base)
+        tick = self.base + 12 * 3600
+        runs = [runtime.tick(owner,"main",now=tick + i*86400)["receipts"][0]["runId"] for i in range(6)]
+        other = runtime.tick(owner,"other",now=tick)["receipts"][0]["runId"]
+        local = runtime.bots.wake(owner,"B","manual",epoch=1,now=tick,expires=tick+60)["runId"]
+        run = runs[-1]
+        lead = Principal("lead-"+run,frozenset({"StopRun@run/"+run}))
+        runtime.bots.kernel.command(lead,run,"StopRun",
+                                    {"version":1,"generation":1,"key":"stop","payload":{}})
+        runtime.automation.set_bot_schedule_enabled(owner,"B","main",False,now=tick+5*86400,expected_generation=1)
+        reopened = Store(self.path)
+        request = {"schemaVersion":1,"operation":"BotHistory","stream":"bot/B","body":{}}
+        summaries = {item["triggerId"]:item for item in dispatch(reopened,owner,request)["schedules"]}
+        main = summaries["main"]
+        self.assertEqual((main["status"],main["generation"],main["activeRunCount"]),("PAUSED",2,6))
+        self.assertEqual(main["activeRuns"],[{"run":run,"phase":"STOPPING"}] +
+                         [{"run":item,"phase":"OPEN"} for item in reversed(runs[1:-1])])
+        self.assertIn(local,[row["run"] for row in dispatch(reopened,owner,request)["runs"]])
+        self.assertEqual(summaries["other"]["activeRuns"],[{"run":other,"phase":"OPEN"}])
+        read_only_neighbor = Principal("neighbor",frozenset({"bot.read@bot/B"}))
+        self.assertEqual(dispatch(reopened,read_only_neighbor,request)["schedules"],[])
+
     def test_signed_webhook_expiry_fences_queued_and_already_claimed_deliveries(self):
         self.automation.save_webhook(self.owner, "hook", "B", "fixture", "vault:test", now=self.base)
 

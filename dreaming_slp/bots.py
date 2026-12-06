@@ -96,6 +96,22 @@ class Bots:
         return {"openRunCount": counts.get("OPEN", 0), "stoppingRunCount": counts.get("STOPPING", 0),
                 "unverifiedRunCount": counts.get("UNVERIFIED", 0)}, sum(counts.values())
 
+    @staticmethod
+    def _active_schedule_runs(db, bot, trigger):
+        # Include prior trigger generations: pausing fences dispatch, not an
+        # already committed Run. Match the wake receipt as well as the Run ID.
+        rows = db.execute(f"""WITH matched AS (
+            SELECT w.run, o.instant, {_RUN_LIFECYCLE} AS phase
+            FROM automation_occurrences o JOIN bot_wakes w
+                ON w.run=o.run_id AND w.bot=? AND w.event=('automation:' || o.wake_id)
+            JOIN aggregates a ON a.stream=('run/' || w.run)
+            WHERE o.trigger_id=? AND o.state='woken')
+            SELECT run, phase, COUNT(*) OVER () AS total
+            FROM matched WHERE phase IN ('OPEN','STOPPING')
+            ORDER BY instant DESC,run DESC LIMIT 5""", (bot,trigger)).fetchall()
+        return {"activeRunCount":rows[0]["total"] if rows else 0,
+                "activeRuns":[{"run":row["run"],"phase":row["phase"]} for row in rows]}
+
     def set_enabled(self, actor, bot, enabled, *, expected_epoch):
         bot = identifier(bot)
         _require(actor, "manage", bot)
