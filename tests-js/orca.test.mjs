@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { bridge, providerDiagnostics, register } from '../orca/worker/main.mjs';
-import { summarizeRun } from '../orca/src/activity.mjs';
+import { loadFileChanges, summarizeRun } from '../orca/src/activity.mjs';
 
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
@@ -439,7 +439,7 @@ git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit',
 base=git('rev-parse','HEAD')
 box=Runbox(repo,data/'allocations')
 kernel=Kernel(Store(data/'dreaming-slp.sqlite'))
-for run,owner,ref in [('left','human','first'),('right','different-owner','second')]:
+for run,owner,ref in [('left','human','first'),('right','different-owner','second'),('middle','human','third')]:
     work=box.allocate(ref,base)
     (work/(ref+'-private')).write_text('private body',encoding='utf-8')
     def write(who,operation,at,payload):
@@ -455,8 +455,8 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   const wire=cfg=>{
     const routes=new Map();
     register({panels:{handle:(key,func)=>routes.set(key,func)},storage:{
-      get:key=>key==='portable.runs.v1'?['left','right']:null}}, {python,data,source:process.cwd(),...cfg});
-    return (input,ctx=context)=>routes.get('dreaming.worktreeChanges')(input,ctx);
+      get:key=>key==='portable.runs.v1'?['left','right','middle']:null}}, {python,data,source:process.cwd(),...cfg});
+    return (input,ctx=context,method='worktreeChanges')=>routes.get('dreaming.'+method)(input,ctx);
   };
   const good={run:'left',taskId:'same'};
   await assert.rejects(wire({})(good),/WORKTREE_HOST_UNCONFIGURED/);
@@ -469,6 +469,64 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   await assert.rejects(read({run:'right',taskId:'same'}),/SCOPE_DENIED/);
   await assert.rejects(read({...good,worktreeRef:'second'}),/SCOPE_DENIED/);
   await assert.rejects(read(good,{panel:{surface:'panel',contributionId:'foreign'}}),/SCOPE_DENIED/);
+
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return {promise, resolve};
+  };
+  let revision = 0, selected = null, displayed = null, confirmed = 0;
+  const visit = (target, hold) => {
+    selected = target.run;
+    const token = ++revision;
+    const active = () => token === revision && selected === target.run;
+    return loadFileChanges({
+      active,
+      observe: async () => {
+        const observed = await read(target);
+        if (hold) {
+          hold.captured.resolve(observed);
+          await hold.release.promise;
+        }
+        return observed;
+      },
+      confirm: async () => {
+        const snapshot = await read({run:target.run},context,'snapshot');
+        const view = summarizeRun(snapshot,target.run);
+        const task = view.taskRows.find(task => task.taskId === target.taskId);
+        confirmed++;
+        return {run:view.runId, taskId:task.taskId, attempt:task.attempt,
+                sequence:view.sequence, generation:view.generation};
+      }
+    }).then(result => { if (result && active()) displayed = result; });
+  };
+
+  const holdA = {captured:deferred(),release:deferred()};
+  const pendingA = visit(good,holdA);
+  const previousA = await Promise.race([holdA.captured.promise,pendingA]);
+  assert.equal(previousA.pending[0].path,'first-private');
+  const holdB = {captured:deferred(),release:deferred()};
+  const pendingB = visit({run:'middle',taskId:'same'},holdB);
+  const previousB = await Promise.race([holdB.captured.promise,pendingB]);
+  assert.equal(previousB.pending[0].path,'third-private');
+
+  // Real Git-only edit: no Kernel event changes the first Run's sequence.
+  await rm(join(root,'first','work','first-private'));
+  await writeFile(join(root,'first','work','tệp-mới.md'),'fixture');
+  await visit(good);
+  const latest = displayed;
+  assert.equal(latest.run,'left');
+  assert.equal(latest.sequence,previousA.sequence);
+  assert.equal(latest.attempt,previousA.attempt);
+  assert.equal(latest.generation,previousA.generation);
+  assert.deepEqual(latest.pending,[{path:'tệp-mới.md',index:'?',workingTree:'?'}]);
+  holdB.release.resolve();
+  await pendingB;
+  assert.equal(displayed,latest);
+  holdA.release.resolve();
+  await pendingA;
+  assert.equal(displayed,latest);
+  assert.equal(confirmed,1);
 });
 
 test('Bot memory routes honor fixed host source grants and recheck open', async t => {
