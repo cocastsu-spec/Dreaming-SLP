@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from dreaming_slp import runbox
 from dreaming_slp.bridge import dispatch
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runbox import Runbox, RunboxError
@@ -335,6 +336,49 @@ with socket.socket() as listener:
             with self.assertRaisesRegex(RunboxError,"RELEASE_RECONCILE_REQUIRED"):
                 call()
         self.assertTrue(work.is_dir())
+
+    def test_reconcile_finishes_interrupted_receipt_without_repeating_git_removal(self):
+        work = self.box.allocate("finish-release",self.commit)
+        evidence = work.parent/"data"/"keep"
+        evidence.write_text("fixture evidence",encoding="utf-8")
+        with patch.object(Path,"replace",side_effect=OSError("receipt publication interrupted")):
+            with self.assertRaisesRegex(OSError,"receipt publication interrupted"):
+                self.box.release_worktree("finish-release")
+        self.assertFalse(work.exists())
+        self.assertTrue((work.parent/"release.pending").is_file())
+        reopened = Runbox(self.repo,self.box.root)
+        with patch("dreaming_slp.runbox._git",side_effect=AssertionError("must not reissue any Git mutation")):
+            receipt = reopened.reconcile_release("finish-release")
+            self.assertEqual(receipt,{"status":"released","dataRetained":True})
+            self.assertEqual(reopened.release_worktree("finish-release"),receipt)
+        self.assertFalse((work.parent/"release.pending").exists())
+        self.assertEqual(evidence.read_text(encoding="utf-8"),"fixture evidence")
+
+    def test_reconcile_retains_live_or_still_registered_worktree(self):
+        work = self.box.allocate("registered-release",self.commit)
+        member = work/"seed"
+        real_git = runbox._git
+        def fail_remove(cwd,*args):
+            if args[:2] == ("worktree","remove"):
+                raise RunboxError("fixture removal interrupted")
+            return real_git(cwd,*args)
+        with patch("dreaming_slp.runbox._git",side_effect=fail_remove):
+            with self.assertRaisesRegex(RunboxError,"fixture removal interrupted"):
+                self.box.release_worktree("registered-release")
+        reopened = Runbox(self.repo,self.box.root)
+        with self.assertRaisesRegex(RunboxError,"RELEASE_RECONCILE_REQUIRED"):
+            reopened.reconcile_release("registered-release")
+        self.assertEqual(member.read_text(encoding="utf-8"),"base")
+        moved = work.with_name("fixture-detach")
+        work.rename(moved)
+        try:
+            entries = self.git("worktree","list","--porcelain","-z").split("\0")
+            self.assertIn(work,[Path(row[9:]).resolve() for row in entries if row.startswith("worktree ")])
+            with self.assertRaisesRegex(RunboxError,"RELEASE_RECONCILE_REQUIRED"):
+                reopened.reconcile_release("registered-release")
+            self.assertTrue((work.parent/"release.pending").is_file())
+        finally:
+            moved.rename(work)
 
     def test_exec_needs_git_registration_and_runtime_dirs(self):
         work = self.box.allocate("registered",self.commit)

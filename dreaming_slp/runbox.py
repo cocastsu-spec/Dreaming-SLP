@@ -307,21 +307,56 @@ class Runbox:
         except _OperationBusy:
             return {"status":"retained","reason":"worktree_operation_active_or_uncertain"}
 
+    def reconcile_release(self, key):
+        """Finalize an interrupted release only when no checkout or registration remains."""
+        location = self._dir(key)
+        try:
+            with self._operation(location):
+                expected = {"key":key, "allocation":self._allocation_receipt(location,key), "version":1}
+                receipt = location / "release.json"
+                pending = location / "release.pending"
+                finished = _optional_lstat(receipt) is not None
+                pending_exists = _optional_lstat(pending) is not None
+                if finished == pending_exists:
+                    raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+                self._read_release_receipt(receipt if finished else pending, expected)
+                self._verify_worktree_absent(location / "work")
+                if not finished:
+                    pending.replace(receipt)
+                return {"status":"released","dataRetained":True}
+        except _OperationBusy:
+            return {"status":"retained","reason":"worktree_operation_active_or_uncertain"}
+
+    @staticmethod
+    def _read_release_receipt(receipt, expected):
+        info = _optional_lstat(receipt)
+        if info is None or not _plain_file(info) or info.st_size > 8192:
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+        try:
+            prior = json.loads(receipt.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED") from exc
+        if json.dumps(prior, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+
+    def _verify_worktree_absent(self, work):
+        if _optional_lstat(work) is not None:
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+        entries = _listed_paths(self.repo,"worktree","list","--porcelain","-z")
+        paths = [Path(entry[9:]) for entry in entries if entry.startswith("worktree ")]
+        if not paths or any(not path.is_absolute() or path.resolve() == work for path in paths):
+            raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+
     def _release_worktree(self, location, key):
         work = location / "work"
         receipt = location / "release.json"
         expected = {"key":key, "allocation":self._allocation_receipt(location,key), "version":1}
         result = {"status":"released","dataRetained":True}
         if _optional_lstat(receipt) is not None:
-            if (_optional_lstat(work) is not None or not _plain_file(receipt.lstat()) or
-                receipt.stat().st_size > 8192):
+            if _optional_lstat(location/"release.pending") is not None:
                 raise RunboxError("RELEASE_RECONCILE_REQUIRED")
-            try:
-                prior = json.loads(receipt.read_text(encoding="utf-8"))
-            except (ValueError, OSError) as exc:
-                raise RunboxError("RELEASE_RECONCILE_REQUIRED") from exc
-            if prior != expected:
-                raise RunboxError("RELEASE_RECONCILE_REQUIRED")
+            self._read_release_receipt(receipt, expected)
+            self._verify_worktree_absent(work)
             return result
         allocation = self._registered_allocation(location,key)
         if _git(work,"rev-parse","HEAD")!=allocation["base"]:
@@ -349,6 +384,7 @@ class Runbox:
         # Never force a removal. An interrupted or uncertain removal leaves the
         # pending receipt for the host instead of claiming a successful replay.
         _git(self.repo, "worktree", "remove", str(work))
+        self._verify_worktree_absent(work)
         pending.replace(receipt)
         return result
 
