@@ -378,3 +378,10 @@ and confirm only its dependents leave the waiting state. Switch to a second
 Run and check that none of the first Run's rows are present. A portable
 snapshot test covers ordering and rejecting invalid graphs, not the
 installed renderer.
+
+The trusted Lead bridge also supports `SetTaskDependencies` before assignment,
+using the exact Run version and a new request key. Test a legitimate change,
+then try adding an ancestor-to-descendant edge that would create a cycle, a
+prerequisite from a different Run, and an edit after assignment. Each rejected
+operation must leave the graph and dispatch queue unchanged. This command
+does not allow a Human panel to act as Lead.

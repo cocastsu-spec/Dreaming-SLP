@@ -177,6 +177,7 @@ class Kernel:
         actions = {
             "CreateRun": self._create,
             "AddTask": self._add,
+            "SetTaskDependencies": self._set_task_dependencies,
             "RequestTask": self._request_task,
             "ApproveTaskRequest": self._approve_task_request,
             "Assign": self._assign,
@@ -428,7 +429,7 @@ class Kernel:
             raise Rejected("VALIDATION")
         if task in state["tasks"] or len(set(deps)) != len(deps) or not set(deps) <= state["tasks"].keys():
             raise Rejected("INVALID_GRAPH")
-        # Append-only dependency edges to existing nodes maintain a DAG.
+        # A newly inserted task can reference only existing nodes.
         criteria = p.get("criteria")
         contract = p.get("contract")
         if (not isinstance(criteria, list) or not criteria or
@@ -446,6 +447,31 @@ class Kernel:
         state["tasks"][task] = {"dependencies": deps, "requiredSkills":sorted(required), "criteria": criteria, "contract": contract,
                                 "status": "READY", "attempt": 0, "history": []}
         return state, {"taskId": task, "status": "READY"}, None, False
+
+    def _set_task_dependencies(self, actor, state, p):
+        self._lead(actor,state)
+        if set(p) != {"taskId","dependencies"} or not isinstance(p["dependencies"],list):
+            raise Rejected("VALIDATION")
+        task_id,task = self._task(state,p,{"READY"})
+        if task["attempt"] != 0:
+            raise Rejected("INVALID_TRANSITION")
+        deps = [identifier(dep) for dep in p["dependencies"]]
+        tasks = state["tasks"]
+        if len(set(deps)) != len(deps) or not set(deps) <= tasks.keys():
+            raise Rejected("INVALID_GRAPH")
+        # Only this Task's outgoing edges change. A new cycle can therefore
+        # only occur if a proposed prerequisite can already reach this Task.
+        pending = list(deps)
+        seen = set()
+        while pending:
+            dep = pending.pop()
+            if dep == task_id:
+                raise Rejected("INVALID_GRAPH")
+            if dep not in seen:
+                seen.add(dep)
+                pending.extend(tasks[dep]["dependencies"])
+        task["dependencies"] = deps
+        return state, {"taskId":task_id,"dependencies":deps}, None, False
 
     def _assign(self, actor, state, p):
         self._lead(actor, state)

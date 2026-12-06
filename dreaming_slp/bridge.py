@@ -18,7 +18,7 @@ from .store import Principal, Rejected, Store, canonical
 
 MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
-OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "Assign", "ConfirmNativeBinding", "Handback",
+OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
                   "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotPause": "bot.manage",

@@ -15,7 +15,7 @@ class KernelTests(unittest.TestCase):
         self.kernel = Kernel(self.store)
         self.version = 0
         self.actions = {
-            "user": {"CreateRun", "StopRun", "RequestTask"}, "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask", "ApproveTaskRequest"},
+            "user": {"CreateRun", "StopRun", "RequestTask"}, "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask", "ApproveTaskRequest", "SetTaskDependencies"},
             "worker": {"ConfirmNativeBinding"}, "engineer": {"Handback"}, "reviewer": {"Review"},
         }
         self.send("user", "CreateRun", lead="lead", supervisor="supervisor", objective="isolated test")
@@ -102,6 +102,44 @@ class KernelTests(unittest.TestCase):
             self.add("self", ["self"])
         with self.assertRaisesRegex(Rejected, "WAITING_FOR_DEPENDENCIES"):
             self.send("lead", "Assign", taskId="downstream", peer="engineer", reviewer="reviewer", worktree="wt")
+
+    def test_lead_edits_ready_graph_without_cycle_or_cross_run_dependency(self):
+        self.add("next",["job"])
+        self.add("last",["next"])
+        self.add("parallel")
+        reader = Principal("reader",frozenset({"read@run/R"}))
+        lead = Principal("lead",frozenset({"SetTaskDependencies@run/R"}))
+        impostor = Principal("supervisor",lead.grants)
+
+        def edit(principal, task, deps, key="edit"):
+            return dispatch(Store(self.store.path),principal,{
+                "schemaVersion":1,"stream":"run/R","operation":"SetTaskDependencies",
+                "body":{"version":self.version,"generation":1,"key":key,
+                        "payload":{"taskId":task,"dependencies":deps}},
+            })
+
+        base = self.store.snapshot(reader,"run/R")
+        for args in [("job",["last"]),("next",["next"]),("last",["other-run-task"]),("last",["job","job"])]:
+            with self.subTest(args=args),self.assertRaisesRegex(Rejected,"^INVALID_GRAPH$"):
+                edit(lead,*args)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            edit(impostor,"last",["parallel"])
+        self.assertEqual(self.store.snapshot(reader,"run/R"),base)
+        changed = edit(lead,"last",["parallel","next"])
+        self.assertEqual(changed["data"],{"taskId":"last","dependencies":["parallel","next"]})
+        self.assertEqual(edit(lead,"last",["parallel","next"]),changed)
+        self.assertIsNone(changed["effectId"])
+        with self.assertRaisesRegex(Rejected,"^VERSION_CONFLICT$"):
+            edit(lead,"parallel",[],key="different")
+        self.version=changed["sequence"]
+        self.assign()
+        with self.assertRaisesRegex(Rejected,"^INVALID_TRANSITION$"):
+            edit(lead,"job",["parallel"],key="post-assign")
+        with self.assertRaisesRegex(Rejected,"^WAITING_FOR_DEPENDENCIES$"):
+            self.send("lead","Assign",taskId="last",peer="second",reviewer="reviewer",worktree="separate")
+        stored = self.store.snapshot(reader,"run/R")
+        self.assertEqual(stored["state"]["tasks"]["last"]["dependencies"],["parallel","next"])
+        self.assertEqual(stored["state"]["tasks"]["job"]["dependencies"],[])
 
     def test_stop_fences_already_enqueued_launch(self):
         self.assign()
