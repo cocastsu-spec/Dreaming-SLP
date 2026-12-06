@@ -35,6 +35,20 @@ mismatch prevents the CLI from being run and fails the wrapper. A match records
 not being changed concurrently; it does not authenticate neighboring binaries
 or prove the desktop used that executable.
 
+### Establish a Windows Orca binary reference
+
+1. Select the matching architecture in the [official Orca v1.4.290 release assets](https://github.com/stablyai/orca/releases/expanded_assets/v1.4.290). Compare `Get-FileHash -Algorithm SHA256 -LiteralPath $Setup` to the published digest before attempting extraction or installation:
+
+   | Installer file | Published setup SHA-256 |
+   |---|---|
+   | `orca-windows-setup.exe` (x64) | `3b5ce75890158f4fcccddda3b2f9487f3bd2b621f4107fb98b52354273546b8d` |
+   | `orca-windows-setup-arm64.exe` | `263727b65e69852362df45578bc44b3e0179b9170a4eee888acbf3c003a36d02` |
+
+2. Obtain the reference payload from that verified installer using a supported offline extraction or a clean install in an isolated test environment. Do not install over the user's existing desktop. Identify the actual CLI executable from the reference, then use `Get-FileHash` on **that file** to populate `-OrcaSha256` or `--orca-sha256`. Never pass the outer setup digest or use the candidate executable's own hash as its expected value.
+3. Record the installer identity, the reference architecture, and the reference CLI digest separately. For desktop testing, separately record which desktop executable and profile were observed. If the CLI matches but its observed behavior suggests a mixed installation, compare only the relevant executable and companion resources against the same clean reference. A [historical Orca report](https://github.com/stablyai/orca/issues/39044) describes an older executable beside newer resources; it is not evidence of a mismatch on v1.4.290. Preserve the installed state on mismatch rather than replacing files piecemeal.
+
+These are reference and diagnostic steps, not extra acceptance gates. No Windows CLI or Desktop payload digest has been independently established here yet.
+
 ## Installed Windows acceptance, a separate supervised phase
 
 - Retain the exact validated stage for the test; record candidate SHA, installed Orca version, provider runtime versions, and digest. Use a fresh isolated Orca user-data/profile, empty data, an isolated fixture project/worktree and explicitly authorized native provider accounts; never import a live user profile, credentials or logs. Resolve the tested Orca version's documented test profile mechanism before launching it. Keep production unchanged.
