@@ -64,6 +64,24 @@ function nativeId(snapshot, provider) {
   return runtime?.provider === provider && validNativeId(runtime.sessionId) ? runtime.sessionId : null;
 }
 
+function configuredCodexMatch(binding, snapshot) {
+  const choice = binding.configuredProfile;
+  if (!choice || typeof choice !== 'object' || Array.isArray(choice) ||
+      Object.keys(choice).sort().join() !== 'effort,model,provider,revision' ||
+      choice.provider !== 'codex' || typeof choice.model !== 'string' ||
+      binding.providerModel !== 'codex/'+choice.model || !MODEL.test(binding.providerModel) ||
+      !Number.isSafeInteger(choice.revision) || choice.revision < 1 ||
+      typeof choice.effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(choice.effort) ||
+      /\s/.test(choice.effort)) return 'invalid_pin';
+  const info = snapshot.runtimeInfo;
+  // Daemon-level selected model/thinking can echo agent creation settings.
+  // Only runtimeInfo correlated to the exact native session counts here.
+  if (!info || info.provider !== 'codex' || info.sessionId !== binding.nativeThread ||
+      typeof info.model !== 'string' || !info.model || typeof info.thinkingOptionId !== 'string' ||
+      !info.thinkingOptionId) return 'runtime_unverified';
+  return info.model === choice.model && info.thinkingOptionId === choice.effort ? 'matches' : 'mismatch';
+}
+
 export class PaseoNative {
   constructor(client, {authorize, allowedModes}) {
     if (!client?.workspaces || !client?.agents || typeof authorize !== 'function' ||
@@ -219,6 +237,15 @@ export class PaseoNative {
     return {nativeThread:status,threadActivity:activity,accountTransition:'not_tested',nativeTurn:'not_tested'};
   }
 
+  /** Inspect only the already-bound session. Never attest a turn or account. */
+  async inspectCodexConfiguration(binding) {
+    const {status,snapshot} = await this.freshAgent(binding,'inspect-codex-configuration');
+    if (status !== 'same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    const configuration = configuredCodexMatch(binding,snapshot);
+    if (configuration === 'invalid_pin') throw new Error('PASEO_PROFILE_NOT_APPROVED');
+    return {source:'paseo_runtime_info',configuration,providerAuth:'not_tested',turnModel:'not_tested'};
+  }
+
   /** Daemon observation, not an idle/Stop receipt or proof of provider auth. */
   async observeActivity(binding) {
     const first = await this.freshAgent(binding,'observe-activity');
@@ -272,6 +299,8 @@ export class PaseoNative {
     if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
         snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
     if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    if (Object.hasOwn(binding,'configuredProfile') && configuredCodexMatch(binding,snapshot) !== 'matches')
+      throw new Error('PASEO_CONFIGURATION_UNVERIFIED');
     if (snapshot.status === 'closed') throw new Error('PASEO_NATIVE_THREAD_CLOSED');
     if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
     // A retained session ID alone does not establish a live, ready thread.

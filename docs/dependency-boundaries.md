@@ -169,3 +169,11 @@ A supported adapter must verify native entitlement and return a matching
 configuration readback with the exact new binding. The attempt timeline
 can show that configuration; it is not proof of the model used in a turn.
 A later edit never changes a running thread or a revision of that thread.
+
+Paseo's pinned protocol exposes `runtimeInfo.model` and
+`runtimeInfo.thinkingOptionId` as optional. A host with an already verified
+Codex session can ask for an exact configuration comparison. The runtime
+session ID must match the bound native thread, and agent-level choice fields
+are not proof. For host bindings with an explicit configuration pin, an
+unknown or mismatched runtime comparison blocks send. This remains daemon
+readback, not a turn model, account entitlement or a new native launch path.

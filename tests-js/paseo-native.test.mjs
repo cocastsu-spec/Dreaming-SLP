@@ -374,3 +374,45 @@ test('agent create never binds from cached metadata when exact daemon readback d
   assert.equal(f.created.length,1);
   assert.deepEqual(f.sent,[]);
 });
+
+test('Codex profile send requires runtime model/effort for the exact native session, not requested echoes', async () => {
+  const f=fixture();
+  const choice={provider:'codex',model:'model',effort:'high',revision:3};
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread',configuredProfile:choice};
+  const base={provider:'codex',sessionId:'native-thread',model:'model',thinkingOptionId:'high'};
+  Object.assign(f.snapshot,{model:'model',thinkingOptionId:'high'});
+  for (const [runtimeInfo,configuration] of [
+    [undefined,'runtime_unverified'],
+    [{...base,sessionId:'neighbor-thread'},'runtime_unverified'],
+    [{...base,provider:'claude'},'runtime_unverified'],
+    [{...base,thinkingOptionId:null},'runtime_unverified'],
+    [{...base,thinkingOptionId:'medium'},'mismatch'],
+    [{...base,model:'other'},'mismatch'],
+  ]) {
+    f.snapshot.runtimeInfo=runtimeInfo;
+    assert.deepEqual(await f.api.inspectCodexConfiguration(pin),
+      {source:'paseo_runtime_info',configuration,providerAuth:'not_tested',turnModel:'not_tested'});
+    await assert.rejects(f.api.send(pin,'Fixture prompt'),/PASEO_CONFIGURATION_UNVERIFIED/);
+    assert.equal(f.sent.length,0);
+  }
+  f.snapshot.runtimeInfo=base;
+  assert.equal((await f.api.inspectCodexConfiguration(pin)).configuration,'matches');
+  assert.equal((await f.api.send(pin,'Fixture prompt')).status,'accepted_by_daemon');
+  assert.equal(f.sent.length,1);
+});
+
+test('configuration inspection and send refuse revoked generations and cross-daemon refreshes', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread',
+    configuredProfile:{provider:'codex',model:'model',effort:'high',revision:1}};
+  const snapshot={...f.snapshot,runtimeInfo:{provider:'codex',sessionId:'native-thread',
+                                             model:'model',thinkingOptionId:'high'}};
+  await assert.rejects(f.api.inspectCodexConfiguration({...pin,configuredProfile:{...pin.configuredProfile,model:'other'}}),
+    /PASEO_PROFILE_NOT_APPROVED/);
+  f.handle.refresh=async()=>{f.revoke(); return {agent:snapshot};};
+  await assert.rejects(f.api.inspectCodexConfiguration(pin),/SCOPE_DENIED/);
+  const g=fixture();
+  g.handle.refresh=async()=>{g.rebind(); return {agent:snapshot};};
+  await assert.rejects(g.api.send(pin,'Fixture prompt'),/DAEMON_MISMATCH/);
+  assert.deepEqual([f.sent.length,g.sent.length],[0,0]);
+});
