@@ -250,7 +250,7 @@ class Memory:
             items.append(item)
         return {"items": items, "count": len(ranked), "as_of": instant}
 
-    def fetch(self, actor, *, record_id, scopes, as_of=None, connection=None, confirm_delete=False):
+    def fetch(self, actor, *, record_id, scopes, as_of=None, connection=None, confirm_delete=False, correction_source=None):
         """Re-evaluate current grants, source state and tombstones; search is no authorization token."""
         _checked(record_id, _ID)
         now = self._now()
@@ -264,7 +264,52 @@ class Memory:
             value = self._item(row, include_content=True)
             if confirm_delete and as_of is None and "memory.manage@" + row["scope"] in actor.grants:
                 value["delete_confirmation"] = self._delete_confirmation(db,actor,row)
+            if correction_source is not None and as_of is None:
+                try:
+                    _, token = self._correction_context(db,actor,row["scope"],record_id,correction_source,now)
+                except Rejected:
+                    pass  # Reading a note does not require a writable correction source.
+                else:
+                    value["correction_confirmation"] = token
             return value
+
+    def _correction_context(self, db, actor, scope, record_id, source_id, now):
+        _authorize(actor,"manage",scope)
+        _authorize(actor,"write",scope)
+        approved = self._source_for(db,actor,source_id)
+        if approved["scope"] != scope or approved["trust"] != "verified":
+            raise Rejected("MEMORY_CORRECTION_SOURCE_UNAVAILABLE")
+        rows = self._visible(db,actor,[scope],now,now,record_id=record_id)
+        if not rows:
+            raise Rejected("NOT_FOUND")
+        anchor = rows[0]
+        same = self._visible(db,actor,[scope],now,now,
+                             same_fact=tuple(anchor[k] for k in ("scope","kind","subject")))
+        if any(row["supersedes"] == record_id for row in same):
+            raise Rejected("MEMORY_CONFIRMATION_CHANGED")
+        origin = self._source_for(db,actor,anchor["source_id"])
+        token = sha256(canonical(["correct",self.store.instance(db),actor.subject,scope,record_id,
+                                  anchor["digest"],origin["source_id"],origin["revision"],
+                                  source_id,approved["revision"]]).encode("utf-8")).hexdigest()
+        return anchor, token
+
+    def correct_confirmed(self, actor, *, record_id, scope, source_id, confirmation, content, connection):
+        """Create one linked revision, never overwriting an existing note."""
+        _checked(record_id,_ID)
+        _checked(scope,_SCOPE)
+        _checked(confirmation,_HASH)
+        _text(content,4096)
+        now = self._now()
+        anchor, expected = self._correction_context(connection,actor,scope,record_id,source_id,now)
+        if expected != confirmation:
+            raise Rejected("MEMORY_CONFIRMATION_CHANGED")
+        if content == anchor["content"]:
+            raise Rejected("MEMORY_NO_CHANGE")
+        row = self.ingest(actor,scope=scope,kind=anchor["kind"],subject=anchor["subject"],
+                          source_id=source_id,content=content,effective_at=now,expires_at=anchor["expires_at"],
+                          supersedes=record_id,connection=connection)
+        return {"record_id":row["record_id"],"supersedes":record_id,"status":"CORRECTED",
+                "source_id":source_id,"effective_at":now}
 
     def compare(self, actor, *, record_id, scopes, as_of=None, connection=None):
         """Compare visible active alternatives from one current ACL snapshot.

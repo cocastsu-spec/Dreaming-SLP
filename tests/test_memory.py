@@ -216,6 +216,53 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"NOT_FOUND"):
             compare(self.owner,current,150)
 
+    def test_correction_has_separate_verified_source_version_and_preserves_history(self):
+        rid = self.write("project/P","P","old report",effective_at=100,expires_at=500)["record_id"]
+        self.now = 200
+        opened = self.memory.fetch(self.owner,record_id=rid,scopes=["project/P"],correction_source="Q")
+        token = opened["correction_confirmation"]
+        self.assertNotIn("correction_confirmation",self.memory.fetch(
+            self.owner,record_id=rid,scopes=["project/P"],as_of=199,correction_source="Q"))
+        with self.memory.store.transaction() as db:
+            corrected = self.memory.correct_confirmed(self.owner,record_id=rid,scope="project/P",source_id="Q",
+                                                      confirmation=token,content="corrected report",connection=db)
+        with self.assertRaisesRegex(Rejected,"MEMORY_CONFIRMATION_CHANGED"):
+            with self.memory.store.transaction() as db:
+                self.memory.correct_confirmed(self.owner,record_id=rid,scope="project/P",source_id="Q",
+                                              confirmation=token,content="competing report",connection=db)
+        past = self.memory.search(self.owner,query="report",scopes=["project/P"],as_of=199)
+        self.assertEqual([row["record_id"] for row in past["items"]],[rid])
+        current = self.memory.search(self.owner,query="report",scopes=["project/P"])
+        self.assertEqual([row["record_id"] for row in current["items"]],[corrected["record_id"]])
+        row = self.memory.fetch(self.owner,record_id=corrected["record_id"],scopes=["project/P"])
+        self.assertEqual((row["source_id"],row["supersedes"],row["expires_at"],row["content_trust"]),
+                         ("Q",rid,500,"untrusted-data"))
+
+    def test_source_change_restore_and_unverified_origin_cannot_commit_a_stale_correction(self):
+        rid = self.write("project/P","P","original report")["record_id"]
+        def open_token():
+            return self.memory.fetch(self.owner,record_id=rid,scopes=["project/P"],correction_source="Q")
+        token = open_token()["correction_confirmation"]
+        def save(confirmation,source="Q"):
+            with self.memory.store.transaction() as db:
+                return self.memory.correct_confirmed(self.owner,record_id=rid,scope="project/P",source_id=source,
+                           content="different report",confirmation=confirmation,connection=db)
+        self.memory.source(self.owner,source_id="Q",scope="project/P",reference="fixture:new",digest="e"*64,
+                           trust="verified")
+        with self.assertRaisesRegex(Rejected,"MEMORY_CONFIRMATION_CHANGED"):
+            save(token)
+        token = open_token()["correction_confirmation"]
+        self.store.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"MEMORY_CONFIRMATION_CHANGED"):
+            save(token)
+        self.memory.source(self.owner,source_id="Q",scope="project/P",reference="fixture:unknown",digest="f"*64)
+        self.assertNotIn("correction_confirmation",open_token())
+        with self.assertRaisesRegex(Rejected,"MEMORY_CORRECTION_SOURCE_UNAVAILABLE"):
+            save(token)
+        with self.assertRaisesRegex(Rejected,"MEMORY_CORRECTION_SOURCE_UNAVAILABLE"):
+            save(token,source="A")
+        self.assertEqual(self.memory.search(self.owner,query="report",scopes=["project/P"])["count"],1)
+
 
 if __name__ == "__main__":
     unittest.main()

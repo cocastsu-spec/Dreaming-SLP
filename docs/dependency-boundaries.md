@@ -184,3 +184,12 @@ the Bot owner, current source grants, expiry and tombstones again. It shows
 at most ten distinct alternatives with source aliases and version numbers,
 not private paths or counts of hidden content. Those notes are data, not
 instructions or an automated decision about which source is correct.
+
+Bot memory correction is off unless the trusted host configures
+`DREAMING_SLP_BOT_MEMORY_MANAGE` for that Bot and
+`DREAMING_SLP_BOT_MEMORY_CORRECTION_SOURCE` for a verified local source
+already in that Bot's authorized source list. The panel cannot supply the
+source or change permissions. A correction creates a new linked version
+and retains the old note, its source and its effective history. Changing
+either source, restoring the store or superseding the note invalidates a
+stale correction. New text is still untrusted data, not executable policy.

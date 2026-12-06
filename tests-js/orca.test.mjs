@@ -1108,3 +1108,54 @@ test('Run role preferences reject untrusted catalog and scope while keeping empt
   await assert.rejects(call('saveRoleProfile',input),/MODEL_CATALOG_UNCONFIRMED/);
   assert.deepEqual(await call('readRoleProfiles',{run}),view);
 });
+
+test('Bot correction commits a new linked note only with the host-approved correction source', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming Corrections-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const routes = new Map();
+  const cfg = {data,source:process.cwd(),python:process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim(),
+    botMemorySources:JSON.stringify({B:['original','correction']}),botMemoryManage:'B'};
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+    get:key=>key==='portable.bots.v1'?['B']:undefined,set:()=>assert.fail('unexpected write'),
+  }},cfg);
+  execFileSync(cfg.python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.bots import Bots
+from dreaming_slp.memory import Memory
+from dreaming_slp.store import Principal, Store
+s=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+scope='bot/B'
+sources=('original','correction')
+owner=Principal('human',frozenset({'bot.manage@'+scope}|
+ {f'memory.{v}@{scope}' for v in ('read','write','manage')}|
+ {f'memory.source.{v}@source/{p}' for p in sources for v in ('read','manage')}))
+Bots(s).create(owner,'B','Correction fixture')
+mem=Memory(s)
+for name in sources:
+    mem.source(owner,source_id=name,scope=scope,reference='fixture:'+name,digest='a'*64,trust='verified')
+mem.ingest(owner,scope=scope,source_id='original',subject='Bằng chứng cũ',kind='semantic',content='báo cáo cũ',
+           effective_at=100)
+`,data],{timeout:10000});
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const call=(verb,body)=>routes.get('dreaming.'+verb)(body,ctx);
+  const current=await call('botMemorySearch',{bot:'B',query:'báo cáo'});
+  const spec={bot:'B',recordId:current.items[0].record_id};
+  assert.equal((await call('botMemoryOpen',spec)).correction_confirmation,undefined);
+  cfg.botMemoryCorrectionSource='correction';
+  const opened=await call('botMemoryOpen',spec);
+  assert.ok(opened.correction_confirmation);
+  const edit={...spec,confirmation:opened.correction_confirmation,content:'báo cáo đính chính'};
+  await assert.rejects(call('botMemoryCorrect',{...edit,sourceId:'original'}),/SCOPE_DENIED/);
+  await assert.rejects(call('botMemoryCorrect',{...edit,asOf:100}),/SCOPE_DENIED/);
+  const receipt=await call('botMemoryCorrect',edit);
+  assert.equal(receipt.status,'CORRECTED');
+  assert.equal(receipt.supersedes,spec.recordId);
+  await assert.rejects(call('botMemoryCorrect',edit),/MEMORY_CONFIRMATION_CHANGED/);
+  const now=await call('botMemorySearch',{bot:'B',query:'báo cáo'});
+  assert.deepEqual(now.items.map(item=>[item.record_id,item.source_id]),[[receipt.recordId,'correction']]);
+  const old=(await call('botMemorySearch',{bot:'B',query:'báo cáo',asOf:100})).items[0];
+  assert.equal(old.record_id,spec.recordId);
+  assert.equal((await call('botMemoryOpen',{...spec,asOf:100})).correction_confirmation,undefined);
+});

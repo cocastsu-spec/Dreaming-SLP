@@ -171,17 +171,19 @@ const memoryQuery = atom('')
 const memoryDate = atom('')
 const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
 type OpenMemoryRecord = {bot:string, recordId:string, subject:string, source_id:string, content:string,
-  deleteConfirmation?:string, asOf?:number}
+  deleteConfirmation?:string, correctionConfirmation?:string, asOf?:number}
 const memoryRecord = atom<OpenMemoryRecord | null>(null)
 type MemoryComparison = {record:OpenMemoryRecord,status:string,alternative_count:number,
   alternatives:{record_id:string,source_id:string,source_revision:number,effective_at:number,snippet:string}[]}
 const memoryComparison = atom<MemoryComparison | null>(null)
+const memoryCorrectionDraft = atom<{record:OpenMemoryRecord,content:string} | null>(null)
 const memoryDeleteDraft = atom<OpenMemoryRecord | null>(null)
 
 function clearMemory() {
   set(memoryResults, null)
   set(memoryRecord, null)
   set(memoryComparison, null)
+  set(memoryCorrectionDraft,null)
   set(memoryDeleteDraft, null)
 }
 
@@ -983,6 +985,8 @@ function renderBotMemory(bot: string) {
   const record = read(memoryRecord)
   const comparison = read(memoryComparison)
   const exactComparison = comparison && comparison.record === record ? comparison : null
+  const correctionDraft = read(memoryCorrectionDraft)
+  const correction = correctionDraft && correctionDraft.record === record ? correctionDraft : null
   return <Stack gap="sm">
     <Heading>Bộ nhớ riêng của Bot</Heading>
     <Text>Chỉ truy cập nguồn đã cấp quyền. Ghi chú không phải lệnh cho Bot.</Text>
@@ -1028,6 +1032,8 @@ function renderBotMemory(bot: string) {
           if (read(selectedBot)?.botId === bot) set(memoryRecord, {
             bot, recordId:opened.record_id, subject:opened.subject, source_id:opened.source_id, content:opened.content,
             asOf:results.asOf,
+            correctionConfirmation:typeof opened.correction_confirmation === 'string' &&
+              /^[a-f0-9]{64}$/.test(opened.correction_confirmation) ? opened.correction_confirmation : undefined,
             deleteConfirmation:typeof opened.delete_confirmation === 'string' &&
               /^[a-f0-9]{64}$/.test(opened.delete_confirmation) ? opened.delete_confirmation : undefined,
           })
@@ -1037,7 +1043,7 @@ function renderBotMemory(bot: string) {
     {record?.bot === bot ? <Stack gap="sm">
       <Text>{record.subject} · Nguồn: {record.source_id}</Text>
       <Text>{record.content}</Text>
-      <Button disabled={read(busy) || read(memoryDeleteDraft) === record} onPress={() => void act(async () => {
+      <Button disabled={read(busy) || !!correction || read(memoryDeleteDraft) === record} onPress={() => void act(async () => {
         if (read(memoryRecord) !== record || read(selectedBot)?.botId !== bot) return
         set(memoryComparison,null)
         const input = {bot,recordId:record.recordId}
@@ -1074,7 +1080,31 @@ function renderBotMemory(bot: string) {
           <Text>{row.snippet}</Text>
         </Stack>)}
       </Stack> : null}
-      {record.deleteConfirmation && read(memoryDeleteDraft) !== record ?
+      {record.correctionConfirmation && !correction && read(memoryDeleteDraft) !== record ?
+        <Button disabled={read(busy)} onPress={() => {
+          if (read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+            set(memoryCorrectionDraft,{record,content:''})
+        }}>Đính chính ghi chú…</Button> : null}
+      {record.correctionConfirmation && correction ? <Stack gap="sm">
+        <Text>Ghi nội dung mới từ nguồn đính chính đã cấp quyền. Bản cũ vẫn có trong lịch sử.</Text>
+        <Input label="Nội dung đính chính" value={correction.content} onChange={content => {
+          if (!read(busy) && read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+            set(memoryCorrectionDraft,{record,content})
+        }} />
+        <Button disabled={read(busy) || !correction.content.trim() ||
+          correction.content.length > 4096} onPress={() => void act(async () => {
+          if (read(memoryRecord) !== record || read(memoryCorrectionDraft) !== correction ||
+              read(selectedBot)?.botId !== bot || !record.correctionConfirmation) return
+          const reply = await plugin.request('dreaming.botMemoryCorrect',{bot,recordId:record.recordId,
+            confirmation:record.correctionConfirmation,content:correction.content})
+          if (reply?.status !== 'CORRECTED' || reply.supersedes !== record.recordId ||
+              typeof reply.recordId !== 'string' || reply.recordId === record.recordId) throw new Error('UNVERIFIED_MEMORY')
+          clearMemory()
+          set(status,'Đã lưu bản đính chính. Tìm lại để đọc bản mới.')
+        })}>Lưu bản đính chính</Button>
+        <Button disabled={read(busy)} onPress={() => set(memoryCorrectionDraft,null)}>Hủy đính chính</Button>
+      </Stack> : null}
+      {record.deleteConfirmation && !correction && read(memoryDeleteDraft) !== record ?
         <Button disabled={read(busy)} onPress={() => {
           if (read(memoryRecord) === record && read(selectedBot)?.botId === bot) set(memoryDeleteDraft,record)
         }}>Xóa ghi chú này…</Button> : null}

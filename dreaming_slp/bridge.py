@@ -23,7 +23,7 @@ MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
 BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotRunOverview": "bot.read",
-                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryCompare": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
+                  "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryCompare": "bot.read", "BotMemoryCorrect": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
 
@@ -77,7 +77,7 @@ def _orca_launch(store, principal, run, operation, body):
     return registry.launch_ack(principal, intent)
 
 
-def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None):
+def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -108,18 +108,32 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
             history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
-        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryDelete"}:
+        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryCorrect", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must
             # independently authorize every source; payload cannot add scopes.
             memory_actor = Principal(principal.subject, frozenset(
                 grant for grant in principal.grants
-                if grant in {"memory.read@" + stream,"memory.manage@" + stream} or
+                if grant in {"memory.read@" + stream,"memory.manage@" + stream,"memory.write@" + stream} or
                 grant.startswith("memory.source.read@source/")))
             as_of = body.get("asOf")
             if "asOf" in body and type(as_of) is not int:
                 raise Rejected("VALIDATION")
             fields = set(body) - {"asOf"}
+            if action == "BotMemoryCorrect":
+                if set(body) != {"recordId","confirmation","content"}:
+                    raise Rejected("VALIDATION")
+                store._authorize(principal,"memory.manage",stream)
+                store._authorize(principal,"memory.write",stream)
+                if memory_correction_source is None:
+                    raise Rejected("MEMORY_CORRECTION_SOURCE_UNAVAILABLE")
+                memory = Memory(store)
+                with store.transaction() as db:
+                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
+                        raise Rejected("SCOPE_DENIED")
+                    return memory.correct_confirmed(memory_actor,record_id=body["recordId"],scope=stream,
+                           source_id=memory_correction_source,confirmation=body["confirmation"],
+                           content=body["content"],connection=db)
             if action == "BotMemoryDelete":
                 if set(body) != {"recordId","confirmation"}:
                     raise Rejected("VALIDATION")
@@ -138,7 +152,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                     if action == "BotMemoryCompare":
                         return memory.compare(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,connection=db)
                     return memory.fetch(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,
-                                        connection=db,confirm_delete=True)
+                                        connection=db,confirm_delete=True,correction_source=memory_correction_source)
             if action == "BotMemorySearch" and fields == {"query"}:
                 with store.read_snapshot() as db:
                     if Bots._profile(db,bot_id)["owner"] != principal.subject:
@@ -280,6 +294,7 @@ def main():
     parser.add_argument("--runbox-root", type=Path)
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-version")
+    parser.add_argument("--memory-correction-source")
     parser.add_argument("--grant", action="append", default=[])
     args = parser.parse_args()
     subject = identifier(args.subject)
@@ -288,11 +303,13 @@ def main():
         kind, slash, resource = target.partition("/")
         if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus"})) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
-                                        (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage"})) or
+                                        (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage","memory.write"})) or
                                         (kind == "source" and action == "memory.source.read") or
                                         (kind == "quota" and action == "quota.read")):
             parser.error("invalid host grant")
         identifier(resource)
+    if args.memory_correction_source is not None:
+        identifier(args.memory_correction_source)
     if not args.data.is_absolute() or not args.data.is_dir():
         parser.error("an existing absolute data directory is required")
     actor = Principal(subject, frozenset(args.grant))
@@ -328,7 +345,7 @@ def main():
                 return None
         store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
         try:
-            result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog)
+            result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog, memory_correction_source=args.memory_correction_source)
         except sqlite3.Error:
             if not existing_read:
                 raise
