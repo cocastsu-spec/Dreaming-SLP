@@ -200,3 +200,10 @@ limit, new limit, and consumed count in one transaction. Lowering the limit
 does not refund prior Runs or stop active Runs; queued wakes with the old epoch
 cannot create another Run. The Orca panel only permits edits to a registered
 local Bot, reads back the saved limit, and asks the owner to review stale edits.
+
+Local schedule collection and verified webhook ingress store the target Bot's
+epoch with the accepted occurrence. Dispatch uses that stored epoch, not a
+fresh lookup as authority. A Bot policy change suppresses an already accepted
+occurrence without creating a Run or spending budget. Unbound legacy
+occurrences cannot acquire authority merely because a Bot is later created.
+This fence does not change how an uncollected calendar tick is evaluated.

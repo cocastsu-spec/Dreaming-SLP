@@ -67,8 +67,11 @@ class LocalRuntime:
     def deliver_wake(self, actor, claim, *, now):
         """Claim, Bot budget, and Kernel Run reference commit in the same SQLite transaction."""
         def create(db, wake):
-            bot = self.bots._profile(db, wake.target_bot)
-            expected_epoch = bot["epoch"]
+            self.store._authorize(actor,"bot.wake","bot/"+wake.target_bot)
+            if wake.target_epoch is None:
+                raise Rejected("WAKE_TARGET_EPOCH_UNKNOWN")
+            if self.bots._profile(db,wake.target_bot)["epoch"]!=wake.target_epoch:
+                raise Rejected("WAKE_TARGET_EPOCH_CHANGED")
             return self.bots.wake(actor, wake.target_bot, "automation:" + wake.wake_id,
-                                  epoch=expected_epoch, now=now, expires=now + 60, connection=db)["runId"]
+                                  epoch=wake.target_epoch, now=now, expires=now + 60, connection=db)["runId"]
         return self.automation.wake(actor, claim, now=now, create_run=create)

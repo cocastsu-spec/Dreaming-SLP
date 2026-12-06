@@ -17,7 +17,8 @@ _MAX_DAYS = 3660
 _MAX_BODY = 65536
 _MAX_ATTEMPTS = 5
 _WEBHOOK_MAX_AGE = 300
-_TERMINAL_WAKE_DENIALS = {code.upper():code for code in ("bot_paused","budget_exhausted","recovery_event_fenced")}
+_TERMINAL_WAKE_DENIALS = {code.upper():code for code in ("bot_paused","budget_exhausted","recovery_event_fenced",
+    "wake_target_epoch_unknown","wake_target_epoch_changed")}
 _TERMINAL_WAKE_REASONS = {*_TERMINAL_WAKE_DENIALS.values(), "delivery-expired"}
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -94,6 +95,7 @@ class WakeIntent:
     trigger_id: str
     target_bot: str
     event_key: str
+    target_epoch: int | None
 
 
 def _daily_tick(date, schedule, zone):
@@ -171,11 +173,13 @@ class Automation:
                 instant INTEGER NOT NULL, intended_local TEXT, fingerprint TEXT NOT NULL, auth_verdict TEXT NOT NULL,
                 state TEXT NOT NULL, wake_id TEXT NOT NULL UNIQUE, run_id TEXT, lease_token TEXT,
                 lease_actor TEXT, lease_until INTEGER, attempt INTEGER NOT NULL DEFAULT 0,
-                next_attempt INTEGER NOT NULL, suppress_reason TEXT, lease_issued_at INTEGER,
+                next_attempt INTEGER NOT NULL, suppress_reason TEXT, lease_issued_at INTEGER, target_epoch INTEGER,
                 PRIMARY KEY(trigger_id,event_key))""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(automation_occurrences)")}
             if "lease_issued_at" not in columns:
                 db.execute("ALTER TABLE automation_occurrences ADD COLUMN lease_issued_at INTEGER")
+            if "target_epoch" not in columns:
+                db.execute("ALTER TABLE automation_occurrences ADD COLUMN target_epoch INTEGER")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_due
                 ON automation_occurrences(trigger_id,generation,state,next_attempt,instant,event_key)""")
             db.execute("""CREATE INDEX IF NOT EXISTS automation_woken_run
@@ -248,10 +252,16 @@ class Automation:
         if not trigger["enabled"]:
             raise Rejected("TRIGGER_PAUSED")
         wake_id = sha256(canonical([trigger["id"], event_key]).encode()).hexdigest()
+        # Capture authority at acceptance, not at eventual dispatch. Optional
+        # for standalone scheduling; LocalRuntime requires this bound epoch.
+        bot = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_profiles'").fetchone():
+            bot = db.execute("SELECT epoch FROM bot_profiles WHERE id=?", (trigger["target_bot"],)).fetchone()
         db.execute("""INSERT INTO automation_occurrences
-            (trigger_id,event_key,generation,instant,intended_local,fingerprint,auth_verdict,state,wake_id,next_attempt)
-            VALUES (?,?,?,?,?,?,?,'pending',?,?)""",
-                   (trigger["id"], event_key, trigger["generation"], instant, local, digest, verdict, wake_id, now))
+            (trigger_id,event_key,generation,instant,intended_local,fingerprint,auth_verdict,state,wake_id,next_attempt,target_epoch)
+            VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
+                   (trigger["id"],event_key,trigger["generation"],instant,local,digest,verdict,wake_id,now,
+                    None if bot is None else bot["epoch"]))
         return self._receipt(self._select_occurrence(db, trigger["id"], event_key))
 
     def collect_due(self, actor, trigger_id, *, now):
@@ -396,7 +406,7 @@ class Automation:
             expired = self._expire_webhook(db, trigger, row, claim, now)
             if expired is not None:
                 return expired
-            intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key)
+            intent = WakeIntent(claim.wake_id, claim.trigger_id, trigger["target_bot"], claim.event_key,row["target_epoch"])
             # A terminal policy denial still commits the suppression receipt,
             # but must never commit earlier writes made by the wake adapter.
             db.execute("SAVEPOINT automation_wake")

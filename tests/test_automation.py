@@ -311,3 +311,40 @@ class AutomationTests(unittest.TestCase):
         current = reopened.claim(self.worker, "hook", now=later)
         self.assertEqual(reopened.wake(self.worker, current, now=later, create_run=self.local_run)["status"], "woken")
         self.assertEqual(self.count_runs(), 1)
+
+    def test_accepted_bot_wake_keeps_epoch_through_claim_and_reopen(self):
+        from dreaming_slp.runtime import LocalRuntime
+        runtime=LocalRuntime(self.path)
+        owner=Principal("owner",frozenset({"bot.manage@bot/B","bot.budget@bot/B","bot.read@bot/B"}))
+        worker=Principal(self.worker.subject,self.worker.grants | {"bot.wake@bot/B"})
+        runtime.bots.create(owner,"B","schedule fixture",budget=1)
+        first=self.schedule()[0].instant
+        a=self.automation
+        a.collect_due(self.scheduler,"schedule",now=first)
+        claim=a.claim(worker,"schedule",now=first)
+        runtime.bots.set_budget(owner,"B",2,expected_epoch=1)
+        runtime=LocalRuntime(self.path)
+        blocked=runtime.deliver_wake(worker,claim,now=first+1)
+        self.assertEqual((blocked["status"],blocked["suppressReason"],blocked["runId"]),
+                         ("suppressed","wake_target_epoch_changed",None))
+        self.assertEqual(runtime.deliver_wake(worker,claim,now=first+60),blocked)
+        self.assertEqual(runtime.bots.history(owner,"B")["consumed"],0)
+        second=first+86400
+        a.collect_due(self.scheduler,"schedule",now=second)
+        claim2=a.claim(worker,"schedule",now=second)
+        wake=runtime.deliver_wake(worker,claim2,now=second)
+        self.assertEqual(wake["status"],"woken")
+        self.assertEqual(runtime.bots.history(owner,"B")["consumed"],1)
+
+    def test_preexisting_unbound_occurrence_cannot_dispatch_to_new_bot(self):
+        from dreaming_slp.runtime import LocalRuntime
+        first=self.schedule()[0].instant
+        self.automation.collect_due(self.scheduler,"schedule",now=first)
+        runtime=LocalRuntime(self.path)
+        owner=Principal("owner",frozenset({"bot.manage@bot/B","bot.read@bot/B"}))
+        worker=Principal(self.worker.subject,self.worker.grants | {"bot.wake@bot/B"})
+        runtime.bots.create(owner,"B","new fixture",budget=1)
+        claim=runtime.automation.claim(worker,"schedule",now=first)
+        result=runtime.deliver_wake(worker,claim,now=first)
+        self.assertEqual((result["status"],result["suppressReason"]),("suppressed","wake_target_epoch_unknown"))
+        self.assertEqual(runtime.bots.history(owner,"B")["runCount"],0)
