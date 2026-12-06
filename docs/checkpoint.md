@@ -316,3 +316,7 @@ creation uses a fresh readback of the returned handle rather than its
 cached metadata. If verification fails after create, a daemon record
 may exist: the adapter does not retry, send a prompt, or return a bound
 agent from the failed readback.
+
+The standalone staging verifier also requires `--expected-orca-sha`
+when given an executable with `--orca`. A missing digest never runs
+the CLI. The tool can still check staged bytes without invoking Orca.

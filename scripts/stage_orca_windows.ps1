@@ -174,6 +174,10 @@ try {
             -not [IO.Path]::IsPathFullyQualified($Orca) -or $Orca -notmatch '^[a-zA-Z]:[\\/]') {
             throw 'Orca must be an explicit absolute path to a trusted local CLI executable.'
         }
+        if (-not $OrcaSha256) {
+            $receipt.orcaOfflineReason = 'ORCA_CLI_SHA256_REQUIRED'
+            throw 'Orca requires an independently verified executable digest.'
+        }
         $orcaExe = Get-Executable $Orca
         $phase = 'preflight'
     }
@@ -283,12 +287,11 @@ try {
         Push-Location -LiteralPath $candidateSource
         try {
             $verifyArgs = @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.verify_worker_install',
-                            '--stage', $plugin, '--orca', $orcaExe)
-            if ($OrcaSha256) { $verifyArgs += @('--expected-orca-sha', $OrcaSha256) }
+                            '--stage', $plugin, '--orca', $orcaExe, '--expected-orca-sha', $OrcaSha256)
             $offline = Invoke-Tool $pythonExe $verifyArgs
             $validation = $offline.Text | ConvertFrom-Json
             if ($offline.Code -ne 0) {
-                if ($OrcaSha256 -and $offline.Code -eq 2 -and
+                if ($offline.Code -eq 2 -and
                     $validation.reason -ceq 'ORCA_CLI_SHA256_MISMATCH' -and
                     $validation.orca_validate.status -ceq 'NOT_RUN') {
                     $receipt.orcaOfflineReason = 'ORCA_CLI_SHA256_MISMATCH'
@@ -303,13 +306,11 @@ try {
                 $validation.native_provider -cne 'NOT_RUN' -or $validation.stage_sha256 -cnotmatch '^[a-f0-9]{64}$') {
                 throw 'Orca offline validation emitted an unexpected receipt.'
             }
-            if ($OrcaSha256) {
-                if ($validation.orca_cli_identity -cne 'MATCHED_EXPECTED_SHA256' -or
-                    $validation.orca_cli_sha256 -cne $OrcaSha256.ToLowerInvariant()) {
-                    throw 'Orca offline validation did not verify the requested executable digest.'
-                }
-                $receipt.package.orcaCliSha256 = $validation.orca_cli_sha256
+            if ($validation.orca_cli_identity -cne 'MATCHED_EXPECTED_SHA256' -or
+                $validation.orca_cli_sha256 -cne $OrcaSha256.ToLowerInvariant()) {
+                throw 'Orca offline validation did not verify the requested executable digest.'
             }
+            $receipt.package.orcaCliSha256 = $validation.orca_cli_sha256
             $receipt.package.canonicalStageSha256 = $validation.stage_sha256
             $receipt.evidence.orcaOfflineValidate = 'PASS'
         } finally { Pop-Location }

@@ -22,6 +22,7 @@ class VerifyWorkerInstallTests(unittest.TestCase):
         self.data.mkdir()
         stage(self.package, self.data, Path(sys.executable))
         self.cli = Path(sys.executable).absolute()
+        self.cli_pin = sha256(self.cli.read_bytes()).hexdigest()
 
     def update_manifest_hash(self):
         ledger = self.package / "package-sha256.json"
@@ -66,7 +67,8 @@ class VerifyWorkerInstallTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": caller_home, "GITHUB_TOKEN": "private-token",
                                      "ORCA_CLI_COMMAND": "/private/orca", "NODE_OPTIONS": "private"}):
             with patch("scripts.verify_worker_install.subprocess.run", side_effect=runner) as run:
-                result = verify(self.package, orca=self.cli, expected_sha=bootstrap["stage_sha256"].upper())
+                result = verify(self.package, orca=self.cli, expected_sha=bootstrap["stage_sha256"].upper(),
+                                expected_orca_sha=self.cli_pin)
         run.assert_called_once()
         self.assertEqual(result["status"], "PASSED")
         self.assertEqual(result["hashes"], "MATCHED_EXPECTED_SHA256")
@@ -83,6 +85,9 @@ class VerifyWorkerInstallTests(unittest.TestCase):
         pin = sha256(candidate.read_bytes()).hexdigest()
         with patch("scripts.verify_worker_install.subprocess.run",
                    return_value=subprocess.CompletedProcess([], 0)) as run:
+            unpinned = verify(self.package, orca=candidate)
+            self.assertEqual(unpinned["reason"],"ORCA_CLI_SHA256_REQUIRED")
+            self.assertEqual(unpinned["orca_validate"]["status"],"NOT_RUN")
             invalid = verify(self.package, orca=candidate, expected_orca_sha="bad")
             self.assertEqual(invalid["reason"], "INVALID_ORCA_CLI_SHA256")
             mismatch = verify(self.package, orca=candidate, expected_orca_sha="0"*64)
@@ -167,7 +172,7 @@ class VerifyWorkerInstallTests(unittest.TestCase):
         }) as isolated:
             with patch("scripts.verify_worker_install.subprocess.run",
                        return_value=subprocess.CompletedProcess([], 0)) as run:
-                blocked = verify(self.package, orca=self.cli, expected_sha=stage_sha, check=True)
+                blocked = verify(self.package, orca=self.cli, expected_sha=stage_sha, expected_orca_sha=self.cli_pin, check=True)
         run.assert_called_once()
         isolated.assert_called_once()
         self.assertEqual(blocked["status"], "BLOCKED")
@@ -177,11 +182,11 @@ class VerifyWorkerInstallTests(unittest.TestCase):
     def test_validate_rejects_failures_and_timeout_without_claimed_native_evidence(self):
         with patch("scripts.verify_worker_install.subprocess.run",
                    side_effect=subprocess.TimeoutExpired(["orca"], 0.1)):
-            timeout = verify(self.package, orca=self.cli, timeout=0.1)
+            timeout = verify(self.package, orca=self.cli, expected_orca_sha=self.cli_pin, timeout=0.1)
         self.assertEqual(timeout["reason"], "ORCA_TIMEOUT")
         self.assertEqual(timeout["status"], "BLOCKED")
         with patch("scripts.verify_worker_install.subprocess.run", return_value=subprocess.CompletedProcess([], 2)):
-            failure = verify(self.package, orca=self.cli)
+            failure = verify(self.package, orca=self.cli, expected_orca_sha=self.cli_pin)
         self.assertEqual(failure["reason"], "ORCA_VALIDATE_REJECTED")
         self.assertEqual(failure["orca_validate"]["exit_code"], 2)
         self.evidence_not_native(timeout)

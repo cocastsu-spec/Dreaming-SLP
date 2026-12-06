@@ -273,21 +273,23 @@ def verify(stage, *, orca=None, expected_sha=None, expected_orca_sha=None, check
     except (OSError, RuntimeError):
         result["reason"] = "EXPLICIT_ORCA_CLI_INVALID"
         return result
-    if expected_orca_sha is not None:
-        # Use an independently trusted installation directory. A file digest is
-        # not a signature for adjacent runtime files or a protection from writers.
-        try:
-            with exe.open("rb") as candidate:
-                measured = file_digest(candidate, "sha256").hexdigest()
-        except OSError:
-            result["reason"] = "ORCA_CLI_HASH_UNAVAILABLE"
-            return result
-        result["orca_cli_sha256"] = measured
-        if expected_orca_sha.lower() != measured:
-            result["status"], result["reason"] = "FAILED", "ORCA_CLI_SHA256_MISMATCH"
-            result["orca_cli_identity"] = "MISMATCH"
-            return result
-        result["orca_cli_identity"] = "MATCHED_EXPECTED_SHA256"
+    if expected_orca_sha is None:
+        result["reason"] = "ORCA_CLI_SHA256_REQUIRED"
+        return result
+    # Use an independently trusted installation directory. A file digest is
+    # not a signature for adjacent runtime files or a protection from writers.
+    try:
+        with exe.open("rb") as candidate:
+            measured = file_digest(candidate, "sha256").hexdigest()
+    except OSError:
+        result["reason"] = "ORCA_CLI_HASH_UNAVAILABLE"
+        return result
+    result["orca_cli_sha256"] = measured
+    if expected_orca_sha.lower() != measured:
+        result["status"], result["reason"] = "FAILED", "ORCA_CLI_SHA256_MISMATCH"
+        result["orca_cli_identity"] = "MISMATCH"
+        return result
+    result["orca_cli_identity"] = "MATCHED_EXPECTED_SHA256"
     try:
         with TemporaryDirectory(prefix="dreaming-orca-verify-") as work:
             root = Path(work)

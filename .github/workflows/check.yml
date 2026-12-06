@@ -55,6 +55,21 @@ jobs:
             throw 'An unpinned Orca CLI was not rejected before staging.'
           }
 
+      - name: Reject an absolute Orca path without a pinned digest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sample = (Get-Process -Id $PID).Path
+          $raw = & ./scripts/stage_orca_windows.ps1 -Orca $sample 2>$null
+          $code = $LASTEXITCODE
+          $receipt = ($raw -join "`n") | ConvertFrom-Json
+          if ($code -ne 1 -or $receipt.orcaOfflineReason -cne 'ORCA_CLI_SHA256_REQUIRED' -or
+              $receipt.failurePhase -cne 'orcaOfflineValidate' -or
+              $receipt.evidence.packageStage -cne 'NOT_RUN' -or
+              $receipt.cleanOrcaInstall -cne 'NOT_RUN') {
+            throw 'An explicit path without a digest did not fail before staging.'
+          }
+
       - name: Reject a wrong Windows Orca executable digest before execution
         if: runner.os == 'Windows'
         shell: pwsh
