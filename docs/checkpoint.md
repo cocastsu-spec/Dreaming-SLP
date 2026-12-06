@@ -229,3 +229,9 @@ with no stdin payload. This removes the text from future reads and records a
 durable tombstone that blocks identical re-ingestion. The scope and source
 must match; other notes are unaffected. Do not expose an older backup before
 applying current tombstones. This is not physical erasure of disk or backups.
+
+The Orca Task graph shows the assigned Run's declared required skill IDs
+before dispatch. This is a declaration, not a loaded digest, capability
+selection, or proof of a native load. Absent or malformed declarations
+display as unverified rather than as an empty list. The native dispatcher
+still verifies installed pins and reports mismatches separately.

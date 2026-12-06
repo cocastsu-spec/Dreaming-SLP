@@ -59,6 +59,22 @@ test('Run overview rejects another Run and separates assignment, review, and acc
   assert.throws(()=>summarizeRun(form,'A'),/INVALID_TASK_GRAPH/);
 });
 
+test('Run graph shows only declared skill IDs and never infers runtime loading', () => {
+  const task = {dependencies:[],status:'READY',requiredSkills:['read-doc', 'index.notes'],
+    skillBinding:{digest:'internal-digest',path:'internal-path'}};
+  const snapshot = {stream:'run/A',sequence:1,state:{lead:'L',supervisor:'S',tasks:{task}}};
+  const first = summarizeRun(snapshot,'A').taskRows[0];
+  assert.deepEqual(first.requiredSkills,['read-doc','index.notes']);
+  assert.doesNotMatch(JSON.stringify(first),/internal-|verified|loaded/i);
+  for (const value of [undefined,null,['duplicate','duplicate'],['../../private'],['x\n'],Array(17).fill('x')]) {
+    task.requiredSkills=value;
+    assert.equal(summarizeRun(snapshot,'A').taskRows[0].requiredSkills,null);
+  }
+  task.requiredSkills=[];
+  assert.deepEqual(summarizeRun(snapshot,'A').taskRows[0].requiredSkills,[]);
+  assert.deepEqual(first.requiredSkills,['read-doc','index.notes']);
+});
+
 test('timeline refuses cross-Run, stale, missing, and out-of-order pages; resync uses a fresh Run snapshot', () => {
   const row=(sequence,generation=1)=>({sequence,generation,type:'RequestTask'});
   let state=emptyTimeline('A',3);

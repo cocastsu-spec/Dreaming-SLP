@@ -133,12 +133,18 @@ export function summarizeRun(snapshot, runId, previous = null) {
         task.dependencies.some(dep => typeof dep !== 'string' || dep === taskId || !Object.hasOwn(tasks, dep))) {
       throw new Error('INVALID_TASK_GRAPH');
     }
+    const declared = task.requiredSkills;
+    const requiredSkills = Array.isArray(declared) && declared.length <= 16 &&
+      new Set(declared).size === declared.length &&
+      [...declared].every(name => typeof name === 'string' &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name))
+      ? [...declared] : null;
     const waitingOn = task.dependencies.filter(dep => tasks[dep]?.status !== 'ACCEPTED');
     const status = task.status === 'READY' && waitingOn.length ? 'WAITING_FOR_DEPENDENCIES' :
       (VALID.has(task.status) || ['READY', 'IN_PROGRESS'].includes(task.status) ? task.status : 'UNKNOWN');
     const latest = Array.isArray(task.history) ? task.history.at(-1) : null;
     const review = latest?.attempt === task.attempt ? latest?.review : null;
-    return {taskId, peer: typeof task.peer === 'string' ? task.peer : null, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn,
+    return {taskId, peer: typeof task.peer === 'string' ? task.peer : null, attempt: Number.isSafeInteger(task.attempt) ? task.attempt : 0, status, dependencies: [...task.dependencies], waitingOn, requiredSkills,
       review: review?.passed === true ? 'PASSED' : review?.passed === false ? 'FAILED' : 'NOT_RECORDED'};
   });
   return {runId, generation: snapshot.generation, sequence: snapshot.sequence, lead, supervisor, taskRows:orderTaskGraph(taskRows),

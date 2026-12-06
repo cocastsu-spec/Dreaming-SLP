@@ -415,6 +415,9 @@ function renderRunOverview() {
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>Tầng phụ thuộc {row.dependencyLevel} · {row.taskId} · {row.status} · Review: {row.review}</Text>
+      {row.requiredSkills === null ? <Text>Chưa xác nhận danh sách skill bắt buộc.</Text>
+        : row.requiredSkills.length ? <Text>Skill bắt buộc: {row.requiredSkills.join(', ')}. Chưa xác nhận runtime đã nạp.</Text>
+        : null}
       {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
         const revision = read(peerToolsRevision) + 1

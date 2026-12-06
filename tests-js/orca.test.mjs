@@ -309,7 +309,7 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   assert.deepEqual(snapshot.state.tasks['reviewed-task'].contract.paths,paths);
   const dependent=role('lead-'+first,first,['AddTask'],'AddTask',{
     key:'dependent',version:snapshot.sequence,generation:snapshot.generation,
-    payload:{taskId:'dependent',dependencies:['reviewed-task'],criteria:['Verify ordering'],
+    payload:{taskId:'dependent',dependencies:['reviewed-task'],criteria:['Verify ordering'],requiredSkills:['fixture-notes'],
       contract:{goal:'Dependent Task',scope:'fixture',output:'receipt'}},
   });
   assert.equal(dependent.ok,true);
@@ -317,6 +317,8 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   assert.equal(overview.lead,'lead-'+first);
   assert.equal(overview.supervisor,'supervisor-'+first);
   assert.equal(overview.taskRows.find(row=>row.taskId==='dependent').status,'WAITING_FOR_DEPENDENCIES');
+  assert.deepEqual(overview.taskRows.find(row=>row.taskId==='dependent').requiredSkills,['fixture-notes']);
+  assert.deepEqual(overview.taskRows.find(row=>row.taskId==='reviewed-task').requiredSkills,[]);
   assert.deepEqual(summarizeRun(await human('snapshot',{run:second}),second).taskRows,[]);
   const beforePeer=await human('snapshot',{run:first});
   function assign(taskId,peer,worktree,version) {
