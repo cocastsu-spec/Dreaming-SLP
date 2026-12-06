@@ -86,6 +86,8 @@ class OrcaLaunchRegistry:
             )""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS orca_lead_open_intent
                 ON orca_lead_launch_intents(run,instance) WHERE released=0""")
+            db.execute("""CREATE INDEX IF NOT EXISTS orca_lead_terminal_claim
+                ON orca_lead_launch_intents(runtime_id,terminal_id)""")
 
 
     @staticmethod
@@ -136,6 +138,17 @@ class OrcaLaunchRegistry:
                        (intent.launch_id,intent.run,instance,intent.runtime_id,encoded))
             return "SEND_ONCE"
 
+    @staticmethod
+    def _require_terminal_claim(db, runtime_id, terminal_id, launch_id):
+        # ACK is already a durable claim, even before session registration.
+        # Retired records keep their IDs fenced for the same host runtime.
+        for table in ("orca_lead_launch_intents", "orca_lead_launches"):
+            if db.execute(
+                f"""SELECT 1 FROM {table} WHERE runtime_id=? AND terminal_id=? AND launch_id!=?""",
+                (runtime_id,terminal_id,launch_id),
+            ).fetchone():
+                raise Rejected("ORCA_PANE_ALREADY_BOUND")
+
     def acknowledge(self, actor, intent, terminal_id):
         if not isinstance(intent,OrcaLaunchIntent):
             raise Rejected("ORCA_LAUNCH_INVALID")
@@ -147,6 +160,7 @@ class OrcaLaunchRegistry:
             if (not saved or saved["payload"] != canonical(asdict(intent)) or saved["released"] or
                     saved["instance"] != self.store.instance(db) or saved["terminal_id"] not in (None,terminal_id)):
                 raise Rejected("ORCA_LAUNCH_CHANGED")
+            self._require_terminal_claim(db,intent.runtime_id,terminal_id,intent.launch_id)
             # Preserve a genuinely late ACK for review, but require a current
             # Run again before anybody can resolve it or activate a pane.
             db.execute("UPDATE orca_lead_launch_intents SET terminal_id=? WHERE launch_id=?",
@@ -172,6 +186,7 @@ class OrcaLaunchRegistry:
         with self.store.transaction() as db:
             instance = self.store.instance(db)
             self._require_current(db,launch)
+            self._require_terminal_claim(db,launch.runtime_id,launch.terminal_id,launch.launch_id)
             planned = db.execute("""SELECT * FROM orca_lead_launch_intents WHERE launch_id=? OR
                                     (run=? AND (instance=? OR runtime_id=?) AND released=0)""",
                                  (launch.launch_id,launch.run,instance,launch.runtime_id)).fetchall()

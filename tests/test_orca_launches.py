@@ -139,3 +139,55 @@ class OrcaLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^ORCA_LEAD_CHANGED$"):
             self.registry.launch_ack(self.host,fresh)
         self.assertIsNone(self.registry.resolve(self.owner,"A","new-host-runtime"))
+
+    def test_concurrent_acknowledgments_cannot_claim_the_same_terminal(self):
+        a = self.intent()
+        b = replace(a,run=self.b.run,launch_id=self.b.launch_id,workspace_id=self.b.workspace_id)
+        for intent in (a,b):
+            self.assertEqual(self.registry.begin(self.host,intent),"SEND_ONCE")
+
+        ready = Barrier(2)
+        def acknowledge(intent):
+            worker = OrcaLaunchRegistry(Store(self.store.path))
+            ready.wait(timeout=5)
+            try:
+                worker.acknowledge(self.host,intent,"shared-terminal")
+            except Rejected as exc:
+                return str(exc)
+            return intent.run
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(acknowledge,(a,b)))
+        self.assertEqual(results.count("ORCA_PANE_ALREADY_BOUND"),1)
+        reopened = OrcaLaunchRegistry(Store(self.store.path))
+        winner, loser = (a,b) if results[0] == a.run else (b,a)
+        self.assertEqual(reopened.launch_ack(self.host,winner)["terminalId"],"shared-terminal")
+        self.assertIsNone(reopened.launch_ack(self.host,loser))
+        self.assertEqual(reopened.begin(self.host,loser),"SEND_UNCERTAIN")
+        won_launch = self.a if winner == a else self.b
+        won_launch = replace(won_launch,terminal_id="shared-terminal")
+        reopened.register(self.host,won_launch)
+        reopened.retire(self.host,won_launch)
+        with self.assertRaisesRegex(Rejected,"^ORCA_PANE_ALREADY_BOUND$"):
+            reopened.acknowledge(self.host,loser,"shared-terminal")
+        reopened.acknowledge(self.host,loser,"different-terminal")
+        self.assertEqual(reopened.launch_ack(self.host,loser)["terminalId"],"different-terminal")
+
+    def test_direct_registration_cannot_take_an_acknowledged_terminal(self):
+        planned = self.intent()
+        self.registry.begin(self.host,planned)
+        self.registry.acknowledge(self.host,planned,self.a.terminal_id)
+        candidate = replace(self.b,terminal_id=self.a.terminal_id)
+        with self.assertRaisesRegex(Rejected,"^ORCA_PANE_ALREADY_BOUND$"):
+            self.registry.register(self.host,candidate)
+        other_runtime = replace(candidate,runtime_id="different-runtime")
+        self.registry.register(self.host,other_runtime)
+        self.assertEqual(self.registry.resolve(self.neighbor,"B","different-runtime"),other_runtime)
+
+    def test_acknowledgment_cannot_take_existing_direct_registration(self):
+        self.registry.register(self.host,self.b)
+        planned = self.intent()
+        self.registry.begin(self.host,planned)
+        with self.assertRaisesRegex(Rejected,"^ORCA_PANE_ALREADY_BOUND$"):
+            self.registry.acknowledge(self.host,planned,self.b.terminal_id)
+        self.assertIsNone(self.registry.launch_ack(self.host,planned))
