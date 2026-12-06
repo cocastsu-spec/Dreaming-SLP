@@ -1,5 +1,7 @@
 from contextlib import closing
+from errno import ENOSPC
 from hashlib import sha256
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -25,6 +27,50 @@ class CheckpointTests(unittest.TestCase):
         }))
         self.memory.source(self.actor,source_id="seed",scope="bot/B",reference="synthetic",
                            digest=sha256(b"source").hexdigest())
+
+    def test_capture_does_not_publish_manifest_after_flush_failure(self):
+        original = self.store.path.read_bytes()
+        failed = self.root / "backups" / "full"
+        fsync = os.fsync
+        calls = []
+
+        def capacity_failure(fd):
+            calls.append(fd)
+            self.assertFalse((failed/"manifest.json").exists())
+            if len(calls) == 2:
+                raise OSError(ENOSPC, "fixture manifest flush")
+            fsync(fd)
+
+        with patch("dreaming_slp.checkpoints.os.fsync",side_effect=capacity_failure):
+            with self.assertRaisesRegex(Rejected,"^CHECKPOINT_STORAGE_WRITE_FAILED$"):
+                self.checkpoints.capture(self.actor,"full")
+        self.assertEqual(len(calls),2)
+        self.assertEqual([p.name for p in failed.iterdir()],["state.sqlite"])
+        dest = self.root/"not-published.sqlite"
+        with self.assertRaisesRegex(Rejected,"^CHECKPOINT_INCOMPLETE$"):
+            self.checkpoints.restore(self.actor,"full",destination=dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.store.path.read_bytes(),original)
+        self.checkpoints.capture(self.actor,"retry")
+        self.assertEqual(self.checkpoints.restore(self.actor,"retry",destination=dest)["status"],"restored")
+
+    def test_sqlite_backup_capacity_limit_cannot_publish_manifest(self):
+        original = self.store.path.read_bytes()
+        failed = self.root / "backups" / "limited"
+        connect = sqlite3.connect
+
+        def limit_candidate(path, *args, **kwargs):
+            db = connect(path,*args,**kwargs)
+            if path == failed/"state.sqlite":
+                self.assertEqual(db.execute("PRAGMA max_page_count=1").fetchone()[0],1)
+            return db
+
+        with patch("dreaming_slp.checkpoints.sqlite3.connect",side_effect=limit_candidate):
+            with self.assertRaisesRegex(Rejected,"^CHECKPOINT_STORAGE_FULL$") as error:
+                self.checkpoints.capture(self.actor,"limited")
+        self.assertEqual(error.exception.__cause__.sqlite_errorcode,sqlite3.SQLITE_FULL)
+        self.assertFalse((failed/"manifest.json").exists())
+        self.assertEqual(self.store.path.read_bytes(),original)
 
     def test_restore_applies_independent_deletion_before_exposing_db(self):
         row = self.memory.ingest(self.actor,scope="bot/B",source_id="seed",content="synthetic note",subject="note",kind="semantic")

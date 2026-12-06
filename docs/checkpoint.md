@@ -190,3 +190,5 @@ under that server's older revision denied; it does not cancel a call
 already sent or invalidate an unrelated server's queue. A regrant never
 replays an old operation key. This is a local policy-ledger check, not proof
 of an installed MCP integration.
+
+Checkpoint capture flushes the database and its checksum manifest before publishing the manifest with a no-replace hard link. Use a local checkpoint volume with hard-link support. If capture fails, the incomplete name stays reserved and is not restorable; after correcting the storage problem, capture under a new name. This is tested on Linux with a manifest flush failure and a bounded SQLite page limit; it is not installed Windows or power-loss evidence.

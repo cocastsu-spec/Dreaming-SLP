@@ -129,24 +129,36 @@ class Checkpoints:
             directory.mkdir(mode=0o700)
         except FileExistsError as exc:
             raise Rejected("CHECKPOINT_EXISTS") from exc
-        # The manifest is the final commit marker. An interrupted/failed copy cannot be opened as complete.
+        # Publish the manifest only after both files have been flushed.
+        # A failed capture keeps the name reserved but has no restore marker.
         db_file = directory/"state.sqlite"
-        fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        os.close(fd)
-        actual = Path(self.store.path).absolute()
-        with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
-            source.backup(candidate)
-            if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise Rejected("CHECKPOINT_INVALID")
-            schema = candidate.execute("PRAGMA user_version").fetchone()[0]
-            _audit(candidate)
-        checksum,size = _digest(db_file)
-        path = directory/"manifest.json"
-        fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,"w",encoding="utf-8") as f:
-            f.write(canonical({"version":1,"schema":schema,"sha256":checksum,"size":size}))
-            f.flush()
-            os.fsync(f.fileno())
+        try:
+            fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            os.close(fd)
+            actual = Path(self.store.path).absolute()
+            with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
+                source.backup(candidate)
+                if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise Rejected("CHECKPOINT_INVALID")
+                schema = candidate.execute("PRAGMA user_version").fetchone()[0]
+                _audit(candidate)
+            with db_file.open("r+b") as state:
+                os.fsync(state.fileno())
+            checksum,size = _digest(db_file)
+            with TemporaryDirectory(prefix=".manifest-",dir=directory,ignore_cleanup_errors=True) as leaf:
+                marker = Path(leaf) / "pending.json"
+                fd = os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                with os.fdopen(fd,"w",encoding="utf-8") as f:
+                    f.write(canonical({"version":1,"schema":schema,"sha256":checksum,"size":size}))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.link(marker,directory/"manifest.json")
+        except OSError as exc:
+            raise Rejected("CHECKPOINT_STORAGE_WRITE_FAILED") from exc
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc,"sqlite_errorcode",None) == sqlite3.SQLITE_FULL:
+                raise Rejected("CHECKPOINT_STORAGE_FULL") from exc
+            raise
         return {"checkpoint":name,"sha256":checksum,"size":size}
 
     def restore(self, actor, name, *, destination):
