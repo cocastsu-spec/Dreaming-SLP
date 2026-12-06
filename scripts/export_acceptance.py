@@ -159,6 +159,26 @@ def _pinned_ledger(checkout):
     return candidate, parse_ledger(text)
 
 
+def _module_status(rows):
+    grouped = {f"M{index:02}":[] for index in range(1,15)}
+    for row in rows:
+        module, _, _ = row["id"].partition("-")
+        if module in grouped:
+            grouped[module].append(row)
+    return {
+        "requiredModules":len(grouped),
+        "installedModulesProven":sum(bool(items) and all(item["installedAcceptanceProven"] for item in items)
+                                     for items in grouped.values()),
+        "modules":[{"id":module,"requiredRows":len(items),
+                    "productStatusCount":dict(Counter(item["productStatus"] for item in items)),
+                    "rowsWithPassingFixtures":sum(any(evidence["status"]=="PASS" for evidence in item["fixtureEvidence"])
+                                                  for item in items),
+                    "rowsWithFailingFixtures":sum(any(evidence["status"]=="FAIL" for evidence in item["fixtureEvidence"])
+                                                  for item in items)}
+                   for module,items in grouped.items()],
+    }
+
+
 def build_report(checkout, *, execution_os, payload=None):
     if not isinstance(execution_os, str) or execution_os not in _OPERATING_SYSTEMS:
         raise InvalidEvidence("Unknown execution OS.")
@@ -188,6 +208,7 @@ def build_report(checkout, *, execution_os, payload=None):
         "productStatusCount": dict(Counter(ledger.values())),
         "productMatrixSha256": _digest(ledger),
         "syntheticObservationCount": sum(len(r["fixtureEvidence"]) for r in rows),
+        "moduleReadiness": _module_status(rows),
         "rows": rows,
     }
     return {"report": report, "sha256": _digest(report)}

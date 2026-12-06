@@ -84,6 +84,27 @@ class ExportAcceptanceTests(unittest.TestCase):
                          [{"classification": "SYNTHETIC_FIXTURE", "kind": "PACKAGE_STAGING", "status": "PASS"}])
         self.assertEqual(rows["E09"]["fixtureEvidence"], [])
 
+    def test_module_progress_distinguishes_installed_and_fixture_observations(self):
+        data = self.fixture([
+            {"id":"M04-T06","kind":"NEGATIVE_CONTROL","status":"PASS"},
+            {"id":"M04-T06","kind":"DOMAIN","status":"PASS"},
+            {"id":"M04-T06","kind":"OFFLINE_PROBE","status":"FAIL"},
+            {"id":"M14-T05","kind":"UNIT","status":"PASS"},
+            {"id":"E01","kind":"WORKER_CONTRACT","status":"PASS"},
+        ])
+        result = self.run_cli(data)
+        self.rows(result)
+        summary = json.loads(result.stdout)["report"]["moduleReadiness"]
+        modules = {row["id"]:row for row in summary["modules"]}
+        self.assertEqual((summary["requiredModules"],summary["installedModulesProven"]),(14,0))
+        self.assertEqual(len(modules),14)
+        self.assertEqual(sum(row["requiredRows"] for row in modules.values()),71)
+        self.assertEqual(modules["M04"],{"id":"M04","requiredRows":6,"productStatusCount":{"NOT_RUN":6},
+                                         "rowsWithPassingFixtures":1,"rowsWithFailingFixtures":1})
+        self.assertEqual(modules["M01"]["rowsWithPassingFixtures"],0)
+        self.assertEqual(sum(row["rowsWithPassingFixtures"] for row in modules.values()),2)
+        self.assertEqual(modules["M14"]["rowsWithPassingFixtures"],1)
+
     def test_rejects_fabricated_install_and_wrong_candidate_or_os(self):
         row = {"id": "E10", "kind": "WORKER_CONTRACT", "status": "PASS"}
         for data in (
