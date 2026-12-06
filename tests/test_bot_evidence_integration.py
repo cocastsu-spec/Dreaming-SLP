@@ -29,6 +29,10 @@ class BotEvidenceIntegration(unittest.TestCase):
             viewer = Principal("operator", frozenset({"bot.read@bot/B"}))
             wake_row, = runtime.bots.history(viewer, "B")["runs"]
             self.assertEqual(wake_row, {"run":run, "epoch":1, "wakeOrigin":"schedule"})
+            self.assertEqual(runtime.bots.run_overview(runtime.store,viewer,"B",run), {
+                "botId":"B","run":run,"wakeEpoch":1,"phase":"OPEN","sequence":1,
+                "taskCount":0,"acceptedTaskCount":0,"evidenceRecorded":False,
+            })
 
             memory_owner = Principal("curator",frozenset(f"memory.{x}@{s}" for s in ("bot/B","bot/Other")
                        for x in ("manage","read","write")) | frozenset(f"memory.source.{x}@source/{s}"
@@ -139,6 +143,10 @@ class BotEvidenceIntegration(unittest.TestCase):
             runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])
 
             runtime.bots.record_result(run_reader,"B",run,[pending["callId"]])  # exact replay
+            published = runtime.bots.run_overview(runtime.store,viewer,"B",run)
+            self.assertEqual((published["phase"],published["taskCount"],published["acceptedTaskCount"],
+                              published["evidenceRecorded"]), ("COMPLETED",1,1,True))
+            self.assertNotIn(pending["callId"],str(published))
             open_view=Principal(viewer.subject,viewer.grants | {"read@"+scope})
             from dreaming_slp.bots import Bots
             reopened=Bots(Store(path))

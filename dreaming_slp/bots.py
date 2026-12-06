@@ -328,6 +328,36 @@ class Bots:
                 raise Rejected("IDEMPOTENCY_CONFLICT")
             db.execute("INSERT OR IGNORE INTO bot_run_results VALUES(?,?,?)", (run, bot, canonical(refs)))
 
+    @staticmethod
+    def run_overview(store, actor, bot, run):
+        """Read one owner-bound wake without exposing the private Run snapshot."""
+        bot, run = identifier(bot), identifier(run)
+        _require(actor, "read", bot)
+        with store.read_snapshot() as db:
+            profile = db.execute("SELECT owner FROM bot_profiles WHERE id=?", (bot,)).fetchone()
+            if profile is None or actor.subject != profile["owner"]:
+                raise Rejected("SCOPE_DENIED")
+            record = db.execute(f"""SELECT w.epoch,a.state,a.version,r.evidence,
+                                      {_RUN_LIFECYCLE} AS phase
+                FROM bot_wakes w LEFT JOIN aggregates a ON a.stream=('run/' || w.run)
+                LEFT JOIN bot_run_results r ON r.run=w.run AND r.bot=w.bot
+                WHERE w.bot=? AND w.run=?""", (bot,run)).fetchone()
+            if record is None:
+                raise Rejected("SCOPE_DENIED")
+            state = json.loads(record["state"]) if record["state"] else {}
+            tasks = state.get("tasks")
+            if record["phase"] == "UNVERIFIED" or not isinstance(tasks,dict):
+                return {"botId":bot,"run":run,"wakeEpoch":record["epoch"],"phase":"UNVERIFIED",
+                        "sequence":None,"taskCount":None,"acceptedTaskCount":None,"evidenceRecorded":False}
+            refs = (state.get("verification") or {}).get("evidence")
+            recorded = (record["phase"] == "COMPLETED" and isinstance(refs,list) and bool(refs) and
+                        record["evidence"] == canonical(refs))
+            return {"botId":bot,"run":run,"wakeEpoch":record["epoch"],"phase":record["phase"],
+                    "sequence":record["version"],"taskCount":len(tasks),
+                    "acceptedTaskCount":sum(isinstance(task,dict) and task.get("status") == "ACCEPTED"
+                                            for task in tasks.values()),
+                    "evidenceRecorded":recorded}
+
     def history(self, actor, bot, *, panel_summary=False, before=None):
         bot = identifier(bot)
         _require(actor, "read", bot)

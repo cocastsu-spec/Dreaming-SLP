@@ -58,7 +58,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
-    'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read',
+    'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
@@ -748,6 +748,26 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
           (fields === 'before,bot' && (typeof input.before !== 'string' || !ID.test(input.before))) ||
           !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
       return bridge(cfg, input.bot, 'BotHistory', fields === 'bot' ? {} : {before: input.before}, ctx.signal);
+    }),
+    orca.panels.handle('dreaming.botRunOverview', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'bot,run' ||
+          typeof input.run !== 'string' || !ID.test(input.run) ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      const result = await bridge(cfg,input.bot,'BotRunOverview',{run:input.run},ctx.signal);
+      checkContext(ctx);
+      const ready = result?.phase !== 'UNVERIFIED';
+      if (result?.botId !== input.bot || result.run !== input.run ||
+          Object.keys(result).sort().join() !== 'acceptedTaskCount,botId,evidenceRecorded,phase,run,sequence,taskCount,wakeEpoch' ||
+          !['OPEN','STOPPING','STOPPED','COMPLETED','UNVERIFIED'].includes(result.phase) ||
+          typeof result.evidenceRecorded !== 'boolean' || (result.evidenceRecorded && result.phase !== 'COMPLETED') ||
+          !Number.isSafeInteger(result.wakeEpoch) || result.wakeEpoch < 1 ||
+          (ready ? (!Number.isSafeInteger(result.sequence) || result.sequence < 1 ||
+                    ![result.taskCount,result.acceptedTaskCount].every(n=>Number.isSafeInteger(n) && n>=0) ||
+                    result.acceptedTaskCount > result.taskCount) :
+            [result.sequence,result.taskCount,result.acceptedTaskCount].some(value=>value!==null)))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
     }),
     orca.panels.handle('dreaming.botMemorySearch', async (input, ctx) => {
       checkContext(ctx);

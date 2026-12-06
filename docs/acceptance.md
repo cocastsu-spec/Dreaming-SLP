@@ -172,3 +172,9 @@ minute, is used once, and rechecks the same live Run and native binding before
 focus. It confirms only the workspace, not which pane has keyboard focus.
 Normal packaged activation has no authenticated authority callback and reports
 that fact. The host/SQLite fixture is not installed Orca evidence.
+
+Bot history and active schedule rows can open a read-only summary of one
+scheduled or other Bot Run. Opening it does not turn a Bot-owned Run into an
+operator-owned Run. The lookup checks Bot ownership and exact Bot/Run membership
+in one SQLite snapshot and gives only counts, phase and a recorded-evidence
+flag. Task content, evidence locators and Run controls remain out of scope.

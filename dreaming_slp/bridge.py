@@ -22,7 +22,7 @@ MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
-BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read",
+BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotRunOverview": "bot.read",
                   "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
@@ -97,6 +97,10 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if action not in BOT_OPERATIONS:
             raise Rejected("UNSUPPORTED")
         store._authorize(principal, BOT_OPERATIONS[action], stream)
+        if action == "BotRunOverview":
+            if set(body) != {"run"}:
+                raise Rejected("VALIDATION")
+            return Bots.run_overview(store,principal,bot_id,body["run"])
         bots = Bots(store)
         if action == "BotCreate" and set(body) == {"objective", "budget"}:
             return bots.create(principal, bot_id, body["objective"], budget=body["budget"])
@@ -300,15 +304,16 @@ def main():
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
-        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS
+        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {"BotRunOverview"}
         store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
         try:
             result = dispatch(store, actor, request, runbox_host=runbox_host)
         except sqlite3.Error:
             if not existing_read:
                 raise
-            raise Rejected("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY
-                           else "WORKTREE_UNAVAILABLE") from None
+            reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY else
+                      "BOT_STORE_UNAVAILABLE" if read_operation == "BotRunOverview" else "WORKTREE_UNAVAILABLE")
+            raise Rejected(reason) from None
         response = {"ok": True, "result": result}
     except Rejected as err:
         response = {"ok": False, "error": str(err)}

@@ -14,10 +14,14 @@ type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' 
   pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
   activeRunCount?: number, activeRuns?: {run: string, phase: 'OPEN' | 'STOPPING'}[],
   recentSuppressions?: {instant: number, reason: string}[]}
-const selectedBot = atom<{botId: string, epoch: number, enabled: boolean, consumed: number,
+type BotSelection = {botId: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
   openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
-  runs: {run: string, wakeOrigin?: string, phase: string}[], schedules: ScheduleSummary[]} | null>(null)
+  runs: {run: string, wakeOrigin?: string, phase: string}[], schedules: ScheduleSummary[]}
+const selectedBot = atom<BotSelection | null>(null)
+type BotRunSummary = {botId:string,run:string,wakeEpoch:number,phase:string,sequence:number|null,
+  taskCount:number|null,acceptedTaskCount:number|null,evidenceRecorded:boolean}
+const botRunSummary = atom<{selection: BotSelection, summary: BotRunSummary} | null>(null)
 const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
 type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
 const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
@@ -826,8 +830,12 @@ function renderBot() {
     <Text>Đang xem {bot.runs.length} trong {bot.runCount} Run lưu được.</Text>
     <Text>Đang mở: {bot.openRunCount} · Chờ dừng: {bot.stoppingRunCount}
       {bot.unverifiedRunCount ? ' · Chưa rõ: ' + bot.unverifiedRunCount : ''}</Text>
-    {bot.runs.map(r => <Text key={r.run}>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}
-      {' · '}{botRunLabels[r.phase] ?? botRunLabels.UNVERIFIED}</Text>)}
+    {bot.runs.map(r => <Row key={r.run} gap="sm">
+      <Text>{r.run} · {wakeOriginLabels[r.wakeOrigin ?? 'unknown'] ?? wakeOriginLabels.unknown}
+        {' · '}{botRunLabels[r.phase] ?? botRunLabels.UNVERIFIED}</Text>
+      <Button disabled={read(busy)} onPress={() => void act(() => inspectBotRun(bot,r.run))}>Xem tóm tắt Run</Button>
+    </Row>)}
+    {renderBotRunSummary(bot)}
     {bot.nextBefore ? <Button disabled={read(busy)} onPress={() => void act(async () => {
       const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore})
       if (view.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
@@ -841,8 +849,8 @@ function renderBot() {
       {schedule.activeRuns?.length ? <Stack gap="sm">
         <Text>Run đang mở hoặc chờ dừng từ lịch này: {schedule.activeRunCount}. Hiện {schedule.activeRuns.length} Run gần nhất.</Text>
         {schedule.activeRuns.map(({run,phase}) => <Button key={run} disabled={read(busy)}
-          onPress={() => void act(() => selectRun(run))}>
-          Xem Run {run} · {botRunLabels[phase] ?? botRunLabels.UNVERIFIED}
+          onPress={() => void act(() => inspectBotRun(bot,run))}>
+          Xem tóm tắt Run {run} · {botRunLabels[phase] ?? botRunLabels.UNVERIFIED}
         </Button>)}
       </Stack> : null}
       {schedule.recentSuppressions?.length ? <Stack gap="sm">
@@ -962,6 +970,29 @@ function renderBotMemory(bot: string) {
       </Stack> : null}
       <Button disabled={read(busy)} onPress={clearMemory}>Đóng ghi chú</Button>
     </Stack> : null}
+  </Stack>
+}
+
+async function inspectBotRun(selection: BotSelection, run:string) {
+  if (read(selectedBot) !== selection) return
+  set(botRunSummary,null)
+  const summary = await plugin.request('dreaming.botRunOverview',{bot:selection.botId,run})
+  if (summary.botId !== selection.botId || summary.run !== run) throw new Error('UNVERIFIED_BOT_RUN')
+  if (read(selectedBot) === selection) set(botRunSummary,{selection,summary})
+}
+
+function renderBotRunSummary(selection: BotSelection) {
+  const view = read(botRunSummary)
+  if (!view || view.selection !== selection) return null
+  const row = view.summary
+  return <Stack gap="sm">
+    <Text>{row.run} · {botRunLabels[row.phase] ?? botRunLabels.UNVERIFIED} · Lượt đánh thức {row.wakeEpoch}</Text>
+    {row.sequence === null ? <Text>Không đọc được tiến độ Run.</Text> :
+      <Text>Sự kiện #{row.sequence} · Lead đã nghiệm thu {row.acceptedTaskCount}/{row.taskCount} Task.</Text>}
+    {row.phase === 'COMPLETED' ?
+      <Text>{row.evidenceRecorded ? 'Bot đã lưu xác nhận nghiệm thu của Run.' : 'Bot chưa lưu xác nhận nghiệm thu.'}</Text> : null}
+    <Text>Chỉ đọc. Không mở Task, gửi lại yêu cầu hay dừng Run.</Text>
+    <Button disabled={read(busy)} onPress={() => set(botRunSummary,null)}>Đóng tóm tắt Run</Button>
   </Stack>
 }
 

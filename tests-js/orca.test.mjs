@@ -924,3 +924,51 @@ assert Migrations(store).commit(actor,sys.argv[2],observed,marker_equal=True,
     assert.ok(!JSON.stringify(checked).includes(value));
   }
 });
+
+test('Bot history opens only a read-only summary of the selected Bot wake', async t=>{
+  const data=await mkdtemp(join(tmpdir(),'Dreaming SLP Bot Run summary-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const [run,laterRun]=execFileSync(python,['-B','-c',`
+from pathlib import Path
+import sys
+from dreaming_slp.automation import Daily
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.store import Principal
+runtime=LocalRuntime(Path(sys.argv[1])/'dreaming-slp.sqlite')
+owner=Principal('human',frozenset({'bot.manage@bot/B','bot.manage@bot/C','bot.wake@bot/B',
+    'wake@bot/B','manage@trigger/timer','collect@trigger/timer','claim@trigger/timer','dispatch@trigger/timer'}))
+runtime.bots.create(owner,'B','private fixture objective',budget=2)
+runtime.bots.create(owner,'C','separate fixture objective',budget=1)
+runtime.bots.create(Principal('other',frozenset({'bot.manage@bot/D'})),'D','other owner',budget=1)
+due=runtime.automation.save_schedule(owner,'timer','B',Daily('UTC',8,0),now=1700000000)[0].instant
+for instant in (due,due+86400):
+    print(runtime.tick(owner,'timer',now=instant)['receipts'][0]['runId'])
+`,data],{encoding:'utf8',timeout:10000}).trim().split(/\r?\n/);
+  const boot=()=>{
+    const routes=new Map();
+    const context={panel:{surface:'panel',contributionId:'slp-control'}};
+    register({panels:{handle:(key,callback)=>routes.set(key,callback)},storage:{
+      get:key=>key==='portable.bots.v1' ? ['B','C','D'] : undefined,
+      set:()=>assert.fail('summary may not alter panel storage'),
+    }},{python,data,source:process.cwd()});
+    return (key,input)=>routes.get('dreaming.'+key)(input,context);
+  };
+  const call=boot();
+  const history=await call('botHistory',{bot:'B'});
+  assert.notEqual(laterRun,run);
+  assert.deepEqual(history.runs.map(row=>row.run),[run,laterRun]);
+  assert.equal(history.runs[0].wakeOrigin,'schedule');
+  const expected={botId:'B',run,wakeEpoch:1,phase:'OPEN',sequence:1,taskCount:0,
+    acceptedTaskCount:0,evidenceRecorded:false};
+  assert.deepEqual(await call('botRunOverview',{bot:'B',run}),expected);
+  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run}),expected);
+  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run:laterRun}),{...expected,run:laterRun});
+  await assert.rejects(call('botRunOverview',{bot:'C',run}),/SCOPE_DENIED/);
+  await assert.rejects(call('botRunOverview',{bot:'D',run}),/SCOPE_DENIED/);
+  await assert.rejects(call('botRunOverview',{bot:'B',run,includeEvidence:true}),/SCOPE_DENIED/);
+  await assert.rejects(call('snapshot',{run}),/SCOPE_DENIED/);
+  await assert.rejects(call('stop',{run}),/SCOPE_DENIED/);
+  assert.deepEqual(await call('botRunOverview',{bot:'B',run}),expected);
+});
