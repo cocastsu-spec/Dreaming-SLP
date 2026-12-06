@@ -49,7 +49,7 @@ $statusCode = $LASTEXITCODE
 ($rawStatus -join "`n") | & $Python -m scripts.check_orca_status --exit-code $statusCode
 ```
 
-[`runtime_access_denied`](https://github.com/stablyai/orca/pull/22341) means that caller was denied access, not that the visible app stopped. Older builds may return a less specific unreachable result. Neither result licenses restarting Orca, changing elevation, or weakening security. If the runtime is reachable, read back the exact disposable worktree separately with the same caller and explicit local selector before running the native GUI journey. The sanitized receipt does not contain paths, process or runtime IDs, and marks both GUI and worktree observations separately as `NOT_RUN`.
+[`runtime_access_denied`](https://github.com/stablyai/orca/pull/22341) means that caller was denied access, not that the visible app stopped. Older builds may return a less specific unreachable result. Neither result licenses restarting Orca, changing elevation, or weakening security. If the runtime is reachable, read back the exact disposable worktree separately with the same caller and explicit local selector before running the native GUI journey. The sanitized receipt does not contain paths, process or runtime IDs, and marks GUI, worktree readback, worker-to-profile correlation and worker launch separately as `NOT_RUN`.
 
 ### Check the Human form and Lead readback on one disposable Run
 
@@ -277,6 +277,26 @@ mechanism for another user or a network service. A host-only controller links
 the journal, launch and focus adapters, but requires an injected trusted local
 runtime scope and checks the selected Run owner before acting. No product
 button or native host identity handshake is enabled by this controller.
+
+For pinned Orca 1.4.290, use the actual plugin worker's
+[`agent.launch` host method](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#agentlaunch)
+for a native Lead launch check. It starts an agent CLI and returns a terminal
+ID. Do not substitute the public [`orca agent launch` command](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-cli.md#starting-agents)
+even if it returns a terminal: the public route follows the Chat/CLI setting
+and may instead return a chat. If you exercise the CLI independently, record
+its route and outcome kind separately.
+
+The [pinned status command](https://github.com/stablyai/orca/blob/v1.4.290/src/cli/runtime/status/status.ts)
+observes the selected profile's local IPC, not the worker's identity.
+`workspace.list.hostId=local` labels a workspace and does not establish
+which desktop profile owns the worker. Correlate the exact installed worker
+with its intended live runtime and disposable profile independently before
+enabling or attempting launch/focus. If that evidence is missing, leave the
+path unavailable. Read the terminal returned by the actual worker and then
+independently verify its later session in the exact approved worktree. In a
+second disposable profile or after replacing a runtime, confirm stale or
+foreign controls issue no launch or focus call. Keep raw identifiers and
+status metadata private; do not open or distribute authentication metadata.
 
 In the installed candidate with two disposable active Leads, start from
 Lead A's window and click Jump for Lead B once. Observe the actual focused

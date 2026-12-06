@@ -13,7 +13,8 @@ class OrcaStatusTests(unittest.TestCase):
                                         "data":{"systemCode":"EPERM","nextSteps":["private instructions"]}}}
         summary = self.check(reply, 1)
         self.assertEqual(summary, {"classification":"CALLER_ACCESS_DENIED","systemCode":"EPERM",
-                                   "desktopGui":"NOT_RUN","worktreeReadback":"NOT_RUN"})
+                                   "desktopGui":"NOT_RUN","worktreeReadback":"NOT_RUN",
+                                   "workerProfileCorrelation":"NOT_RUN","workerLaunch":"NOT_RUN"})
         self.assertEqual(self.check(reply)["classification"], "INVALID_STATUS")
         reply["error"]["code"] = "runtime_unavailable"
         self.assertEqual(self.check(reply, 1)["classification"], "RUNTIME_UNREACHABLE")
@@ -23,7 +24,8 @@ class OrcaStatusTests(unittest.TestCase):
                 "app":{"running":True,"pid":4201}}
         observation = {"ok":True,"result":body}
         self.assertEqual(self.check(observation), {"classification":"RUNTIME_REACHABLE",
-                                                    "desktopGui":"NOT_RUN","worktreeReadback":"NOT_RUN"})
+                                                    "desktopGui":"NOT_RUN","worktreeReadback":"NOT_RUN",
+                                   "workerProfileCorrelation":"NOT_RUN","workerLaunch":"NOT_RUN"})
         body["target"]["kind"] = "remote"
         self.assertEqual(self.check(observation)["classification"], "TARGET_NOT_LOCAL")
         body["target"]["kind"] = "local"
@@ -35,3 +37,13 @@ class OrcaStatusTests(unittest.TestCase):
             self.assertEqual(status_receipt(raw, 0)["classification"], "INVALID_STATUS")
         proof = {"ok":True,"result":{"target":{"kind":"local"},"runtime":{"reachable":1,"runtimeId":"id"}}}
         self.assertEqual(self.check(proof)["classification"], "INVALID_STATUS")
+
+    def test_local_status_never_corroborates_worker_profile_or_launch(self):
+        status = {"ok":True,"result":{"target":{"kind":"local","workerProfileCorrelation":"PASS"},
+                   "runtime":{"reachable":True,"runtimeId":"private-runtime"},
+                   "workerLaunch":"PASS","workerProfileCorrelation":"PASS","desktopGui":"PASS"}}
+        receipt = self.check(status)
+        self.assertEqual(receipt["classification"], "RUNTIME_REACHABLE")
+        self.assertEqual(receipt["workerProfileCorrelation"], "NOT_RUN")
+        self.assertEqual(receipt["workerLaunch"], "NOT_RUN")
+        self.assertNotIn("private-runtime", json.dumps(receipt))

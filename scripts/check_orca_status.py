@@ -10,7 +10,10 @@ _MAX = 64 * 1024
 
 
 def status_receipt(raw, exit_code):
-    result = {"classification": "INVALID_STATUS", "desktopGui": "NOT_RUN", "worktreeReadback": "NOT_RUN"}
+    # Local IPC reachability says nothing about which desktop profile owns the
+    # worker. Keep these gates independent even for a reachable status reply.
+    result = {"classification": "INVALID_STATUS", "desktopGui": "NOT_RUN", "worktreeReadback": "NOT_RUN",
+              "workerProfileCorrelation": "NOT_RUN", "workerLaunch": "NOT_RUN"}
     if type(exit_code) is not int or not isinstance(raw, bytes) or not 0 < len(raw) <= _MAX:
         return result
     try:
