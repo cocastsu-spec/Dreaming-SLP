@@ -266,6 +266,9 @@ policy for explicit local inputs. Pipe a private JSON array on stdin. Each row
 has `alias`, `accountId`, `models`, `priority`, `authenticated` and
 `excluded`. Use a non-sensitive alias and independently observed login
 verdicts; never pass credentials. The result contains only aliases and reasons.
+The preview opens an existing compatible quota database read-only. It does
+not initialize or upgrade missing or older stores; those return
+`QUOTA_STORE_UNAVAILABLE`.
 By default it does not account for leases. Pass `--check-reservations` to
 read existing local lease and unresolved migration holds for otherwise
 eligible accounts in the same quota snapshot. This returns `OBSERVED_ONLY`

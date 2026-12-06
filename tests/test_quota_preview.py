@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,11 @@ class QuotaPreviewTests(unittest.TestCase):
             leases = Leases(store)
             binding = Binding("PrivateRun","FixtureTask","FixturePeer","FixtureWorktree","codex","fixture-thread","secondary",1)
             lease = leases.acquire(holder,binding,now=now,expires=now+120)
-            observed = run(rows,"--check-reservations")["result"]
+            before = store.path.read_bytes()
+            with store.transaction():
+                # An existing reserved writer lock must not prevent a concurrent preview.
+                observed = run(rows,"--check-reservations")["result"]
+            self.assertEqual(store.path.read_bytes(),before)
             self.assertEqual((observed["leaseEvaluation"],observed["state"]),("OBSERVED_ONLY","WAITING_FOR_ACCOUNT"))
             self.assertEqual(observed["reasons"][-1],{"alias":"secondary","reason":"LEASE_UNAVAILABLE"})
             self.assertNotIn("PrivateRun",str(observed))
@@ -81,3 +86,28 @@ class QuotaPreviewTests(unittest.TestCase):
             self.assertEqual(run(rows,"--check-reservations")["result"]["reasons"][-1]["reason"],"OBSERVATION_STALE")
             rows[-1]["accountId"] = rows[-2]["accountId"]
             self.assertEqual(run(rows)["error"],"VALIDATION")
+
+
+    def test_preview_does_not_initialize_or_migrate_legacy_database(self):
+        with tempfile.TemporaryDirectory(prefix="Quota legacy thử ") as scratch:
+            data = Path(scratch).resolve()
+            path = data / "dreaming-slp.sqlite"
+            with sqlite3.connect(path) as db:
+                db.execute("PRAGMA user_version=1")
+                db.execute("CREATE TABLE cockpit_quota_view (viewer TEXT, alias TEXT)")
+            db.close()
+            before = path.read_bytes()
+            for flags in ([],["--check-reservations"]):
+                for exists in (True,False):
+                    if not exists:
+                        path.unlink()
+                    r = subprocess.run([sys.executable,"-m","dreaming_slp.quota_preview",
+                                        "--data",str(data),"--model","fixture-model",*flags],
+                                       input=b"[]",capture_output=True,timeout=15)
+                    self.assertEqual(r.returncode,2,r.stderr)
+                    self.assertEqual(json.loads(r.stdout),{"ok":False,"error":"QUOTA_STORE_UNAVAILABLE"})
+                    if exists:
+                        self.assertEqual(path.read_bytes(),before)
+                    else:
+                        self.assertEqual(list(data.iterdir()),[])
+                        path.write_bytes(before)

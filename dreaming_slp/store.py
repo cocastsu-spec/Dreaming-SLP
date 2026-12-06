@@ -77,6 +77,18 @@ class Store:
         finally:
             db.close()
 
+    @contextmanager
+    def read_snapshot(self):
+        """Open an existing database without creating a file or acquiring a writer lock."""
+        source = Path(self.path).absolute().as_uri() + "?mode=ro"
+        db = sqlite3.connect(source, timeout=5, isolation_level=None, uri=True)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN")
+            yield db
+        finally:
+            db.close()
+
     @staticmethod
     def _authorize(actor, action, stream):
         if not isinstance(actor, Principal) or f"{action}@{stream}" not in actor.grants:

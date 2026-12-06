@@ -83,8 +83,10 @@ class CockpitCandidate:
 
 class QuotaCache:
     """A trusted writer persists only redacted observations for one local viewer."""
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store = store
+        if not initialize:
+            return
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS cockpit_quota_view (
                 viewer TEXT NOT NULL, alias TEXT NOT NULL, observed_at INTEGER NOT NULL,
@@ -222,8 +224,11 @@ class QuotaCache:
                 not isinstance(reserved,frozenset) or not reserved<={item.alias for item in candidates}):
             raise Rejected("VALIDATION")
         candidates = tuple(candidates)
-        with (self.store.transaction() if connection is None else nullcontext(connection)) as db:
-            instance = self.store.instance(db)
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
+            identity = db.execute("SELECT nonce FROM store_identity WHERE slot=1").fetchone()
+            if not identity or not isinstance(identity[0], str) or not re.fullmatch(r"[0-9a-f]{32}", identity[0]):
+                raise Rejected("QUOTA_STORE_UNAVAILABLE")
+            instance = identity[0]
             rows = {row["alias"]:row for row in db.execute("""SELECT alias,source_instance,account_tag,
                 windows,observed_at,check_state FROM cockpit_quota_view WHERE viewer=?""",(viewer,))}
         observed = []
@@ -246,7 +251,7 @@ class QuotaCache:
         self.store._authorize(actor,"quota.plan",self._scope(viewer))
         if viewer!="human":
             raise Rejected("SCOPE_DENIED")
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             # Validate candidate identities before using any alias for a lookup.
             baseline = self.preview_selection(actor,viewer,candidates,model=model,now=now,connection=db)
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'

@@ -50,7 +50,7 @@ def main():
             raise Rejected("QUOTA_STORE_UNAVAILABLE")
         candidates = _candidates()
         actor = Principal("local-quota-preview",frozenset({"quota.plan@quota/human"}))
-        cache = QuotaCache(Store(db))
+        cache = QuotaCache(Store(db, initialize=False), initialize=False)
         now = int(time.time())
         if args.check_reservations:
             decision, lease_evaluation = cache.preview_observed_reservations(
