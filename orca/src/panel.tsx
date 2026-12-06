@@ -823,7 +823,15 @@ function renderScheduleDraft(bot: string) {
     {confirmedDraft ? <Stack gap="sm">
       {confirmedDraft.ticks.map(tick => <Text key={tick.instant}>{tick.local} · UTC: {tick.utc}</Text>)}
       <Button disabled={read(busy)} onPress={() => void act(async () => {
-        const reply = await plugin.request('dreaming.botScheduleSave', {...confirmedDraft.input,plan:confirmedDraft.plan})
+        let reply
+        try {
+          reply = await plugin.request('dreaming.botScheduleSave', {...confirmedDraft.input,plan:confirmedDraft.plan})
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.includes('SCHEDULE_PREVIEW_CHANGED')) throw err
+          set(schedulePreview,null)
+          set(status,'Mốc chạy hoặc chính sách Bot đã thay đổi. Hãy xem trước lịch lại.')
+          return
+        }
         if (reply.triggerId !== confirmedDraft.input.triggerId || !['SAVED','ALREADY_SAVED'].includes(reply.status))
           throw new Error('UNVERIFIED_SCHEDULE')
         const view = await plugin.request('dreaming.botHistory', {bot})

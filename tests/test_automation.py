@@ -241,6 +241,35 @@ class AutomationTests(unittest.TestCase):
         occurrence=self.automation.collect_due(self.scheduler,"schedule",now=current["ticks"][0]["instant"])
         self.assertEqual(occurrence["occurrences"][0]["instant"],current["ticks"][0]["instant"])
 
+    def test_schedule_save_confirmation_is_bound_to_bot_epoch_even_on_retry(self):
+        from dreaming_slp.bots import Bots
+        actor = Principal("owner", frozenset({"bot.manage@bot/B", "bot.read@bot/B"}))
+        bots = Bots(self.store)
+        bots.create(actor, "B", "Schedule fixture")
+        rule = Daily("UTC", 12, 0)
+
+        def plan(token=None):
+            return self.automation.plan_bot_schedule(actor, "B", "schedule", rule,
+                                                     now=self.base, expected_plan=token)
+
+        initial = plan()
+        bots.set_enabled(actor, "B", False, expected_epoch=1)
+        with self.assertRaisesRegex(Rejected, "SCHEDULE_PREVIEW_CHANGED"):
+            plan(initial["plan"])
+        self.assertEqual(self.automation.bot_schedules(actor, "B", now=self.base), [])
+        current = plan()
+        self.assertEqual(initial["ticks"], current["ticks"])
+        self.assertEqual(plan(current["plan"])["status"], "SAVED")
+        self.assertEqual(plan(current["plan"])["status"], "ALREADY_SAVED")
+        with self.assertRaisesRegex(Rejected, "SCHEDULE_PREVIEW_CHANGED"):
+            plan(initial["plan"])
+        bots.set_enabled(actor, "B", True, expected_epoch=2)
+        with self.assertRaisesRegex(Rejected, "SCHEDULE_PREVIEW_CHANGED"):
+            plan(current["plan"])
+        self.assertEqual(plan(plan()["plan"])["status"], "ALREADY_SAVED")
+        self.assertEqual([s["generation"] for s in
+                          self.automation.bot_schedules(actor, "B", now=self.base)], [1])
+
     def test_owner_and_runtime_target_grants(self):
         unauthorized = Principal("blocked", frozenset({"manage@trigger/schedule"}))
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):

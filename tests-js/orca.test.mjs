@@ -109,6 +109,7 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   const verified={...newSchedule,plan:preview.plan};
   assert.equal((await call('botScheduleSave',verified)).status,'SAVED');
   assert.equal((await call('botScheduleSave',verified)).status,'ALREADY_SAVED');
+  await assert.rejects(call('botScheduleSave',{...verified,plan:'0'.repeat(64)}),/SCHEDULE_PREVIEW_CHANGED/);
   const schedules=(await call('botHistory',{bot:otherBot.botId})).schedules;
   assert.deepEqual(schedules.map(row=>[row.triggerId,row.missed,row.generation]),[['gui-daily','skip',1]]);
   const python = process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],

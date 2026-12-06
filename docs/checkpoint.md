@@ -207,3 +207,8 @@ fresh lookup as authority. A Bot policy change suppresses an already accepted
 occurrence without creating a Run or spending budget. Unbound legacy
 occurrences cannot acquire authority merely because a Bot is later created.
 This fence does not change how an uncollected calendar tick is evaluated.
+
+Schedule confirmation binds the exact three upcoming UTC occurrences and the
+current Bot policy epoch. If either changes before save or retry, the owner
+must preview again. Reconfirming an identical existing schedule does not
+create a duplicate or change that schedule's generation.

@@ -502,9 +502,9 @@ class Automation:
         return result
 
     @staticmethod
-    def _schedule_plan(actor, bot, trigger_id, schedule, now):
+    def _schedule_plan(actor, bot, epoch, trigger_id, schedule, now):
         ticks = preview_schedule(schedule, now, count=3)
-        plan = sha256(canonical([actor.subject, bot, trigger_id, vars(schedule),
+        plan = sha256(canonical([actor.subject, bot, epoch, trigger_id, vars(schedule),
                                  [tick.instant for tick in ticks]]).encode()).hexdigest()
         return plan, [{"instant":tick.instant, "local":tick.local,
                        "utc":_datetime(tick.instant).isoformat()} for tick in ticks]
@@ -518,11 +518,14 @@ class Automation:
         if expected_plan is not None and (not isinstance(expected_plan, str) or
                                            not re.fullmatch(r"[a-f0-9]{64}", expected_plan)):
             raise Rejected("VALIDATION")
-        plan, ticks = self._schedule_plan(actor, bot, trigger_id, schedule, now)
         rule = canonical(vars(schedule))
         with self.store.transaction() as db:
-            if Bots._profile(db, bot)["owner"] != actor.subject:
+            profile = Bots._profile(db, bot)
+            if profile["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
+            plan, ticks = self._schedule_plan(actor, bot, profile["epoch"], trigger_id, schedule, now)
+            if expected_plan is not None and not hmac.compare_digest(expected_plan, plan):
+                raise Rejected("SCHEDULE_PREVIEW_CHANGED")
             exists = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone()
             if exists is not None:
                 if (exists["kind"],exists["owner"],exists["target_bot"],exists["rule"]) != (
@@ -532,8 +535,6 @@ class Automation:
                 if expected_plan is not None:
                     return {"status":"ALREADY_SAVED","triggerId":trigger_id}
             if expected_plan is not None:
-                if not hmac.compare_digest(expected_plan, plan):
-                    raise Rejected("SCHEDULE_PREVIEW_CHANGED")
                 count = db.execute("""SELECT COUNT(*) FROM automation_triggers
                     WHERE target_bot=? AND owner=? AND kind='schedule'""",(bot,actor.subject)).fetchone()[0]
                 if count >= 30:
