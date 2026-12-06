@@ -241,3 +241,15 @@ the attempt's native-binding event, in the same transaction that settles the
 effect. The attempt timeline labels these as the adapter's historical readback,
 not a current entitlement or a fresh provider check. Unconfirmed dispatch and
 older events without recorded digests do not acquire proof retroactively.
+
+For one static folder of skill documents, run
+`python -m dreaming_slp.skill_import --source-dir <absolute-folder> inspect`
+and pass the M11 manifest as UTF-8 JSON on stdin. List both the entry and each
+companion in `resources` using exact relative paths. Inspection reports a
+package digest without writing the registry. To register that exact edition,
+use `register --data <absolute-private-data-dir> --scope <scope>
+--expected-digest <inspected-digest>` with the same source and manifest. This
+local operator entry point assumes an owner-controlled, static source and
+private SQLite directory. It does not follow links, read unlisted files,
+install into provider profiles, grant capabilities, or activate a version.
+Registration still requires separate review and promotion before use.

@@ -13,7 +13,7 @@ PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "worker/paseo-native.mjs"
                 "worker/lead-focus.mjs", "worker/lead-launch-adapter.mjs", "worker/lead-launch-readback.mjs", "src/panel.tsx", "src/activity.mjs", "src/task-draft.mjs")
 RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bot_handoff.py", "bots.py", "bridge.py", "browser.py", "checkpoints.py", "cockpit.py", "connectors.py", "dispatch.py", "effects.py",
                  "evaluation.py", "kernel.py", "legacy.py", "mcp.py", "memory.py", "memory_admin.py", "migration.py", "native_probe.py", "native_registry.py", "orca_launches.py", "paseo.py", "playwright_adapter.py", "plugins.py",
-                 "providers.py", "remote.py", "runbox.py", "runtime.py", "skills.py", "store.py", "t3_transport.py", "worktree_changes.py")
+                 "providers.py", "remote.py", "runbox.py", "runtime.py", "skill_import.py", "skills.py", "store.py", "t3_transport.py", "worktree_changes.py")
 
 
 def stage(destination, data, python):

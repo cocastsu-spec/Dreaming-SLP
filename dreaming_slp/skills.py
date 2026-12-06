@@ -153,6 +153,20 @@ class StagedSkill:
 _DOCUMENT_SUFFIXES = frozenset({".md",".txt",".json",".yaml",".yml",".csv"})
 
 
+def _check_document_package(manifest, files):
+    if Path(manifest["entry"]).suffix.casefold() != ".md":
+        raise Rejected("SKILL_DOCUMENT_ONLY")
+    for name, raw in files.items():
+        if Path(name).suffix.casefold() not in _DOCUMENT_SUFFIXES:
+            raise Rejected("SKILL_DOCUMENT_ONLY")
+        try:
+            if b"\0" in raw or raw.startswith(b"#!"):
+                raise Rejected("SKILL_DOCUMENT_ONLY")
+            raw.decode("utf-8")
+        except UnicodeError:
+            raise Rejected("SKILL_DOCUMENT_ONLY") from None
+
+
 class SkillRegistry:
     """Requires skill.* grants scoped to skills/<scope>; no grant is implicit."""
     def __init__(self, store):
@@ -503,17 +517,7 @@ class SkillRegistry:
         with self.store.transaction() as db:
             artifacts = self._document_binding_graph(db, actor, binding)
         for manifest, files in artifacts.values():
-            if Path(manifest["entry"]).suffix.casefold() != ".md":
-                raise Rejected("SKILL_DOCUMENT_ONLY")
-            for name, raw in files.items():
-                if Path(name).suffix.casefold() not in _DOCUMENT_SUFFIXES:
-                    raise Rejected("SKILL_DOCUMENT_ONLY")
-                try:
-                    if b"\0" in raw or raw.startswith(b"#!"):
-                        raise Rejected("SKILL_DOCUMENT_ONLY")
-                    raw.decode("utf-8")
-                except UnicodeError:
-                    raise Rejected("SKILL_DOCUMENT_ONLY") from None
+            _check_document_package(manifest, files)
         with TemporaryDirectory(prefix="slp-document-skill-",dir=scratch) as work:
             root = Path(work)
             for digest, (_, files) in artifacts.items():
