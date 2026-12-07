@@ -31,6 +31,7 @@ _SCHEDULE_SUPPRESSION_LABELS = {
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _SIGNATURE = re.compile(r"v1=[0-9a-f]{64}\Z")
+_RUN_COMPLETED_EVENT = "kernel.run.completed"
 
 
 def _token(value):
@@ -275,7 +276,7 @@ class Automation:
     def save_webhook(self, actor, trigger_id, target_bot, event_type, auth_ref, *, now):
         self._create(actor, trigger_id, "webhook", {"eventType": _token(event_type)}, target_bot, now, _token(auth_ref))
 
-    def save_local_subscription(self, actor, trigger_id, target_bot, source, event_type, *, now):
+    def save_local_subscription(self, actor, trigger_id, target_bot, source, event_type, *, now, source_run=None):
         """Bind an internal producer and one event type to an owned Bot."""
         from .bots import Bots
 
@@ -284,34 +285,79 @@ class Automation:
         self.store._authorize(actor, "bot.manage", bot_scope)
         self.store._authorize(actor, "wake", bot_scope)
         source, event_type, now = _token(source), _token(event_type), _timestamp(now)
+        if (event_type == _RUN_COMPLETED_EVENT) != (source_run is not None):
+            raise Rejected("VALIDATION")
         self.store._authorize(actor, "subscribe", "source/" + source)
         with self.store.transaction() as db:
             if Bots._profile(db,target_bot)["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
             if db.execute("SELECT 1 FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone():
                 raise Rejected("ALREADY_EXISTS")
-            self._insert_trigger(db,actor,trigger_id,"local_event",
-                                 canonical({"source":source,"eventType":event_type}),target_bot,now)
+            rule = {"source":source,"eventType":event_type}
+            if source_run is not None:
+                from .kernel import identifier
+
+                stream = "run/" + identifier(source_run)
+                current = self.store.snapshot(actor,stream,connection=db,owner_only=True)
+                if current["state"].get("completed") or current["state"].get("stopped"):
+                    raise Rejected("RUN_SOURCE_NOT_OPEN")
+                rule.update(runStream=stream,runGeneration=current["generation"])
+            self._insert_trigger(db,actor,trigger_id,"local_event",canonical(rule),target_bot,now)
+
+    def _local_ingress(self, actor, db, trigger_id, generation):
+        _integer(generation,1,2**63-1)
+        trigger = self._trigger(db,trigger_id)
+        if trigger["kind"] != "local_event":
+            raise Rejected("WRONG_TRIGGER_KIND")
+        rule = json.loads(trigger["rule"])
+        if rule["source"] != actor.subject:
+            raise Rejected("SCOPE_DENIED")
+        self._require_target(db,trigger,OwnedTarget(trigger["owner"],trigger["target_bot"],"local_event",generation))
+        if not trigger["enabled"]:
+            raise Rejected("TRIGGER_PAUSED")
+        return trigger, rule
+
+    def _accept_local(self, db, trigger, rule, event, now):
+        fingerprint = sha256(canonical([rule["source"],rule["eventType"],event]).encode()).hexdigest()
+        return self._accept(db,trigger,"local:"+fingerprint,now,None,fingerprint,"internal",now)
 
     def receive_local_event(self, actor, trigger_id, event_id, event_type, *, now, generation):
         """Accept an ID from a trusted producer; never accept a command or event payload."""
         self._authorize(actor,"ingress",trigger_id)
         event_id, event_type, now = _token(event_id), _token(event_type), _timestamp(now)
-        _integer(generation,1,2**63-1)
         with self.store.transaction() as db:
-            trigger = self._trigger(db,trigger_id)
-            if trigger["kind"] != "local_event":
-                raise Rejected("WRONG_TRIGGER_KIND")
-            rule = json.loads(trigger["rule"])
-            if rule["source"] != actor.subject:
-                raise Rejected("SCOPE_DENIED")
-            self._require_target(db,trigger,OwnedTarget(trigger["owner"],trigger["target_bot"],"local_event",generation))
+            trigger, rule = self._local_ingress(actor,db,trigger_id,generation)
             if rule["eventType"] != event_type:
                 raise Rejected("INVALID_DELIVERY")
-            if not trigger["enabled"]:
-                raise Rejected("TRIGGER_PAUSED")
-            fingerprint = sha256(canonical([rule["source"],event_type,event_id]).encode()).hexdigest()
-            return self._accept(db,trigger,"local:"+fingerprint,now,None,fingerprint,"internal",now)
+            if event_type == _RUN_COMPLETED_EVENT:
+                raise Rejected("KERNEL_EVENT_PROOF_REQUIRED")
+            return self._accept_local(db,trigger,rule,event_id,now)
+
+    def receive_run_completion(self, actor, trigger_id, *, now, generation):
+        """Queue only the stored completion of the one bound Run; no renderer event input."""
+        self._authorize(actor,"ingress",trigger_id)
+        now = _timestamp(now)
+        with self.store.transaction() as db:
+            trigger, rule = self._local_ingress(actor,db,trigger_id,generation)
+            if rule["eventType"] != _RUN_COMPLETED_EVENT:
+                raise Rejected("WRONG_EVENT_TYPE")
+            stream = rule["runStream"]
+            current = self.store.snapshot(actor,stream,connection=db)
+            if current["state"].get("createdBy") != trigger["owner"]:
+                raise Rejected("SCOPE_DENIED")
+            if current["generation"] != rule["runGeneration"]:
+                raise Rejected("STALE_RUN_SOURCE")
+            if current["state"].get("completed") is not True or current["state"].get("stopped"):
+                raise Rejected("RUN_SOURCE_NOT_COMPLETED")
+            row = db.execute("SELECT event,body FROM events WHERE stream=? AND seq=?",
+                             (stream,current["sequence"])).fetchone()
+            if not row or row["event"] != "CompleteRun":
+                raise Rejected("KERNEL_EVENT_PROOF_REQUIRED")
+            proof = json.loads(row["body"])
+            if (proof.get("stream"),proof.get("sequence"),proof.get("generation"),proof.get("data",{}).get("status")) != (
+                    stream,current["sequence"],current["generation"],"COMPLETED"):
+                raise Rejected("KERNEL_EVENT_PROOF_REQUIRED")
+            return self._accept_local(db,trigger,rule,[stream,current["sequence"],current["generation"]],now)
 
     def _require_dispatch_target(self, actor, db, trigger, expected):
         self._require_target(db,trigger,expected)

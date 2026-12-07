@@ -467,6 +467,14 @@ copied subscription. The restore receipt shows `localSubscriptionsPaused`.
 These are host API operations; the panel does not yet bind external sources,
 and no event listener, OS service, or provider is started by this path.
 
+For a Kernel completion source, bind the subscription while the exact owned
+Run is open. The trusted producer must have read access to that Run as well as
+ingress access to the subscription. It checks the recorded `CompleteRun`
+event and the original Run generation before queueing an occurrence. A
+caller-supplied event ID cannot impersonate that completion. The integration
+fixture verifies an independently reviewed Run and retries the same observation
+without creating another downstream Run. No source polling service is installed.
+
 ### Peer filter persistence
 
 In the installed panel, choose a Run with an active and a non-stoppable Peer. Use the keyboard to cycle the Peer filter buttons and confirm the written filter label and rendered Peer list agree. Reopen the panel and verify the choice remains; select a second Run and confirm none of the first Run's Peer rows or Stop controls remain. Restore **Tất cả Peer** and verify the task/Run states did not change. The portable worker tests cover preference readback and selection scoping, not native keyboard focus, rendering, or live Stop.

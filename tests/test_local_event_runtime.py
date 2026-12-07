@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from dreaming_slp.automation import OwnedTarget
 from dreaming_slp.checkpoints import Checkpoints
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected
 
@@ -118,3 +119,61 @@ class LocalEventRuntimeTests(unittest.TestCase):
         receipt, = restored.drain_local_events(self.worker,"listener",OwnedTarget("owner","B","local_event",generation),
                                                now=self.now+5)
         self.assertEqual(receipt["status"],"woken")
+
+    def test_kernel_completion_is_bound_and_read_from_committed_run(self):
+        kernel = Kernel(self.runtime.store)
+        run = "source-run"
+        stream = "run/" + run
+        version = 0
+
+        def issue(subject, action, **payload):
+            nonlocal version
+            result = kernel.command(Principal(subject,frozenset({action+"@"+stream})),run,action,
+                                    {"version":version,"generation":1,"key":str(version),"payload":payload})
+            version = result["sequence"]
+            return result
+
+        issue("owner","CreateRun",lead="lead",supervisor="supervisor",objective="synthetic source")
+        event_type = "kernel.run.completed"
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            self.runtime.automation.save_local_subscription(self.owner,"listener","B","fixture-source",
+                                                             event_type,now=self.now)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.runtime.automation.save_local_subscription(self.owner,"listener","B","fixture-source",
+                                                             event_type,now=self.now,source_run=run)
+        reader = Principal("owner",self.owner.grants | {"read@"+stream})
+        self.runtime.automation.save_local_subscription(reader,"listener","B","fixture-source",
+                                                         event_type,now=self.now,source_run=run)
+        observer = Principal(self.producer.subject,self.producer.grants | {"read@"+stream})
+        with self.assertRaisesRegex(Rejected,"^KERNEL_EVENT_PROOF_REQUIRED$"):
+            self.receive(kind=event_type)
+        with self.assertRaisesRegex(Rejected,"^RUN_SOURCE_NOT_COMPLETED$"):
+            self.runtime.automation.receive_run_completion(observer,"listener",now=self.now+1,generation=1)
+
+        issue("lead","AddTask",taskId="T",criteria=["verify"],
+              contract={"goal":"check","scope":"local fixture","output":"receipt"})
+        issue("lead","Assign",taskId="T",peer="peer",reviewer="reviewer",worktree="fixture-tree")
+        issue("adapter","ConfirmNativeBinding",taskId="T",peer="peer",worktree="fixture-tree",
+              provider="codex",thread="synthetic-thread",attempt=1)
+        digest = "a"*64
+        issue("peer","Handback",taskId="T",attempt=1,digest=digest,evidence=["receipt"])
+        issue("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"verify":True})
+        issue("lead","AcceptTask",taskId="T",attempt=1,digest=digest)
+        candidate = kernel._accepted_digest(self.runtime.store.snapshot(reader,stream)["state"])
+        issue("supervisor","VerifyRun",candidate=candidate,checks={"integration":True},evidence=["receipt"])
+        self.assertEqual(issue("lead","CompleteRun",candidate=candidate)["data"]["status"],"COMPLETED")
+
+        reopened = LocalRuntime(self.path)
+        for unscoped in (self.producer, Principal(self.producer.subject,self.producer.grants | {"read@run/neighbor"})):
+            with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                reopened.automation.receive_run_completion(unscoped,"listener",now=self.now+2,generation=1)
+        accepted = reopened.automation.receive_run_completion(observer,"listener",now=self.now+2,generation=1)
+        self.assertEqual(accepted["status"],"pending")
+        receipt, = reopened.drain_local_events(self.worker,"listener",self.target,now=self.now+2)
+        self.assertEqual(receipt["status"],"woken")
+        self.assertEqual(receipt["wakeId"],accepted["wakeId"])
+        self.assertEqual(reopened.automation.receive_run_completion(observer,"listener",now=self.now+3,generation=1),
+                         receipt)
+        self.assertEqual(reopened.drain_local_events(self.worker,"listener",self.target,now=self.now+3),[])
+        with reopened.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
