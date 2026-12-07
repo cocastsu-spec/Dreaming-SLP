@@ -54,6 +54,11 @@ class QuotaPreviewTests(unittest.TestCase):
                 self.assertNotIn(b"private-",r.stdout)
                 return json.loads(r.stdout)
 
+            bad_sidecar = data / "dreaming-slp.sqlite-wal"
+            bad_sidecar.mkdir()
+            self.assertEqual(run(rows),{"ok":False,"error":"QUOTA_STORE_UNAVAILABLE"})
+            self.assertTrue(bad_sidecar.is_dir())
+            bad_sidecar.rmdir()
             report = run(rows)["result"]
             policy = root / "Chính sách riêng.json"
             policy.write_text(json.dumps(rows),encoding="utf-8")

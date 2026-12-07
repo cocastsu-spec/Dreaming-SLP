@@ -5,6 +5,7 @@ import sqlite3
 import stat
 
 from .checkpoints import Checkpoints
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from .store import Principal, Rejected, Store, canonical
 
 
@@ -27,14 +28,10 @@ def _separate(*paths):
 
 
 def _source(data):
-    path = data / _DB
     try:
-        info = path.lstat()
-    except OSError as exc:
+        path = checked_sqlite_files(data / _DB)
+    except UnsafeSQLiteFiles as exc:
         raise Rejected("CHECKPOINT_SOURCE_UNAVAILABLE") from exc
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or path.resolve()!=path
-            or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise Rejected("CHECKPOINT_SOURCE_UNAVAILABLE")
     store = Store(path,initialize=False)
     with store.transaction() as db:
         if (db.execute("PRAGMA user_version").fetchone()[0] not in (1,2)

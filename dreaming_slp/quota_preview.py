@@ -9,6 +9,7 @@ import sys
 import time
 
 from .cockpit import CockpitCandidate, QuotaCache
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from .store import Principal, Rejected, Store, canonical
 
 
@@ -81,9 +82,10 @@ def main():
     parser.add_argument("--check-reservations",action="store_true",help="read recorded leases and migration holds without acquiring")
     args = parser.parse_args()
     try:
-        db = args.data / "dreaming-slp.sqlite"
-        if not db.is_absolute() or not db.is_file() or db.resolve() != db:
-            raise Rejected("QUOTA_STORE_UNAVAILABLE")
+        try:
+            db = checked_sqlite_files(args.data / "dreaming-slp.sqlite")
+        except UnsafeSQLiteFiles as exc:
+            raise Rejected("QUOTA_STORE_UNAVAILABLE") from exc
         candidates = _candidates(args.policy_file)
         actor = Principal("local-quota-preview",frozenset({"quota.plan@quota/human"}))
         cache = QuotaCache(Store(db, initialize=False), initialize=False)

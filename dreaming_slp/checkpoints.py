@@ -11,6 +11,7 @@ import time
 from tempfile import TemporaryDirectory
 
 from .a2a import audit_stored_artifacts
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from .automation import Automation
 from .bots import Bots
 from .browser import Browser
@@ -160,8 +161,15 @@ class Checkpoints:
         if self.root.resolve() != self.root:
             raise Rejected("UNSAFE_CHECKPOINT_PATH")
 
+    def _source(self):
+        try:
+            return checked_sqlite_files(Path(self.store.path).absolute())
+        except UnsafeSQLiteFiles as exc:
+            raise Rejected("CHECKPOINT_SOURCE_UNAVAILABLE") from exc
+
     def capture(self, actor, name):
         self.store._authorize(actor,"checkpoint.capture","system")
+        actual = self._source()
         directory = _safe(self.root,name)
         try:
             directory.mkdir(mode=0o700)
@@ -173,7 +181,6 @@ class Checkpoints:
         try:
             fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             os.close(fd)
-            actual = Path(self.store.path).absolute()
             with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
                 source.backup(candidate)
                 if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -209,6 +216,7 @@ class Checkpoints:
     def _restore(self, actor, name, *, destination, publish):
         self.store._authorize(actor,"checkpoint.restore","system")
         self.store._authorize(actor,"memory.backup","system")
+        self._source()
         # Read current source policy and tombstones from the active store, not the backup.
         directory = _safe(self.root,name)
         manifest_path, source = directory/"manifest.json",directory/"state.sqlite"
@@ -256,6 +264,7 @@ class Checkpoints:
             remote_fences = Remote(staged_store).fence_restored(actor)
             browser_fences = Browser.fence_restored(staged_store,actor)
             connectors_paused = Connectors(staged_store).fence_restored(actor)
+            self._source()
             with self.store.transaction() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)

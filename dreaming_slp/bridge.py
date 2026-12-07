@@ -9,13 +9,13 @@ import json
 import re
 from pathlib import Path
 import sqlite3
-import stat
 import sys
 import time
 
 from .automation import Automation, Daily
 from .bots import Bots
 from .cockpit import QuotaCache
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from .kernel import Kernel, identifier
 from .memory import Memory
 from .store import Principal, Rejected, Store, canonical
@@ -381,32 +381,10 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
 
 
 def _runtime_database(root):
-    """Refuse observed aliases before opening the database or SQLite sidecars."""
-    def redirected(info):
-        return stat.S_ISLNK(info.st_mode) or bool(
-            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        )
-
-    error = "UNSAFE_RUNTIME_DATA"
     try:
-        directory = root.lstat()
-        if not root.is_absolute() or redirected(directory) or not stat.S_ISDIR(directory.st_mode):
-            raise Rejected(error)
-        if root.resolve(strict=True) != root:
-            raise Rejected(error)
-        db = root / "dreaming-slp.sqlite"
-        for name in ("dreaming-slp.sqlite", "dreaming-slp.sqlite-wal", "dreaming-slp.sqlite-shm",
-                     "dreaming-slp.sqlite-journal"):
-            entry = root / name
-            try:
-                info = entry.lstat()
-            except FileNotFoundError:
-                continue
-            if redirected(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise Rejected(error)
-        return db
-    except (OSError, RuntimeError) as exc:
-        raise Rejected(error) from exc
+        return checked_sqlite_files(root / "dreaming-slp.sqlite", allow_missing=True)
+    except UnsafeSQLiteFiles as exc:
+        raise Rejected("UNSAFE_RUNTIME_DATA") from exc
 
 
 def main():

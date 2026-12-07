@@ -105,6 +105,9 @@ python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture'
 
 The rehearsal checks the same destination volume, checksum, artifacts and current revocation fences without publishing a database. Verify the destination is still empty before running the separate restore command. The report contains a checksum on capture and fence counts on rehearsal or restore, with no local paths. The backup database itself is private and must not be uploaded to a public repository. No worker, provider, browser, remote device or scheduler is started. The restored file is a database only, not a copied worktree, browser profile, external artifact directory or vault. The CLI reports native resume and installed acceptance as `NOT_RUN`. Observing the isolated runtime and testing native rollback remain separate.
 
+A separate package-level fixture replayed a real schema-1 source from `1ac21de2ee4b131894704b7fad54d43010f7e2c9` against staged `b7ba68741ed5ded7bb22085177452dfb76a3f800` on Windows and Linux. It verified the old source bytes, migrated a copy to schema 2, preserved one embedded artifact and its digest, and reopened an independent rollback copy with the old runtime. A damaged backup with the artifact removed and the outer checksum recomputed was rejected before publishing the destination. The original stayed byte-identical. This is packaged database evidence, not a GUI upgrade or rollback verdict.
+
+
 ### Separate the visible desktop from worker IPC
 
 Observe the isolated Orca window independently, then use the actual test worker context (same user, elevation and profile) to read its local runtime status. Explicitly select the local runtime, never a paired server. From the candidate checkout, sanitize the private result:

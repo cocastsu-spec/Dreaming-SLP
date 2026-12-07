@@ -1,4 +1,40 @@
-"""Compare equivalent metadata when opening a file previously checked by path."""
+"""Portable local file identity checks used before reading private runtime data."""
+from pathlib import Path
+import stat
+
+
+class UnsafeSQLiteFiles(ValueError):
+    """A bare, canonical database path and regular private sidecars are required."""
+
+
+def checked_sqlite_files(path, *, allow_missing=False):
+    """Inspect the observed file set; not a race-proof filesystem sandbox."""
+    def redirected(info):
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        )
+
+    path = Path(path)
+    try:
+        parent = path.parent
+        if not path.is_absolute() or parent.resolve(strict=True) != parent:
+            raise UnsafeSQLiteFiles
+        directory = parent.lstat()
+        if redirected(directory) or not stat.S_ISDIR(directory.st_mode):
+            raise UnsafeSQLiteFiles
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            entry = path.with_name(path.name + suffix)
+            try:
+                info = entry.lstat()
+            except FileNotFoundError:
+                if suffix or allow_missing:
+                    continue
+                raise
+            if redirected(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise UnsafeSQLiteFiles
+        return path
+    except (OSError, RuntimeError) as exc:
+        raise UnsafeSQLiteFiles from exc
 
 
 def same_path_and_handle(path_stat, handle_stat):

@@ -1,5 +1,6 @@
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,12 @@ class CheckpointAdminTests(unittest.TestCase):
                 self.assertEqual(completed.stderr,"")
                 self.assertNotIn(str(root),completed.stdout)
                 return completed.returncode,json.loads(completed.stdout)
+            side = data/"dreaming-slp.sqlite-journal"
+            side.mkdir()
+            self.assertEqual(run("capture","unsafe"),(2,{"ok":False,"error":"CHECKPOINT_SOURCE_UNAVAILABLE"}))
+            self.assertFalse((backups/"unsafe").exists())
+            self.assertTrue(side.is_dir())
+            side.rmdir()
             code, captured = run("capture","fixture")
             self.assertEqual(code,0)
             archived = backups/"fixture"/"state.sqlite"
@@ -45,6 +52,18 @@ class CheckpointAdminTests(unittest.TestCase):
                              (2,{"ok":False,"error":"RESTORE_DESTINATION_NOT_FRESH"}))
             self.assertEqual(sidecar.read_bytes(),b"keep untouched")
             sidecar.unlink()
+            foreign = root/"neighbor sidecar"
+            foreign.write_bytes(b"synthetic neighbor bytes")
+            try:
+                os.link(foreign,side)
+            except OSError:
+                pass  # Supported filesystems exercise this additional negative.
+            else:
+                self.assertEqual(run("restore","fixture","--destination-data",str(dest)),
+                                 (2,{"ok":False,"error":"CHECKPOINT_SOURCE_UNAVAILABLE"}))
+                self.assertEqual(foreign.read_bytes(),b"synthetic neighbor bytes")
+                self.assertEqual(list(dest.iterdir()),[])
+                side.unlink()
             code, preview = run("rehearse","fixture","--destination-data",str(dest))
             self.assertEqual((code,preview["result"]["status"],preview["result"]["published"],
                               preview["nativeResume"],preview["installedAcceptance"]),
