@@ -723,6 +723,26 @@ class McpRemoteError(Exception):
     """The server did respond with a protocol/tool error."""
 
 
+def _unique_rpc_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def _reject_rpc_constant(_):
+    raise ValueError("non-JSON number")
+
+
+def _rpc_float(raw):
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite JSON number")
+    return value
+
+
 class LocalMcp:
     """Explicitly host-configured local MCP JSON-RPC stdio client.
 
@@ -871,7 +891,8 @@ class LocalMcp:
                     self.broken.set()
                     raise McpTransportError("read_failed")
                 try:
-                    message = json.loads(raw)
+                    message = json.loads(raw.decode("utf-8"),object_pairs_hook=_unique_rpc_fields,
+                                         parse_constant=_reject_rpc_constant,parse_float=_rpc_float)
                 except (ValueError, RecursionError):
                     self.broken.set()
                     raise McpTransportError("invalid_json") from None
@@ -880,17 +901,25 @@ class LocalMcp:
                     raise McpTransportError("invalid_rpc")
                 msg_id = message.get("id")
                 if "method" in message:
+                    if (not isinstance(message["method"],str) or
+                            not set(message) <= {"jsonrpc","id","method","params"}):
+                        self.broken.set()
+                        raise McpTransportError("invalid_rpc")
                     if type(msg_id) in (int, str) and (type(msg_id) is int or len(msg_id) < 160):
                         self._send({"jsonrpc": "2.0", "id": msg_id,
                                     "error": {"code": -32601, "message": "Method not enabled"}}, deadline)
                     continue
                 if type(msg_id) is not int or msg_id != wanted:
                     continue
-                if "error" in message:
+                if set(message) == {"jsonrpc","id","result"}:
+                    return message["result"]
+                error = message.get("error")
+                if (set(message) == {"jsonrpc","id","error"} and type(error) is dict and
+                        {"code","message"} <= set(error) <= {"code","message","data"} and
+                        type(error["code"]) is int and isinstance(error["message"],str)):
                     raise McpRemoteError("rpc_error")
-                if "result" not in message:
-                    raise McpTransportError("invalid_rpc")
-                return message["result"]
+                self.broken.set()
+                raise McpTransportError("invalid_rpc")
             self.broken.set()
             raise McpTransportError("read_timeout")
 

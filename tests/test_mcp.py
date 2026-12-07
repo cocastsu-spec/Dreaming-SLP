@@ -229,6 +229,21 @@ for line in sys.stdin:
             sys.exit(0)
         if behavior == "sleep":
             time.sleep(4)
+        if behavior == "duplicate":
+            print('{"jsonrpc":"2.0","id":%d,"result":{"content":[{"text":"ignored","text":"fixture"}]}}'
+                  % message["id"],flush=True)
+            continue
+        if behavior == "nonfinite":
+            print('{"jsonrpc":"2.0","id":%d,"result":{"sample":1e999}}' % message["id"],flush=True)
+            continue
+        if behavior == "ambiguous":
+            print(json.dumps({"jsonrpc":"2.0", "id":message["id"], "result":{"content":[]},
+                              "error":{"code":-1,"message":"fixture"}}),flush=True)
+            continue
+        if behavior == "rejected":
+            print(json.dumps({"jsonrpc":"2.0", "id":message["id"],
+                              "error":{"code":-1,"message":"fixture"}}),flush=True)
+            continue
         result = {"content":[{"type":"text","text":marker * 71680 if behavior == "large" else marker}]}
     else:
         continue
@@ -272,6 +287,36 @@ for line in sys.stdin:
             retry = self.fabric.dispatch_local(self.peer, self.worker, self.scope, held["callId"], self.args, replacement)
             self.assertEqual(retry["status"], "uncertain")
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["C"])
+
+    def test_real_stdio_malformed_response_cannot_confirm_or_repeat_a_write(self):
+        for behavior, name in (("duplicate","Dup"),("nonfinite","Num"),("ambiguous","Both")):
+            with self.subTest(behavior=behavior):
+                log, connection = self.connect(name,behavior=behavior,write=True)
+                with connection:
+                    ref, = self.fabric.register(self.lead,self.scope,name,connection.catalog(),version="1")
+                    self.grant(ref)
+                    queued = self.fabric.enqueue(self.peer,self.scope,ref,"malformed-" + name,self.args)
+                    result = self.fabric.dispatch_local(
+                        self.peer,self.worker,self.scope,queued["callId"],self.args,connection)
+                    self.assertEqual(result["status"],"uncertain")
+                    self.assertIsNone(self.fabric.result(self.peer,self.scope,queued["callId"])["output"])
+                    self.assertTrue(connection.broken.is_set())
+                _, replacement = self.connect(name,write=True)
+                with replacement:
+                    result = self.fabric.dispatch_local(
+                        self.peer,self.worker,self.scope,queued["callId"],self.args,replacement)
+                    self.assertEqual(result["status"],"uncertain")
+                self.assertEqual(log.read_text(encoding="utf-8").splitlines(),[name])
+
+    def test_real_stdio_well_formed_rpc_error_does_not_poison_the_connection(self):
+        from dreaming_slp.mcp import McpRemoteError
+
+        _, connection = self.connect("Rejected",behavior="rejected")
+        with connection:
+            with self.assertRaisesRegex(McpRemoteError,"^rpc_error$"):
+                connection.call("read",self.args)
+            self.assertFalse(connection.broken.is_set())
+            self.assertEqual([tool.name for tool in connection.catalog()],["read"])
 
     def test_real_stdio_read_timeout_is_bounded_and_reported(self):
         log, connection = self.connect("D", behavior="sleep", timeout=0.6)
