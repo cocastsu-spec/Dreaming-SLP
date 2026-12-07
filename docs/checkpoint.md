@@ -383,3 +383,10 @@ confirmation cannot save a new schedule even if all visible fields match.
 Pause/resume from Bot Factory also checks the store identity and exact trigger
 generation in the write transaction. A new preview or schedule read is required
 after restore; no stale UI action wakes a Run.
+
+The MCP permission panel now binds both viewing and revoking a grant to the
+selected Run's database identity. A restored database cannot inherit the old
+confirmation when the task and grant revisions happen to match. Reading an
+empty permission list does not initialize MCP tables or take a writer lock.
+Confirmed revocation still cancels only queued calls; it does not assert that
+an in-flight call was stopped.

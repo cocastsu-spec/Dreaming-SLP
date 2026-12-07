@@ -179,11 +179,13 @@ class Tool:
 
 
 class ToolFabric:
-    def __init__(self, store, *, now=time.time, retain_large_results=False):
+    def __init__(self, store, *, now=time.time, retain_large_results=False, initialize=True):
         if type(retain_large_results) is not bool:
             raise Rejected("VALIDATION")
         self.store, self.now = store, now
         self.retain_large_results = retain_large_results
+        if not initialize:
+            return
         with store.transaction() as db:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS mcp_servers (scope TEXT, server TEXT, revision INTEGER NOT NULL,"
@@ -358,14 +360,14 @@ class ToolFabric:
                                   "invoke": bool(row["invokable"]) and f"mcp.invoke@{scope}" in actor.grants})
             return items
 
-    def task_grant_summary(self, actor, run, task_id):
+    def task_grant_summary(self, actor, run, task_id, *, storeInstance):
         """Read stored grants for one current assignment, never runtime permissions."""
         from .kernel import identifier
 
         scope = "run/" + identifier(run)
         task_id = identifier(task_id)
         self._scope(actor, "inspect_assignment", scope)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             aggregate = db.execute("SELECT state,version,generation FROM aggregates WHERE stream=?",
                                    (scope,)).fetchone()
             if aggregate is None:
@@ -373,11 +375,16 @@ class ToolFabric:
             state = json.loads(aggregate["state"])
             if actor.subject not in {state["createdBy"],state["lead"]}:
                 raise Rejected("SCOPE_DENIED")
+            instance = self._assignment_instance(db,storeInstance)
             task = state["tasks"].get(task_id)
             if not task or not task.get("peer"):
                 raise Rejected("MCP_TASK_UNASSIGNED")
             now = self.now()
-            rows = db.execute("""
+            tables = db.execute("""SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('mcp_grants','mcp_servers','mcp_tools')""").fetchone()[0]
+            if tables not in {0,3}:
+                raise Rejected("MCP_STORE_UNAVAILABLE")
+            rows = [] if tables==0 else db.execute("""
                 SELECT g.server,g.name,g.schema,g.revision,g.enabled,g.invokable,g.expires,
                        s.enabled AS server_enabled,t.schema AS current_schema
                 FROM mcp_grants g
@@ -397,11 +404,19 @@ class ToolFabric:
                     return "SERVER_DISABLED"
                 return "INVOKE_GRANTED" if row["invokable"] else "DISCOVERY_ONLY"
             return {"run":run,"taskId":task_id,"peer":task["peer"],"attempt":task["attempt"],
-                    "sequence":aggregate["version"],"generation":aggregate["generation"],
+                    "sequence":aggregate["version"],"generation":aggregate["generation"],"storeInstance":instance,
                     "more":len(rows)>50,"tools":[{"server":row["server"],"name":row["name"],
                     "revision":row["revision"],"status":status(row)} for row in rows[:50]]}
 
-    def revoke_task_grant(self, actor, run, *, taskId, peer, attempt, generation, sequence, server, name, revision):
+    def _assignment_instance(self, db, expected):
+        if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{32}",expected):
+            raise Rejected("VALIDATION")
+        current = self.store.instance(db)
+        if current != expected:
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        return current
+
+    def revoke_task_grant(self, actor, run, *, taskId, peer, attempt, generation, sequence, server, name, revision, storeInstance):
         """Revoke only the observed grant for the exact current Run/Peer assignment."""
         from .kernel import identifier
 
@@ -421,6 +436,7 @@ class ToolFabric:
             state = json.loads(aggregate["state"])
             if actor.subject not in {state["createdBy"],state["lead"]}:
                 raise Rejected("SCOPE_DENIED")
+            self._assignment_instance(db,storeInstance)
             task = state["tasks"].get(task_id)
             if (aggregate["version"] != sequence or aggregate["generation"] != generation
                 or state.get("completed") or state.get("stopped") or not task or task.get("peer") != peer

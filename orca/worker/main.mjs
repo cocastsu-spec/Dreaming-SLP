@@ -830,15 +830,20 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     }),
     orca.panels.handle('dreaming.mcpPeerTools', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'run,taskId' ||
+      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,taskId' || !validStoreInstance(input.storeInstance) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg,input.run,'McpPeerTools',{taskId:input.taskId},ctx.signal);
+      const result=await bridge(cfg,input.run,'McpPeerTools',{taskId:input.taskId,storeInstance:input.storeInstance},ctx.signal);
+      checkContext(ctx);
+      if (result?.run !== input.run || result.taskId !== input.taskId ||
+          result.storeInstance !== input.storeInstance || !Array.isArray(result.tools))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
     }),
     orca.panels.handle('dreaming.mcpRevokePeerTool', (input,ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,name,peer,revision,run,sequence,server,taskId' ||
-          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,name,peer,revision,run,sequence,server,storeInstance,taskId' ||
+          !validStoreInstance(input.storeInstance) || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const {run,...target} = input;
       return bridge(cfg,run,'McpRevokePeerTool',target,ctx.signal);
     })),

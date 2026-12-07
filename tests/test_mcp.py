@@ -56,6 +56,29 @@ class ToolFabricTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "NOT_FOUND"):
             self.fabric.result(self.other, self.scope, queued["callId"])
 
+    def test_empty_permission_view_is_read_only_under_a_concurrent_writer(self):
+        from dreaming_slp.bridge import dispatch
+        from dreaming_slp.kernel import Kernel
+        store = Store(self.tempdir/"fresh.sqlite")
+        actor = Principal("owner",frozenset({action+"@"+self.scope for action in
+            ("CreateRun","AddTask","Assign","mcp.inspect_assignment")}))
+        kernel = Kernel(store)
+        for version,(action,payload) in enumerate((
+            ("CreateRun",{"lead":"owner","supervisor":"supervisor","objective":"Local"}),
+            ("AddTask",{"taskId":"T","criteria":["review"],"dependencies":[],
+                "contract":{"goal":"fixture","scope":"local","output":"receipt"}}),
+            ("Assign",{"taskId":"T","peer":"peer","reviewer":"reviewer","worktree":"work"}),
+        )):
+            kernel.command(actor,"R",action,{"key":action,"version":version,"generation":1,"payload":payload})
+        with store.transaction() as writer:
+            result = dispatch(Store(store.path,initialize=False),actor,
+                {"schemaVersion":1,"stream":self.scope,"operation":"McpPeerTools",
+                 "body":{"taskId":"T","storeInstance":store.instance(writer)}})
+            self.assertEqual(result["tools"],[])
+            self.assertEqual(result["peer"],"peer")
+        with store.read_snapshot() as db:
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='mcp_grants'").fetchone())
+
     def test_revoke_and_regrant_never_resurrect_queued_work(self):
         revision = self.grant(self.ref_b)
         q = self.enqueue()
@@ -377,10 +400,20 @@ for line in sys.stdin:
             started = self.fabric.enqueue(self.peer,self.scope,ref_b,"started",self.args)["callId"]
             _, held = self.fabric.claim(self.peer,self.scope,started,self.args)
             self.assertIsNotNone(held)
-            owner = Principal("owner",frozenset({"mcp.revoke_assignment@"+self.scope}))
-            result = dispatch(self.fabric.store,owner,{"schemaVersion":1,"stream":self.scope,
+            owner = Principal("owner",frozenset({"mcp.revoke_assignment@"+self.scope,"mcp.inspect_assignment@"+self.scope}))
+            store = self.fabric.store
+            with store.read_snapshot() as db:
+                old = store.instance(db)
+            request = {"schemaVersion":1,"stream":self.scope,
                 "operation":"McpRevokePeerTool","body":{"taskId":"T","peer":"peer","attempt":1,"sequence":3,
-                "generation":1,"server":"B","name":"read","revision":revision}})
+                "generation":1,"server":"B","name":"read","revision":revision,"storeInstance":old}}
+            store.rotate_restored_instance(Principal("fixture-restorer",frozenset({"checkpoint.restore@system"})))
+            with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+                dispatch(store,owner,request)
+            self.assertEqual(self.fabric.status(self.peer,self.scope,queued)["status"],"queued")
+            with store.read_snapshot() as db:
+                request["body"]["storeInstance"]=store.instance(db)
+            result = dispatch(store,owner,request)
             self.assertEqual(result["queuedDenied"],1)
             reopened = ToolFabric(Store(self.path))
             self.assertEqual(reopened.status(self.peer,self.scope,started)["status"],"in_flight")

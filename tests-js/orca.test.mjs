@@ -498,17 +498,20 @@ for scope, subject, server in [('run/'+sys.argv[2],'peer1','A'),('run/'+sys.argv
         caller = Principal(subject,frozenset({'mcp.invoke@'+scope}))
         print(fabric.enqueue(caller,scope,ref,'fixture-queued',{})['callId'])
 `,data,first,second],{timeout:10000,encoding:'utf8'}).trim();
-  const mcp = await human('mcpPeerTools',{run:first,taskId:'reviewed-task'});
+  const mcpScope={run:first,taskId:'reviewed-task',storeInstance:(await human('snapshot',{run:first})).storeInstance};
+  const mcp = await human('mcpPeerTools',mcpScope);
   assert.deepEqual(mcp.tools,[{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},
     {server:'B',name:'read',revision:1,status:'INVOKE_GRANTED'}]);
   assert.equal(mcp.peer,'peer1');
   assert.ok(!JSON.stringify(mcp).includes('untrusted fixture description'));
-  await assert.rejects(human('mcpPeerTools',{run:first,taskId:'reviewed-task',subject:'different-peer'}),/SCOPE_DENIED/);
-  await assert.rejects(human('mcpPeerTools',{run:second,taskId:'reviewed-task'}),/MCP_TASK_UNASSIGNED/);
-  const deniedMcp = role('foreign',first,['mcp.inspect_assignment'],'McpPeerTools',{taskId:'reviewed-task'});
+  await assert.rejects(human('mcpPeerTools',{...mcpScope,subject:'different-peer'}),/SCOPE_DENIED/);
+  await assert.rejects(human('mcpPeerTools',{...mcpScope,run:second}),/MCP_TASK_UNASSIGNED/);
+  const deniedMcp = role('foreign',first,['mcp.inspect_assignment'],'McpPeerTools',{taskId:'reviewed-task',storeInstance:mcpScope.storeInstance});
   assert.equal(deniedMcp.error,'SCOPE_DENIED');
-  const {run,taskId,peer,attempt,generation,sequence}=mcp;
-  const revoke={run,taskId,peer,attempt,generation,sequence,server:'B',name:'read',revision:1};
+  const {run,taskId,peer,attempt,generation,sequence,storeInstance}=mcp;
+  const revoke={run,taskId,peer,attempt,generation,sequence,storeInstance,server:'B',name:'read',revision:1};
+  await assert.rejects(human('mcpPeerTools',{...mcpScope,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(human('mcpRevokePeerTool',{...revoke,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(human('mcpRevokePeerTool',{...revoke,peer:'different-peer'}),/STALE_MCP_ASSIGNMENT/);
   await assert.rejects(human('mcpRevokePeerTool',{...revoke,sequence:sequence-1}),/STALE_MCP_ASSIGNMENT/);
   await assert.rejects(human('mcpRevokePeerTool',{...revoke,revision:2}),/STALE_MCP_GRANT/);
@@ -517,7 +520,7 @@ for scope, subject, server in [('run/'+sys.argv[2],'peer1','A'),('run/'+sys.argv
   const revoked=await human('mcpRevokePeerTool',revoke);
   assert.deepEqual(revoked,{run,taskId,peer,server:'B',name:'read',revision:2,status:'REVOKED',queuedDenied:1});
   await assert.rejects(human('mcpRevokePeerTool',revoke),/STALE_MCP_GRANT/);
-  assert.deepEqual((await human('mcpPeerTools',{run,taskId})).tools,
+  assert.deepEqual((await human('mcpPeerTools',{run,taskId,storeInstance})).tools,
     [{server:'A',name:'read',revision:1,status:'DISCOVERY_ONLY'},{server:'B',name:'read',revision:2,status:'REVOKED'}]);
   assert.equal(execFileSync(python,['-B','-c',`
 import sys

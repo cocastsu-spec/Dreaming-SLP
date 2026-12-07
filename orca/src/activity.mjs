@@ -244,7 +244,7 @@ export function loadAttemptTimeline(request) {
 
 export function loadPeerTools(request) {
   return readConfirmed({...request, matches: (row, scope) => (
-    row && scope && ['run','taskId','peer','attempt','generation','sequence'].every(key => row[key] === scope[key]) &&
+    row && scope && verifiedInstance(row.storeInstance) && ['run','taskId','peer','attempt','generation','sequence','storeInstance'].every(key => row[key] === scope[key]) &&
     Array.isArray(row.tools)
   ), stale:'MCP_ASSIGNMENT_UNVERIFIED'});
 }

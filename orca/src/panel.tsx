@@ -82,7 +82,7 @@ const retentionLabels: Record<string,string> = {
   reconciliation_required:'Chưa xác minh được worktree. Cần đối soát trên host.',
   data_preserved_by_policy:'Worktree đã được tháo theo biên nhận; chính sách giữ thư mục dữ liệu.',
 }
-type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number,
+type PeerToolView = {run:string, taskId:string, peer:string, attempt:number, generation:number, sequence:number, storeInstance:string,
   more:boolean, tools:{server:string, name:string, revision:number, status:string}[]}
 const peerTools = atom<PeerToolView | null>(null)
 const peerToolsRevision = atom(0)
@@ -745,8 +745,8 @@ function renderRunOverview() {
           }
         })}>Xem phiên bản skill của Task</Button> : null}
       {renderTaskSkillPins(view,row.taskId,row.attempt)}
-      {row.peer ? <Button disabled={read(busy)} onPress={() => void act(async () => {
-        if (read(selectedRun) !== view.runId || read(runOverview) !== view) return
+      {row.peer && view.storeInstance ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+        if (read(selectedRun) !== view.runId || read(runOverview) !== view || !view.storeInstance) return
         const revision = read(peerToolsRevision) + 1
         set(peerToolsRevision,revision)
         set(peerTools,null)
@@ -754,15 +754,16 @@ function renderRunOverview() {
         const active = () => read(peerToolsRevision) === revision && read(runOverview) === view
         const report = await loadPeerTools({
           active,
-          observe: () => plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId}),
+          observe: () => plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId,storeInstance:view.storeInstance}),
           confirm: async () => {
             const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
             const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
             const assigned = confirmed.taskRows.find(task => task.taskId === row.taskId)
             if (!assigned || row.peer !== assigned.peer || row.attempt !== assigned.attempt ||
-                confirmed.sequence !== view.sequence || confirmed.generation !== view.generation) return null
+                confirmed.sequence !== view.sequence || confirmed.generation !== view.generation ||
+                confirmed.storeInstance !== view.storeInstance) return null
             return {run:confirmed.runId,taskId:assigned.taskId,peer:assigned.peer,attempt:assigned.attempt,
-              generation:confirmed.generation,sequence:confirmed.sequence}
+              generation:confirmed.generation,sequence:confirmed.sequence,storeInstance:confirmed.storeInstance}
           },
         })
         if (report && active()) set(peerTools,report)
@@ -820,7 +821,7 @@ function renderPeerTools(run: string, taskId: string) {
   const confirmation = read(revokeToolDraft)
   const selection = read(runOverview)
   const task = selection?.taskRows.find(row => row.taskId === taskId)
-  const canRevoke = selection?.status === 'OPEN' && task &&
+  const canRevoke = selection?.status === 'OPEN' && selection.storeInstance === report.storeInstance && task &&
     ['ASSIGNED','IN_PROGRESS','REVIEWING','REVISION_REQUIRED'].includes(task.status)
   return <Stack gap="sm">
     <Text>Quyền MCP đã lưu cho {report.peer} lúc đọc. Chưa xác minh runtime.</Text>
@@ -840,10 +841,10 @@ function renderPeerTools(run: string, taskId: string) {
               read(selectedRun) !== report.run || read(runOverview) !== selection) return
           set(revokeToolDraft,null)
           set(peerTools,null)
-          const {run, taskId, peer, attempt, generation, sequence} = report
+          const {run, taskId, peer, attempt, generation, sequence, storeInstance} = report
           const {server,name,revision} = confirmation
           const reply = await plugin.request('dreaming.mcpRevokePeerTool',
-            {run,taskId,peer,attempt,generation,sequence,server,name,revision})
+            {run,taskId,peer,attempt,generation,sequence,server,name,revision,storeInstance})
           if (reply.run !== run || reply.taskId !== taskId || reply.peer !== peer || reply.server !== server ||
               reply.name !== name || reply.revision !== revision+1 || reply.status !== 'REVOKED' ||
               !Number.isSafeInteger(reply.queuedDenied) || reply.queuedDenied < 0)

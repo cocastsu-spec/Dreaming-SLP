@@ -284,17 +284,18 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         return task_changes(store,principal,run_id,body["taskId"],runbox_host,retention=action=="WorktreeRetention",
                             expected_instance=body.get("storeInstance"))
     if action == "McpPeerTools":
-        if set(body) != {"taskId"}:
+        if set(body) != {"taskId","storeInstance"}:
             raise Rejected("VALIDATION")
         store._authorize(principal,"mcp.inspect_assignment",stream)
         from .mcp import ToolFabric
-        return ToolFabric(store).task_grant_summary(principal,run_id,body["taskId"])
+        return ToolFabric(store,initialize=False).task_grant_summary(
+            principal,run_id,body["taskId"],storeInstance=body["storeInstance"])
     if action == "McpRevokePeerTool":
-        if set(body) != {"taskId","peer","attempt","generation","sequence","server","name","revision"}:
+        if set(body) != {"taskId","peer","attempt","generation","sequence","server","name","revision","storeInstance"}:
             raise Rejected("VALIDATION")
         store._authorize(principal,"mcp.revoke_assignment",stream)
         from .mcp import ToolFabric
-        return ToolFabric(store).revoke_task_grant(principal,run_id,**body)
+        return ToolFabric(store,initialize=False).revoke_task_grant(principal,run_id,**body)
     if action in {"Snapshot","OwnerSnapshot"}:
         owner_only = action=="OwnerSnapshot"
         if not body:
@@ -411,7 +412,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight",*PROFILE_OPERATIONS}
+            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -430,7 +431,8 @@ def main():
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotRunOverview","BotCreationState","BotCreate"} else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState"} else
-                      "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else "WORKTREE_UNAVAILABLE")
+                      "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
+                      "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None
         response = {"ok": True, "result": result}
     except Rejected as err:

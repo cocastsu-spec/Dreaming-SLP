@@ -363,13 +363,13 @@ test('attempt timeline requires the current Run generation and never applies aft
 });
 
 test('MCP permission view cannot publish an old assignment or arm a stale view', async () => {
-  const scope={run:'R',taskId:'T',peer:'peer',attempt:3,generation:2,sequence:7};
+  const scope={run:'R',taskId:'T',peer:'peer',attempt:3,generation:2,sequence:7,storeInstance:OWN_STORE};
   const receipt={...scope,tools:[{name:'fixture',revision:1,status:'INVOKE_GRANTED'}]};
   const verify=(row, confirmed=scope)=>loadPeerTools({
     active:()=>true, observe:async()=>row, confirm:async()=>confirmed,
   });
   assert.equal(await verify(receipt),receipt);
-  for (const different of [{peer:'other'},{taskId:'other'},{attempt:2},{generation:1},{sequence:6},{run:'B'}]) {
+  for (const different of [{peer:'other'},{taskId:'other'},{attempt:2},{generation:1},{sequence:6},{run:'B'},{storeInstance:'3'.repeat(32)}]) {
     await assert.rejects(verify(receipt,{...scope,...different}),/MCP_ASSIGNMENT_UNVERIFIED/);
   }
   let active=true;
