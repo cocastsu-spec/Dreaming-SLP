@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch
 from dreaming_slp.effects import Claim, Effects
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
@@ -58,6 +60,45 @@ if phase != "race":
 """
 
 
+_REVISION_CHILD = r"""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3, sys, time
+
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch
+from dreaming_slp.store import Principal, Store
+
+root = Path(sys.argv[1])
+host = Principal("adapter", frozenset({
+    "dispatch@run/revise", "ConfirmNativeBinding@run/revise", "native.bind@run/revise",
+    "native.resolve@run/revise", "native.host@host/local",
+}))
+dispatcher = Dispatcher(Store(root / "kernel.sqlite"))
+
+def revise(request):
+    prior = request["previousTarget"]
+    assert request["operation"] == "revise" and request["findings"] == ["correct-value"]
+    assert request["attempt"] == 2 and prior["attempt"] == 1
+    assert request["peer"] == "peer" and request["worktree"] == "worktree-revise"
+    assert prior["agent"] == "fixture-agent" and prior["thread"] == "fixture-thread"
+    with closing(sqlite3.connect(root / "receiver.sqlite")) as receiver, receiver:
+        receiver.execute("INSERT INTO received VALUES (?)", (request["effectId"],))
+    return NativeLaunch(request["effectId"], request["peer"], request["worktree"],
+                        "codex", "fixture-thread", True, "local", "paseo", "fixture-agent")
+
+result = dispatcher.launch_once(host, "revise", revise)
+assert result["status"] == "applied"
+(root / "worktree-revise" / "result.txt").write_bytes(b"value=corrected\n")
+temp = root / "revision.tmp"
+temp.write_text(json.dumps(result), encoding="utf-8")
+temp.replace(root / "revision.json")
+# Simulate interruption mid-task before the Peer can submit handback.
+while True:
+    time.sleep(1)
+"""
+
+
 class RecoveryProcessTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix="SLP recovery fixture ")
@@ -70,7 +111,7 @@ class RecoveryProcessTests(unittest.TestCase):
     def command(self, run, actor, action, seq, payload):
         principal = Principal(actor,frozenset({action + "@run/" + run}))
         return Kernel(self.store).command(principal,run,action,
-            {"version":seq,"generation":1,"key":action,"payload":payload})
+            {"version":seq,"generation":1,"key":f"{action}-{seq}","payload":payload})
 
     def allocate(self, run):
         self.command(run,"person","CreateRun",0,{"lead":"lead","supervisor":"super","objective":"fixture"})
@@ -173,3 +214,82 @@ class RecoveryProcessTests(unittest.TestCase):
         restarted = Store(self.root/"kernel.sqlite")
         reader = Principal("reader",frozenset({"read@run/stopped"}))
         self.assertTrue(restarted.snapshot(reader,"run/stopped")["state"]["stopped"])
+
+    def test_revision_worker_death_preserves_diff_binding_and_prior_review(self):
+        run = "revise"
+        base = self.root / "base"
+        base.mkdir()
+        hooks = self.root / "empty-hooks"
+        hooks.mkdir()
+        workspace = self.root / "worktree-revise"
+        tracked = workspace / "result.txt"
+
+        def git(*args, cwd=workspace):
+            return subprocess.run(["git", "-c", "core.autocrlf=false", "-c",
+                                   f"core.hooksPath={hooks.as_posix()}", *args], cwd=cwd,
+                                  check=True, capture_output=True, timeout=15).stdout
+
+        git("init", "--quiet", cwd=base)
+        (base / "result.txt").write_bytes(b"value=initial\n")
+        git("add", "--", "result.txt", cwd=base)
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture", cwd=base)
+        git("worktree", "add", "--quiet", "--detach", str(workspace), "HEAD", cwd=base)
+        first_digest = sha256(tracked.read_bytes()).hexdigest()
+        self.allocate(run)
+        host = Principal("adapter", frozenset({
+            "dispatch@run/revise", "ConfirmNativeBinding@run/revise", "native.bind@run/revise",
+            "native.resolve@run/revise", "native.host@host/local", "read@run/revise",
+        }))
+        pending = Dispatcher(self.store)
+        initial = pending.launch_once(host, run, lambda req:
+            NativeLaunch(req["effectId"], req["peer"], req["worktree"], "codex",
+                         "fixture-thread", True, "local", "paseo", "fixture-agent"))
+        self.assertEqual(initial["status"], "applied")
+        self.command(run, "peer", "Handback", initial["sequence"],
+                     dict(taskId="T", attempt=1, digest=first_digest, evidence=["fixture-result"]))
+        self.command(run, "review", "Review", initial["sequence"]+1,
+                     dict(taskId="T", attempt=1, digest=first_digest, checks={"check": False},
+                          findings=["correct-value"]))
+        revision = self.command(run, "lead", "RequestRevision", initial["sequence"]+2,
+                                dict(taskId="T", attempt=1, digest=first_digest))
+        process = subprocess.Popen([sys.executable, "-B", "-c", _REVISION_CHILD, str(self.root)],
+                                   cwd=Path(__file__).resolve().parent.parent, stdin=subprocess.DEVNULL)
+        self.addCleanup(self.reap, process)
+        observed = self.checkpoint(process, "revision")
+        self.assertIsNone(process.poll())
+        self.reap(process)
+        self.assertNotEqual(process.returncode, 0)
+
+        self.assertEqual(observed["effectId"], revision["effectId"])
+        self.store = Store(self.root / "kernel.sqlite")
+        restarted = Dispatcher(self.store)
+        self.assertEqual(restarted.launch_once(host, run, lambda _: self.fail("revision replayed")),
+                         {"status": "idle"})
+        self.assertEqual(self.external_count(revision["effectId"]), 1)
+        active = restarted.native.target(host, run, "T")
+        self.assertEqual((active.peer, active.worktree, active.thread, active.agent, active.attempt),
+                         ("peer", "worktree-revise", "fixture-thread", "fixture-agent", 2))
+        diff = git("diff", "--no-ext-diff", "--", "result.txt")
+        self.assertIn(b"-value=initial", diff)
+        self.assertIn(b"+value=corrected", diff)
+        self.assertEqual((base / "result.txt").read_bytes(), b"value=initial\n")
+        self.assertEqual(sha256(git("show", ":result.txt")).hexdigest(), first_digest)
+        revised_digest = sha256(tracked.read_bytes()).hexdigest()
+        self.assertNotEqual(first_digest, revised_digest)
+        seq = observed["sequence"]
+        self.command(run, "peer", "Handback", seq,
+                     dict(taskId="T", attempt=2, digest=revised_digest, evidence=["fixture-result"]))
+        with self.assertRaisesRegex(Rejected, "^REJECT_STALE_REVIEW$"):
+            Kernel(self.store).command(Principal("review", frozenset({"Review@run/revise"})),
+                run, "Review", dict(version=seq+1, generation=1, key="stale-review",
+                    payload=dict(taskId="T", attempt=1, digest=first_digest, checks={"check": True})))
+        self.command(run, "review", "Review", seq+1,
+                     dict(taskId="T", attempt=2, digest=revised_digest, checks={"check": True}))
+        self.command(run, "lead", "AcceptTask", seq+2,
+                     dict(taskId="T", attempt=2, digest=revised_digest))
+        task = self.store.snapshot(host, "run/revise")["state"]["tasks"]["T"]
+        self.assertEqual(task["status"], "ACCEPTED")
+        self.assertEqual([(item["attempt"], item["digest"], item["review"]["findings"])
+                          for item in task["history"]],
+                         [(1, first_digest, ["correct-value"]), (2, revised_digest, [])])
