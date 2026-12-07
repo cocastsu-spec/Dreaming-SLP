@@ -220,6 +220,22 @@ cannot produce `ephemeral_readback=verified`. The probe never signs in, refreshe
 an account, runs a provider turn or attempts resume. This diagnostic cannot
 satisfy M03-T02, native turn, or cross-account continuity acceptance.
 
+### Discovering a saved Codex thread does not authorize binding it
+
+Codex 0.173.0 can return older threads without recorded creator IDs even when
+account-scoped discovery is requested. Use discovery only to find candidates,
+not to authorize an SLP Run or attach to a native thread.
+[Codex App Server: local history by account](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/README.md#local-history-by-account)
+
+The local migration negative control
+`test_legacy_discovery_cannot_attest_migration_even_at_matching_workspace_and_thread`
+checks that matching workspace and thread metadata cannot close a migration.
+The exact binding, the independently authorized attestor, native readback, and
+the challenge verdict must all agree. A later live test must separately observe
+the account and model provider, the same persisted native thread, and two
+distinct completed turns including the successful in-memory recall. The fixture
+does not inspect a live account or its history.
+
 ### Native private-marker continuity is separate from the SLP Goal
 
 For M03-T02 use a fresh synthetic marker and an authorized disposable native thread. Verify the exact worktree and native thread, recover the intended terminal if it is still connected but orphaned, then read its fresh stream cursor before consuming a one-use input claim. If readiness cannot be established, do not consume that claim. Verify first-turn delivery exactly once from the selected stream, request recall in a second turn on that same native thread without supplying the marker again, and compare the response in memory. Do not write the marker to test files, local checkpoints, acceptance artifacts, or screenshots; record only the permitted digest and scoped evidence. A prior result on another version is not a result for this build.

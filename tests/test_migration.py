@@ -70,6 +70,22 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"pending")
         self.assertEqual(self.api.leases.acquire(self.actor, reservation_binding, now=10, expires=30),receipt)
 
+    def test_legacy_discovery_cannot_attest_migration_even_at_matching_workspace_and_thread(self):
+        # A scoped provider discovery row can legitimately lack creator
+        # identity. Matching a displayed workspace and thread is not a bind.
+        legacy = {"id":self.current.thread,"cwd":self.current.worktree,"ephemeral":False}
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            self.api.commit(self.actor,self.mid,legacy,marker_equal=False,native_readback=False)
+        metadata_only = Principal("observer",frozenset({"migration.manage@run/R"}))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.api.commit(metadata_only,self.mid,self.target,marker_equal=True,native_readback=True)
+        self.assertEqual(self.api.commit(self.actor,self.mid,self.target,marker_equal=True,native_readback=False),
+                         {"state":"pending","verdict":"unverified"})
+        self.assertEqual(self.api.commit(self.actor,self.mid,self.target,marker_equal=False,native_readback=True),
+                         {"state":"pending","verdict":"unverified"})
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"pending")
+        self.assertEqual(self.check(self.target),{"state":"completed","verdict":"native_verified"})
+
     def test_new_thread_never_claims_native_and_durable_duplicate(self):
         fork = replace(self.target,thread="fork")
         expected = {"state":"completed","verdict":"logical_only"}
