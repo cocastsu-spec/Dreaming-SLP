@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import json
 import re
+import time
 from hashlib import sha256
 
 from .effects import proven_unsent_launch
@@ -313,6 +314,7 @@ class Kernel:
         stream = "run/" + identifier(run_id)
         actions = {
             "CreateRun": self._create,
+            "ReplaceSupervisor": self._replace_supervisor,
             "AddTask": self._add,
             "SetTaskDependencies": self._set_task_dependencies,
             "RequestTask": self._request_task,
@@ -338,6 +340,17 @@ class Kernel:
             raise Rejected("NATIVE_STOP_DISPATCH_REQUIRED")
         if not isinstance(request, dict) or set(request) != {"version", "generation", "key", "payload"} or not isinstance(request["payload"], dict):
             raise Rejected("VALIDATION")
+
+        if name == "ReplaceSupervisor":
+            self.store._authorize(principal,name,stream)
+            instance = request["payload"].get("storeInstance")
+            if not isinstance(instance,str) or not re.fullmatch(r"[a-f0-9]{32}",instance):
+                raise Rejected("VALIDATION")
+            if connection is None:
+                with self.store.transaction() as db:
+                    return self.command(principal,run_id,name,request,connection=db)
+            if self.store.instance(connection) != instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
 
         def handler(db, state, payload):
             if name != "CreateRun" and not state:
@@ -415,6 +428,28 @@ class Kernel:
             raise Rejected("VALIDATION")
         return {"lead": lead, "supervisor": supervisor, "createdBy": actor, "objective": p["objective"],
                 "stopped": False, "completed": False, "requiredGates": ["integration"], "tasks": {}, "taskRequests": {}}, {"lead": lead, "supervisor": supervisor}, None, False
+
+    @staticmethod
+    def _replace_supervisor(actor, state, payload):
+        if actor != state["createdBy"]:
+            raise Rejected("SCOPE_DENIED")
+        if set(payload) != {"previous","supervisor","reason","storeInstance"}:
+            raise Rejected("VALIDATION")
+        previous, supervisor = (identifier(payload[key]) for key in ("previous","supervisor"))
+        reason = payload["reason"]
+        if (not isinstance(reason,str) or not 1 <= len(reason) <= 240 or not reason.strip()
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in reason)):
+            raise Rejected("VALIDATION")
+        if previous != state["supervisor"]:
+            raise Rejected("SUPERVISOR_CHANGED")
+        if supervisor == previous:
+            raise Rejected("SUPERVISOR_UNCHANGED")
+        if (supervisor == state["lead"] or any(supervisor in (task.get("peer"),task.get("reviewer"))
+                                                 for task in state["tasks"].values())):
+            raise Rejected("ROLE_CONFLICT")
+        state["supervisor"] = supervisor
+        return state,{"previous":previous,"supervisor":supervisor,"changedBy":actor,
+                      "reason":reason,"recordedAt":int(time.time())},None,False
 
     def _task_submission_context(self, db, principal, stream, instance):
         if instance != self.store.instance(db):

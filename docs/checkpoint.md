@@ -460,3 +460,12 @@ from an unrelated Run or principal, and returns no target ID, owner ID, URL,
 or profile path. Reading does not launch or interact with the browser. This
 is bookkeeping for takeover and return, not native browser liveness or
 installed GUI evidence.
+
+The trusted host can now replace a Run's Supervisor. The owner must name
+the current and replacement Supervisor and give a reason. The command pins
+the database instance and Run version, refuses conflicts with Lead, Peer or
+Reviewer, and records who changed the role and when. It does not launch a
+new agent or change tasks, worktrees, or provider bindings. An old
+Supervisor's in-progress view is discarded even if they are reappointed
+while the provider read is outstanding. Currently this is a host bridge
+command, not a panel action or installed workflow.

@@ -67,6 +67,29 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("Snapshot", {})["result"]["state"]["objective"], "Kiểm thử")
         self.assertEqual(len(self.request("Events", {"after": 0})["result"]), 1)
 
+    def test_supervisor_handoff_reopens_through_distinct_stdio_principals(self):
+        create = {"key":"create","version":0,"generation":1,
+                  "payload":{"lead":"lead","supervisor":"old-supervisor","objective":"fixture"}}
+        self.assertTrue(self.request("CreateRun",create)["ok"])
+        before=self.request("OwnerSnapshot",{"stopPreflight":True})["result"]
+        self.command.extend(["--grant","ReplaceSupervisor@run/R","--grant","SupervisorOverview@run/R"])
+        actor=self.command.index("--subject")+1
+        self.command[actor]="old-supervisor"
+        self.assertTrue(self.request("SupervisorOverview",{})["ok"])
+        handoff={"key":"handoff","version":1,"generation":1,
+                 "payload":{"previous":"old-supervisor","supervisor":"new-supervisor",
+                            "reason":"Bàn giao ca trực","storeInstance":before["storeInstance"]}}
+        self.assertEqual(self.request("ReplaceSupervisor",handoff),{"ok":False,"error":"SCOPE_DENIED"})
+        self.command[actor]="owner"
+        result=self.request("ReplaceSupervisor",handoff)
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.request("ReplaceSupervisor",handoff),result)
+        self.command[actor]="old-supervisor"
+        self.assertEqual(self.request("SupervisorOverview",{}),{"ok":False,"error":"SCOPE_DENIED"})
+        self.command[actor]="new-supervisor"
+        projected=self.request("SupervisorOverview",{})["result"]
+        self.assertEqual((projected["sequence"],projected["generation"],projected["tasks"]),(2,1,[]))
+
     def test_task_submission_context_is_checked_inside_transaction_and_hidden_from_default_snapshot(self):
         self.command.extend(["--grant", "RequestTask@run/R"])
         create = {"key":"create","version":0,"generation":1,

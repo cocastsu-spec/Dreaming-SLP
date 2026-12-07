@@ -78,6 +78,27 @@ class SupervisorRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["tasks"][0]["attempt"],1)
         self.assertEqual(view["nativeActivity"],{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
 
+    async def test_reappointment_does_not_resurface_an_observation_from_the_prior_assignment(self):
+        async def observer(target):
+            await asyncio.sleep(0)
+            with self.runtime.store.read_snapshot() as db:
+                instance=self.runtime.store.instance(db)
+            for version,old,new in ((4,"supervisor-A","interim"),(5,"interim","supervisor-A")):
+                self.send("A","owner","ReplaceSupervisor",version,{
+                    "previous":old,"supervisor":new,"reason":"fixture handover","storeInstance":instance,
+                })
+            return NativeActivity(target,"running","reported_active")
+        self.observers[("local","paseo")]=observer
+        stale = await self.runtime.supervisor_overview(self.actor,"A",{"taskId":"T"})
+        self.assertEqual((stale["sequence"],stale["generation"]),(6,1))
+        self.assertEqual(stale["nativeActivity"],{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
+        async def fresh(target):
+            self.assertEqual(target,self.targets["A"])
+            return NativeActivity(target,"idle","reported_none")
+        self.observers[("local","paseo")]=fresh
+        self.assertEqual((await self.runtime.supervisor_overview(self.actor,"A",{"taskId":"T"}))
+                         ["nativeActivity"]["status"],"idle")
+
     async def test_stop_during_async_observation_returns_latest_kernel_state(self):
         async def observer(target):
             await asyncio.sleep(0)

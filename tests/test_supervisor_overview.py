@@ -31,6 +31,43 @@ class SupervisorOverviewTest(unittest.TestCase):
         return dispatch(self.store,actor,{"schemaVersion":1,"stream":"run/"+run,
                                           "operation":"SupervisorOverview","body":body})
 
+    def test_owner_can_replace_only_the_current_supervisor_without_moving_tasks(self):
+        owner = Principal("human",frozenset({"ReplaceSupervisor@run/A","read@run/A"}))
+        intruder = Principal("another-human",owner.grants)
+        before = self.store.snapshot(owner,"run/A",include_instance=True)
+        payload = {"previous":"supervisor","supervisor":"new-supervisor",
+                   "reason":"Bàn giao ca trực","storeInstance":before["storeInstance"]}
+        body = {"version":before["sequence"],"generation":1,"key":"replace","payload":payload}
+        def submit(actor=owner, **changes):
+            return dispatch(self.store,actor,{"schemaVersion":1,"stream":"run/A","operation":"ReplaceSupervisor",
+                                            "body":{**body,"payload":{**payload,**changes}}})
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            submit(intruder)
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            submit(storeInstance="0"*32)
+        with self.assertRaisesRegex(Rejected,"^SUPERVISOR_CHANGED$"):
+            submit(previous="no-longer-current")
+        for conflict in ("lead","peer","reviewer"):
+            with self.subTest(conflict=conflict), self.assertRaisesRegex(Rejected,"^ROLE_CONFLICT$"):
+                submit(supervisor=conflict)
+        result = submit()
+        self.assertEqual(submit(),result)
+        self.assertEqual((result["sequence"],result["generation"],result["effectId"]),(5,1,None))
+        data = result["data"]
+        self.assertEqual((data["previous"],data["supervisor"],data["changedBy"],data["reason"]),
+                         ("supervisor","new-supervisor","human","Bàn giao ca trực"))
+        self.assertGreater(data["recordedAt"],0)
+        self.assertEqual(self.store.events(owner,"run/A",after=4),[{"type":"ReplaceSupervisor",**result}])
+        after = self.store.snapshot(owner,"run/A",include_instance=True)
+        self.assertEqual(after["state"],{**before["state"],"supervisor":"new-supervisor"})
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.read(self.observer,taskId="T")
+        replacement=Principal("new-supervisor",self.observer.grants)
+        self.assertEqual(self.read(replacement,taskId="T")["tasks"][0]["attempt"],1)
+        self.store.rotate_restored_instance(Principal("fixture-restorer",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            submit()
+
     def test_status_projection_does_not_expose_private_contract_or_infer_connectivity(self):
         view=self.read(self.observer,taskId="T")
         self.assertEqual(view["tasks"],[{"taskId":"T","peer":"peer","attempt":1,"status":"IN_PROGRESS",

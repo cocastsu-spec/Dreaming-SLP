@@ -139,7 +139,9 @@ class NativeRegistry:
 
         with self.store.read_snapshot() as db:
             overview = Kernel(self.store).supervisor_overview(principal, run, {"taskId":task},connection=db)
-            instance = self.store.instance(db)
+            # A role can be replaced and reappointed while I/O is pending.
+            # The Run sequence also fences that round trip, even with the same target.
+            instance = (self.store.instance(db),overview["sequence"])
             row = overview["tasks"][0]
             if row["status"] not in {"IN_PROGRESS", "REVIEWING"} or not row["bindingRecorded"]:
                 return overview, instance, None
