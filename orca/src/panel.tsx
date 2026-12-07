@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -71,9 +71,10 @@ type RunReceipt = {runId: string, storeInstance: string, sequence: number, obser
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
 type ReconciliationItem = {taskId: string | null, operation: AttemptOperation | 'stop', attempt: number | null}
-type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
+type GoalStatus = {run: string, storeInstance: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[], gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
+const goalViewRevision = atom(0)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   storeInstance: string,
   committed: {path: string, status: string}[], pending: {path: string, index: string, workingTree: string}[]}
@@ -249,6 +250,7 @@ function clearRunSelection() {
   set(requests, [])
   set(timeline, emptyTimeline(null))
   set(goalStatus, null)
+  set(goalViewRevision, read(goalViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   set(worktreeChanges, null)
   set(worktreeRetention, null)
@@ -267,6 +269,8 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string, expectedInstance?: string) {
+  set(goalStatus,null)
+  set(goalViewRevision, read(goalViewRevision) + 1)
   set(runPreferenceNotice,'')
   set(stopRunDraft,null)
   set(stopPeerDraft,null)
@@ -301,7 +305,6 @@ async function selectRun(run: string, expectedInstance?: string) {
   set(revokeToolDraft,null)
   set(lastRunReceipt,{runId:run,storeInstance,sequence:snapshot.sequence,observedAt:Date.now(),
     tasks:overview.taskRows.length,accepted:overview.taskRows.filter(row => row.status === 'ACCEPTED').length})
-  if (read(goalStatus)?.run !== run || read(goalStatus)?.sequence !== snapshot.sequence) set(goalStatus,null)
   const changes = read(worktreeChanges)
   if (changes && (changes.run !== run || changes.storeInstance !== overview.storeInstance || changes.sequence !== snapshot.sequence || changes.generation !== snapshot.generation)) {
     set(worktreeChanges, null)
@@ -1038,13 +1041,27 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
 }
 
 function renderGoalStatus(run: string) {
+  const scope = goalStatusScope(read(runOverview),run)
   const latest = read(goalStatus)
-  const current = latest?.run === run ? latest : null
+  const current = matchesGoalStatus(latest,scope) ? latest : null
   return <Stack gap="sm">
     <Heading>Nghiệm thu mục tiêu</Heading>
-    <Button disabled={read(busy)} onPress={() => void act(async () => {
+    <Button disabled={!scope || read(busy)} onPress={() => void act(async () => {
+      if (!scope || !matchesGoalStatus(scope,goalStatusScope(read(runOverview),read(selectedRun) ?? ""))) return
+      const revision = read(goalViewRevision) + 1
+      set(goalViewRevision,revision)
       set(goalStatus,null)
-      const result = await plugin.request('dreaming.goalStatus',{run})
+      const active = () => read(goalViewRevision) === revision &&
+        matchesGoalStatus(scope,goalStatusScope(read(runOverview),read(selectedRun) ?? ""))
+      const result = await loadGoalStatus({
+        active,
+        observe: () => plugin.request('dreaming.goalStatus',scope),
+        confirm: async () => {
+          const snapshot = await plugin.request('dreaming.snapshot',{run,storeInstance:scope.storeInstance})
+          return {run,storeInstance:snapshot.storeInstance,generation:snapshot.generation,sequence:snapshot.sequence}
+        },
+      })
+      if (!result || !active()) return
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
           !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0 ||
           !Array.isArray(result.reconciliation) || result.reconciliation.length !== Math.min(result.uncertainEffectCount,20) ||

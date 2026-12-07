@@ -765,8 +765,15 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     })),
     orca.panels.handle('dreaming.goalStatus', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg,input.run,'OwnerGoalStatus',{},ctx.signal);
+      if (!input || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance' ||
+          !validStoreInstance(input.storeInstance) || !Number.isSafeInteger(input.generation) || input.generation < 1 ||
+          !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !(await list()).includes(input.run))
+        throw new Error('SCOPE_DENIED');
+      const {run,...scope}=input;
+      const result = await bridge(cfg,run,'OwnerGoalStatus',scope,ctx.signal);
+      if (result?.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
     }),
     orca.panels.handle('dreaming.attemptTimeline', async (input,ctx) => {
       checkContext(ctx);

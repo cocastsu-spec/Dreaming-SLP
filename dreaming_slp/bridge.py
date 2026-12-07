@@ -345,10 +345,16 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return kernel.cancel_task_submission(principal,run_id,body["storeInstance"],body["requestId"])
         return kernel.pending_task_submission(principal,run_id,body["storeInstance"],
                                               mirrored_request_id=body.get("mirroredRequestId"))
-    if action in {"GoalStatus","OwnerGoalStatus"}:
+    if action == "GoalStatus":
         if body:
             raise Rejected("VALIDATION")
-        return Kernel(store).goal_progress(principal,run_id,owner_only=action=="OwnerGoalStatus")
+        return Kernel(store).goal_progress(principal,run_id)
+    if action == "OwnerGoalStatus":
+        if (set(body) != {"generation","sequence","storeInstance"} or
+                not isinstance(body["storeInstance"],str) or not re.fullmatch(r"[a-f0-9]{32}",body["storeInstance"]) or
+                any(type(body[key]) is not int or not 1 <= body[key] <= 2**53-1 for key in ("generation","sequence"))):
+            raise Rejected("VALIDATION")
+        return Kernel(store).goal_progress(principal,run_id,selection=body)
     if action in {"Events","OwnerEvents"} and set(body) <= {"after", "limit"}:
         return store.events(principal, stream, owner_only=action=="OwnerEvents", **body)
     if action in {"OwnerStopRun","OwnerStopPeer"}:

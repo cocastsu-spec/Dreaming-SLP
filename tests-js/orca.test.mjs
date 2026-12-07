@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { bridge, providerDiagnostics, register, validModelOptions } from '../orca/worker/main.mjs';
 import { loadFileChanges, loadWorktreeRetention, summarizeRun } from '../orca/src/activity.mjs';
 
+const goalScope = (run,{storeInstance,generation,sequence}) => ({run,storeInstance,generation,sequence});
+
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
   t.after(() => rm(data, {recursive: true, force: true}));
@@ -63,8 +65,11 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.deepEqual(await call('runs', {}), [run]);
   assert.equal(await call('ackCreate',{run}),true);
   assert.equal((await call('snapshot', {run})).state.objective, 'Đọc nội dung thử nghiệm');
-  assert.equal((await call('goalStatus',{run})).status,'WAITING_TASKS');
-  await assert.rejects(call('goalStatus',{run:'foreign'}),/SCOPE_DENIED/);
+  const opened = goalScope(run,await call('snapshot',{run}));
+  assert.equal((await call('goalStatus',opened)).status,'WAITING_TASKS');
+  await assert.rejects(call('goalStatus',{...opened,run:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(call('goalStatus',{run}),/SCOPE_DENIED/);
+  await assert.rejects(call('goalStatus',{...opened,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(call('snapshot', {run: 'foreign'}), /SCOPE_DENIED/);
   await assert.rejects(call('snapshot', {run}, {panel: {surface: 'panel', contributionId: 'other'}}), /SCOPE_DENIED/);
   const windowsPath = String.raw`D:\Dự án thử\đầu vào.md`;
@@ -74,7 +79,9 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.deepEqual(await call('requestTask',payload),draft);
   const selected = await call('snapshot',{run});
   assert.equal(draft.status,'PENDING_LEAD');
-  const goal=await call('goalStatus',{run});
+  await assert.rejects(call('goalStatus',opened),/STALE_GOAL_STATUS/);
+  const afterRequest=goalScope(run,selected);
+  const goal=await call('goalStatus',afterRequest);
   assert.equal(goal.status,'WAITING_LEAD_REQUESTS');
   assert.equal(goal.pendingLeadRequests,1);
   assert.deepEqual(goal.reconciliation,[]);
@@ -92,7 +99,8 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.equal((await call('snapshot',{run})).state.stopped,false);
   assert.deepEqual(await call('stop',stop),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
   await assert.rejects(call('stop',stop),/STALE_RUN_STOP_TARGET/);
-  assert.equal((await call('goalStatus',{run})).status,'STOPPED');
+  await assert.rejects(call('goalStatus',afterRequest),/STALE_GOAL_STATUS/);
+  assert.equal((await call('goalStatus',goalScope(run,await call('snapshot',{run})))).status,'STOPPED');
   assert.equal((await call('snapshot', {run})).state.stopped, true);
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
   assert.equal(await call('ackBotCreate',{bot:bot.botId}),true);
@@ -195,6 +203,7 @@ test('last opened Run survives worker restart but is only a hint for the origina
   const a=await make('A'), b=await make('B');
   const select=async run=>({run,storeInstance:(await call('snapshot',{run})).storeInstance});
   const first=await select(a), second=await select(b);
+  const initialGoal=goalScope(b,await call('snapshot',second));
   assert.deepEqual(await call('rememberOpenRun',first),first);
   assert.deepEqual(await call('rememberOpenRun',second),second);
   const reopened=boot();
@@ -210,10 +219,14 @@ Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
     Principal('fixture-restorer',frozenset({'checkpoint.restore@system'})))
 `,data],{timeout:10000});
   await assert.rejects(reopened('snapshot',second),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(reopened('goalStatus',initialGoal),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(reopened('rememberOpenRun',second),/STORE_INSTANCE_CHANGED/);
   assert.deepEqual(await reopened('lastOpenRun',{}),second);
   const explicit = await select(b);
   assert.notEqual(explicit.storeInstance,second.storeInstance);
+  const freshGoal=await reopened('goalStatus',goalScope(b,await reopened('snapshot',explicit)));
+  assert.equal(freshGoal.sequence,initialGoal.sequence);
+  assert.equal(freshGoal.storeInstance,explicit.storeInstance);
   assert.deepEqual(await reopened('rememberOpenRun',explicit),explicit);
   assert.deepEqual((await reopened('events',{run:b,after:0})).map(row=>row.type),['CreateRun']);
   storage.set('portable.runs.v1',[a]);
@@ -1147,14 +1160,15 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   assert.deepEqual((await query('right')).migrationOutcomes,empty);
   await assert.rejects(query('foreign'),/SCOPE_DENIED/);
   const call = (method,body)=>routes.get('dreaming.'+method)(body,context);
-  for (const [method,body] of [['snapshot',{}],['goalStatus',{}],['events',{after:0}],
+  for (const [method,body] of [['snapshot',{}],['goalStatus',{generation:1,sequence:4,storeInstance:timelineStore}],['events',{after:0}],
                                ['stop',{}],['stopPeer',{taskId:'same',peer:'peer',attempt:1,generation:1}]]) {
     await assert.rejects(call(method,{...body,run:'foreign'}),/SCOPE_DENIED/);
   }
   assert.equal((await call('snapshot',{run:'left'})).stream,'run/left');
-  assert.equal((await call('goalStatus',{run:'left'})).run,'left');
-  assert.deepEqual((await call('goalStatus',{run:'left'})).reconciliation,[]);
-  const waiting = await call('goalStatus',{run:'uncertain'});
+  const goal = async run => call('goalStatus',goalScope(run,await call('snapshot',{run})));
+  assert.equal((await goal('left')).run,'left');
+  assert.deepEqual((await goal('left')).reconciliation,[]);
+  const waiting = await goal('uncertain');
   assert.equal(waiting.status,'NEEDS_EFFECT_RECONCILIATION');
   assert.deepEqual(waiting.reconciliation,[{taskId:'same',operation:'launch',attempt:1}]);
   assert.ok(!JSON.stringify(waiting).includes('fixture-tree-uncertain'));

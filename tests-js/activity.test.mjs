@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  goalStatusScope, loadAttemptTimeline, loadFileChanges, loadGoalStatus, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const OWN_STORE = '1'.repeat(32);
 
@@ -459,4 +459,22 @@ test('remembered Run reopens only its indexed identity and never falls back to a
     assert.deepEqual(args,['B',OWN_STORE]);
     throw new Error('STORE_INSTANCE_CHANGED');
   }}),'REPLACED_STORE');
+});
+
+
+test('goal status drops replies after selection moves and rejects a new store or Run version', async () => {
+  const selection = {runId:'run-A',storeInstance:OWN_STORE,generation:3,sequence:7};
+  const scope = goalStatusScope(selection,'run-A');
+  assert.deepEqual(scope,{run:'run-A',storeInstance:OWN_STORE,generation:3,sequence:7});
+  assert.equal(goalStatusScope(selection,'run-B'),null);
+  const observation = {...scope, status:'NEEDS_EFFECT_RECONCILIATION'};
+  assert.equal(await loadGoalStatus({active:()=>true,observe:async()=>observation,confirm:async()=>scope}),observation);
+  for (const changed of [{storeInstance:'2'.repeat(32)}, {sequence:8}, {generation:4}, {run:'run-B'}])
+    await assert.rejects(loadGoalStatus({active:()=>true,observe:async()=>observation,
+      confirm:async()=>({...scope,...changed})}),/^Error: STALE_GOAL_STATUS$/);
+  let active = true;
+  assert.equal(await loadGoalStatus({active:()=>active,observe:async()=>observation,
+    confirm:async()=>{active=false;return scope;}}),null);
+  assert.equal(await loadGoalStatus({active:()=>active,observe:async()=>assert.fail('stale view should not read'),
+    confirm:async()=>assert.fail('stale view should not read')}),null);
 });

@@ -235,6 +235,22 @@ export function loadWorktreeRetention(request) {
   return readConfirmed({...request,matches:matchesWorktreeRetention,stale:'STALE_WORKTREE_READ'});
 }
 
+export function goalStatusScope(selection, run) {
+  if (!selection || selection.runId !== run || !verifiedInstance(selection.storeInstance) ||
+      !Number.isSafeInteger(selection.generation) || selection.generation < 1 ||
+      !Number.isSafeInteger(selection.sequence) || selection.sequence < 1) return null;
+  return {run, generation:selection.generation, sequence:selection.sequence, storeInstance:selection.storeInstance};
+}
+
+export function matchesGoalStatus(row, scope) {
+  return !!row && !!scope && !!verifiedInstance(scope.storeInstance) &&
+    ['run','generation','sequence','storeInstance'].every(key=>row[key]===scope[key]);
+}
+
+export function loadGoalStatus(request) {
+  return readConfirmed({...request,matches:matchesGoalStatus,stale:'STALE_GOAL_STATUS'});
+}
+
 export function loadAttemptTimeline(request) {
   return readConfirmed({...request, matches: (row, scope) => (
     row && scope && row.run === scope.run && row.taskId === scope.taskId && row.attempt === scope.attempt &&

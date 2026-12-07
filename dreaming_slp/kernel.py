@@ -246,11 +246,17 @@ class Kernel:
                     operations.add((task,kind))
         return operations
 
-    def goal_progress(self, principal, run_id, *, owner_only=False):
+    def goal_progress(self, principal, run_id, *, selection=None):
         """Read the goal gates from one durable snapshot; never infer completion from provider exit."""
         stream = "run/" + identifier(run_id)
         with self.store.read_snapshot() as db:
-            snapshot = self.store.snapshot(principal,stream,connection=db,owner_only=owner_only)
+            snapshot = self.store.snapshot(principal,stream,connection=db,owner_only=selection is not None,
+                                           include_instance=selection is not None)
+            if selection is not None:
+                if selection["storeInstance"] != snapshot["storeInstance"]:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
+                if any(selection[key] != snapshot[key] for key in ("generation","sequence")):
+                    raise Rejected("STALE_GOAL_STATUS")
             state = snapshot["state"]
             tasks = state.get("tasks",{})
             uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
@@ -291,7 +297,8 @@ class Kernel:
         return {"run":run_id,"sequence":snapshot["sequence"],"generation":snapshot["generation"],
                 "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
                 "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),
-                "reconciliation":reconciliation,"gates":verdicts}
+                "reconciliation":reconciliation,"gates":verdicts,
+                **({"storeInstance":snapshot["storeInstance"]} if selection is not None else {})}
 
     def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
         stream = "run/" + identifier(run_id)
