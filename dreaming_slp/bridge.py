@@ -174,22 +174,28 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                         raise Rejected("SCOPE_DENIED")
                     return memory.delete_confirmed(memory_actor,record_id=body["recordId"],scope=stream,
                                                    confirmation=body["confirmation"],connection=db)
-            expected = {"query"} if action == "BotMemorySearch" else {"recordId"}
-            if action not in BOT_MEMORY_READS or fields != expected:
+            scoped = "storeInstance" in body
+            expected = ({"query"} if action == "BotMemorySearch" else {"recordId"})
+            if action not in BOT_MEMORY_READS or fields != expected | ({"storeInstance"} if scoped else set()):
                 raise Rejected("VALIDATION")
+            instance = _bot_view_instance(body) if scoped else None
             # Ownership and source visibility are read from the same generation
             # of SQLite data. This does not create a DB, schema, or write lock.
             memory = Memory(store,initialize=False)
             with store.read_snapshot() as db:
                 if Bots._profile(db,bot_id)["owner"] != principal.subject:
                     raise Rejected("SCOPE_DENIED")
+                if scoped and store.instance(db) != instance:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
                 options = dict(scopes=[stream],as_of=as_of,connection=db)
                 if action == "BotMemorySearch":
-                    return memory.search(memory_actor,query=body["query"],limit=20,**options)
-                if action == "BotMemoryCompare":
-                    return memory.compare(memory_actor,record_id=body["recordId"],**options)
-                return memory.fetch(memory_actor,record_id=body["recordId"],confirm_delete=True,
-                                    correction_source=memory_correction_source,**options)
+                    result = memory.search(memory_actor,query=body["query"],limit=20,**options)
+                elif action == "BotMemoryCompare":
+                    result = memory.compare(memory_actor,record_id=body["recordId"],**options)
+                else:
+                    result = memory.fetch(memory_actor,record_id=body["recordId"],confirm_delete=True,
+                                          correction_source=memory_correction_source,**options)
+                return {**result,"storeInstance":instance} if scoped else result
         bots = Bots(store)
         if action == "BotSetBudget" and set(body) == {"epoch","budget"}:
             return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])

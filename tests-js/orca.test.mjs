@@ -832,9 +832,11 @@ test('Bot memory routes honor fixed host source grants and recheck open', async 
   register({panels:{handle:(key,fn)=>routes.set(key,fn)},
     storage:{get:key=>key==='portable.bots.v1' ? ['B','C'] : undefined, set:()=>assert.fail('unexpected write')}},cfg);
   const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
-  const search = input => routes.get('dreaming.botMemorySearch')(input,ctx);
-  const compare = input => routes.get('dreaming.botMemoryCompare')(input,ctx);
-  const open = input => routes.get('dreaming.botMemoryOpen')(input,ctx);
+  let storeInstance='1'.repeat(32);
+  const callRead = (method,input) => routes.get('dreaming.'+method)({storeInstance,...input},ctx);
+  const search = input => callRead('botMemorySearch',input);
+  const compare = input => callRead('botMemoryCompare',input);
+  const open = input => callRead('botMemoryOpen',input);
   const remove = input => routes.get('dreaming.botMemoryDelete')(input,ctx);
   await assert.rejects(search({bot:'B',query:'nhật ký'}), /MEMORY_HOST_UNCONFIGURED/);
   cfg.botMemorySources = JSON.stringify({B:['chosen'], foreign:['other']});
@@ -866,11 +868,14 @@ else:
     memory.source(owner,scope=bot,source_id='chosen',reference='fixture:chosen',digest='e'*64,enabled=sys.argv[2]=='enable')
 `;
   execFileSync(cfg.python,['-B','-c',seed,data,'seed'],{timeout:10000});
+  storeInstance=(await routes.get('dreaming.botHistory')({bot:'B'},ctx)).storeInstance;
+  await assert.rejects(routes.get('dreaming.botMemorySearch')({bot:'B',query:'nhật ký'},ctx),/SCOPE_DENIED/);
   await assert.rejects(search({bot:'foreign',query:'nhật ký'}), /SCOPE_DENIED/);
   await assert.rejects(search({bot:'C',query:'nhật ký'}), /MEMORY_HOST_UNCONFIGURED/);
   await assert.rejects(search({bot:'B',query:'nhật ký',sources:['other']}), /SCOPE_DENIED/);
   const result = await search({bot:'B',query:'nhật ký'});
   assert.equal(result.count,1);
+  assert.equal(result.storeInstance,storeInstance);
   assert.deepEqual(result.items.map(row=>row.snippet),['nhật ký chosen v2']);
   const opening = {bot:'B',recordId:result.items[0].record_id};
   const isolated = await compare(opening);
@@ -913,7 +918,14 @@ else:
   assert.equal((await search({bot:'B',query:'nhật ký'})).count,0);
   execFileSync(cfg.python,['-B','-c',seed,data,'enable'],{timeout:10000});
   execFileSync(cfg.python,['-B','-c',seed,data,'rotate'],{timeout:10000});
+  await assert.rejects(search({bot:'B',query:'nhật ký'}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(open(opening),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(compare(opening),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(remove(prepared),/MEMORY_CONFIRMATION_CHANGED/);
+  const staleStore=storeInstance;
+  storeInstance=(await routes.get('dreaming.botHistory')({bot:'B'},ctx)).storeInstance;
+  assert.notEqual(storeInstance,staleStore);
+  assert.equal((await open(opening)).storeInstance,storeInstance);
   const refreshed = {...opening,confirmation:(await open(opening)).delete_confirmation};
   assert.notEqual(refreshed.confirmation,prepared.confirmation);
   assert.deepEqual(await remove(refreshed),{recordId:opening.recordId,status:'DELETED'});
@@ -1420,11 +1432,13 @@ mem.ingest(owner,scope=scope,source_id='original',subject='Bằng chứng cũ',k
 `,data],{timeout:10000});
   const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
   const call=(verb,body)=>routes.get('dreaming.'+verb)(body,ctx);
-  const current=await call('botMemorySearch',{bot:'B',query:'báo cáo'});
+  const storeInstance=(await call('botHistory',{bot:'B'})).storeInstance;
+  const readMemory = (operation,input) => call(operation,{storeInstance,...input});
+  const current=await readMemory('botMemorySearch',{bot:'B',query:'báo cáo'});
   const spec={bot:'B',recordId:current.items[0].record_id};
-  assert.equal((await call('botMemoryOpen',spec)).correction_confirmation,undefined);
+  assert.equal((await readMemory('botMemoryOpen',spec)).correction_confirmation,undefined);
   cfg.botMemoryCorrectionSource='correction';
-  const opened=await call('botMemoryOpen',spec);
+  const opened=await readMemory('botMemoryOpen',spec);
   assert.ok(opened.correction_confirmation);
   const edit={...spec,confirmation:opened.correction_confirmation,content:'báo cáo đính chính'};
   await assert.rejects(call('botMemoryCorrect',{...edit,sourceId:'original'}),/SCOPE_DENIED/);
@@ -1433,11 +1447,11 @@ mem.ingest(owner,scope=scope,source_id='original',subject='Bằng chứng cũ',k
   assert.equal(receipt.status,'CORRECTED');
   assert.equal(receipt.supersedes,spec.recordId);
   await assert.rejects(call('botMemoryCorrect',edit),/MEMORY_CONFIRMATION_CHANGED/);
-  const now=await call('botMemorySearch',{bot:'B',query:'báo cáo'});
+  const now=await readMemory('botMemorySearch',{bot:'B',query:'báo cáo'});
   assert.deepEqual(now.items.map(item=>[item.record_id,item.source_id]),[[receipt.recordId,'correction']]);
-  const old=(await call('botMemorySearch',{bot:'B',query:'báo cáo',asOf:100})).items[0];
+  const old=(await readMemory('botMemorySearch',{bot:'B',query:'báo cáo',asOf:100})).items[0];
   assert.equal(old.record_id,spec.recordId);
-  assert.equal((await call('botMemoryOpen',{...spec,asOf:100})).correction_confirmation,undefined);
+  assert.equal((await readMemory('botMemoryOpen',{...spec,asOf:100})).correction_confirmation,undefined);
 });
 
 test('Task skill metadata route uses only the trusted Run registry and exact store snapshot', async t=>{

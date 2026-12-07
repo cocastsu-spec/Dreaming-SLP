@@ -206,8 +206,8 @@ type MemoryPreview = {record_id: string, subject: string, source_id: string, sou
   effective_at: number, snippet: string, conflict: boolean}
 const memoryQuery = atom('')
 const memoryDate = atom('')
-const memoryResults = atom<{bot:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
-type OpenMemoryRecord = {bot:string, recordId:string, subject:string, source_id:string, content:string,
+const memoryResults = atom<{bot:string, storeInstance:string, count:number, items:MemoryPreview[], asOf?:number} | null>(null)
+type OpenMemoryRecord = {bot:string, storeInstance:string, recordId:string, subject:string, source_id:string, content:string,
   deleteConfirmation?:string, correctionConfirmation?:string, asOf?:number}
 const memoryRecord = atom<OpenMemoryRecord | null>(null)
 type MemoryComparison = {record:OpenMemoryRecord,status:string,alternative_count:number,
@@ -1214,8 +1214,12 @@ function renderBotMemory(bot: string) {
   const dateMs = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date + 'T23:59:59Z') : NaN
   const validDate = Number.isFinite(dateMs) && dateMs >= 0 && new Date(dateMs).toISOString().slice(0,10) === date
   const asOf = validDate ? dateMs / 1000 : undefined
+  const selection = read(selectedBot)
+  const storeInstance = selection?.botId === bot ? selection.storeInstance : null
+  const active = () => !!storeInstance && read(selectedBot) === selection
   const results = read(memoryResults)
-  const record = read(memoryRecord)
+  const openedRecord = read(memoryRecord)
+  const record = openedRecord?.bot === bot && openedRecord.storeInstance === storeInstance ? openedRecord : null
   const comparison = read(memoryComparison)
   const exactComparison = comparison && comparison.record === record ? comparison : null
   const correctionDraft = read(memoryCorrectionDraft)
@@ -1234,21 +1238,23 @@ function renderBotMemory(bot: string) {
       set(memoryDate, value)
     }} />
     {date && !validDate ? <Text>Ngày không hợp lệ. Ví dụ: 2026-12-05.</Text> : null}
-    <Button disabled={read(busy) || !query.trim() || query.length > 1024 || (!!date && !validDate)}
+    <Button disabled={!storeInstance || read(busy) || !query.trim() || query.length > 1024 || (!!date && !validDate)}
       onPress={() => void act(async () => {
+        if (!storeInstance || !active()) return
         clearMemory()
         try {
-          const view = await plugin.request('dreaming.botMemorySearch', asOf === undefined ? {bot, query} : {bot, query, asOf})
-          if (!Array.isArray(view.items) || !Number.isSafeInteger(view.count) ||
+          const input = {bot,query,storeInstance}
+          const view = await plugin.request('dreaming.botMemorySearch', asOf === undefined ? input : {...input,asOf})
+          if (view.storeInstance !== storeInstance || !Array.isArray(view.items) || !Number.isSafeInteger(view.count) ||
               (asOf !== undefined && view.as_of !== asOf)) throw new Error('UNVERIFIED_MEMORY')
-          if (read(selectedBot)?.botId === bot) set(memoryResults, {bot,count:view.count,items:view.items,asOf})
+          if (active()) set(memoryResults, {bot,storeInstance,count:view.count,items:view.items,asOf})
         } catch (err) {
           if (err instanceof Error && err.message.includes('MEMORY_HOST_UNCONFIGURED')) {
             set(status, 'Bot này chưa được cấp nguồn bộ nhớ trên máy chạy Orca.')
           } else throw err
         }
       })}>Tìm trong bộ nhớ</Button>
-    {results?.bot === bot ? <Stack gap="sm">
+    {results?.bot === bot && results.storeInstance === storeInstance ? <Stack gap="sm">
       <Text>Kết quả: {results.count}{results.count > results.items.length ? ' · Hiển thị tối đa 20 mục' : ''}</Text>
       {results.items.map(item => <Stack key={item.record_id} gap="sm">
         <Text>{item.subject} · Nguồn: {item.source_id} · Phiên bản {item.source_revision}{item.conflict ? ' · Chưa thống nhất' : ''}</Text>
@@ -1256,14 +1262,15 @@ function renderBotMemory(bot: string) {
           ? <Text>Có hiệu lực từ {new Date(item.effective_at * 1000).toISOString().slice(0,10)} UTC</Text> : null}
         <Text>{item.snippet}</Text>
         <Button disabled={read(busy)} onPress={() => void act(async () => {
+          if (!active() || read(memoryResults) !== results) return
           clearMemory()
-          const input = {bot,recordId:item.record_id}
+          const input = {bot,recordId:item.record_id,storeInstance:results.storeInstance}
           const opened = await plugin.request('dreaming.botMemoryOpen',
             results.asOf === undefined ? input : {...input,asOf:results.asOf})
-          if (opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
+          if (opened.storeInstance !== results.storeInstance || opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
               opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
-          if (read(selectedBot)?.botId === bot) set(memoryRecord, {
-            bot, recordId:opened.record_id, subject:opened.subject, source_id:opened.source_id, content:opened.content,
+          if (active()) set(memoryRecord, {
+            bot, storeInstance:results.storeInstance, recordId:opened.record_id, subject:opened.subject, source_id:opened.source_id, content:opened.content,
             asOf:results.asOf,
             correctionConfirmation:typeof opened.correction_confirmation === 'string' &&
               /^[a-f0-9]{64}$/.test(opened.correction_confirmation) ? opened.correction_confirmation : undefined,
@@ -1277,29 +1284,29 @@ function renderBotMemory(bot: string) {
       <Text>{record.subject} · Nguồn: {record.source_id}</Text>
       <Text>{record.content}</Text>
       <Button disabled={read(busy) || !!correction || read(memoryDeleteDraft) === record} onPress={() => void act(async () => {
-        if (read(memoryRecord) !== record || read(selectedBot)?.botId !== bot) return
+        if (read(memoryRecord) !== record || !active()) return
         set(memoryComparison,null)
-        const input = {bot,recordId:record.recordId}
+        const input = {bot,recordId:record.recordId,storeInstance:record.storeInstance}
         let view
         try {
           view = await plugin.request('dreaming.botMemoryCompare',
             record.asOf === undefined ? input : {...input,asOf:record.asOf})
         } catch (error) {
           if (read(memoryRecord) === record && error instanceof Error &&
-              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED/.test(error.message)) {
+              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|STORE_INSTANCE_CHANGED/.test(error.message)) {
             clearMemory()
             set(status,'Ghi chú không còn khả dụng với quyền hiện tại.')
             return
           }
           throw error
         }
-        if (view?.record_id !== record.recordId || view.content_trust !== 'untrusted-data' ||
+        if (view?.storeInstance !== record.storeInstance || view.record_id !== record.recordId || view.content_trust !== 'untrusted-data' ||
             !['CONFLICT','HISTORICAL_RECORD','NO_VISIBLE_CONFLICT'].includes(view.status) ||
             (record.asOf !== undefined && view.as_of !== record.asOf) ||
             !Number.isSafeInteger(view.alternative_count) || view.alternative_count < 0 ||
             !Array.isArray(view.alternatives) || view.alternatives.length !== Math.min(view.alternative_count,10))
           throw new Error('UNVERIFIED_MEMORY')
-        if (read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+        if (read(memoryRecord) === record && active())
           set(memoryComparison,{record,status:view.status,alternative_count:view.alternative_count,alternatives:view.alternatives})
       })}>So sánh các ghi chú cùng chủ đề</Button>
       {exactComparison ? <Stack gap="sm">
@@ -1315,19 +1322,19 @@ function renderBotMemory(bot: string) {
       </Stack> : null}
       {record.correctionConfirmation && !correction && read(memoryDeleteDraft) !== record ?
         <Button disabled={read(busy)} onPress={() => {
-          if (read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+          if (read(memoryRecord) === record && active())
             set(memoryCorrectionDraft,{record,content:''})
         }}>Đính chính ghi chú…</Button> : null}
       {record.correctionConfirmation && correction ? <Stack gap="sm">
         <Text>Ghi nội dung mới từ nguồn đính chính đã cấp quyền. Bản cũ vẫn có trong lịch sử.</Text>
         <Input label="Nội dung đính chính" value={correction.content} onChange={content => {
-          if (!read(busy) && read(memoryRecord) === record && read(selectedBot)?.botId === bot)
+          if (!read(busy) && read(memoryRecord) === record && active())
             set(memoryCorrectionDraft,{record,content})
         }} />
         <Button disabled={read(busy) || !correction.content.trim() ||
           correction.content.length > 4096} onPress={() => void act(async () => {
           if (read(memoryRecord) !== record || read(memoryCorrectionDraft) !== correction ||
-              read(selectedBot)?.botId !== bot || !record.correctionConfirmation) return
+              !active() || !record.correctionConfirmation) return
           const reply = await plugin.request('dreaming.botMemoryCorrect',{bot,recordId:record.recordId,
             confirmation:record.correctionConfirmation,content:correction.content})
           if (reply?.status !== 'CORRECTED' || reply.supersedes !== record.recordId ||
@@ -1339,13 +1346,13 @@ function renderBotMemory(bot: string) {
       </Stack> : null}
       {record.deleteConfirmation && !correction && read(memoryDeleteDraft) !== record ?
         <Button disabled={read(busy)} onPress={() => {
-          if (read(memoryRecord) === record && read(selectedBot)?.botId === bot) set(memoryDeleteDraft,record)
+          if (read(memoryRecord) === record && active()) set(memoryDeleteDraft,record)
         }}>Xóa ghi chú này…</Button> : null}
       {record.deleteConfirmation && read(memoryDeleteDraft) === record ? <Stack gap="sm">
         <Text>Xóa ghi chú này khỏi bộ nhớ Bot. Sau khi xác nhận, tìm kiếm sẽ không còn trả lại ghi chú này.</Text>
         <Button disabled={read(busy)} onPress={() => void act(async () => {
           if (read(memoryRecord) !== record || read(memoryDeleteDraft) !== record ||
-              read(selectedBot)?.botId !== bot || !record.deleteConfirmation) return
+              !active() || !record.deleteConfirmation) return
           clearMemory()
           const reply = await plugin.request('dreaming.botMemoryDelete',
             {bot,recordId:record.recordId,confirmation:record.deleteConfirmation})

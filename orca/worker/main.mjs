@@ -516,18 +516,21 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       });
     } catch {return {registered: true, backend: 'unavailable'};}
   }
-  const readMemoryRecord = operation => async (input,ctx) => {
-      checkContext(ctx);
-      const fields = input ? Object.keys(input).sort().join() : '';
-      if (!['bot,recordId','asOf,bot,recordId'].includes(fields) || typeof input.recordId !== 'string' ||
-          !ID.test(input.recordId) || (fields.startsWith('asOf') && !validMemoryTime(input.asOf)) ||
-          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      const body = fields.startsWith('asOf') ? {recordId:input.recordId, asOf:input.asOf} : {recordId:input.recordId};
-      checkContext(ctx);
-      const result = await bridge(cfg,input.bot,operation,body,ctx.signal);
-      checkContext(ctx);
-      return result;
+  const readMemory = (operation,key,validate) => async (input,ctx) => {
+    checkContext(ctx);
+    const fields = input ? Object.keys(input).sort().join() : '';
+    if (![`bot,${key},storeInstance`,`asOf,bot,${key},storeInstance`].includes(fields) ||
+        !validate(input[key]) || !validStoreInstance(input.storeInstance) ||
+        (Object.hasOwn(input,'asOf') && !validMemoryTime(input.asOf)) ||
+        !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+    const {bot,...body}=input;
+    checkContext(ctx);
+    const result = await bridge(cfg,bot,operation,body,ctx.signal);
+    checkContext(ctx);
+    if (result?.storeInstance !== input.storeInstance) throw new Error('INVALID_BRIDGE_RESPONSE');
+    return result;
   };
+
 
   return [
     orca.panels.handle('dreaming.activityFilter', async (input,ctx) => {
@@ -1079,18 +1082,12 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
         throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
-    orca.panels.handle('dreaming.botMemorySearch', async (input, ctx) => {
-      checkContext(ctx);
-      const fields = input ? Object.keys(input).sort().join() : '';
-      if (!['bot,query','asOf,bot,query'].includes(fields) || typeof input.query !== 'string' ||
-          !input.query.trim() || Buffer.byteLength(input.query) > 1024 ||
-          (fields.startsWith('asOf') && !validMemoryTime(input.asOf)) ||
-          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      const body = fields.startsWith('asOf') ? {query: input.query, asOf:input.asOf} : {query: input.query};
-      return bridge(cfg, input.bot, 'BotMemorySearch', body, ctx.signal);
-    }),
-    orca.panels.handle('dreaming.botMemoryOpen', readMemoryRecord('BotMemoryOpen')),
-    orca.panels.handle('dreaming.botMemoryCompare', readMemoryRecord('BotMemoryCompare')),
+    orca.panels.handle('dreaming.botMemorySearch', readMemory('BotMemorySearch','query',value=>
+      typeof value === 'string' && !!value.trim() && Buffer.byteLength(value) <= 1024)),
+    orca.panels.handle('dreaming.botMemoryOpen', readMemory('BotMemoryOpen','recordId',value=>
+      typeof value === 'string' && ID.test(value))),
+    orca.panels.handle('dreaming.botMemoryCompare', readMemory('BotMemoryCompare','recordId',value=>
+      typeof value === 'string' && ID.test(value))),
     orca.panels.handle('dreaming.botMemoryCorrect', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).sort().join() !== 'bot,confirmation,content,recordId' ||
