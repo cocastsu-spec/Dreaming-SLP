@@ -11,7 +11,7 @@ import time
 # A checked-out source tree and a stage copy both put their Python package on an explicit path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dreaming_slp.automation import Daily, OwnedTarget, preview_schedule
+from dreaming_slp.automation import Automation, Daily, OwnedTarget, preview_schedule
 from dreaming_slp.bots import Bots
 from dreaming_slp.file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from dreaming_slp.kernel import identifier
@@ -24,10 +24,10 @@ _LOCAL_COMPLETION_SOURCE = "kernel-completion-cli"
 def exact_trigger(automation, trigger, bot, *, kind):
     bot = identifier(bot)
     owner = Principal("human",frozenset({"read@trigger/"+trigger,"manage@trigger/"+trigger}))
-    status = automation.trigger_status(owner,trigger,owner_only=True)
-    if status["targetBot"] != bot or status["kind"] != kind:
-        raise Rejected("SCHEDULE_TARGET_MISMATCH" if kind == "schedule" else "WEBHOOK_TARGET_MISMATCH")
     with automation.store.read_snapshot() as db:
+        status = automation.trigger_status(owner,trigger,owner_only=True,connection=db)
+        if status["targetBot"] != bot or status["kind"] != kind:
+            raise Rejected("SCHEDULE_TARGET_MISMATCH" if kind == "schedule" else "WEBHOOK_TARGET_MISMATCH")
         if Bots._profile(db,bot)["owner"] != owner.subject:
             raise Rejected("SCOPE_DENIED")
     return owner, status
@@ -135,6 +135,7 @@ def main():
         if name == "preview":
             calendar.add_argument("--count", default=5, type=int)
     sub.add_parser("status")
+    sub.add_parser("due",help="read-only preview of the selected schedule's collection policy")
     for name in ("pause", "resume"):
         toggle = sub.add_parser(name)
         toggle.add_argument("--generation", required=True, type=int)
@@ -204,6 +205,16 @@ def main():
         trigger, bot = args.trigger, identifier(args.bot)
         if not isinstance(trigger,str):
             raise Rejected("VALIDATION")
+        if args.command in {"status","due"}:
+            checked_sqlite_files(db_path)
+            reader = Automation(Store(db_path,initialize=False),initialize=False)
+            if args.command == "status":
+                _, result = exact_trigger(reader,trigger,bot,kind="schedule")
+            else:
+                actor = Principal("human",frozenset({"read@trigger/"+trigger}))
+                result = reader.inspect_due(actor,trigger,bot,now=now)
+            print(json.dumps({"ok":True,"result":result},ensure_ascii=False))
+            return 0
         runtime = pin_runtime(db_path)
         automation = runtime.automation
         if args.command in {"arm-completion","observe-completion"}:
@@ -237,10 +248,7 @@ def main():
             automation.plan_bot_schedule(actor,bot,trigger,rule,now=now,expected_plan=plan["plan"])
             result = {"triggerId":trigger,"next":[{"instant":t["instant"],"local":t["local"]} for t in plan["ticks"]]}
         else:
-            if args.command == "status":
-                _, status = exact_trigger(automation,trigger,bot,kind="schedule")
-                result = status
-            elif args.command in {"pause","resume"}:
+            if args.command in {"pause","resume"}:
                 result = toggle_exact(automation,trigger,bot,args.command=="resume",
                                       now=now,generation=args.generation)
             else:

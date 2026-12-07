@@ -62,6 +62,62 @@ class PackagedScheduleTimelineTests(unittest.TestCase):
             with store.read_snapshot() as db:
                 self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='automation_sweeps'").fetchone())
 
+    def test_packaged_due_preview_matches_collector_without_writing_or_bootstrapping(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch dự kiến ") as folder:
+            root=Path(folder).resolve()
+            data,plugin=root/"Dữ liệu",root/"Gói thử"
+            data.mkdir()
+            stage(plugin,data,Path(sys.executable))
+            db_path=data/"dreaming-slp.sqlite"
+            script=plugin/"runtime"/"scripts"/"run_local_schedule.py"
+            noon=12*3600
+            as_of=2*86400+noon
+            prior=[noon,noon+86400,as_of]
+            def cli(trigger,bot="fixture",action="due",code=0):
+                process=subprocess.run([sys.executable,"-B","-E","-s","-X","utf8",str(script),
+                    "--data",str(data),"--trigger",trigger,"--bot",bot,"--at",str(as_of),action],
+                    capture_output=True,timeout=15)
+                self.assertEqual(process.returncode,code,process.stderr)
+                self.assertEqual(process.stderr,b"")
+                return json.loads(process.stdout)
+
+            self.assertEqual(cli("hourly",code=2),{"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"})
+            self.assertFalse(db_path.exists())
+            store=Store(db_path)
+            actor=Principal("human",frozenset({"bot.manage@bot/fixture"}))
+            Bots(store).create(actor,"fixture","synthetic fixture")
+            self.assertEqual(cli("hourly",action="status",code=2),
+                             {"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"})
+            with store.read_snapshot() as db:
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='automation_triggers'").fetchone())
+            schedules=Automation(store)
+            for missed, expected in (("coalesce",prior[-1:]),("catch-up",prior[-2:]),("skip",prior[-1:])):
+                with self.subTest(missed=missed):
+                    blueprint=Daily("UTC",12,0,missed,catch_up_limit=2)
+                    plan=schedules.plan_bot_schedule(actor,"fixture",missed,blueprint,now=0)
+                    schedules.plan_bot_schedule(actor,"fixture",missed,blueprint,now=0,expected_plan=plan["plan"])
+                    with store.transaction() as writer:
+                        # This uncommitted change is not part of the preview.
+                        writer.execute("UPDATE automation_triggers SET cursor=? WHERE id=?",(as_of,missed))
+                        read=cli(missed)["result"]
+                        self.assertEqual(cli(missed,action="status")["result"]["cursor"],0)
+                        self.assertEqual((read["mode"],read["status"],read["asOf"]),
+                                         ("COLLECTION_PREVIEW_ONLY","DUE",as_of))
+                        self.assertEqual([tick["instant"] for tick in read["selected"]],expected)
+                        self.assertEqual(read["latestSkipped"],[tick for tick in prior if tick not in expected])
+                        self.assertEqual(writer.execute("SELECT COUNT(*) FROM bot_wakes").fetchone()[0],0)
+                        self.assertEqual(writer.execute("SELECT COUNT(*) FROM automation_occurrences WHERE trigger_id=?",
+                                                        (missed,)).fetchone()[0],0)
+                        writer.execute("UPDATE automation_triggers SET cursor=0 WHERE id=?",(missed,))
+                    self.assertEqual(cli(missed,"another",code=2),{"ok":False,"error":"SCHEDULE_TARGET_MISMATCH"})
+                    collector=Principal("fixture-host",frozenset({"collect@trigger/"+missed}))
+                    collected=schedules.collect_due(collector,missed,now=as_of)
+                    self.assertEqual([tick["instant"] for tick in collected["occurrences"]],expected)
+                    self.assertEqual(len(collected["skipped"]),read["skippedCount"])
+                    self.assertEqual(cli(missed)["result"]["status"],"NO_COLLECTION")
+            schedules.set_bot_schedule_enabled(actor,"fixture","coalesce",False,now=as_of,expected_generation=1)
+            self.assertEqual(cli("coalesce")["result"]["status"],"PAUSED")
+
     def test_saved_timeline_matches_preview_and_creates_no_duplicate_runs(self):
         try:
             for zone in ("America/New_York", "Asia/Ho_Chi_Minh"):

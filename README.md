@@ -34,6 +34,12 @@ Use `moduleReadiness` for the 14 module-level summaries. It separates the 71 mod
 
 An isolated host can perform one bounded pass over explicitly selected local schedules: `python scripts/run_local_schedule.py --data "<absolute isolated data directory>" tick-many --target <schedule-id> <bot-id> --target <another-schedule-id> <another-bot-id>`. Use up to 20 distinct schedules. A failing target is reported independently and the command exits nonzero after checking the other targets. If the local database is restored during a sweep, the command stops rather than continuing in the replacement. This runs once, creates only durable local Run records for due occurrences, and does not start providers or install a background service.
 
+Before a sweep, the packaged scheduler can show the calendar occurrences it
+would collect under the current skip, coalesce or catch-up rule:
+`python scripts/run_local_schedule.py --data "<isolated data>" --trigger "<schedule>" --bot "<bot>" due`.
+`due` and `status` only read the existing store. The preview does not advance the
+cursor, reserve budget, create a Run, or predict an already queued wake.
+
 The optional Codex diagnostic uses the **Codex executable for local diagnostics** and **Exact Codex version for local diagnostics** settings. Use the native binary, not a command shim or a symlink, and restart the worker. For a trusted file pin, also set **Optional Codex executable SHA-256 for local diagnostics** to its independently verified digest. A mismatch prevents launch. The probe checks the selected file, not the OS loader or provider identity. The probe uses a fresh profile, does not sign in or send a model turn, and only offers offline model choices after the observed version matches the pin. It does not grant dispatch authority.
 
 For a Linux/Windows comparison, export fixture evidence on each host from the same clean commit. Pass a JSON array containing those one or two export objects to `python -m scripts.compare_fixture_platforms` on that commit. The comparison distinguishes missing observations, differences, and matched fixture results. It checks the committed matrix and report consistency, but does not authenticate a host or certify the installed application.

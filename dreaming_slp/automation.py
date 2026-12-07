@@ -174,6 +174,18 @@ def _due(schedule, after, now):
     return result
 
 
+def _select_due(schedule, cursor, now):
+    due = _due(schedule, cursor, now)
+    if schedule.missed == "skip":
+        chosen = [tick for tick in due if now - tick.instant <= schedule.grace_seconds]
+    elif schedule.missed == "coalesce":
+        chosen = due[-1:]
+    else:
+        chosen = due[-schedule.catch_up_limit:]
+    remaining = {tick.instant for tick in chosen}
+    return chosen, [tick.instant for tick in due if tick.instant not in remaining]
+
+
 def _unduplicated_pairs(items):
     result = {}
     for key, value in items:
@@ -421,15 +433,7 @@ class Automation:
             if not trigger["enabled"] or now <= trigger["cursor"]:
                 return {"occurrences": [], "skipped": [], "cursor": trigger["cursor"]}
             schedule = Daily(**json.loads(trigger["rule"]))
-            due = _due(schedule, trigger["cursor"], now)
-            if schedule.missed == "skip":
-                chosen = [tick for tick in due if now - tick.instant <= schedule.grace_seconds]
-            elif schedule.missed == "coalesce":
-                chosen = due[-1:]
-            else:
-                chosen = due[-schedule.catch_up_limit:]
-            remaining = {tick.instant for tick in chosen}
-            skipped = [tick.instant for tick in due if tick.instant not in remaining]
+            chosen, skipped = _select_due(schedule, trigger["cursor"], now)
             receipts = [self._accept(db, trigger, f"tick:{tick.instant}", tick.instant, tick.local,
                                      str(tick.instant), "internal", now) for tick in chosen]
             if skipped:
@@ -693,9 +697,24 @@ class Automation:
                 return {"status":"SAVED","triggerId":trigger_id}
         return {"status":"PREVIEW","triggerId":trigger_id,"plan":plan,"ticks":ticks}
 
-    def trigger_status(self, actor, trigger_id, *, owner_only=False):
+    def inspect_due(self, actor, trigger_id, bot, *, now):
+        """Preview calendar collection for the exact owned schedule, not dispatch."""
         self._authorize(actor, "read", trigger_id)
-        with self.store.transaction() as db:
+        now = _timestamp(now)
+        with self.store.read_snapshot() as db:
+            row = self._trigger(db, trigger_id)
+            self._require_target(db,row,OwnedTarget(actor.subject,bot,"schedule",row["generation"]))
+            schedule = Daily(**json.loads(row["rule"]))
+            chosen, skipped = (_select_due(schedule,row["cursor"],now) if row["enabled"] else ([],[]))
+            return {"mode":"COLLECTION_PREVIEW_ONLY","triggerId":trigger_id,
+                    "generation":row["generation"],"cursor":row["cursor"],"asOf":now,
+                    "status":"PAUSED" if not row["enabled"] else "DUE" if chosen else "NO_COLLECTION",
+                    "missed":schedule.missed,"selected":[{"instant":tick.instant,"local":tick.local} for tick in chosen],
+                    "skippedCount":len(skipped),"latestSkipped":skipped[-3:]}
+
+    def trigger_status(self, actor, trigger_id, *, owner_only=False, connection=None):
+        self._authorize(actor, "read", trigger_id)
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             row = self._trigger(db, trigger_id)
             if owner_only and row["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
