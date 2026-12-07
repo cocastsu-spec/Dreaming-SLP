@@ -4,6 +4,20 @@
 
 ## Profile-free Windows check
 
+If the GitHub branch is not yet available, restore a verified private handoff into
+a new checkout. Use the trusted recovery script and the separately recorded SHA-256
+of the inner `history.bundle` (not the outer ZIP hash), plus the full candidate Git SHA:
+
+```powershell
+python -I -B .\scripts\recover_candidate.py --bundle 'D:\Handoff\history.bundle' --destination 'D:\DSLPCandidate' --candidate '<full Git SHA>' --bundle-sha256 '<history.bundle SHA-256>'
+```
+
+The destination must not exist. The command checks the hash and sole branch tip
+before importing, then checks out only `dots/cross-platform` and confirms the clean
+candidate. It does not use GitHub, configure a remote, or touch another checkout.
+An interrupted import leaves the new directory for inspection. Use a different new
+path for a retry. This does not count as a Windows install or a successful push.
+
 On a Windows test machine with PowerShell 7.2+, Python 3.12+, Node 22+ and Git, start in a clean Git checkout of the exact candidate. Use normal user privileges. Do not install Orca, a provider, or dependencies over the production user's setup. The script has no installer or login commands.
 
 ```powershell
