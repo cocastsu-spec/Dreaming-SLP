@@ -15,6 +15,34 @@ class FixtureEvidenceTests(TestCase):
                     self.assertNotIn((ident,kind),seen)
                     seen.add((ident,kind))
 
+        for row, _ in fixture.RUNBOX_DOMAIN:
+            self.assertIn(row,export_acceptance._ACCEPTANCE_IDS)
+            self.assertNotIn((row,"DOMAIN"),seen)
+            seen.add((row,"DOMAIN"))
+
+    def test_runbox_outcomes_are_recorded_independently(self):
+        results = ["PASS","NOT_RUN","FAIL","PASS","BLOCKED"]
+        with mock.patch.object(fixture,"_run",side_effect=results) as run:
+            observed=fixture._runbox_observations()
+        self.assertEqual([item["id"] for item in observed],[f"M05-T{i:02}" for i in range(1,6)])
+        self.assertEqual([item["status"] for item in observed],results)
+        for call, (_, method) in zip(run.call_args_list,fixture.RUNBOX_DOMAIN,strict=True):
+            self.assertEqual(call.args[0][-4:],
+                             ["test_runbox.py","-k","test_runbox.RunboxTests."+method,"-q"])
+            self.assertEqual(call.kwargs,{"expected_count":1})
+
+    def test_one_selected_fixture_cannot_pass_on_zero_multiple_or_incomplete_results(self):
+        samples = (("Ran 2 tests in 0.1s\nOK","NOT_RUN"),
+                   ("Ran 1 test in 0.1s","NOT_RUN"),
+                   ("Ran 1 test in 0.1s\nOK (skipped=1)","NOT_RUN"),
+                   ("Ran 1 test in 0.1s\nOK\nRan 1 test in 0.2s\nOK","NOT_RUN"),
+                   ("Ran 1 test in 0.1s\nOK","PASS"))
+        for stderr, status in samples:
+            with self.subTest(stderr=stderr), mock.patch.object(fixture.subprocess,"run",return_value=SimpleNamespace(
+                returncode=0,stdout="",stderr=stderr
+            )):
+                self.assertEqual(fixture._run(["synthetic"],True,expected_count=1),status)
+
     def test_no_work_and_skips_are_never_counted_as_pass(self):
         for output,wanted in [("Ran 0 tests","NOT_RUN"),("Ran 4 tests\nOK (skipped=1)","NOT_RUN"),("Ran 2 tests\nOK","PASS")]:
             with mock.patch.object(fixture.subprocess,"run",return_value=SimpleNamespace(

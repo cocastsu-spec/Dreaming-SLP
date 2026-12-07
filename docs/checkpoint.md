@@ -446,3 +446,9 @@ the allocation check after collecting statuses; a mismatch suppresses the whole
 result. A local worktree setting that points at a different checkout makes
 retention unverified as well. These readbacks are advisory, not an atomic
 filesystem snapshot or an installed panel check.
+
+Fixture evidence for M05 reports each Runbox row's own portable control.
+An unrelated optional Windows filesystem test cannot suppress all five rows.
+A missing, skipped, incomplete, or unexpectedly broad test selection cannot
+produce a passing observation. The full Runbox suite still runs separately, and
+these observations do not change installed acceptance.

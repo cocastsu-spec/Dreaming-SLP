@@ -25,7 +25,6 @@ DOMAIN = {
     # M04 policy projection only: depleted primary, eligible secondary,
     # exclusions/auth reasons. No live identity, migration or native reauth.
     "test_quota_preview.py": ("M04-T01","M04-T06"),
-    "test_runbox.py": ("M05-T01","M05-T02","M05-T03","M05-T04","M05-T05"),
     "test_bots.py": ("M06-T01","M06-T02","M06-T03","M06-T04","M06-T05"),
     "test_mcp.py": ("M07-T01","M07-T02","M07-T03","M07-T04","M07-T05","P02"),
     "test_browser.py": ("M08-T02","M08-T03","M08-T04"),
@@ -46,12 +45,22 @@ DOMAIN = {
     "test_connectors.py": ("G03",),
     "test_bot_evidence_integration.py": ("E05",),
 }
+# Select an exact portable control for each row. The full Runbox suite also
+# contains optional filesystem-capability tests and runs separately in CI.
+RUNBOX_DOMAIN = (
+    ("M05-T01", "test_concurrent_allocations_keep_live_ports_cwd_and_runtime_dirs_separate"),
+    ("M05-T02", "test_isolation_preflight_never_runs_git_or_allocates_for_unsupported_tier"),
+    ("M05-T03", "test_restart_reconciles_only_the_exact_ready_checkout_without_replaying_setup"),
+    ("M05-T04", "test_snapshot_replays_uncommitted_files_and_deletions"),
+    ("M05-T05", "test_retention_is_read_only_and_distinguishes_dirty_pending_and_released"),
+)
 WORKER = {
     "tests-js/orca.test.mjs": ("M02-T01",),
     "tests-js/activity.test.mjs": ("M02-T02","M02-T04","E09"),
     "tests-js/paseo-native.test.mjs": ("M03-T05",),
 }
-_RAN = re.compile(r"Ran ([0-9]+) tests?")
+_RAN = re.compile(r"(?m)^Ran ([0-9]+) tests?(?: in [0-9.]+s)?$")
+_PY_OK = re.compile(r"(?m)^OK(?: \([^\r\n]*\))?$")
 _NOT_EXECUTED = re.compile(r"(?:skipped|expected failures)[= ]([0-9]+)")
 _NODE_TOTALS = re.compile(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]{1,8})$")
 
@@ -67,7 +76,7 @@ def node_pass_count(stdout):
     return totals["tests"]
 
 
-def _run(argv, is_python):
+def _run(argv, is_python, *, expected_count=None):
     try:
         outcome = subprocess.run(argv,cwd=CHECKOUT,stdin=subprocess.DEVNULL,capture_output=True,
                                  timeout=30,text=True,encoding="utf-8",errors="replace",shell=False)
@@ -77,17 +86,28 @@ def _run(argv, is_python):
         return "FAIL"
     log = outcome.stdout + outcome.stderr
     if is_python:
-        count = _RAN.search(log)
-        if not count or int(count[1]) == 0 or any(int(n) > 0 for n in _NOT_EXECUTED.findall(log)):
+        counts = _RAN.findall(log)
+        if (len(counts) != 1 or len(_PY_OK.findall(log)) != 1 or int(counts[0]) == 0
+                or (expected_count is not None and int(counts[0]) != expected_count)
+                or any(int(n) > 0 for n in _NOT_EXECUTED.findall(log))):
             return "NOT_RUN"
     elif node_pass_count(outcome.stdout) is None:
         return "NOT_RUN"
     return "PASS"
 
 
+def _runbox_observations():
+    return [
+        {"id":row, "kind":"DOMAIN", "status":_run(
+            [sys.executable,"-m","unittest","discover","-s","tests","-p","test_runbox.py",
+             "-k","test_runbox.RunboxTests." + method,"-q"],True,expected_count=1)}
+        for row,method in RUNBOX_DOMAIN
+    ]
+
+
 def build():
     candidate,_ = _pinned_ledger(CHECKOUT)
-    records=[]
+    records=_runbox_observations()
     for filename, ids in DOMAIN.items():
         status=_run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,"-q"],True)
         records.extend({"id":case,"kind":"DOMAIN","status":status} for case in ids)
