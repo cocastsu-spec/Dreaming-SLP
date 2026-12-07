@@ -28,7 +28,7 @@ From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass 
 
 Use `moduleReadiness` for the 14 module-level summaries. It separates the 71 module rows from the other 18 product gates and does not count fixture results as installed modules. A row can have both a passing and a failing fixture of different kinds.
 
-An isolated host can perform one bounded pass over explicitly selected local schedules: `python scripts/run_local_schedule.py --data "<absolute isolated data directory>" tick-many --target <schedule-id> <bot-id> --target <another-schedule-id> <another-bot-id>`. Use up to 20 distinct schedules. A failing target is reported independently and the command exits nonzero after checking the other targets. This runs once, creates only durable local Run records for due occurrences, and does not start providers or install a background service.
+An isolated host can perform one bounded pass over explicitly selected local schedules: `python scripts/run_local_schedule.py --data "<absolute isolated data directory>" tick-many --target <schedule-id> <bot-id> --target <another-schedule-id> <another-bot-id>`. Use up to 20 distinct schedules. A failing target is reported independently and the command exits nonzero after checking the other targets. If the local database is restored during a sweep, the command stops rather than continuing in the replacement. This runs once, creates only durable local Run records for due occurrences, and does not start providers or install a background service.
 
 To enable the optional credential-free Codex diagnostic in a test profile, set `DREAMING_SLP_CODEX` to an absolute, trusted Codex CLI path in the worker environment. The probe uses a fresh local profile and does not log in or run inference.
 

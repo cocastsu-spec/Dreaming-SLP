@@ -10,12 +10,14 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.bots import Bots
 from dreaming_slp.automation import Automation, Daily, OwnedTarget
 from dreaming_slp.store import Principal, Rejected, Store
 from dreaming_slp.runtime import LocalRuntime
 from scripts.stage_orca import stage
+from scripts import run_local_schedule as schedule_cli
 
 
 class ScheduleCLITest(unittest.TestCase):
@@ -178,6 +180,43 @@ class ScheduleCLITest(unittest.TestCase):
             receipt=runtime.deliver_wake(worker,claim,now=now,expected_target=expected)
             self.assertEqual(receipt["status"],"woken")
             self.assertEqual(runtime.deliver_wake(worker,claim,now=now,expected_target=expected),receipt)
+
+    def test_toggle_rechecks_store_and_exact_bot_after_owner_lookup(self):
+        for change, error in (("restore", "STORE_INSTANCE_CHANGED"), ("retarget", "SCOPE_DENIED")):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder).resolve() / "dreaming-slp.sqlite"
+                live = LocalRuntime(path)
+                owner = Principal("human",frozenset({"bot.manage@bot/A","bot.manage@bot/B"}))
+                for bot in ("A","B"):
+                    live.bots.create(owner,bot,"fixture",budget=2)
+                start = int(datetime(2026,1,1,tzinfo=timezone.utc).timestamp())
+                rule = Daily("UTC",12,0)
+                plan = live.automation.plan_bot_schedule(owner,"A","timer",rule,now=start)
+                live.automation.plan_bot_schedule(owner,"A","timer",rule,now=start,expected_plan=plan["plan"])
+                pinned = schedule_cli.pin_runtime(path)
+                lookup = schedule_cli.exact_trigger
+
+                def change_after_lookup(*args, **kwargs):
+                    found = lookup(*args, **kwargs)
+                    if change == "restore":
+                        admin = Principal("fixture",frozenset({"checkpoint.restore@system"}))
+                        live.store.rotate_restored_instance(admin)
+                    else:
+                        with live.store.transaction() as db:
+                            db.execute("UPDATE automation_triggers SET target_bot='B' WHERE id='timer'")
+                    return found
+
+                with patch.object(schedule_cli,"exact_trigger",side_effect=change_after_lookup):
+                    with self.assertRaisesRegex(Rejected,f"^{error}$"):
+                        schedule_cli.toggle_exact(pinned.automation,"timer","A",False,now=start+1,generation=1)
+                with live.store.read_snapshot() as db:
+                    row = db.execute("SELECT enabled,generation,cursor FROM automation_triggers").fetchone()
+                    self.assertEqual(tuple(row),(1,1,start))
+                    self.assertEqual(db.execute("SELECT count(*) FROM automation_state_changes WHERE generation>1").fetchone()[0],0)
+                fresh = schedule_cli.pin_runtime(path)
+                bot = "A" if change == "restore" else "B"
+                self.assertEqual(schedule_cli.toggle_exact(fresh.automation,"timer",bot,False,
+                                                          now=start+1,generation=1)["generation"],2)
 
     def test_staged_webhook_drain_needs_no_secret_and_keeps_receipt_private(self):
         with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:

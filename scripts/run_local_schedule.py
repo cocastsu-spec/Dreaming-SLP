@@ -11,7 +11,7 @@ import time
 # A checked-out source tree and a stage copy both put their Python package on an explicit path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dreaming_slp.automation import Automation, Daily, OwnedTarget, preview_schedule
+from dreaming_slp.automation import Daily, OwnedTarget, preview_schedule
 from dreaming_slp.bots import Bots
 from dreaming_slp.kernel import identifier
 from dreaming_slp.runtime import LocalRuntime
@@ -24,7 +24,7 @@ def exact_trigger(automation, trigger, bot, *, kind):
     status = automation.trigger_status(owner,trigger,owner_only=True)
     if status["targetBot"] != bot or status["kind"] != kind:
         raise Rejected("SCHEDULE_TARGET_MISMATCH" if kind == "schedule" else "WEBHOOK_TARGET_MISMATCH")
-    with automation.store.transaction() as db:
+    with automation.store.read_snapshot() as db:
         if Bots._profile(db,bot)["owner"] != owner.subject:
             raise Rejected("SCOPE_DENIED")
     return owner, status
@@ -46,7 +46,7 @@ def batch_sweep(runtime, targets, now, limit, *, private_output=False):
         try:
             outcome = tick_exact(runtime,trigger,bot,now,limit)
         except Rejected as error:
-            if str(error)=="STORE_INSTANCE_CHANGED" and private_output:
+            if str(error)=="STORE_INSTANCE_CHANGED":
                 raise
             results.append({**key,"ok":False,"error":str(error)})
             continue
@@ -58,6 +58,20 @@ def batch_sweep(runtime, targets, now, limit, *, private_output=False):
             result.update(collected=outcome["collected"],runIds=run_ids)
         results.append(result)
     return {"ok":all(row["ok"] for row in results),"result":{"targets":results}}
+
+
+def pin_runtime(db_path):
+    existing = Store(db_path,initialize=False)
+    with existing.read_snapshot() as db:
+        instance = existing.instance(db)
+    return LocalRuntime(db_path,expected_store_instance=instance)
+
+
+def toggle_exact(automation, trigger, bot, enabled, *, now, generation):
+    owner, _ = exact_trigger(automation,trigger,bot,kind="schedule")
+    actor = Principal(owner.subject,frozenset({"bot.manage@bot/"+bot}))
+    return automation.set_bot_schedule_enabled(actor,bot,trigger,enabled,now=now,
+                                               expected_generation=generation)
 
 
 def main():
@@ -118,15 +132,12 @@ def main():
             if len({trigger for trigger, _ in targets}) != len(targets):
                 raise Rejected("DUPLICATE_TARGET")
             if args.command == "tick-many":
-                report = batch_sweep(LocalRuntime(db_path),targets,now,args.limit)
+                report = batch_sweep(pin_runtime(db_path),targets,now,args.limit)
                 print(json.dumps(report,ensure_ascii=False))
                 return 0 if report["ok"] else 2
             if args.at is not None or not 1 <= args.interval <= 300 or not 0 <= args.cycles <= 1000:
                 raise Rejected("VALIDATION")
-            existing = Store(db_path,initialize=False)
-            with existing.read_snapshot() as db:
-                instance = existing.instance(db)
-            runtime = LocalRuntime(db_path,expected_store_instance=instance)
+            runtime = pin_runtime(db_path)
             cycle, all_ok = 0, True
             try:
                 while not args.cycles or cycle < args.cycles:
@@ -139,18 +150,18 @@ def main():
             except KeyboardInterrupt:
                 return 130
             return 0 if all_ok else 2
-        store = Store(db_path)
-        automation = Automation(store)
         trigger, bot = args.trigger, identifier(args.bot)
         if not isinstance(trigger,str):
             raise Rejected("VALIDATION")
+        runtime = pin_runtime(db_path)
+        automation = runtime.automation
         if args.command == "drain-webhook":
             if args.at is not None or not 1 <= args.limit <= 20:
                 raise Rejected("VALIDATION")
             owner,status = exact_trigger(automation,trigger,bot,kind="webhook")
             actor = Principal("webhook-cli",frozenset({"claim@trigger/"+trigger,"dispatch@trigger/"+trigger,
                                                       "wake@bot/"+bot,"bot.wake@bot/"+bot}))
-            receipts = LocalRuntime(db_path).drain_webhook(actor,trigger,bot,now=int(time.time()),limit=args.limit,
+            receipts = runtime.drain_webhook(actor,trigger,bot,now=int(time.time()),limit=args.limit,
                          expected_target=OwnedTarget(owner.subject,bot,"webhook",status["generation"]))
             result = {"processed":len(receipts),"statuses":dict(Counter(row["status"] for row in receipts))}
         elif args.command == "daily":
@@ -163,11 +174,10 @@ def main():
                 _, status = exact_trigger(automation,trigger,bot,kind="schedule")
                 result = status
             elif args.command in {"pause","resume"}:
-                owner, _ = exact_trigger(automation,trigger,bot,kind="schedule")
-                result = automation.set_enabled(owner,trigger,args.command=="resume",now=now,
-                                                       expected_generation=args.generation)
+                result = toggle_exact(automation,trigger,bot,args.command=="resume",
+                                      now=now,generation=args.generation)
             else:
-                result = tick_exact(LocalRuntime(db_path),trigger,bot,now,args.limit)
+                result = tick_exact(runtime,trigger,bot,now,args.limit)
         print(json.dumps({"ok":True,"result":result},ensure_ascii=False))
     except Rejected as error:
         print(json.dumps({"ok":False,"error":str(error)},ensure_ascii=False))
