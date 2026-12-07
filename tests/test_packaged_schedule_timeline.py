@@ -1,0 +1,89 @@
+"""Run the staged scheduler with a synthetic clock and verify the durable ledger."""
+from datetime import datetime
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dreaming_slp.bots import Bots
+from dreaming_slp.store import Principal, Store
+from scripts.stage_orca import stage
+
+
+def epoch(value):
+    return int(datetime.fromisoformat(value).timestamp())
+
+
+class PackagedScheduleTimelineTests(unittest.TestCase):
+    def test_saved_timeline_matches_preview_and_creates_no_duplicate_runs(self):
+        try:
+            for zone in ("America/New_York", "Asia/Ho_Chi_Minh"):
+                ZoneInfo(zone)
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA timezone data unavailable")
+
+        cases = [
+            ("spring", "America/New_York", 2, 30, "2026-03-07T00:00:00+00:00",
+             ("2026-03-07T02:30:00-05:00", "2026-03-09T02:30:00-04:00"),
+             ("2026-03-08T07:30:00+00:00",)),
+            ("fall", "America/New_York", 1, 30, "2026-10-31T00:00:00+00:00",
+             ("2026-10-31T01:30:00-04:00", "2026-11-01T01:30:00-04:00"),
+             ("2026-11-01T06:30:00+00:00",)),
+            ("vietnam", "Asia/Ho_Chi_Minh", 7, 0, "2026-03-07T00:00:00+00:00",
+             ("2026-03-08T07:00:00+07:00", "2026-03-09T07:00:00+07:00"), ()),
+        ]
+        with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:
+            root = Path(folder).resolve()
+            plugin, data = root / "Gói thử", root / "state"
+            data.mkdir()
+            stage(plugin, data, Path(sys.executable))
+            script = plugin / "runtime" / "scripts" / "run_local_schedule.py"
+            store = Store(data / "dreaming-slp.sqlite")
+            for bot, zone, hour, minute, start, expected, denied in cases:
+                with self.subTest(calendar=bot):
+                    trigger = "timeline." + bot
+                    owner = Principal("human", frozenset({"bot.manage@bot/" + bot}))
+                    Bots(store).create(owner, bot, "synthetic schedule timeline", budget=2)
+
+                    def cli(at, *args):
+                        process = subprocess.run(
+                            [sys.executable, "-B", "-E", "-s", "-X", "utf8", str(script),
+                             "--data", str(data), "--trigger", trigger, "--bot", bot,
+                             "--at", str(at), *args],
+                            capture_output=True, timeout=15,
+                        )
+                        self.assertEqual((process.returncode, process.stderr), (0, b""))
+                        report = json.loads(process.stdout)
+                        self.assertTrue(report["ok"])
+                        return report["result"]
+
+                    rule = ("--timezone", zone, "--hour", str(hour), "--minute", str(minute))
+                    points = [{"instant": epoch(value), "local": value} for value in expected]
+                    self.assertEqual(cli(epoch(start), "preview", *rule, "--count", "2")["next"], points)
+                    self.assertEqual(cli(epoch(start), "daily", *rule)["next"][:2], points)
+                    instants = {point["instant"] for point in points}
+                    run_ids = set()
+                    for at in sorted(instants | {epoch(value) for value in denied}):
+                        receipts = cli(at, "tick")["receipts"]
+                        self.assertEqual([receipt["status"] for receipt in receipts], ["woken"] if at in instants else [])
+                        run_ids.update(receipt["runId"] for receipt in receipts)
+                        self.assertEqual(cli(at, "tick")["receipts"], [])
+
+                    self.assertEqual(len(run_ids), 2)
+                    with store.read_snapshot() as db:
+                        rows = db.execute(
+                            "SELECT instant,intended_local,run_id FROM automation_occurrences "
+                            "WHERE trigger_id=? ORDER BY instant", (trigger,),
+                        ).fetchall()
+                        self.assertEqual([(r["instant"], r["intended_local"]) for r in rows],
+                                         [(p["instant"], p["local"]) for p in points])
+                        self.assertEqual({r["run_id"] for r in rows}, run_ids)
+                        self.assertEqual({r["run"] for r in db.execute(
+                            "SELECT run FROM bot_wakes WHERE bot=?", (bot,))}, run_ids)
+
+            with store.read_snapshot() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0], 6)
+                self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 6)

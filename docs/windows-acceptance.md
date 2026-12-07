@@ -346,6 +346,11 @@ The staged CLI should preview `Asia/Ho_Chi_Minh` with `+07:00` and skip the
 nonexistent 02:30 local time on the New York spring-forward date. An unavailable
 zone must return `TIMEZONE_UNAVAILABLE`, never silently switch to UTC.
 The preview is read-only and does not prove a scheduled wake.
+The packaged timeline fixture (`M12-T03`, `PACKAGE_STAGING`) also saves the
+schedule, runs it against injected UTC timestamps, and compares the resulting
+occurrences and Runs with the preview. It checks the first occurrence in the
+repeated hour in autumn, the missing hour in spring, and replay without duplicate
+Runs. It does not change the host clock or exercise a running Orca desktop.
 For commands that use the isolated schedule database, the host CLI checks the
 database and SQLite sidecars before opening them. A foreground watcher repeats
 that check before each sweep and stops with `SCHEDULE_STORE_UNAVAILABLE` instead
