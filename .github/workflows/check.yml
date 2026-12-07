@@ -15,6 +15,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Use a canonical Windows test temp directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Hosted Windows can supply an 8.3 alias for the account's temp path.
+          # Use a new runner-owned path, without weakening runtime alias checks.
+          $canonical = & python -I -X utf8 -c "from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))" $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0 -or $canonical -isnot [string] -or $canonical -notmatch '^[A-Za-z]:[\\/]' -or $canonical -match '[\r\n]') {
+            throw 'Cannot resolve the Windows runner temp directory.'
+          }
+          $scratch = Join-Path $canonical ('dslp-tests-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          @("TEMP=$scratch", "TMP=$scratch", "TMPDIR=$scratch", "PYTHONUTF8=1") |
+            Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Install pinned Windows timezone data
         if: runner.os == 'Windows'
         run: >-
