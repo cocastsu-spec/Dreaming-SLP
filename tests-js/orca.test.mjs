@@ -1185,7 +1185,7 @@ test('Bot history opens only a read-only summary of the selected Bot wake', asyn
   const [run,laterRun]=execFileSync(python,['-B','-c',`
 from pathlib import Path
 import sys
-from dreaming_slp.automation import Daily
+from dreaming_slp.automation import Daily, OwnedTarget
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal
 runtime=LocalRuntime(Path(sys.argv[1])/'dreaming-slp.sqlite')
@@ -1195,8 +1195,14 @@ runtime.bots.create(owner,'B','private fixture objective',budget=2)
 runtime.bots.create(owner,'C','separate fixture objective',budget=1)
 runtime.bots.create(Principal('other',frozenset({'bot.manage@bot/D'})),'D','other owner',budget=1)
 due=runtime.automation.save_schedule(owner,'timer','B',Daily('UTC',8,0),now=1700000000)[0].instant
-for instant in (due,due+86400):
-    print(runtime.tick(owner,'timer',now=instant)['receipts'][0]['runId'])
+print(runtime.tick(owner,'timer',now=due)['receipts'][0]['runId'])
+subscription_owner=Principal('human',owner.grants|{'manage@trigger/listener-private','subscribe@source/producer-private'})
+runtime.automation.save_local_subscription(subscription_owner,'listener-private','B','producer-private','fixture.ready',now=due)
+producer=Principal('producer-private',frozenset({'ingress@trigger/listener-private'}))
+runtime.automation.receive_local_event(producer,'listener-private','fixture-event-private','fixture.ready',now=due+1,generation=1)
+worker=Principal('worker',owner.grants|{'claim@trigger/listener-private','dispatch@trigger/listener-private'})
+target=OwnedTarget('human','B','local_event',1)
+print(runtime.drain_local_events(worker,'listener-private',target,now=due+1)[0]['runId'])
 `,data],{encoding:'utf8',timeout:10000}).trim().split(/\r?\n/);
   const boot=()=>{
     const routes=new Map();
@@ -1211,7 +1217,9 @@ for instant in (due,due+86400):
   const history=await call('botHistory',{bot:'B'});
   assert.notEqual(laterRun,run);
   assert.deepEqual(history.runs.map(row=>row.run),[run,laterRun]);
-  assert.equal(history.runs[0].wakeOrigin,'schedule');
+  assert.deepEqual(history.runs.map(row=>row.wakeOrigin),['schedule','local_event']);
+  for(const privateValue of ['listener-private','producer-private','fixture-event-private'])
+    assert.ok(!JSON.stringify(history).includes(privateValue));
   const {storeInstance}=history;
   const expected={botId:'B',run,wakeEpoch:1,phase:'OPEN',sequence:1,taskCount:0,
     acceptedTaskCount:0,evidenceRecorded:false};

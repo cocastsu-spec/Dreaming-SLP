@@ -1062,7 +1062,7 @@ function renderGoalStatus(run: string) {
 }
 
 const wakeOriginLabels: Record<string,string> = {schedule:'Theo lịch', webhook:'Tín hiệu webhook',
-  handoff:'Bot khác bàn giao', local:'Kích hoạt cục bộ', unknown:'Chưa rõ nguồn kích hoạt'}
+  local_event:'Sự kiện nội bộ', handoff:'Bot khác bàn giao', local:'Kích hoạt cục bộ', unknown:'Chưa rõ nguồn kích hoạt'}
 
 const botRunLabels: Record<string,string> = {OPEN:'Run đang mở', STOPPING:'Chờ xác nhận dừng',
   STOPPED:'Đã dừng', COMPLETED:'Đã hoàn thành', UNVERIFIED:'Chưa rõ trạng thái'}

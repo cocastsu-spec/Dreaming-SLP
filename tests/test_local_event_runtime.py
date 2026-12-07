@@ -177,3 +177,20 @@ class LocalEventRuntimeTests(unittest.TestCase):
         self.assertEqual(reopened.drain_local_events(self.worker,"listener",self.target,now=self.now+3),[])
         with reopened.store.read_snapshot() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
+        history_reader = Principal("owner",frozenset({"bot.read@bot/B"}))
+        for panel in (True,False):
+            with self.subTest(panel=panel):
+                entry, = reopened.bots.history(history_reader,"B",panel_summary=panel)["runs"]
+                self.assertEqual((entry["run"],entry["wakeOrigin"]),(receipt["runId"],"local_event"))
+                self.assertNotIn("source-run", str(entry))
+                self.assertNotIn(accepted["eventKey"],str(entry))
+
+        # A malformed fixture ledger is not acceptable source evidence even when
+        # the Run ID and Bot still match.
+        with reopened.store.transaction() as db:
+            db.execute("UPDATE automation_occurrences SET wake_id=? WHERE run_id=?",
+                       ("unmatched-fixture-receipt",receipt["runId"]))
+        for panel in (True,False):
+            with self.subTest(panel=panel, receipt="unmatched"):
+                entry, = reopened.bots.history(history_reader,"B",panel_summary=panel)["runs"]
+                self.assertEqual(entry["wakeOrigin"],"unknown")

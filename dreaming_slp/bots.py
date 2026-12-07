@@ -398,7 +398,7 @@ class Bots:
                                         (bot, identifier(before))).fetchone()
                     if cursor is None:
                         raise Rejected("HISTORY_CURSOR_NOT_FOUND")
-                rows = db.execute(f"""SELECT w.run,w.epoch,c.run AS known,c.parent_run,
+                rows = db.execute(f"""SELECT w.run,w.epoch,w.event,c.run AS known,c.parent_run,
                                   {_RUN_LIFECYCLE} AS phase FROM bot_wakes w
                            LEFT JOIN bot_wake_causes c ON c.run=w.run
                            LEFT JOIN aggregates a ON a.stream=('run/' || w.run)
@@ -409,7 +409,7 @@ class Bots:
             else:
                 if before is not None:
                     raise Rejected("VALIDATION")
-                rows = db.execute("""SELECT w.run,w.epoch,r.evidence,c.run AS known,c.parent_run
+                rows = db.execute("""SELECT w.run,w.epoch,w.event,r.evidence,c.run AS known,c.parent_run
                            FROM bot_wakes w LEFT JOIN bot_run_results r ON r.run=w.run AND r.bot=w.bot
                            LEFT JOIN bot_wake_causes c ON c.run=w.run WHERE w.bot=? ORDER BY w.rowid""", (bot,)).fetchall()
             counts, total = self._run_totals(db, bot) if panel_summary else ({}, len(rows))
@@ -419,12 +419,15 @@ class Bots:
             if len(tables) == 2:
                 automated = dict(db.execute("""SELECT w.run,
                     CASE WHEN COUNT(*)=1 THEN MIN(t.kind) ELSE 'unknown' END
-                    FROM bot_wakes w JOIN automation_occurrences o ON o.run_id=w.run
+                    FROM bot_wakes w JOIN automation_occurrences o
+                        ON o.run_id=w.run AND w.event=('automation:' || o.wake_id)
                     JOIN automation_triggers t ON t.id=o.trigger_id AND t.target_bot=w.bot
-                    WHERE w.bot=? AND o.state='woken' GROUP BY w.run""", (bot,)))
+                    WHERE w.bot=? AND o.state='woken' AND t.kind IN ('schedule','webhook','local_event')
+                    GROUP BY w.run""", (bot,)))
             history = []
             for row in reversed(rows) if panel_summary else rows:
                 origin = (automated[row["run"]] if row["run"] in automated else
+                          "unknown" if re.fullmatch(r"automation:[0-9a-f]{64}",row["event"]) else
                           "handoff" if row["parent_run"] else "local" if row["known"] else "unknown")
                 item = {"run":row["run"], "epoch":row["epoch"], "wakeOrigin":origin}
                 if panel_summary:
