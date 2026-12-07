@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -121,7 +121,41 @@ test('native activation uses only the configured Python and the active profile, 
   const {storeInstance}=await call('snapshot',{run});
   const input={run,storeInstance,tier:'worktree'};
   assert.equal((await call('runboxPreflight',input)).status,'NOT_CONFIGURED');
+  const quotaInput={model:'fixture-model'};
+  assert.equal((await call('quotaPolicyPreview',quotaInput)).status,'POLICY_UNCONFIGURED');
   deactivate();
+
+  const policy=join(data,'quota-policy.json');
+  const privateAccount='fixture-private-account';
+  const policyContent=JSON.stringify([{alias:'fixture',accountId:privateAccount,models:[quotaInput.model],
+    priority:0,authenticated:false,excluded:false}]);
+  await writeFile(policy,policyContent);
+  execFileSync(python,['-B','-E','-s','-X','utf8','-c',[
+    'from dreaming_slp.cockpit import QuotaCache',
+    'from dreaming_slp.store import Store',
+    'from pathlib import Path',
+    'import sys',
+    'QuotaCache(Store(Path(sys.argv[1])))',
+  ].join('\n'),join(data,'dreaming-slp.sqlite')],{cwd:stage.environment.DREAMING_SLP_SOURCE,timeout:10000});
+  await activate(host);
+  const preview=await call('quotaPolicyPreview',quotaInput);
+  assert.equal(preview.status,'PREVIEW');
+  assert.equal(preview.reasons[0].reason,'AUTH_REQUIRED');
+  assert.equal(preview.nativeAuth,'NOT_TESTED');
+  assert.equal(preview.migration,'NOT_RUN');
+  assert.equal(preview.selectedAlias,null);
+  assert.ok(!JSON.stringify(preview).includes(privateAccount));
+  await rm(policy);
+  const outside=join(neighbor,'outside-policy.json');
+  await writeFile(outside,policyContent);
+  await link(outside,policy);
+  assert.equal((await call('quotaPolicyPreview',quotaInput)).status,'QUOTA_POLICY_UNAVAILABLE');
+  deactivate();
+  await activate(host);
+  assert.equal((await call('quotaPolicyPreview',quotaInput)).status,'POLICY_UNCONFIGURED');
+  deactivate();
+  await rm(policy);
+  await rm(outside);
 
   const repos=[join(root,'Repo một'),join(root,'Repo hai')];
   for (const repo of repos) {

@@ -1200,8 +1200,10 @@ async function profileRuntime(orca) {
     catch (error) { if (error.code !== 'EEXIST') return {}; }
     if (relative(root, await realpath(profile)) || relative(data, await realpath(data)) ||
         !(await lstat(data)).isDirectory()) return {};
-    const [runbox,codex]=await Promise.all([profileRunbox(orca,root,data), profileCodexProbe(orca)]);
-    return Object.freeze({python, source, data,...runbox,...codex});
+    const [runbox,codex,quota]=await Promise.all([
+      profileRunbox(orca,root,data), profileCodexProbe(orca),profileQuotaPreview(data),
+    ]);
+    return Object.freeze({python, source, data,...runbox,...codex,...quota});
   } catch { return {}; }
 }
 
@@ -1241,6 +1243,19 @@ async function profileCodexProbe(orca) {
     // These fields are used only by the isolated probe/model catalog. They
     // are not dispatch authority or evidence of a provider account.
     return {codex:binary,expectedCodexVersion:expected};
+  } catch { return {}; }
+}
+
+async function profileQuotaPreview(data) {
+  // Creating this file in the plugin's private profile directory is the
+  // operator's opt-in. Never discover a policy or credentials outside it.
+  const policy=resolve(data,'quota-policy.json');
+  try {
+    if (relative(policy,await realpath(policy))) return {};
+    const file=await lstat(policy);
+    if (!file.isFile() || file.nlink !== 1 || file.size > 128*1024) return {};
+    // The Python reader rechecks type, size and identity before every preview.
+    return {quotaPolicyFile:policy};
   } catch { return {}; }
 }
 
