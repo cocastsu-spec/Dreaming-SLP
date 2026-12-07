@@ -10,7 +10,9 @@ from .record_fixture_evidence import node_pass_count
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(node, *, root=ROOT):
+def run(node, *, root=ROOT, timeout=180):
+    if type(timeout) is not int or not 1 <= timeout <= 900:
+        raise ValueError("NODE_TIMEOUT_INVALID")
     directory = root / "tests-js"
     paths = sorted(directory.glob("*.test.mjs"))
     report = {"testFiles": len(paths), "passedTests": 0, "status": "NOT_RUN", "exitCode": None}
@@ -19,11 +21,14 @@ def run(node, *, root=ROOT):
     try:
         outcome = subprocess.run(
             [node, "--test", "--test-reporter=tap", *(str(p.relative_to(root)) for p in paths)],
-            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=180, text=True,
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, text=True,
             encoding="utf-8", errors="replace", shell=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        report["status"] = "BLOCKED"
+    except subprocess.TimeoutExpired:
+        report.update(status="BLOCKED", reason="NODE_TIMEOUT")
+        return report
+    except OSError:
+        report.update(status="BLOCKED", reason="NODE_UNAVAILABLE")
         return report
     report["exitCode"] = outcome.returncode
     if outcome.returncode != 0:
@@ -38,8 +43,11 @@ def run(node, *, root=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", default="node")
+    parser.add_argument("--timeout", type=int, default=180, metavar="SECONDS")
     args = parser.parse_args()
-    receipt = run(args.node)
+    if not 1 <= args.timeout <= 900:
+        parser.error("--timeout must be between 1 and 900 seconds")
+    receipt = run(args.node, timeout=args.timeout)
     print(json.dumps(receipt, sort_keys=True))
     return int(receipt["status"] != "PASS")
 

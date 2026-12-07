@@ -8,7 +8,11 @@ param(
     [switch]$KeepStage,
     [string]$Orca,
     [ValidatePattern('^[a-fA-F0-9]{64}$')]
-    [string]$OrcaSha256
+    [string]$OrcaSha256,
+    [ValidateRange(1,60)]
+    [int]$OrcaTimeoutSeconds = 35,
+    [ValidateRange(1,900)]
+    [int]$NodeTimeoutSeconds = 180
 )
 
 $ErrorActionPreference = 'Stop'
@@ -328,14 +332,19 @@ try {
         Push-Location -LiteralPath $candidateSource
         try {
             $verifyArgs = @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.verify_worker_install',
-                            '--stage', $plugin, '--orca', $orcaExe, '--expected-orca-sha', $OrcaSha256)
+                            '--stage', $plugin, '--orca', $orcaExe, '--expected-orca-sha', $OrcaSha256,
+                            '--timeout', $OrcaTimeoutSeconds.ToString())
             $offline = Invoke-Tool $pythonExe $verifyArgs
             $validation = $offline.Text | ConvertFrom-Json
             if ($offline.Code -ne 0) {
-                if ($offline.Code -eq 2 -and
-                    $validation.reason -ceq 'ORCA_CLI_SHA256_MISMATCH' -and
-                    $validation.orca_validate.status -ceq 'NOT_RUN') {
-                    $receipt.orcaOfflineReason = 'ORCA_CLI_SHA256_MISMATCH'
+                $r = $validation.reason
+                if (($offline.Code -eq 2 -and $r -ceq 'ORCA_CLI_SHA256_MISMATCH' -and
+                     $validation.orca_validate.status -ceq 'NOT_RUN') -or
+                    ($offline.Code -eq 2 -and $r -ceq 'ORCA_VALIDATE_REJECTED' -and
+                     $validation.orca_validate.status -ceq 'REJECTED') -or
+                    ($offline.Code -eq 3 -and $r -cin @('ORCA_TIMEOUT','ORCA_OR_TEMP_UNAVAILABLE') -and
+                     $validation.orca_validate.status -ceq 'NOT_RUN')) {
+                    $receipt.orcaOfflineReason = $r
                 }
                 throw 'Orca offline validation did not pass.'
             }
@@ -392,11 +401,16 @@ try {
         $receipt.evidence.pythonSuite = 'PASS'
 
         $phase = 'nodeSuite'
-        $nodeSuite = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_node_suite', '--node', $nodeExe)
+        $nodeSuite = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_node_suite',
+                                            '--node', $nodeExe, '--timeout', $NodeTimeoutSeconds.ToString())
         $nodeResult = $nodeSuite.Text | ConvertFrom-Json
         $receipt.nodeExitCode = $nodeResult.exitCode
         $receipt.nodeTestFiles = $nodeResult.testFiles
         $receipt.nodeTests = $nodeResult.passedTests
+        if ($nodeSuite.Code -eq 1 -and $nodeResult.status -ceq 'BLOCKED' -and
+            $null -eq $nodeResult.exitCode -and $nodeResult.reason -cin @('NODE_TIMEOUT','NODE_UNAVAILABLE')) {
+            $receipt.nodeFailureReason = $nodeResult.reason
+        }
         if ($nodeSuite.Code -ne 0 -or $nodeResult.status -cne 'PASS' -or
             $nodeResult.exitCode -ne 0 -or $nodeResult.testFiles -lt 1 -or $nodeResult.passedTests -lt 1) {
             throw 'Node worker suite failed or did not run all discovered tests.'

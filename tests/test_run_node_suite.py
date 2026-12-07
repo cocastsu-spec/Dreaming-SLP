@@ -52,3 +52,18 @@ class NodeSuiteTests(TestCase):
             kw = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
             with mock.patch.object(run_node_suite.subprocess, "run", **kw):
                 self.assertEqual(run_node_suite.run("node", root=self.root)["status"], expected)
+
+    def test_bounded_timeout_is_distinct_from_launch_failure_and_leaks_no_output(self):
+        self.fixtures("orca.test.mjs")
+        for failure, reason in ((subprocess.TimeoutExpired(["private binary"], 600, "private logs"),"NODE_TIMEOUT"),
+                                (OSError("private path"),"NODE_UNAVAILABLE")):
+            with mock.patch.object(run_node_suite.subprocess,"run",side_effect=failure) as launch:
+                report = run_node_suite.run("node",root=self.root,timeout=600)
+            self.assertEqual(launch.call_args.kwargs["timeout"],600)
+            self.assertEqual(report,{"testFiles":1,"passedTests":0,"status":"BLOCKED",
+                                     "exitCode":None,"reason":reason})
+        for unsafe in (0, 901, True, 1.5):
+            with mock.patch.object(run_node_suite.subprocess,"run") as launch:
+                with self.assertRaisesRegex(ValueError,"^NODE_TIMEOUT_INVALID$"):
+                    run_node_suite.run("node",root=self.root,timeout=unsafe)
+                launch.assert_not_called()

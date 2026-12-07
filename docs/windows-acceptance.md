@@ -38,6 +38,12 @@ What is actually exercised:
 4. From that exact exported source, run `python -m unittest discover -s tests -v` and `python -m scripts.run_node_suite` (discovers every `tests-js/*.test.mjs`, requires a complete all-passed TAP footer, and reports counts without raw logs). The wrapper reports Python tests run and skips separately. Node uses the resolved Windows Python executable for the worker fixture. A Windows exit code of zero is portable/staging evidence, not evidence that Orca registered the native panel.
 5. Print a path-free JSON receipt with commit, validation results, package and Orca manifest hashes, process exit codes, cleanup status, and explicit untouched native gates. Do not publish raw stdout/stderr, local scratch paths, Windows user identifiers, auth output or account details.
 
+On a slower test PC, pass `-NodeTimeoutSeconds 600` (default 180, maximum
+900) to allow the complete fixture suite to finish. Orca's offline CLI has a
+separate bound (`-OrcaTimeoutSeconds`, default 35, maximum 60). A timeout
+fails staging and may report a stable reason code, never raw child output.
+Increasing a budget does not skip tests or turn an incomplete suite into a pass.
+
 Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification `STAGING_ONLY`, `nativeGui=NOT_RUN`, `provider=NOT_RUN` and `cleanOrcaInstall=NOT_RUN`. Unknown states are never inferred from a manifest checksum or a passed fixture.
 
 Windows CI uses a fresh canonical runner-owned temp directory to keep fixture paths unambiguous. It compares the default and spaces/Unicode scratch runs for the same Git SHA, package digests and test counts. The comparator requires both features in the normalized explicit root’s final directory name, not just an explicit argument. It saves only path characteristics, not the name or full path. The default Windows temp directory may also have these features. This comparison does not authenticate its inputs or certify a native install.
