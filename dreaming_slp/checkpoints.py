@@ -1,11 +1,12 @@
 """Checksummed local SQLite snapshots. Restore always creates a fresh database."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 from tempfile import TemporaryDirectory
 
@@ -48,6 +49,36 @@ def _safe(root, name):
     if entry.resolve() != entry:
         raise Rejected("UNSAFE_CHECKPOINT_PATH")
     return entry
+
+
+@contextmanager
+def _open_snapshot_file(path):
+    """Refuse link/junction aliases and nonregular inputs during restore."""
+    def regular(info):
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                not getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    try:
+        if path.resolve() != path:
+            raise Rejected("CHECKPOINT_INCOMPLETE")
+        before = path.lstat()
+        if not regular(before):
+            raise Rejected("CHECKPOINT_INCOMPLETE")
+        flags = os.O_RDONLY | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0) | getattr(os,"O_BINARY",0)
+        descriptor = os.open(path,flags)
+    except (OSError,RuntimeError) as exc:
+        raise Rejected("CHECKPOINT_INCOMPLETE") from exc
+    with os.fdopen(descriptor,"rb") as handle:
+        seen = os.fstat(handle.fileno())
+        if not regular(seen) or not os.path.samestat(before,seen):
+            raise Rejected("CHECKPOINT_INCOMPLETE")
+        yield handle
+        try:
+            end = path.lstat()
+        except OSError as exc:
+            raise Rejected("CHECKPOINT_INPUT_CHANGED") from exc
+        if (not regular(end) or not os.path.samestat(seen,end) or
+                (end.st_size,end.st_mtime_ns)!=(seen.st_size,seen.st_mtime_ns)):
+            raise Rejected("CHECKPOINT_INPUT_CHANGED")
 
 
 def _require_fresh_destination(dest):
@@ -110,6 +141,10 @@ def _seal_for_publication(staged):
         raise Rejected("RESTORE_STORAGE_NOT_SEALED") from exc
 
 
+def _private_create(path, flags):
+    return os.open(path,flags,0o600)
+
+
 def _audit(db):
     try:
         return audit_stored_artifacts(db)
@@ -165,14 +200,19 @@ class Checkpoints:
         return {"checkpoint":name,"sha256":checksum,"size":size}
 
     def restore(self, actor, name, *, destination):
+        return self._restore(actor,name,destination=destination,publish=True)
+
+    def rehearse(self, actor, name, *, destination):
+        """Exercise destination volume and live fences without publishing a file."""
+        return self._restore(actor,name,destination=destination,publish=False)
+
+    def _restore(self, actor, name, *, destination, publish):
         self.store._authorize(actor,"checkpoint.restore","system")
         self.store._authorize(actor,"memory.backup","system")
         # Read current source policy and tombstones from the active store, not the backup.
         directory = _safe(self.root,name)
         manifest_path, source = directory/"manifest.json",directory/"state.sqlite"
-        if any(p.resolve()!=p or not p.is_file() for p in (manifest_path,source)):
-            raise Rejected("CHECKPOINT_INCOMPLETE")
-        with manifest_path.open("rb") as f:
+        with _open_snapshot_file(manifest_path) as f:
             raw = f.read(4097)
         try:
             manifest = json.loads(raw) if len(raw)<=4096 else None
@@ -188,8 +228,7 @@ class Checkpoints:
             stage_dir = Path(leaf)
             _preflight_publication(stage_dir)
             staged = stage_dir / "state.sqlite"
-            fd=os.open(staged,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            with source.open("rb") as original, os.fdopen(fd,"wb") as output:
+            with _open_snapshot_file(source) as original, open(staged,"xb",opener=_private_create) as output:
                 remaining = _MAX
                 for block in iter(lambda: original.read(1024*1024),b""):
                     remaining -= len(block)
@@ -226,13 +265,16 @@ class Checkpoints:
                 # Publish in an isolated owner-controlled directory. The hard
                 # link prevents replacing a peer publisher's database file.
                 _require_fresh_destination(dest)
-                try:
-                    os.link(staged,dest)
-                except FileExistsError as exc:
-                    raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
-                except OSError as exc:
-                    raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
-        return {"checkpoint":name,"status":"restored","sourceUnchanged":True,"artifactsVerified":audited,
+                if publish:
+                    try:
+                        os.link(staged,dest)
+                    except FileExistsError as exc:
+                        raise Rejected("RESTORE_DESTINATION_NOT_FRESH") from exc
+                    except OSError as exc:
+                        raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
+        return {"checkpoint":name,"status":"restored" if publish else "rehearsed",
+                **({"published":False} if not publish else {}),
+                "sourceUnchanged":True,"artifactsVerified":audited,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
                 "botsPaused":paused_bots, "connectorsNeedingAuthorization":connectors_paused,

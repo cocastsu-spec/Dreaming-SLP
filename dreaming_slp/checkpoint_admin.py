@@ -49,13 +49,14 @@ def main():
     parser.add_argument("--backups",type=Path,required=True,help="existing separate private backup directory")
     actions = parser.add_subparsers(dest="action",required=True)
     actions.add_parser("capture").add_argument("name")
-    restore = actions.add_parser("restore")
-    restore.add_argument("name")
-    restore.add_argument("--destination-data",type=Path,required=True,help="existing separate empty directory")
+    for verb in ("restore","rehearse"):
+        restore = actions.add_parser(verb)
+        restore.add_argument("name")
+        restore.add_argument("--destination-data",type=Path,required=True,help="existing separate empty directory")
     opts = parser.parse_args()
     try:
         data, backups = _directory(opts.data), _directory(opts.backups)
-        if opts.action == "restore":
+        if opts.action in {"restore","rehearse"}:
             dest = _directory(opts.destination_data)
             _separate(data,backups,dest)
             if any(dest.iterdir()):
@@ -68,7 +69,8 @@ def main():
             result = service.capture(actor,opts.name)
         else:
             actor = Principal("local-operator",frozenset({"checkpoint.restore@system","memory.backup@system"}))
-            result = service.restore(actor,opts.name,destination=dest/_DB)
+            run = service.restore if opts.action == "restore" else service.rehearse
+            result = run(actor,opts.name,destination=dest/_DB)
         public = {key:value for key,value in result.items() if key!="checkpoint"}
         print(canonical({"ok":True,"result":public,"classification":"LOCAL_DATABASE_ONLY",
                          "nativeResume":"NOT_RUN","installedAcceptance":"NOT_RUN"}))

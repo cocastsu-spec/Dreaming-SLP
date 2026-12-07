@@ -578,3 +578,48 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(restored.deliver_wake(worker,new_claim,now=now+4)["status"],"woken")
         self.assertEqual(readback(),(1,2))
         self.assertEqual(self.store.path.read_bytes(),original)
+
+    def test_rehearsal_executes_live_authority_fences_without_publication_or_leftovers(self):
+        original_id = self.memory.ingest(self.actor,scope="bot/B",source_id="seed",content="deleted note",
+                                         subject="fixture",kind="semantic")["record_id"]
+        self.checkpoints.capture(self.actor,"rehearsal")
+        self.memory.delete(self.actor,record_id=original_id,scope="bot/B")
+        original = self.store.path.read_bytes()
+        parent = self.root/"empty"
+        parent.mkdir()
+        target = parent/"preview.sqlite"
+        do_link = os.link
+        def no_publish(source,dest,*args,**kwargs):
+            self.assertNotEqual(Path(dest),target)
+            return do_link(source,dest,*args,**kwargs)
+        with patch("dreaming_slp.checkpoints.os.link",side_effect=no_publish):
+            preview = self.checkpoints.rehearse(self.actor,"rehearsal",destination=target)
+        self.assertEqual((preview["status"],preview["published"]),("rehearsed",False))
+        self.assertEqual(list(parent.iterdir()),[])
+        self.assertEqual(self.store.path.read_bytes(),original)
+        actual = self.checkpoints.restore(self.actor,"rehearsal",destination=target)
+        self.assertEqual({k:v for k,v in preview.items() if k not in {"status","published"}},
+                         {k:v for k,v in actual.items() if k!="status"})
+        self.assertEqual(Memory(Store(target)).search(self.actor,query="deleted",scopes=["bot/B"])["count"],0)
+
+    def test_rehearsal_rejects_aliased_or_corrupted_snapshot_without_leaving_files(self):
+        self.checkpoints.capture(self.actor,"candidate")
+        checkpoint = self.root/"backups"/"candidate"
+        source = checkpoint/"state.sqlite"
+        original = source.read_bytes()
+        parent = self.root/"empty"
+        parent.mkdir()
+        target = parent/"preview.sqlite"
+        alias = self.root/"second-reference"
+        try:
+            os.link(source,alias)
+        except OSError:
+            self.skipTest("fixture filesystem does not support hard links")
+        with self.assertRaisesRegex(Rejected,"CHECKPOINT_INCOMPLETE"):
+            self.checkpoints.rehearse(self.actor,"candidate",destination=target)
+        self.assertEqual(alias.read_bytes(),original)
+        alias.unlink()
+        source.write_bytes(original[:-1]+bytes([original[-1]^1]))
+        with self.assertRaisesRegex(Rejected,"CHECKPOINT_CHECKSUM"):
+            self.checkpoints.rehearse(self.actor,"candidate",destination=target)
+        self.assertEqual(list(parent.iterdir()),[])

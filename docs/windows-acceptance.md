@@ -83,10 +83,11 @@ Run from the staged plugin's `runtime` directory or the exact source checkout. C
 
 ```powershell
 python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture' --backups 'D:\SLP backups' capture fixture
+python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture' --backups 'D:\SLP backups' rehearse fixture --destination-data 'D:\SLP restore'
 python -B -E -s -X utf8 -m dreaming_slp.checkpoint_admin --data 'D:\SLP fixture' --backups 'D:\SLP backups' restore fixture --destination-data 'D:\SLP restore'
 ```
 
-The report contains a checksum on capture and fence counts on restore, with no local paths. The backup database itself is private and must not be uploaded to a public repository. No worker, provider, browser, remote device or scheduler is started. The restored file is a database only, not a copied worktree, browser profile, external artifact directory or vault. The CLI reports native resume and installed acceptance as `NOT_RUN`. Observing the isolated runtime and testing native rollback remain separate.
+The rehearsal checks the same destination volume, checksum, artifacts and current revocation fences without publishing a database. Verify the destination is still empty before running the separate restore command. The report contains a checksum on capture and fence counts on rehearsal or restore, with no local paths. The backup database itself is private and must not be uploaded to a public repository. No worker, provider, browser, remote device or scheduler is started. The restored file is a database only, not a copied worktree, browser profile, external artifact directory or vault. The CLI reports native resume and installed acceptance as `NOT_RUN`. Observing the isolated runtime and testing native rollback remain separate.
 
 ### Separate the visible desktop from worker IPC
 

@@ -45,6 +45,12 @@ class CheckpointAdminTests(unittest.TestCase):
                              (2,{"ok":False,"error":"RESTORE_DESTINATION_NOT_FRESH"}))
             self.assertEqual(sidecar.read_bytes(),b"keep untouched")
             sidecar.unlink()
+            code, preview = run("rehearse","fixture","--destination-data",str(dest))
+            self.assertEqual((code,preview["result"]["status"],preview["result"]["published"],
+                              preview["nativeResume"],preview["installedAcceptance"]),
+                             (0,"rehearsed",False,"NOT_RUN","NOT_RUN"))
+            self.assertEqual(list(dest.iterdir()),[])
+            self.assertEqual(sha256(source.read_bytes()).hexdigest(),original)
             code, restored = run("restore","fixture","--destination-data",str(dest))
             self.assertEqual((code,restored["result"]["status"],restored["nativeResume"],restored["installedAcceptance"]),
                              (0,"restored","NOT_RUN","NOT_RUN"))
