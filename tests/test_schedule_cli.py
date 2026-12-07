@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dreaming_slp.bots import Bots
 from dreaming_slp.automation import Automation, Daily, OwnedTarget
@@ -21,6 +22,49 @@ from scripts import run_local_schedule as schedule_cli
 
 
 class ScheduleCLITest(unittest.TestCase):
+    def test_staged_preview_uses_selected_timezone_without_falling_back_to_utc(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch xem trước ") as folder:
+            root = Path(folder).resolve()
+            data = root / "state"
+            data.mkdir()
+            staged = root / "Gói kiểm thử"
+            stage(staged, data, Path(sys.executable))
+            script = staged / "runtime" / "scripts" / "run_local_schedule.py"
+            anchor = int(datetime(2026, 3, 7, tzinfo=timezone.utc).timestamp())
+            def preview(zone, hour, minute):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-E", "-s", "-X", "utf8", str(script), "--at", str(anchor),
+                     "preview", "--timezone", zone, "--hour", str(hour), "--minute", str(minute), "--count", "2"],
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.stderr, b"")
+                return result.returncode, json.loads(result.stdout)
+
+            cases = [
+                ("UTC", 7, 0, ["2026-03-07T07:00:00+00:00", "2026-03-08T07:00:00+00:00"]),
+                ("Asia/Ho_Chi_Minh", 7, 0, ["2026-03-08T07:00:00+07:00", "2026-03-09T07:00:00+07:00"]),
+                ("America/New_York", 2, 30, ["2026-03-07T02:30:00-05:00", "2026-03-09T02:30:00-04:00"]),
+            ]
+            for zone, hour, minute, expected in cases:
+                with self.subTest(timezone=zone):
+                    if zone != "UTC":
+                        try:
+                            ZoneInfo(zone)
+                        except ZoneInfoNotFoundError:
+                            self.assertEqual(preview(zone, hour, minute), (2, {"ok":False,"error":"TIMEZONE_UNAVAILABLE"}))
+                            continue
+                    code, response = preview(zone, hour, minute)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(response["ok"])
+                    self.assertEqual(response["result"]["timezone"], zone)
+                    rows = response["result"]["next"]
+                    self.assertEqual([r["local"] for r in rows], expected)
+                    self.assertEqual([r["instant"] for r in rows], [
+                        int(datetime.fromisoformat(value).timestamp()) for value in expected
+                    ])
+            self.assertEqual(preview("Invalid/DreamingSLP-Test", 7, 0), (2, {"ok":False,"error":"TIMEZONE_UNAVAILABLE"}))
+            self.assertEqual(list(data.iterdir()), [])
+
     def test_batch_exact_targets_isolate_failure_and_do_not_duplicate_wakes(self):
         with tempfile.TemporaryDirectory() as folder:
             data=Path(folder).absolute()

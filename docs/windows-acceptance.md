@@ -336,6 +336,17 @@ not a native provider heartbeat, completion receipt, or Stop acknowledgment.
 
 ### Scheduler lease under clock changes (M12-T01/T02)
 
+For non-UTC schedules on Windows, first check IANA timezone support with the
+same Python executable configured in the plugin. If zone data is missing, use
+a disposable virtual environment and install the hash-pinned timezone data
+from the candidate checkout with `python -m pip install --require-hashes -r
+requirements/windows-ci.txt`. Use that environment's Python for staging and
+for the test; do not change the system clock or install into production Python.
+The staged CLI should preview `Asia/Ho_Chi_Minh` with `+07:00` and skip the
+nonexistent 02:30 local time on the New York spring-forward date. An unavailable
+zone must return `TIMEZONE_UNAVAILABLE`, never silently switch to UTC.
+The preview is read-only and does not prove a scheduled wake.
+
 Use the isolated candidate store and an injected clock for this negative
 control; do not adjust the machine clock. Collect a due tick, claim it at a
 later time, restart the scheduler, and inject a time before claim issuance.
