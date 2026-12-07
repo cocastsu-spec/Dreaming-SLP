@@ -61,6 +61,59 @@ def _probe_unix(native_platform):
         return {"status":"blocked","errno":exc.errno,"stage":"temporary_directory"}
 
 
+def _pipe_roundtrip():
+    """Child-only Windows loopback probe; never connects to an existing app."""
+    from multiprocessing.connection import Client, Listener
+    from secrets import token_bytes, token_hex
+    from threading import Event, Thread
+
+    address = r"\\.\pipe\dreaming-slp-probe-" + token_hex(16)
+    auth = token_bytes(32)
+    done = Event()
+    stage = "create"
+    try:
+        with Listener(address, family="AF_PIPE", authkey=auth) as listener:
+            stage = "roundtrip"
+
+            def send():
+                try:
+                    with Client(address, family="AF_PIPE", authkey=auth) as client:
+                        client.send_bytes(b"v")
+                        if client.recv_bytes(1) == b"v":
+                            done.set()
+                except (OSError, EOFError):
+                    pass
+
+            Thread(target=send,daemon=True).start()
+            with listener.accept() as channel:
+                if channel.recv_bytes(1) != b"v":
+                    return {"status":"blocked","stage":stage,"errno":None}
+                channel.send_bytes(b"v")
+                return {"status":"available"} if done.wait(1) else {"status":"blocked","stage":stage,"errno":None}
+    except (OSError, EOFError, ValueError) as exc:
+        return {"status":"blocked","stage":stage,"errno":getattr(exc,"errno",None)}
+
+
+def _probe_windows_pipe(native_platform):
+    if native_platform != "windows":
+        return {"status":"not_applicable"}
+    try:
+        reply = subprocess.run([sys.executable,"-I","-B",str(Path(__file__).resolve()),"--pipe-child"],
+                               stdin=subprocess.DEVNULL,capture_output=True,shell=False,timeout=5,check=True)
+        row = json.loads(reply.stdout)
+        if row == {"status":"available"}:
+            return row
+        if (isinstance(row,dict) and set(row)=={"status","stage","errno"} and row["status"]=="blocked" and
+                row["stage"] in ("create","roundtrip") and
+                (row["errno"] is None or type(row["errno"]) is int and 0 <= row["errno"] <= 65535)):
+            return row
+    except subprocess.TimeoutExpired:
+        return {"status":"blocked","stage":"timeout","errno":None}
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        pass
+    return {"status":"blocked","stage":"probe_unavailable","errno":None}
+
+
 def _windows_display(loader=None):
     """Classify this process's window station, not the presence of an Orca GUI."""
     class UserObjectFlags(ctypes.Structure):
@@ -129,6 +182,7 @@ def inspect(*, orca=None, orca_sha256=None, codex=None, paseo=None, cockpit=None
     }
     sockets = {"loopback": _probe_socket(socket.AF_INET, bind=("127.0.0.1",0))}
     sockets["unix"] = _probe_unix(native_platform)
+    sockets["windowsNamedPipe"] = _probe_windows_pipe(native_platform)
     display = (_windows_display() if native_platform == "windows" else
                "possible" if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else "missing")
     out = {
@@ -159,6 +213,11 @@ def inspect(*, orca=None, orca_sha256=None, codex=None, paseo=None, cockpit=None
 
 
 def main():
+    if sys.argv[1:] == ["--pipe-child"]:
+        if os.name != "nt":
+            return 2
+        print(json.dumps(_pipe_roundtrip()))
+        return 0
     parser = argparse.ArgumentParser()
     for tool in ("orca","codex","paseo","cockpit","chromium"):
         parser.add_argument("--"+tool, type=Path)
@@ -167,4 +226,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,11 +1,13 @@
 import ctypes
 from hashlib import sha256
 from pathlib import Path
+import platform
 import socket
+import subprocess
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
-from scripts.native_preflight import _probe_socket, _windows_display, inspect, resolved
+from scripts.native_preflight import _probe_socket, _probe_windows_pipe, _windows_display, inspect, resolved
 
 
 class NativePreflightTests(TestCase):
@@ -55,6 +57,31 @@ class NativePreflightTests(TestCase):
                         self.assertEqual(report["orca_identity"],expected)
                         self.assertEqual(report["orca_manifest"],"not_run")
                 execute.assert_not_called()
+
+    def test_windows_pipe_probe_bounds_child_and_sanitizes_failures(self):
+        with mock.patch("scripts.native_preflight.subprocess.run") as run:
+            self.assertEqual(_probe_windows_pipe("linux"),{"status":"not_applicable"})
+            run.assert_not_called()
+            run.return_value = mock.Mock(stdout=b'{"status":"available"}')
+            self.assertEqual(_probe_windows_pipe("windows"),{"status":"available"})
+            self.assertEqual(run.call_args.args[0][-1],"--pipe-child")
+            self.assertEqual(run.call_args.kwargs["timeout"],5)
+            run.return_value.stdout = b'{"status":"blocked","stage":"create","errno":13}'
+            self.assertEqual(_probe_windows_pipe("windows"),{"status":"blocked","stage":"create","errno":13})
+            run.return_value.stdout = b'{"status":"available","path":"private pipe address"}'
+            self.assertEqual(_probe_windows_pipe("windows")["stage"],"probe_unavailable")
+            run.side_effect = subprocess.TimeoutExpired("private command",5)
+            self.assertEqual(_probe_windows_pipe("windows"),{"status":"blocked","stage":"timeout","errno":None})
+
+    def test_windows_pipe_probe_only_runs_on_windows(self):
+        native = platform.system().lower()
+        report = _probe_windows_pipe(native)
+        if native == "windows":
+            self.assertIn(report["status"],("available","blocked"))
+            if report["status"]=="blocked":
+                self.assertIn(report["stage"],("create","roundtrip","timeout","probe_unavailable"))
+        else:
+            self.assertEqual(report,{"status":"not_applicable"})
 
     def test_windows_station_visibility_is_not_assumed(self):
         user32 = mock.Mock()
