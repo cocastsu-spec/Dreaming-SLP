@@ -207,3 +207,11 @@ dependency graph. It returns a digest result and declared runtime
 compatibility without exporting bytes, staging files, or granting load
 permission. A package or dependency changed after pin is not accepted.
 The runtime still must recheck integrity and authorization at dispatch.
+
+A connector permit now also pins an existing open Run and its generation.
+The local boundary rechecks that Run before accessing the vault, before any
+refresh after an expired read, and immediately before the trusted send callback.
+Stop blocks new queues and old permits without requiring a separate connector
+revocation. It cannot retract a request the callback already handed off.
+The verification uses local injected callbacks; it is not an OAuth login or
+live connector dispatch test.

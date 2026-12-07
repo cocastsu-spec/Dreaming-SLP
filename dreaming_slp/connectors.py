@@ -1,5 +1,6 @@
 """Credential references and epoch fences for explicitly configured connectors."""
 from dataclasses import dataclass, field
+import json
 import re
 
 from .store import Rejected, Store
@@ -27,6 +28,7 @@ class Permit:
     scope: str
     epoch: int
     subject: str
+    run_generation: int
     store_instance: str = field(repr=False)
 
 
@@ -79,6 +81,20 @@ class Connectors:
             db.execute("UPDATE connector_grants SET epoch=epoch+1,enabled=0 WHERE id=? AND scope=?", (connector, scope))
             return epoch + 1
 
+    @staticmethod
+    def _run_generation(db, scope):
+        row = db.execute("SELECT generation,state FROM aggregates WHERE stream=?", ("run/" + scope,)).fetchone()
+        if row is None:
+            raise Rejected("CONNECTOR_RUN_NOT_OPEN")
+        try:
+            state = json.loads(row["state"])
+        except (ValueError, RecursionError):
+            raise Rejected("CONNECTOR_RUN_NOT_OPEN") from None
+        if (not isinstance(state,dict) or state.get("stopped") is not False or
+                state.get("completed") is not False or type(row["generation"]) is not int or row["generation"] < 1):
+            raise Rejected("CONNECTOR_RUN_NOT_OPEN")
+        return row["generation"]
+
     def queue(self, worker, connector, scope):
         connector, scope = _id(connector), _id(scope)
         self.store._authorize(worker, "connector.invoke." + connector, "run/" + scope)
@@ -86,7 +102,8 @@ class Connectors:
             row = db.execute("SELECT epoch,enabled FROM connector_grants WHERE id=? AND scope=?", (connector, scope)).fetchone()
             if not row or not row["enabled"]:
                 raise Rejected("CREDENTIAL_REVOKED")
-            return Permit(connector, scope, row["epoch"], worker.subject, Store.instance(db))
+            return Permit(connector, scope, row["epoch"], worker.subject,
+                          self._run_generation(db,scope),Store.instance(db))
 
     def _check(self, db, permit):
         if permit.store_instance != Store.instance(db):
@@ -94,6 +111,8 @@ class Connectors:
         row = db.execute("SELECT * FROM connector_grants WHERE id=? AND scope=?", (permit.connector, permit.scope)).fetchone()
         if not row or not row["enabled"] or row["epoch"] != permit.epoch:
             raise Rejected("CREDENTIAL_REVOKED")
+        if self._run_generation(db,permit.scope) != permit.run_generation:
+            raise Rejected("STALE_GENERATION")
         return row["reference"]
 
     def call(self, worker, permit, *, now, load, refresh, send):
@@ -111,11 +130,17 @@ class Connectors:
             reference = self._check(db, permit)
         try:
             credential = load(reference)
-            if type(credential) is not Credential or not self._valid(credential, now):
-                # Only the injected capability-scoped vault may refresh.
-                credential = refresh(reference)
         except Exception:
             raise Rejected("AUTH_REQUIRED") from None
+        if type(credential) is not Credential or not self._valid(credential, now):
+            # A vault read may outlive a Run Stop or grant revocation. Do not
+            # start a refresh after an already recorded loss of authority.
+            with self.store.transaction() as db:
+                self._check(db, permit)
+            try:
+                credential = refresh(reference)
+            except Exception:
+                raise Rejected("AUTH_REQUIRED") from None
         if type(credential) is not Credential or not self._valid(credential, now):
             raise Rejected("AUTH_REQUIRED")
         with self.store.transaction() as db:

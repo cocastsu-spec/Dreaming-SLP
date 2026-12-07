@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -5,6 +6,7 @@ from unittest.mock import Mock
 
 from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.connectors import Connectors, Credential
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -14,9 +16,68 @@ class ConnectorTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "store.sqlite"
         self.connectors = Connectors(Store(self.path))
-        self.owner = Principal("owner", frozenset({"connector.manage@run/R"}))
+        self.owner = Principal("owner",frozenset(f"{action}@run/R" for action in
+                               ("CreateRun","StopRun","connector.manage")))
+        Kernel(self.connectors.store).command(self.owner,"R","CreateRun",{
+            "version":0,"generation":1,"key":"create",
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"Local synthetic connector fixture"},
+        })
         self.worker = Principal("worker", frozenset({"connector.invoke.service@run/R"}))
         self.connectors.configure(self.owner, "service", "R", "vault:fixture")
+
+    def stop_run(self):
+        Kernel(self.connectors.store).command(self.owner,"R","StopRun",{
+            "version":1,"generation":1,"key":"stop","payload":{},
+        })
+
+    def test_stopped_run_prevents_queue_and_previously_queued_permit_cannot_load_credentials(self):
+        permit = self.connectors.queue(self.worker,"service","R")
+        self.stop_run()
+        restored_process = Connectors(Store(self.path))
+        vault, refresh, send = Mock(),Mock(),Mock()
+        with self.assertRaisesRegex(Rejected,"^CONNECTOR_RUN_NOT_OPEN$"):
+            restored_process.queue(self.worker,"service","R")
+        with self.assertRaisesRegex(Rejected,"^CONNECTOR_RUN_NOT_OPEN$"):
+            restored_process.call(self.worker,permit,now=1,load=vault,refresh=refresh,send=send)
+        for callback in (vault,refresh,send):
+            callback.assert_not_called()
+
+    def test_grant_epoch_cannot_substitute_for_the_exact_run_generation(self):
+        queued = self.connectors.queue(self.worker,"service","R")
+        ahead = replace(queued,run_generation=queued.run_generation+1)
+        load = Mock()
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            self.connectors.call(self.worker,ahead,now=1,load=load,refresh=None,send=None)
+        load.assert_not_called()
+
+    def test_stop_during_vault_load_blocks_refresh_and_send(self):
+        permit = self.connectors.queue(self.worker,"service","R")
+        refresh, send = Mock(),Mock()
+        def load(_):
+            self.stop_run()
+            return Credential(0,"synthetic")
+        with self.assertRaisesRegex(Rejected,"^CONNECTOR_RUN_NOT_OPEN$"):
+            self.connectors.call(self.worker,permit,now=1,load=load,refresh=refresh,send=send)
+        refresh.assert_not_called()
+        send.assert_not_called()
+
+    def test_stop_during_vault_refresh_blocks_send(self):
+        permit = self.connectors.queue(self.worker,"service","R")
+        send = Mock()
+        def refresh(_):
+            self.stop_run()
+            return Credential(10,"synthetic")
+        with self.assertRaisesRegex(Rejected,"^CONNECTOR_RUN_NOT_OPEN$"):
+            self.connectors.call(self.worker,permit,now=1,load=lambda _:Credential(0,"synthetic"),
+                                 refresh=refresh,send=send)
+        send.assert_not_called()
+
+    def test_connector_configuration_does_not_create_or_authorize_a_run(self):
+        owner = Principal("owner",frozenset({"connector.manage@run/missing"}))
+        worker = Principal("worker",frozenset({"connector.invoke.service@run/missing"}))
+        self.connectors.configure(owner,"service","missing","vault:unused")
+        with self.assertRaisesRegex(Rejected,"^CONNECTOR_RUN_NOT_OPEN$"):
+            self.connectors.queue(worker,"service","missing")
 
     def test_revocation_during_refresh_denies_send_and_later_worker(self):
         job = self.connectors.queue(self.worker, "service", "R")
