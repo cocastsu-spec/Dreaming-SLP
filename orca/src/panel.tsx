@@ -3,7 +3,7 @@ import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filte
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
-const pendingCreate = atom<{run: string, objective: string} | null>(null)
+const pendingCreate = atom<{run: string, objective: string,recovery:'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
 const budgetDraft = atom<{bot: string, epoch: number, raw: string} | null>(null)
@@ -416,15 +416,28 @@ export default function Panel() {
         }}>Stop Peer</Button> : null}
     </Stack>)}
     <Input label="Mục tiêu Run" value={read(goal)} onChange={v => { if (!read(pendingCreate) && !read(busy)) set(goal, v) }} />
-    {read(pendingCreate) ? <Text>Có một mục tiêu Run chưa xác nhận. Gửi lại sẽ không tạo Run thứ hai.</Text> : null}
+    {read(pendingCreate)?.recovery === 'SAME_STORE' ? <Text>Có mục tiêu chưa xác nhận. Gửi lại sẽ dùng đúng mã Run.</Text> : null}
+    {read(pendingCreate)?.recovery === 'UNKNOWN' ? <Text>Chưa kiểm tra được bản nháp Run. Tải lại trước khi gửi.</Text> : null}
+    {read(pendingCreate)?.recovery === 'REPLACED_STORE' ? <>
+      <Text>Bản nháp không gắn với kho hiện tại. Có thể đối chiếu Run nếu còn; nếu không, chỉ bỏ bản nháp.</Text>
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        const pending = read(pendingCreate)
+        if (!pending || pending.recovery !== 'REPLACED_STORE') return
+        const result = await plugin.request('dreaming.reconcileRunCreate',{run:pending.run})
+        if (result?.run !== pending.run || !['PRESENT','ABSENT'].includes(result.status)) throw new Error('UNVERIFIED_RUN')
+        set(pendingCreate, null)
+        set(runs, await plugin.request('dreaming.runs',{}))
+        set(status, result.status === 'PRESENT' ? 'Đã đối chiếu Run trong kho hiện tại.' : 'Đã bỏ bản nháp cũ. Không tạo Run.')
+      })}>Đối chiếu bản nháp Run</Button>
+    </> : null}
     <Row gap="sm">
-      <Button disabled={read(busy) || !read(goal).trim()} onPress={() => void act(async () => {
+      <Button disabled={read(busy) || (read(pendingCreate) !== null && read(pendingCreate)?.recovery !== 'SAME_STORE') || !read(goal).trim()} onPress={() => void act(async () => {
         let run: string
         try {
           run = await plugin.request('dreaming.create', {objective: read(goal)})
           set(runs, await plugin.request('dreaming.runs', {}))
           await selectRun(run)
-          await plugin.request('dreaming.ackCreate', {run})
+          if (await plugin.request('dreaming.ackCreate', {run}) !== true) throw new Error('UNVERIFIED_RUN')
         } catch (err) {
           const pending = await plugin.request('dreaming.pendingCreate', {})
           set(pendingCreate, pending)

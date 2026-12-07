@@ -360,3 +360,11 @@ confirmation must be reviewed again; it cannot stop the replacement store or
 a later state of the Run. Pending provider acknowledgement is not shown as
 stopped. The local tests exercise rotated-store readback and a neighboring Run;
 native stop delivery and installed GUI checks are still separate.
+
+Run Factory creation now reserves a single draft bound to the original database.
+A retry writes only to that database, even if the previous commit returned no
+reply. After a restore, an explicit reconciliation reads the original creation
+receipt and exact owner/goal/role fields: it can index a surviving Run, or drop
+an absent draft without creating anything. The local restore fixture verifies
+both outcomes, an unbound older draft and a conflict. It is not installed Orca
+evidence.

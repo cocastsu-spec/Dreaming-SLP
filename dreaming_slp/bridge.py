@@ -4,6 +4,7 @@ The embedding host chooses the principal from its authenticated context. The
 panel cannot select a principal, grants, process executable, or state path.
 """
 import argparse
+from hashlib import sha256
 import json
 import re
 from pathlib import Path
@@ -193,6 +194,40 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     if not stream.startswith("run/"):
         raise Rejected("VALIDATION")
     run_id = identifier(stream.removeprefix("run/"))
+    if action in {"RunStoreContext","OwnerCreateRun","RunCreationState"}:
+        store._authorize(principal,"CreateRun",stream)
+        if action == "RunStoreContext":
+            if body:
+                raise Rejected("VALIDATION")
+            with store.read_snapshot() as db:
+                return {"storeInstance":store.instance(db)}
+        fields = {"objective"} | ({"storeInstance"} if action=="OwnerCreateRun" else set())
+        objective = body.get("objective")
+        if set(body)!=fields or not isinstance(objective,str) or not objective.strip() or len(objective)>4096:
+            raise Rejected("VALIDATION")
+        payload = {"objective":objective,"lead":"lead-"+run_id,"supervisor":"supervisor-"+run_id}
+        if action == "OwnerCreateRun":
+            expected = body["storeInstance"]
+            if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{32}",expected):
+                raise Rejected("VALIDATION")
+            with store.transaction() as db:
+                if store.instance(db)!=expected:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
+                return Kernel(store).command(principal,run_id,"CreateRun",
+                    {"version":0,"generation":1,"key":run_id,"payload":payload},connection=db)
+        with store.read_snapshot() as db:
+            instance = store.instance(db)
+            row = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+            receipt = db.execute("SELECT fingerprint FROM receipts WHERE actor=? AND stream=? AND action='CreateRun' AND key=?",
+                                 (principal.subject,stream,run_id)).fetchone()
+            if row is not None or receipt is not None:
+                fingerprint = sha256(canonical({"targetGeneration":1,"payload":payload}).encode()).hexdigest()
+                state = json.loads(row["state"]) if row is not None else None
+                if (not state or state.get("createdBy")!=principal.subject or
+                        not receipt or receipt["fingerprint"]!=fingerprint or
+                        any(state.get(key)!=value for key,value in payload.items())):
+                    raise Rejected("RUN_INTENT_CONFLICT")
+            return {"run":run_id,"storeInstance":instance,"status":"PRESENT" if row is not None else "ABSENT"}
     if action in ORCA_LAUNCH_OPERATIONS:
         return _orca_launch(store,principal,run_id,action,body)
     if action == "InspectTaskSkillPins":
@@ -354,7 +389,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview","BotCreationState","BotCreate","InspectTaskSkillPins",*PROFILE_OPERATIONS}
+            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -372,6 +407,7 @@ def main():
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotRunOverview","BotCreationState","BotCreate"} else
+                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None
         response = {"ok": True, "result": result}

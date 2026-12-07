@@ -56,7 +56,8 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (!ID.test(run) || ![cfg.python, cfg.source, cfg.data].every(p => typeof p === 'string' && isAbsolute(p))) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
-  const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
+  const grants = {'CreateRun': 'CreateRun', 'OwnerCreateRun':'CreateRun', 'RunStoreContext':'CreateRun',
+    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
@@ -377,12 +378,18 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
   async function pendingCreate() {
     const row = await orca.storage.get(CREATE_KEY);
     if (row == null) return null;
-    if (!row || Object.keys(row).sort().join() !== 'objective,run' ||
-        typeof row.run !== 'string' || !ID.test(row.run) ||
+    if (!row || !['objective,run','objective,run,storeInstance'].includes(Object.keys(row).sort().join()) ||
+        (Object.hasOwn(row,'storeInstance') && !validStoreInstance(row.storeInstance)) || typeof row.run !== 'string' || !ID.test(row.run) ||
         typeof row.objective !== 'string' || !row.objective.trim() || row.objective.length > 4096) {
       throw new Error('INVALID_RUN_INTENT');
     }
     return row;
+  }
+  async function runCreationProof(pending, signal) {
+    const proof = await bridge(cfg,pending.run,'RunCreationState',{objective:pending.objective},signal);
+    if (proof?.run !== pending.run || !validStoreInstance(proof.storeInstance) ||
+        !['PRESENT','ABSENT'].includes(proof.status)) throw new Error('UNVERIFIED_RUN');
+    return proof;
   }
   const taskIntentKey = run => 'portable.task-submit.v2.' + run;
   async function ownerStoreSnapshot(run, purpose, signal) {
@@ -618,7 +625,11 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     orca.panels.handle('dreaming.pendingCreate', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).length) throw new Error('VALIDATION');
-      return pendingCreate();
+      const pending = await pendingCreate();
+      if (!pending) return null;
+      const {storeInstance,...draft} = pending;
+      const proof = await runCreationProof(pending,ctx.signal).catch(() => null);
+      return {...draft,recovery:!proof ? 'UNKNOWN' : storeInstance === proof.storeInstance ? 'SAME_STORE' : 'REPLACED_STORE'};
     })),
     orca.panels.handle('dreaming.create', (input, ctx) => serialize(async () => {
       checkContext(ctx);
@@ -629,13 +640,21 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       if (pending && pending.objective !== input.objective) throw new Error('RUN_INTENT_PENDING');
       if (!pending) {
         if (current.length >= 500) throw new Error('CAPACITY');
-        pending = {run: randomUUID(), objective: input.objective};
-        await orca.storage.set(CREATE_KEY, pending);
+        const run = randomUUID();
+        const scope = await bridge(cfg,run,'RunStoreContext',{},ctx.signal);
+        if (!validStoreInstance(scope?.storeInstance)) throw new Error('UNVERIFIED_RUN');
+        checkContext(ctx);
+        pending = {run,objective:input.objective,storeInstance:scope.storeInstance};
+        await orca.storage.set(CREATE_KEY,pending);
       }
-      const {run, objective} = pending;
-      if (!current.includes(run)) await orca.storage.set(KEY, [...current, run]);
-      await bridge(cfg, run, 'CreateRun', {key: run, version: 0, generation: 1,
-        payload: {lead: 'lead-' + run, supervisor: 'supervisor-' + run, objective}}, ctx.signal);
+      const {run,objective,storeInstance} = pending;
+      if (!validStoreInstance(storeInstance)) throw new Error('RUN_INTENT_STORE_CHANGED');
+      if (!current.includes(run) && current.length >= 500) throw new Error('CAPACITY');
+      const receipt = await bridge(cfg,run,'OwnerCreateRun',{objective,storeInstance},ctx.signal);
+      if (receipt?.stream !== 'run/'+run || receipt.sequence !== 1 || receipt.generation !== 1)
+        throw new Error('UNVERIFIED_RUN');
+      checkContext(ctx);
+      if (!current.includes(run)) await orca.storage.set(KEY,[...current,run]);
       return run;
     })),
     orca.panels.handle('dreaming.ackCreate', (input, ctx) => serialize(async () => {
@@ -645,11 +664,28 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       }
       const pending = await pendingCreate();
       if (!pending || pending.run !== input.run || !(await list()).includes(pending.run)) return false;
-      const snapshot = await bridge(cfg, pending.run, 'OwnerSnapshot', {}, ctx.signal);
-      if (snapshot.stream !== 'run/' + pending.run || snapshot.state?.objective !== pending.objective ||
-          snapshot.state?.lead !== 'lead-' + pending.run) throw new Error('UNVERIFIED_RUN');
-      await orca.storage.set(CREATE_KEY, null);
+      const proof = await runCreationProof(pending,ctx.signal);
+      if (proof.storeInstance !== pending.storeInstance) throw new Error('RUN_INTENT_STORE_CHANGED');
+      if (proof.status !== 'PRESENT') throw new Error('UNVERIFIED_RUN');
+      checkContext(ctx);
+      await orca.storage.set(CREATE_KEY,null);
       return true;
+    })),
+    orca.panels.handle('dreaming.reconcileRunCreate', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      const pending = await pendingCreate();
+      if (!input || Object.keys(input).join() !== 'run' || !pending || input.run !== pending.run)
+        throw new Error('SCOPE_DENIED');
+      const proof = await runCreationProof(pending,ctx.signal);
+      if (proof.storeInstance === pending.storeInstance) throw new Error('RUN_INTENT_SAME_STORE');
+      const ids = await list();
+      checkContext(ctx);
+      if (proof.status === 'PRESENT' && !ids.includes(pending.run)) {
+        if (ids.length >= 500) throw new Error('CAPACITY');
+        await orca.storage.set(KEY,[...ids,pending.run]);
+      }
+      await orca.storage.set(CREATE_KEY,null);
+      return {run:pending.run,status:proof.status};
     })),
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
       checkContext(ctx);

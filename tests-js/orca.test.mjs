@@ -188,9 +188,10 @@ test('a lost creation reply and worker restart reserve and replay the exact Run 
   };
   const payload={objective:'Mục tiêu chưa nhận xác nhận'};
   await assert.rejects(boot(true)('create',payload),/SIMULATED_INDEX_WRITE_FAILURE/);
-  assert.deepEqual(await readdir(data),[]);
   const reserved=await boot()('pendingCreate',{});
-  assert.equal(await boot()('create',payload),reserved.run); // Simulate loss of the reply after commit.
+  assert.equal(reserved.recovery,'SAME_STORE');
+  assert.deepEqual(await boot()('runs',{}),[]);
+  assert.equal(await boot()('create',payload),reserved.run); // Restore the index from the exact commit.
   const restarted=boot();
   const intent=await restarted('pendingCreate',{});
   assert.deepEqual(intent,reserved);
@@ -202,6 +203,59 @@ test('a lost creation reply and worker restart reserve and replay the exact Run 
   assert.deepEqual((await restarted('events',{run:intent.run,after:0})).map(event=>event.type),['CreateRun']);
   assert.equal(await restarted('ackCreate',{run:intent.run}),true);
   assert.equal(await restarted('pendingCreate',{}),null);
+});
+
+test('Run Factory reconciles surviving creation read-only and does not replay into a restored store', async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'Dreaming SLP phục hồi Run-')));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const [data,backups,absent,present]=['gốc','sao lưu','không còn','còn Run'].map(label=>join(root,label));
+  await Promise.all([data,backups,absent,present].map(dir=>mkdir(dir)));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const storage=new Map(), ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  let failIndex=false;
+  const boot=directory=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+      get:key=>storage.get(key),set:(key,value)=>{
+        if (failIndex && key==='portable.runs.v1') throw new Error('INDEX_WRITE_FAILURE');
+        storage.set(key,value);
+      }}},{python,data:directory,source:process.cwd()});
+    return (key,input)=>routes.get('dreaming.'+key)(input,ctx);
+  };
+  const checkpoint=(...args)=>execFileSync(python,['-B','-m','dreaming_slp.checkpoint_admin',
+    '--data',data,'--backups',backups,...args],{encoding:'utf8',timeout:10000});
+  const call=boot(data);
+  const neighbor=await call('create',{objective:'Run khác'});
+  await call('ackCreate',{run:neighbor});
+  checkpoint('capture','before');
+  const draft={objective:'Không tạo lại Run'};
+  failIndex=true;
+  await assert.rejects(call('create',draft),/INDEX_WRITE_FAILURE/);
+  failIndex=false;
+  const pending=structuredClone(storage.get('portable.run-create.v1')), run=pending.run;
+  checkpoint('capture','after');
+  checkpoint('restore','before','--destination-data',absent);
+  checkpoint('restore','after','--destination-data',present);
+  const clean=boot(absent), recovered=boot(present);
+  for (const restored of [clean,recovered]) {
+    assert.equal((await restored('pendingCreate',{})).recovery,'REPLACED_STORE');
+    assert.deepEqual(await restored('runs',{}),[neighbor]);
+    await assert.rejects(restored('create',draft),/STORE_INSTANCE_CHANGED/);
+  }
+  assert.deepEqual(await clean('reconcileRunCreate',{run}),{run,status:'ABSENT'});
+  assert.equal(await clean('pendingCreate',{}),null);
+  const state = await bridge({python,data:absent,source:process.cwd()},run,'RunCreationState',draft);
+  assert.equal(state.status,'ABSENT');
+  storage.set('portable.run-create.v1',{...pending,objective:'Mục tiêu không khớp'});
+  await assert.rejects(recovered('reconcileRunCreate',{run}),/RUN_INTENT_CONFLICT/);
+  assert.deepEqual(await recovered('runs',{}),[neighbor]);
+  storage.set('portable.run-create.v1',{...draft,run}); // Legacy unbound journal.
+  await assert.rejects(recovered('create',draft),/RUN_INTENT_STORE_CHANGED/);
+  assert.deepEqual(await recovered('reconcileRunCreate',{run}),{run,status:'PRESENT'});
+  assert.deepEqual(await recovered('runs',{}),[neighbor,run]);
+  assert.deepEqual((await recovered('events',{run,after:0})).map(event=>event.type),['CreateRun']);
+  assert.equal(await recovered('pendingCreate',{}),null);
 });
 
 test('health rejects an incompatible bridge even when all configured paths exist', async t => {
