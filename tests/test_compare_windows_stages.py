@@ -9,11 +9,12 @@ class WindowsStageComparison(unittest.TestCase):
 
     def receipt(self, mode):
         return {
-            "schemaVersion":1,"platform":"Windows","candidate":self.commit,
+            "schemaVersion":2,"platform":"Windows","candidate":self.commit,
             "classification":"STAGING_ONLY","outcome":"STAGING_TESTS_PASS",
             "nativeGui":"NOT_RUN","provider":"NOT_RUN","cleanOrcaInstall":"NOT_RUN",
             "sourceArchiveGitBlobs":"MATCHED","extractedGitBlobs":"MATCHED",
             "stageCleanup":"REMOVED","scratchRootMode":mode,"sourceArchiveFiles":150,
+            "scratchRootLeafHasSpace":mode=="EXPLICIT","scratchRootLeafHasNonAscii":mode=="EXPLICIT",
             "pythonExitCode":0,"pythonTests":499,"pythonTestsSkipped":0,
             "nodeExitCode":0,"nodeTestFiles":8,"nodeTests":95,
             "package":{"packageInventorySha256":"b"*64,"orcaManifestSha256":"c"*64,
@@ -37,6 +38,20 @@ class WindowsStageComparison(unittest.TestCase):
                              ("nativeGui","PASS"),("path","private-path"),("nodeExitCode",False)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError,"^STAGE_RECEIPT_INVALID$"):
                 compare(self.receipt("DEFAULT"),{**original,field:value},self.commit)
+
+    def test_explicit_path_must_observe_both_features_and_report_neither_path(self):
+        short, explicit = self.receipt("DEFAULT"), self.receipt("EXPLICIT")
+        for field in ("scratchRootLeafHasSpace","scratchRootLeafHasNonAscii"):
+            for value in (False, 1, None):
+                with self.subTest(field=field,value=value), self.assertRaisesRegex(ValueError,"^STAGE_PATH_FEATURES_INVALID$"):
+                    compare(short,{**explicit,field:value},self.commit)
+        # The system temp root may itself contain both features.
+        result = compare({**short,"scratchRootLeafHasSpace":True,"scratchRootLeafHasNonAscii":True},
+                         explicit,self.commit)
+        self.assertIs(result["explicitRootLeafHasSpace"],True)
+        self.assertIs(result["explicitRootLeafHasNonAscii"],True)
+        self.assertEqual(result["hostAuthenticity"],"NOT_ASSESSED")
+        self.assertNotIn("scratchRootLeaf",result)
 
     def test_package_and_count_drift_fail_even_if_each_run_passed(self):
         for group,key,new_value in (("package","packageInventorySha256","d"*64),

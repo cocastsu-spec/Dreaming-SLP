@@ -135,7 +135,7 @@ function Confirm-Manifest([string]$Root) {
 }
 
 $receipt = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     platform = $(if ([OperatingSystem]::IsWindows()) { 'Windows' } else { 'UnsupportedHost' })
     classification = 'STAGING_ONLY'
     candidate = $null
@@ -154,6 +154,8 @@ $receipt = [ordered]@{
     provider = 'NOT_RUN'
     cleanOrcaInstall = 'NOT_RUN'
     scratchRootMode = 'NOT_RUN'
+    scratchRootLeafHasSpace = $null
+    scratchRootLeafHasNonAscii = $null
     stageCleanup = 'NOT_APPLICABLE'
     outcome = 'FAIL'
 }
@@ -222,6 +224,10 @@ try {
         Assert-PlainDirectory $ancestor.FullName
     }
     $receipt.scratchRootMode = $(if ($PSBoundParameters.ContainsKey('ScratchRoot')) { 'EXPLICIT' } else { 'DEFAULT' })
+    # Only coarse characteristics of the normalized final component are reported.
+    $scratchRootLeaf = [IO.DirectoryInfo]::new($tempRoot).Name
+    $receipt.scratchRootLeafHasSpace = $scratchRootLeaf.Contains(' ')
+    $receipt.scratchRootLeafHasNonAscii = $scratchRootLeaf -cmatch '[^\x00-\x7F]'
     $leaf = Join-Path $tempRoot ('dslp-' + [Guid]::NewGuid().ToString('N'))
     if (Test-Path -LiteralPath $leaf) { throw 'Scratch location already exists.' }
     New-Item -ItemType Directory -Path $leaf | Out-Null

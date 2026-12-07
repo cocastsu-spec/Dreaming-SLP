@@ -12,19 +12,23 @@ _MAX = 8192
 
 
 def _receipt(row, candidate, path_mode):
-    constants = {"schemaVersion":1, "candidate":candidate, "platform":"Windows",
+    constants = {"schemaVersion":2, "candidate":candidate, "platform":"Windows",
                  "classification":"STAGING_ONLY", "outcome":"STAGING_TESTS_PASS",
                  "nativeGui":"NOT_RUN", "provider":"NOT_RUN", "cleanOrcaInstall":"NOT_RUN",
                  "sourceArchiveGitBlobs":"MATCHED", "extractedGitBlobs":"MATCHED",
                  "stageCleanup":"REMOVED", "scratchRootMode":path_mode,
                  "pythonExitCode":0, "nodeExitCode":0}
     counts = ("sourceArchiveFiles","pythonTests","pythonTestsSkipped","nodeTestFiles","nodeTests")
-    if (not isinstance(row,dict) or set(row) != set(constants) | set(counts) | {"evidence","package"}
+    leaf_flags = ("scratchRootLeafHasSpace","scratchRootLeafHasNonAscii")
+    if (not isinstance(row,dict) or set(row) != set(constants) | set(counts) | set(leaf_flags) | {"evidence","package"}
             or any(type(row[k]) is not type(v) or row[k] != v for k,v in constants.items())
             or any(type(row[k]) is not int or not 0 <= row[k] <= 1_000_000 for k in counts)
             or row["sourceArchiveFiles"] < 2 or row["pythonTests"] <= row["pythonTestsSkipped"]
             or not 1 <= row["nodeTestFiles"] <= row["nodeTests"]):
         raise ValueError("STAGE_RECEIPT_INVALID")
+    if (any(type(row[k]) is not bool for k in leaf_flags) or
+            (path_mode == "EXPLICIT" and not all(row[k] for k in leaf_flags))):
+        raise ValueError("STAGE_PATH_FEATURES_INVALID")
     expected = dict.fromkeys(("cleanSource","sourceArchive","extractedSource","packageStage",
                               "manifestAndFiles","packagedBridge","pythonSuite","nodeSuite"),"PASS")
     if row["evidence"] != {**expected,"orcaOfflineValidate":"NOT_RUN"}:
@@ -47,8 +51,10 @@ def compare(default, unicode, candidate):
     a, b = _receipt(default,candidate,"DEFAULT"), _receipt(unicode,candidate,"EXPLICIT")
     if a != b:
         raise ValueError("STAGE_PATH_PARITY_MISMATCH")
-    return {"schemaVersion":1,"classification":"WINDOWS_STAGING_PATH_COMPARISON_ONLY","candidate":candidate,
-            "scratchRootModes":["DEFAULT","EXPLICIT"],"samePackageAndTestCounts":True,**a,
+    return {"schemaVersion":2,"classification":"WINDOWS_STAGING_PATH_COMPARISON_ONLY","candidate":candidate,
+            "scratchRootModes":["DEFAULT","EXPLICIT"],"explicitRootLeafHasSpace":True,
+            "explicitRootLeafHasNonAscii":True,"hostAuthenticity":"NOT_ASSESSED",
+            "samePackageAndTestCounts":True,**a,
             "nativeGui":"NOT_RUN","provider":"NOT_RUN","cleanOrcaInstall":"NOT_RUN"}
 
 

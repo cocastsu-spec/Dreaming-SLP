@@ -40,7 +40,7 @@ What is actually exercised:
 
 Expected successful top-level outcome: `STAGING_TESTS_PASS` with classification `STAGING_ONLY`, `nativeGui=NOT_RUN`, `provider=NOT_RUN` and `cleanOrcaInstall=NOT_RUN`. Unknown states are never inferred from a manifest checksum or a passed fixture.
 
-Windows CI compares the default and spaces/Unicode scratch runs for the same Git SHA, package digests and test counts. It saves a sanitized parity receipt. This does not certify a native install or the absolute scratch path on any other computer.
+Windows CI compares the default and spaces/Unicode scratch runs for the same Git SHA, package digests and test counts. The comparator requires both features in the normalized explicit root’s final directory name, not just an explicit argument. It saves only path characteristics, not the name or full path. The default Windows temp directory may also have these features. This comparison does not authenticate its inputs or certify a native install.
 
 If the test machine already has the exact trusted Orca version, add `-Orca 'C:\path\to\Orca\resources\bin\orca.exe' -OrcaSha256 '<reference-cli-sha256>'` to the wrapper command. The path must be explicit and absolute; the wrapper never looks up Orca on PATH. It runs only the official offline `plugin validate` command against a fresh copy of the validated staged bytes. It does not run `plugin check`, install the plugin, or open the desktop. The receipt records `orcaOfflineValidate=PASS` and `package.canonicalStageSha256` on success. If the flag is absent the gate stays `NOT_RUN`; if it is requested and fails the wrapper exits nonzero. None of these outcomes changes an installed acceptance verdict.
 
