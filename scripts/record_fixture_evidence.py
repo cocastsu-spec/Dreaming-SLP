@@ -34,8 +34,12 @@ DOMAIN = {
     "test_skills.py": ("M11-T01","M11-T02","M11-T03","M11-T04"),
     "test_automation.py": ("M12-T01","M12-T02","M12-T03","M12-T04","M12-T05"),
     "test_crash_boundary.py": ("E07","M13-T01"),
+    # Real local worker restarts and stores, with a synthetic receiver only.
+    # Store-incarnation fencing is not a native provider recovery/lease proof.
+    "test_recovery_process.py": ("M13-T02","M13-T03","M13-T04"),
     "test_checkpoints.py": ("M13-T05",),
-    "test_evaluation.py": ("M14-T01","M14-T02","M14-T03","M14-T04","M14-T05"),
+    "test_evaluation.py": ("M14-T01","M14-T02","M14-T03","M14-T05"),
+    "test_telemetry_stop_load.py": ("M14-T04",),
     "test_plugins.py": ("P01","P03","P05"),
     "test_acp.py": ("G01",),
     "test_a2a.py": ("G02",),

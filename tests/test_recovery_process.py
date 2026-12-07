@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 
+from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch
 from dreaming_slp.effects import Claim, Effects
 from dreaming_slp.kernel import Kernel
@@ -96,6 +97,44 @@ temp.replace(root / "revision.json")
 # Simulate interruption mid-task before the Peer can submit handback.
 while True:
     time.sleep(1)
+"""
+
+
+_RESTORE_CHILD = r"""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3, sys, time
+
+from dreaming_slp.dispatch import Dispatcher, NativeLaunch
+from dreaming_slp.store import Principal, Rejected, Store
+
+root, name, instance = sys.argv[1:]
+root = Path(root)
+(root / (name + ".ready")).touch()
+deadline = time.monotonic() + 20
+while not (root / (name + ".go")).exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("fixture barrier")
+    time.sleep(0.01)
+
+actor = Principal(name, frozenset({"dispatch@run/restore", "ConfirmNativeBinding@run/restore"}))
+
+def receiver(request):
+    # Independent durable target deliberately permits duplicates.
+    with closing(sqlite3.connect(root / "receiver.sqlite")) as db, db:
+        db.execute("INSERT INTO received VALUES (?)", (request["effectId"],))
+    return NativeLaunch(request["effectId"], request["peer"], request["worktree"],
+                        "codex", "fixture-thread", True)
+
+try:
+    store = Store(root / "restored.sqlite", initialize=False, expected_instance=instance)
+    result = Dispatcher(store).launch_once(actor, "restore", receiver)
+except Rejected as exc:
+    result = {"status": str(exc)}
+temp = root / (name + ".tmp")
+temp.write_text(json.dumps(result), encoding="utf-8")
+temp.replace(root / (name + ".json"))
 """
 
 
@@ -293,3 +332,62 @@ class RecoveryProcessTests(unittest.TestCase):
         self.assertEqual([(item["attempt"], item["digest"], item["review"]["findings"])
                           for item in task["history"]],
                          [(1, first_digest, ["correct-value"]), (2, revised_digest, [])])
+
+    def test_stale_recovery_worker_cannot_send_into_restored_database(self):
+        run = "restore"
+        copied_effect = self.allocate(run)
+        supervisor = Principal("super", frozenset({"read@run/restore"}))
+        archivist = Principal("archivist", frozenset({
+            "checkpoint.capture@system", "checkpoint.restore@system", "memory.backup@system",
+        }))
+        source = self.store
+        old_instance = source.snapshot(supervisor, "run/restore", include_instance=True)["storeInstance"]
+        checkpoints = Checkpoints(source, self.root / "backups")
+        checkpoints.capture(archivist, "before-switch")
+
+        def worker(name, instance):
+            proc = subprocess.Popen([sys.executable, "-B", "-c", _RESTORE_CHILD, str(self.root),
+                                     name, instance], cwd=Path(__file__).resolve().parent.parent,
+                                    stdin=subprocess.DEVNULL)
+            self.addCleanup(self.reap, proc)
+            self.wait_for_file(proc, self.root / (name + ".ready"))
+            return proc
+
+        stale = worker("old-worker", old_instance)
+        old_host = Principal("old-worker", frozenset({"dispatch@run/restore"}))
+        original_claim = Effects(source).claim(old_host, "run/restore")
+        self.assertEqual(original_claim.effect_id, copied_effect)
+        destination = self.root / "restored.sqlite"
+        report = checkpoints.restore(archivist, "before-switch", destination=destination)
+        self.assertEqual(report["effectsNeedingReview"], 1)
+        self.store = Store(destination)
+        new_instance = self.store.snapshot(supervisor, "run/restore",
+                                           include_instance=True)["storeInstance"]
+        self.assertNotEqual(old_instance, new_instance)
+        with self.assertRaisesRegex(Rejected, "^STORE_INSTANCE_CHANGED$"):
+            Effects(self.store).confirm(old_host, original_claim, "applied", expected_instance=old_instance)
+
+        # Only a freshly authorized, unrelated Task may dispatch after restore.
+        self.command(run, "lead", "AddTask", 3, dict(taskId="fresh", criteria=["check"],
+            contract={"goal": "fixture", "scope": "local", "output": "receipt"}))
+        fresh = self.command(run, "lead", "Assign", 4, dict(taskId="fresh", peer="fresh-peer",
+                             reviewer="review", worktree="fresh-worktree"))["effectId"]
+        contenders = [(name, worker(name, new_instance)) for name in ("new-a", "new-b")]
+        # The stale worker wakes while the new Task is dispatchable, not after it was consumed.
+        (self.root / "old-worker.go").touch()
+        self.assertEqual(self.checkpoint(stale, "old-worker"), {"status": "STORE_INSTANCE_CHANGED"})
+        self.assertEqual(stale.wait(timeout=10), 0)
+        self.assertEqual(self.external_count(fresh), 0)
+
+        for name, _ in contenders:
+            (self.root / (name + ".go")).touch()
+        results = [self.checkpoint(proc, name) for name, proc in contenders]
+        self.assertEqual(sorted(r["status"] for r in results), ["applied", "idle"])
+        self.assertEqual([r["effectId"] for r in results if r["status"] == "applied"], [fresh])
+        self.assertEqual([proc.wait(timeout=10) for _, proc in contenders], [0, 0])
+        self.assertEqual(self.external_count(fresh), 1)
+        self.assertEqual(self.external_count(copied_effect), 0)
+        self.assertEqual(source.snapshot(supervisor, "run/restore")["sequence"], 3)
+        with self.store.read_snapshot() as db:
+            self.assertEqual(dict(db.execute("SELECT id,state FROM effects")),
+                             {copied_effect: "uncertain", fresh: "applied"})
