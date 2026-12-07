@@ -41,8 +41,9 @@ class QuotaReceipt:
 
     def observation(self, *, models, priority, excluded=False):
         earliest_reset = min((w.reset_at for w in self.windows if w.reset_at is not None), default=None)
+        complete = {w.name for w in self.windows} == {"hourly","weekly"}
         return Observation(self.alias, "codex", frozenset(models), priority,
-                           self.allowance if self.state == "available" else None,
+                           self.allowance if self.state == "available" and complete else None,
                            self.observed_at, excluded=excluded, refresh_at=earliest_reset)
 
     def summary(self, *, now, maximum_age=120):
@@ -55,6 +56,8 @@ class QuotaReceipt:
             state = "freshness_unknown" if age is None else "stale" if age > maximum_age else "available"
             if state == "available" and any(w.reset_at is not None and now >= w.reset_at for w in self.windows):
                 state = "refresh_required"
+            elif state == "available" and {w.name for w in self.windows} != {"hourly","weekly"}:
+                state = "partial"
         return {"alias":self.alias,"source":"cockpit","state":state,"observedAt":self.observed_at,
                 "ageSeconds":age,"windows":[{"name":w.name,"remainingPercent":w.remaining_percent,"resetAt":w.reset_at}
                                            for w in self.windows],

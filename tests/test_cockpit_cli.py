@@ -48,9 +48,10 @@ class CockpitCLITest(unittest.TestCase):
     def test_exact_cached_snapshot_reaches_persistent_human_overview(self):
         rc, body = self.read(stdin=self.private.encode() + b"\r\n")
         self.assertEqual((rc, body["ok"]),(0, True))
+        self.assertEqual((body["result"]["state"],body["result"]["needsRefresh"]),("partial",True))
         self.assertEqual(self.read()[0], 0)
         self.assertEqual(len(self.overview()), 1)
-        self.assertEqual(self.overview()[0]["observedAt"], self.at)
+        self.assertEqual((self.overview()[0]["observedAt"],self.overview()[0]["state"]),(self.at,"partial"))
         self.assertEqual(self.overview()[0]["windows"][0]["remainingPercent"], 35)
         self.assertNotIn(self.private.encode(), self.db.read_bytes())
 

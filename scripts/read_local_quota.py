@@ -39,7 +39,9 @@ def main():
         result = receipt.summary(now=now)
         writer = Principal("cockpit-quota-cli", frozenset({"quota.write@quota/human"}))
         cache = QuotaCache(Store(db_path))
-        if result["state"] != "available":
+        # One validated window can be recorded, but neither the panel nor
+        # account policy should treat it as a complete observation.
+        if result["state"] not in {"available", "partial"}:
             cache.record_check_failure(writer,"human",alias=args.alias,account_id=account_ref,
                                        started_ns=started_ns,state=result["state"])
             print(json.dumps({"ok":False, "result":result}))

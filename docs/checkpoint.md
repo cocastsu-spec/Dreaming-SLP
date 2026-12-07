@@ -437,3 +437,5 @@ Paseo send refreshes the exact workspace before reading the agent's current nati
 An account migration's read-only reconciliation proof is pinned to the database and exact fenced request seen before consulting the adapter. A late result after restore cannot clear the new database's fence, even at equal Run/attempt IDs. This is a local fixture, not live account migration proof.
 
 Bot history and its schedule summaries now use one committed, read-only SQLite snapshot. A scheduler write already in progress does not force the Orca history view to acquire a writer lock. An uninitialized scheduler stays uninitialized on read; an incomplete schedule schema is reported instead of being silently repaired.
+
+Quota is labeled incomplete when only one fresh window is known. The observed number and time remain visible, but neither a direct receipt nor the cache planner can select that account until both windows are confirmed. No login, provider request, refresh or switching is performed by this read.

@@ -126,6 +126,32 @@ class CockpitTests(unittest.TestCase):
                 self.assertEqual([window.name for window in receipt.windows],names)
                 self.assertEqual(receipt.allowance,hourly if hourly is not None else weekly)
 
+    def test_fresh_partial_window_is_visible_but_cannot_make_an_account_eligible(self):
+        with tempfile.TemporaryDirectory() as path:
+            cache = QuotaCache(Store(Path(path)/"quota.sqlite"))
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            viewer = Principal("human",frozenset({"quota.read@quota/human","quota.plan@quota/human"}))
+            candidate = CockpitCandidate("work","private-account",frozenset({"model"}),1,True)
+            partial = parse_quota(payload(hourly=65,weekly=None),alias="work",expected_account_id="private-account")
+
+            direct = select([partial.observation(models=["model"],priority=1)],provider="codex",
+                            model="model",now=101,maximum_age=120)
+            self.assertIsNone(direct.account)
+            self.assertEqual(direct.reasons,(("work","ALLOWANCE_UNKNOWN"),))
+            cache.record(writer,"human",partial,now=101,started_ns=1)
+            row, = cache.overview(viewer,"human",now=101)
+            self.assertEqual((row["state"],row["needsRefresh"],row["observedAt"]),("partial",True,100))
+            self.assertEqual(row["windows"],[{"name":"hourly","remainingPercent":65,"resetAt":110}])
+            self.assertEqual(cache.overview(viewer,"human",now=110)[0]["state"],"refresh_required")
+            self.assertIsNone(cache.preview_selection(viewer,"human",[candidate],model="model",now=101).account)
+
+            complete = parse_quota(payload(hourly=60,weekly=50,captured=102),alias="work",
+                                   expected_account_id="private-account")
+            cache.record(writer,"human",complete,now=102,started_ns=2)
+            row, = cache.overview(viewer,"human",now=103)
+            self.assertEqual((row["state"],row["needsRefresh"],row["observedAt"]),("available",False,102))
+            self.assertEqual(cache.preview_selection(viewer,"human",[candidate],model="model",now=103).account,"work")
+
     def test_legacy_internal_storage_shape_does_not_make_account_eligible(self):
         raw=json.loads(payload())
         raw["quota"]["data"]={"hourly_percentage":100,"weekly_percentage":100}

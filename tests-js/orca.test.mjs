@@ -46,12 +46,19 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
         "data":{"hourly":{"remainingPercent":0},"weekly":{"remainingPercent":40}}}}).encode()
     receipt=parse_quota(raw,alias=alias,expected_account_id="fixture-private-id")
     cache.record(actor,viewer,receipt,now=now)
+actor=Principal('quota-host',frozenset({'quota.write@quota/human'}))
+raw=json.dumps({"platform":"codex","accountId":"second-private-id","quota":{"status":"available",
+    "updatedAt":now,"data":{"hourly":{"remainingPercent":65}}}}).encode()
+cache.record(actor,'human',parse_quota(raw,alias='partial',expected_account_id='second-private-id'),now=now)
 `,data],{timeout:10000});
   const quota=await call('quotaOverview',{});
-  assert.deepEqual(quota.map(row=>[row.alias,row.state]),[['allowed','stale']]);
+  assert.deepEqual(quota.map(row=>[row.alias,row.state]),[['allowed','stale'],['partial','partial']]);
+  assert.deepEqual(quota[1].windows,[{name:'hourly',remainingPercent:65,resetAt:null}]);
+  assert.equal(quota[1].needsRefresh,true);
   assert.equal(quota[0].windows[0].remainingPercent,0);
   assert.ok(quota[0].ageSeconds>=600);
   assert.ok(!JSON.stringify(quota).includes('fixture-private-id'));
+  assert.ok(!JSON.stringify(quota).includes('second-private-id'));
   assert.deepEqual(await call('providerProbe',{provider:'codex'}),{provider:'codex',transport:'unconfigured'});
   const providers = await call('providerDiagnostics',{});
   assert.deepEqual(providers.profiles.map(p=>p.provider),['codex','claude','gemini','pi','omp','acp']);

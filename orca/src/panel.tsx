@@ -646,6 +646,7 @@ function renderQuota() {
     {rows && !rows.length ? <Text>Chưa có quan sát quota.</Text> : null}
     {rows?.map(row => <Stack key={row.alias} gap="sm">
       <Text>{row.alias} · Cockpit · {row.state === 'available' ? 'Có quan sát' :
+        row.state === 'partial' ? 'Thiếu cửa sổ quota, chưa thể chọn tài khoản' :
         row.state === 'stale' ? 'Dữ liệu đã cũ' : row.state === 'account_unverified' ?
           'Chưa xác minh lại tài khoản cho dữ liệu đã lưu' : row.state === 'refresh_required' ?
           'Đã đến mốc cần đọc lại nguồn quota' : 'Chưa rõ độ mới'}</Text>
