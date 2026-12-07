@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+from unicodedata import normalize
 
 
 class RunboxError(Exception):
@@ -115,14 +116,17 @@ def _check_change_index(work):
 
 
 def _portable_casing(paths):
+    # Keep original UTF-8 names, but reject ambiguous Unicode or case
+    # spellings, including aliases in directory prefixes.
     spellings = {}
     for path in paths:
         prefix = []
         for part in path.split("/"):
             prefix.append(part)
             name = "/".join(prefix)
-            if spellings.setdefault(name.casefold(), name) != name:
-                raise RunboxError("CASE_ALIAS")
+            previous = spellings.setdefault(normalize("NFC", name.casefold()), name)
+            if previous != name:
+                raise RunboxError("CASE_ALIAS" if previous.casefold() == name.casefold() else "UNICODE_ALIAS")
 
 
 def _plain_file(file_stat):

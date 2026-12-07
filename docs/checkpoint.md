@@ -418,3 +418,5 @@ The local runtime now classifies exact Peer Stop confirmations separately from l
 Run Stop and Peer Stop pin the original database at claim time. A restore detected before handoff or during registered target resolution blocks dispatch; an ACK arriving after restore cannot complete that claim in the replacement. This does not undo a native Stop already sent before the restore.
 
 Bot history pagination and the selected Run summary stay bound to the database shown in the Bot panel. The history and its schedule summaries must share that database identity. After restore, reopen Bot history before using its Run links or history cursor.
+
+Runbox snapshots and restores reject a mix of canonically equivalent Unicode spellings, including directory prefixes. Non-conflicting Vietnamese names keep their original spelling; the check never rewrites a filename.

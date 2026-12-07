@@ -735,6 +735,47 @@ with socket.socket() as listener:
             self.box.restore("alias", manifest)
         self.assertFalse((self.box.root / "alias").exists())
 
+    def test_restore_rejects_unicode_directory_alias_before_allocation(self):
+        from base64 import b64encode
+        from hashlib import sha256
+        from unicodedata import normalize
+
+        source = self.box.allocate("unicode-source",self.commit)
+        (source/"Chú thích").mkdir()
+        (source/"Chú thích"/"Tệp.txt").write_bytes(b"kept")
+        manifest = self.box.snapshot("unicode-source")
+        leaf = normalize("NFD","Chú thích")+"/Other.txt"
+        manifest["entries"].append({"path":leaf,"data":b64encode(b"extra").decode("ascii"),
+                                    "sha256":sha256(b"extra").hexdigest(),"executable":False})
+        self.assertNotEqual(leaf.split("/")[0],"Chú thích")
+        with self.assertRaisesRegex(RunboxError,"^UNICODE_ALIAS$"):
+            self.box.restore("ambiguous",manifest)
+        self.assertFalse((self.box.root/"ambiguous").exists())
+        manifest["entries"].pop()
+        restored = self.box.restore("unicode-exact",manifest)
+        self.assertEqual((restored/"Chú thích"/"Tệp.txt").read_bytes(),b"kept")
+
+    def test_snapshot_rejects_unicode_alias_before_reading_checkout_files(self):
+        from unicodedata import normalize
+
+        work = self.box.allocate("unicode-ambiguous",self.commit)
+        composed = "Việt.txt"
+        decomposed = normalize("NFD",composed)
+        (work/composed).write_bytes(b"one")
+        try:
+            with (work/decomposed).open("xb") as file:
+                file.write(b"two")
+        except FileExistsError:
+            self.skipTest("Filesystem already prevents equivalent Unicode spellings")
+        saved_open = Path.open
+        def forbid_checkout(path,*args,**kwargs):
+            if path.is_relative_to(work):
+                raise AssertionError("unexpected checkout read")
+            return saved_open(path,*args,**kwargs)
+        with patch.object(Path,"open",forbid_checkout):
+            with self.assertRaisesRegex(RunboxError,"^UNICODE_ALIAS$"):
+                self.box.snapshot("unicode-ambiguous")
+
     def test_snapshot_refuses_known_credential_files_before_opening_checkout_bytes(self):
         work = self.box.allocate("credential-test", self.commit)
         for name in (".env", "config/.ENV.Local", "nested/.AWS/credentials", ".codex/auth.json", "test.p12"):
