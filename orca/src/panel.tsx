@@ -9,7 +9,7 @@ const botBudget = atom('1')
 const budgetDraft = atom<{bot: string, epoch: number, raw: string} | null>(null)
 const pendingBot = atom<{bot: string, objective: string, budget: number, recovery: 'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
 const bots = atom<string[]>([])
-type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
+type ScheduleSummary = {triggerId: string, generation: number, storeInstance:string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null,
   pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
   activeRunCount?: number, activeRuns?: {run: string, phase: 'OPEN' | 'STOPPING'}[],
@@ -1075,13 +1075,20 @@ function renderBot() {
         <Text>Đợt bỏ qua gần nhất: {schedule.lastSkipped.count} mốc, tối đa 3 mốc gần nhất (UTC).</Text>
         {schedule.lastSkipped.latestInstants.map(instant => <Text key={instant}>{new Date(instant * 1000).toISOString()}</Text>)}
       </Stack> : null}
-      <Button disabled={read(busy)} onPress={() => void act(async () => {
+      <Button disabled={read(busy) || !schedule.storeInstance} onPress={() => void act(async () => {
+        if (read(selectedBot) !== bot || !schedule.storeInstance) return
         const enabled = schedule.status === 'PAUSED'
         try {
           const reply = await plugin.request('dreaming.botScheduleSetEnabled', {
-            bot: bot.botId, triggerId: schedule.triggerId, generation: schedule.generation, enabled,
+            bot: bot.botId, triggerId: schedule.triggerId, generation: schedule.generation, storeInstance: schedule.storeInstance, enabled,
           })
           if (reply.triggerId !== schedule.triggerId || reply.enabled !== enabled) throw new Error('UNVERIFIED_SCHEDULE')
+        } catch (error) {
+          if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+            set(status,'Kho lịch đã thay đổi. Chưa bật hoặc tạm dừng lịch.')
+            return
+          }
+          throw error
         } finally {
           set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
         }
@@ -1322,7 +1329,7 @@ function renderScheduleDraft(bot: string) {
         } catch (err) {
           if (!(err instanceof Error) || !err.message.includes('SCHEDULE_PREVIEW_CHANGED')) throw err
           set(schedulePreview,null)
-          set(status,'Mốc chạy hoặc chính sách Bot đã thay đổi. Hãy xem trước lịch lại.')
+          set(status,'Mốc chạy, chính sách Bot hoặc kho lịch đã thay đổi. Hãy xem trước lịch lại.')
           return
         }
         if (reply.triggerId !== confirmedDraft.input.triggerId || !['SAVED','ALREADY_SAVED'].includes(reply.status))

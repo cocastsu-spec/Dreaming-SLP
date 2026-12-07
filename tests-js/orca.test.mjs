@@ -140,11 +140,12 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   assert.equal(visible[0].activeRunCount,0);
   assert.deepEqual(visible[0].activeRuns,[]);
   assert.match(visible[0].next.local,/T12:30:00\+00:00$/);
-  const pause={bot:bot.botId,triggerId:'local-schedule',enabled:false,generation:visible[0].generation};
+  const pause={bot:bot.botId,triggerId:'local-schedule',enabled:false,generation:visible[0].generation,storeInstance:visible[0].storeInstance};
   for (const bad of [{...pause,bot:otherBot.botId},{...pause,triggerId:'foreign-schedule'},
     {...pause,triggerId:'secret-hook'},{...pause,triggerId:'missing'}]) {
     await assert.rejects(call('botScheduleSetEnabled',bad),/SCOPE_DENIED/);
   }
+  await assert.rejects(call('botScheduleSetEnabled',{...pause,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
   assert.equal((await call('botScheduleSetEnabled',pause)).generation,2);
   const paused = (await call('botHistory',{bot:bot.botId})).schedules[0];
   assert.equal(paused.status,'PAUSED');

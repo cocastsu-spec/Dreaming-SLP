@@ -1086,7 +1086,8 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     })),
     orca.panels.handle('dreaming.botScheduleSetEnabled', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,generation,triggerId' ||
+      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,generation,storeInstance,triggerId' ||
+          !validStoreInstance(input.storeInstance) ||
           typeof input.triggerId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.triggerId) ||
           typeof input.enabled !== 'boolean' || !Number.isSafeInteger(input.generation) || input.generation < 1 ||
           !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');

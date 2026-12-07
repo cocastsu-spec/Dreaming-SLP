@@ -123,7 +123,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         bots = Bots(store)
         if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
             history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
-            return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
+            return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()), include_instance=True)}
         if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryCorrect", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must
@@ -179,10 +179,14 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
             return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
-        if action == "BotScheduleSetEnabled" and set(body) == {"triggerId", "enabled", "generation"}:
+        if action == "BotScheduleSetEnabled":
+            instance = body.get("storeInstance")
+            if (set(body)!={"triggerId","enabled","generation","storeInstance"} or
+                    not isinstance(instance,str) or not re.fullmatch(r"[a-f0-9]{32}",instance)):
+                raise Rejected("VALIDATION")
             return Automation(store).set_bot_schedule_enabled(
                 principal, bot_id, body["triggerId"], body["enabled"], now=int(time.time()),
-                expected_generation=body["generation"])
+                expected_generation=body["generation"],expected_instance=instance)
         if action in {"BotSchedulePreview", "BotScheduleSave"}:
             fields = {"triggerId", "timezone", "hour", "minute", "missed"}
             saving = action == "BotScheduleSave"

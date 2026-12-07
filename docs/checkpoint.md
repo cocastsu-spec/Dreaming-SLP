@@ -376,3 +376,10 @@ check only observes the host-configured separate directories, Git repo root
 and existing HEAD. A verified layout is not a sandbox, free-capacity claim,
 allocation or workload test. Paths never leave the host, and readback uses the
 owner, store identity and current Run sequence.
+
+A local schedule preview is now bound to the database identity as well as the
+Bot, generation, rule, and next occurrences. After a restore, the old
+confirmation cannot save a new schedule even if all visible fields match.
+Pause/resume from Bot Factory also checks the store identity and exact trigger
+generation in the write transaction. A new preview or schedule read is required
+after restore; no stale UI action wakes a Run.

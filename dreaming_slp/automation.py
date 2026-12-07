@@ -492,7 +492,7 @@ class Automation:
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def bot_schedules(self, actor, bot, *, now):
+    def bot_schedules(self, actor, bot, *, now, include_instance=False):
         """Owner-only schedule summary; do not expose webhooks or secret references."""
         from .bots import Bots
 
@@ -518,6 +518,7 @@ class Automation:
                       ORDER BY instant DESC,event_key DESC LIMIT 3""",
                       (row["id"],row["generation"])).fetchall() for row in rows}
             active_runs = {row["id"]: Bots._active_schedule_runs(db,bot,row["id"]) for row in rows}
+            instance = self.store.instance(db) if include_instance else None
         result = []
         for row in rows:
             rule = Daily(**json.loads(row["rule"]))
@@ -532,7 +533,7 @@ class Automation:
             skipped = json.loads(row["last_skipped"]) if row["last_skipped"] else []
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
                            "timezone":rule.timezone,"missed":rule.missed,"next":future,
-                           **active_runs[row["id"]],
+                           **active_runs[row["id"]], **({"storeInstance":instance} if include_instance else {}),
                            "pendingCount":row["pending"],"claimedCount":row["claimed"],
                            "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None,
                            "recentSuppressions":[{"instant":item["instant"],
@@ -541,9 +542,9 @@ class Automation:
         return result
 
     @staticmethod
-    def _schedule_plan(actor, bot, epoch, trigger_id, schedule, now):
+    def _schedule_plan(actor, bot, epoch, trigger_id, schedule, now, instance):
         ticks = preview_schedule(schedule, now, count=3)
-        plan = sha256(canonical([actor.subject, bot, epoch, trigger_id, vars(schedule),
+        plan = sha256(canonical(["schedule-preview-v2", instance, actor.subject, bot, epoch, trigger_id, vars(schedule),
                                  [tick.instant for tick in ticks]]).encode()).hexdigest()
         return plan, [{"instant":tick.instant, "local":tick.local,
                        "utc":_datetime(tick.instant).isoformat()} for tick in ticks]
@@ -562,7 +563,7 @@ class Automation:
             profile = Bots._profile(db, bot)
             if profile["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
-            plan, ticks = self._schedule_plan(actor, bot, profile["epoch"], trigger_id, schedule, now)
+            plan, ticks = self._schedule_plan(actor, bot, profile["epoch"], trigger_id, schedule, now, self.store.instance(db))
             if expected_plan is not None and not hmac.compare_digest(expected_plan, plan):
                 raise Rejected("SCHEDULE_PREVIEW_CHANGED")
             exists = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone()
@@ -595,17 +596,22 @@ class Automation:
         self._authorize(actor, "manage", trigger_id)
         return self._set_enabled(actor, trigger_id, enabled, now=now, expected_generation=expected_generation)
 
-    def set_bot_schedule_enabled(self, actor, bot, trigger_id, enabled, *, now, expected_generation):
+    def set_bot_schedule_enabled(self, actor, bot, trigger_id, enabled, *, now, expected_generation, expected_instance=None):
         from .bots import Bots
 
         self.store._authorize(actor, "bot.manage", "bot/" + _token(bot))
         _token(trigger_id)
         _integer(expected_generation, 1, 2**63-1)
+        if expected_instance is not None and (not isinstance(expected_instance,str) or
+                                              not re.fullmatch(r"[a-f0-9]{32}",expected_instance)):
+            raise Rejected("VALIDATION")
 
         def check_scope(db, trigger):
             if (trigger["kind"] != "schedule" or trigger["target_bot"] != bot or
                 Bots._profile(db, bot)["owner"] != actor.subject):
                 raise Rejected("SCOPE_DENIED")
+            if expected_instance is not None and self.store.instance(db)!=expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
 
         try:
             return self._set_enabled(actor, trigger_id, enabled, now=now, expected_generation=expected_generation,

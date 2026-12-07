@@ -270,6 +270,33 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual([s["generation"] for s in
                           self.automation.bot_schedules(actor, "B", now=self.base)], [1])
 
+    def test_schedule_ui_confirmation_cannot_be_reused_after_store_rotation(self):
+        from dreaming_slp.bots import Bots
+        actor=Principal("owner",frozenset({"bot.manage@bot/B","bot.read@bot/B"}))
+        Bots(self.store).create(actor,"B","Stable profile in the restored database")
+        rule=Daily("UTC",12,0)
+        plan=lambda key,expected=None:self.automation.plan_bot_schedule(actor,"B",key,rule,now=self.base,
+                                                                         expected_plan=expected)
+        self.assertEqual(plan("schedule",plan("schedule")["plan"])["status"],"SAVED")
+        old = self.automation.bot_schedules(actor,"B",now=self.base,include_instance=True)[0]
+        preview=plan("new-schedule")
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        current=self.automation.bot_schedules(actor,"B",now=self.base,include_instance=True)[0]
+        self.assertNotEqual(current["storeInstance"],old["storeInstance"])
+        self.assertEqual({**current,"storeInstance":old["storeInstance"]},old)
+        with self.assertRaisesRegex(Rejected,"^SCHEDULE_PREVIEW_CHANGED$"):
+            plan("new-schedule",preview["plan"])
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            self.automation.set_bot_schedule_enabled(actor,"B","schedule",False,now=self.base,
+                expected_generation=old["generation"],expected_instance=old["storeInstance"])
+        self.assertEqual(self.automation.bot_schedules(actor,"B",now=self.base,include_instance=True),[current])
+        new=plan("new-schedule")
+        self.assertEqual(new["ticks"],preview["ticks"])
+        self.assertEqual(plan("new-schedule",new["plan"])["status"],"SAVED")
+        outcome=self.automation.set_bot_schedule_enabled(actor,"B","schedule",False,now=self.base,
+            expected_generation=current["generation"],expected_instance=current["storeInstance"])
+        self.assertEqual(outcome,{"triggerId":"schedule","enabled":False,"generation":2})
+
     def test_owner_and_runtime_target_grants(self):
         unauthorized = Principal("blocked", frozenset({"manage@trigger/schedule"}))
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
