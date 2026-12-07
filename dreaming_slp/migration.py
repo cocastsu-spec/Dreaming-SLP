@@ -207,22 +207,26 @@ class Migrations:
                 raise Rejected("NATIVE_RECONCILIATION_UNAVAILABLE")
             return row,original,task["attempt"]
 
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             row,original,attempt = snapshot(db)
             if original is None:
                 return self._view(row)
+            instance = self.store.instance(db)
+            requested = tuple(row)
         try:
             native = readback(migration_id,original)
-        except Exception as exc:
-            raise Rejected("NATIVE_RECONCILIATION_UNAVAILABLE") from exc
+        except Exception:
+            raise Rejected("NATIVE_RECONCILIATION_UNAVAILABLE") from None
         if (type(native) is not NativeUnchangedMove or native.migration_id!=migration_id or
             native.current!=original or native.pending is not False or native.applied is not False):
             raise Rejected("NATIVE_RECONCILIATION_UNVERIFIED")
         with self.store.transaction() as db:
+            if self.store.instance(db) != instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             row,current,current_attempt = snapshot(db)
             if current is None:
                 return self._view(row)
-            if current!=original or current_attempt!=attempt:
+            if tuple(row)!=requested or current!=original or current_attempt!=attempt:
                 raise Rejected("STALE_RECONCILIATION")
             db.execute("UPDATE provider_moves SET state='reconciled',verdict='native_unchanged' WHERE id=? AND state='fenced'",
                        (migration_id,))

@@ -422,3 +422,5 @@ Bot history pagination and the selected Run summary stay bound to the database s
 Runbox snapshots and restores reject a mix of canonically equivalent Unicode spellings, including directory prefixes. Non-conflicting Vietnamese names keep their original spelling; the check never rewrites a filename.
 
 Paseo send refreshes the exact workspace before reading the agent's current native thread. A send error or lost daemon/authorization after handoff is an uncertain outcome with no automatic retry and no raw provider error. A daemon ACK still does not verify a provider turn.
+
+An account migration's read-only reconciliation proof is pinned to the database and exact fenced request seen before consulting the adapter. A late result after restore cannot clear the new database's fence, even at equal Run/attempt IDs. This is a local fixture, not live account migration proof.

@@ -164,6 +164,39 @@ class MigrationTests(unittest.TestCase):
             self.api.reconcile_unchanged(self.actor,"R",self.mid,stop_during_readback)
         self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
 
+    def test_restored_store_cannot_consume_inflight_reconciliation_readback(self):
+        self.advance_attempt()
+        self.api.reconcile(self.actor,"R",self.mid)
+        calls = []
+
+        def restore_during_readback(mid,binding):
+            calls.append(mid)
+            restorer = Principal("restorer",frozenset({"checkpoint.restore@system"}))
+            self.store.rotate_restored_instance(restorer)
+            return NativeUnchangedMove(mid,binding,False,False)
+
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            self.api.reconcile_unchanged(self.actor,"R",self.mid,restore_during_readback)
+        self.assertEqual(calls,[self.mid])
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
+        reopened = Migrations(Store(self.path))
+        fresh = reopened.reconcile_unchanged(self.actor,"R",self.mid,
+                    lambda mid,binding:NativeUnchangedMove(mid,binding,False,False))
+        self.assertEqual(fresh["state"],"reconciled")
+
+    def test_reconciliation_cannot_clear_a_changed_request_with_same_source(self):
+        self.advance_attempt()
+        self.api.reconcile(self.actor,"R",self.mid)
+
+        def replace_move_during_readback(mid,binding):
+            with self.store.transaction() as db:
+                db.execute("UPDATE provider_moves SET account='different-target' WHERE id=?",(mid,))
+            return NativeUnchangedMove(mid,binding,False,False)
+
+        with self.assertRaisesRegex(Rejected,"^STALE_RECONCILIATION$"):
+            self.api.reconcile_unchanged(self.actor,"R",self.mid,replace_move_during_readback)
+        self.assertEqual(self.api.reconcile(self.actor,"R",self.mid)["state"],"fenced")
+
     def test_reserved_move_checks_same_active_target_receipt_inside_commit(self):
         self.check(self.target)
         lease=self.api.leases.acquire(self.actor,self.current,now=1,expires=5)
