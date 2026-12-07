@@ -277,6 +277,36 @@ with socket.socket() as listener:
         with self.assertRaisesRegex(RunboxError,"RECONCILE_REQUIRED"):
             self.box.changes("unregistered")
 
+    def test_changes_require_effective_git_root_to_match_the_allocation(self):
+        work, neighbor = (self.box.allocate(key, self.commit) for key in ("left", "right"))
+        (work / "tệp của left").touch()
+        (neighbor / "tệp của right").touch()
+        self.git("config", "extensions.worktreeConfig", "true")
+        def local_config(*args):
+            subprocess.check_call(["git", "-C", str(work), "config", "--worktree", *args])
+
+        local_config("core.worktree", neighbor.as_posix())
+        with patch("dreaming_slp.runbox._change_fields", wraps=runbox._change_fields) as inspect_files:
+            with self.assertRaisesRegex(RunboxError, "^ALLOCATION_RECONCILE_REQUIRED$"):
+                self.box.changes("left")
+            inspect_files.assert_not_called()
+        self.assertEqual(self.box.retention("left"), {
+            "status":"unverified","reason":"reconciliation_required",
+        })
+        self.assertEqual([p["path"] for p in self.box.changes("right")["pending"]], ["tệp của right"])
+        local_config("--unset", "core.worktree")
+        self.assertEqual([p["path"] for p in self.box.changes("left")["pending"]], ["tệp của left"])
+
+    def test_changes_discard_advisory_results_if_git_root_cannot_be_reconfirmed(self):
+        work, neighbor = (self.box.allocate(key, self.commit) for key in ("left", "right"))
+        (work / "tệp của left").touch()
+        expected = self.box._worktree_roots(work)
+        with patch.object(self.box,"_worktree_roots",side_effect=[expected,(neighbor,expected[1])]) as roots:
+            with self.assertRaisesRegex(RunboxError, "^ALLOCATION_RECONCILE_REQUIRED$"):
+                self.box.changes("left")
+        self.assertEqual(roots.call_count,2)
+        self.assertEqual([p["path"] for p in self.box.changes("left")["pending"]], ["tệp của left"])
+
     def test_changes_keep_allocated_base_and_pending_reversal_separate(self):
         name = "bản nháp"
         (self.repo / name).write_bytes(b"allocated base")

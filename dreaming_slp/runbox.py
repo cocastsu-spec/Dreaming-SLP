@@ -243,13 +243,22 @@ class Runbox:
     def _verify_registered(self, work):
         if not work.is_dir() or work.resolve()!=work:
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
-        common = _git(work,"rev-parse","--path-format=absolute","--git-common-dir")
+        top, common = self._worktree_roots(work)
         expected = _git(self.repo,"rev-parse","--path-format=absolute","--git-common-dir")
         entries = _git(self.repo,"worktree","list","--porcelain","-z").split("\0")
-        if Path(common).resolve()!=Path(expected).resolve() or not any(
+        if top != work or common != Path(expected).resolve() or not any(
             item.startswith("worktree ") and Path(item[9:]).resolve()==work for item in entries
         ):
             raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+
+    @staticmethod
+    def _worktree_roots(work):
+        # Same Git common dir and a listed path do not establish which files
+        # Git sees. A local worktree setting can point Git at a different root.
+        roots = _git(work,"rev-parse","--path-format=absolute","--show-toplevel","--git-common-dir").split("\n")
+        if len(roots) != 2 or not all(Path(path).is_absolute() for path in roots):
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
+        return tuple(Path(path).resolve() for path in roots)
 
     def allocate(self, key, commit, *, tier="worktree", reuse=True):
         return self._allocate(key, commit, tier=tier, reuse=reuse)
@@ -555,7 +564,8 @@ class Runbox:
         if type(maximum_paths) is not int or not 1 <= maximum_paths <= 5000:
             raise RunboxError("CHANGE_LIST_LIMIT")
         location = self._dir(key)
-        base = self._registered_allocation(location, key)["base"]
+        allocation = self._registered_allocation(location, key)
+        base = allocation["base"]
         work = location / "work"
         _check_change_index(work)
         head = _git(work, "rev-parse", "HEAD")
@@ -568,6 +578,8 @@ class Runbox:
         _check_change_index(work)
         if _git(work,"rev-parse","HEAD") != head:
             raise RunboxError("WORKTREE_HEAD_CHANGED")
+        if self._registered_allocation(location,key) != allocation:
+            raise RunboxError("ALLOCATION_RECONCILE_REQUIRED")
         if len(committed) % 2:
             raise RunboxError("INVALID_GIT_STATUS")
         if len(committed)//2 + len(pending) > maximum_paths:

@@ -439,3 +439,10 @@ An account migration's read-only reconciliation proof is pinned to the database 
 Bot history and its schedule summaries now use one committed, read-only SQLite snapshot. A scheduler write already in progress does not force the Orca history view to acquire a writer lock. An uninitialized scheduler stays uninitialized on read; an incomplete schedule schema is reported instead of being silently repaired.
 
 Quota is labeled incomplete when only one fresh window is known. The observed number and time remain visible, but neither a direct receipt nor the cache planner can select that account until both windows are confirmed. No login, provider request, refresh or switching is performed by this read.
+
+Runbox File Changes checks that Git's effective worktree root is the assigned
+checkout, in addition to its shared Git directory and registration. It repeats
+the allocation check after collecting statuses; a mismatch suppresses the whole
+result. A local worktree setting that points at a different checkout makes
+retention unverified as well. These readbacks are advisory, not an atomic
+filesystem snapshot or an installed panel check.
