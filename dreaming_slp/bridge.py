@@ -32,6 +32,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "Bo
 
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
 ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
+BOT_MEMORY_READS = frozenset({"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare"})
 PROFILE_OPERATIONS = {"ReadRoleProfiles":"role_profile.read","SaveRoleProfile":"role_profile.write"}
 WORKTREE_READS = frozenset({"WorktreeChanges", "WorktreeRetention"})
 
@@ -128,17 +129,16 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 raise Rejected("VALIDATION")
             return Bots(store,expected_instance=instance).create(
                 principal,bot_id,body["objective"],budget=body["budget"],expected_instance=instance)
-        bots = Bots(store)
         if action == "BotHistory":
             if body and set(body) != {"before","storeInstance"}:
                 raise Rejected("VALIDATION")
             before = identifier(body["before"]) if body else None
             instance = _bot_view_instance(body) if body else None
-            history = bots.history(principal,bot_id,panel_summary=True,before=before,expected_instance=instance)
+            history = Bots(store).history(principal,bot_id,panel_summary=True,before=before,expected_instance=instance)
             schedules = Automation(store).bot_schedules(principal,bot_id,now=int(time.time()),include_instance=True,
                                                        expected_instance=history["storeInstance"])
             return {**history, "schedules":schedules}
-        if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryCorrect", "BotMemoryDelete"}:
+        if action in BOT_MEMORY_READS | {"BotMemoryCorrect", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must
             # independently authorize every source; payload cannot add scopes.
@@ -174,21 +174,23 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                         raise Rejected("SCOPE_DENIED")
                     return memory.delete_confirmed(memory_actor,record_id=body["recordId"],scope=stream,
                                                    confirmation=body["confirmation"],connection=db)
-            if action in {"BotMemoryOpen", "BotMemoryCompare"} and fields == {"recordId"}:
-                memory = Memory(store)
-                with store.read_snapshot() as db:
-                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
-                        raise Rejected("SCOPE_DENIED")
-                    if action == "BotMemoryCompare":
-                        return memory.compare(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,connection=db)
-                    return memory.fetch(memory_actor,record_id=body["recordId"],scopes=[stream],as_of=as_of,
-                                        connection=db,confirm_delete=True,correction_source=memory_correction_source)
-            if action == "BotMemorySearch" and fields == {"query"}:
-                with store.read_snapshot() as db:
-                    if Bots._profile(db,bot_id)["owner"] != principal.subject:
-                        raise Rejected("SCOPE_DENIED")
-                return Memory(store).search(memory_actor, query=body["query"], scopes=[stream], as_of=as_of, limit=20)
-            raise Rejected("VALIDATION")
+            expected = {"query"} if action == "BotMemorySearch" else {"recordId"}
+            if action not in BOT_MEMORY_READS or fields != expected:
+                raise Rejected("VALIDATION")
+            # Ownership and source visibility are read from the same generation
+            # of SQLite data. This does not create a DB, schema, or write lock.
+            memory = Memory(store,initialize=False)
+            with store.read_snapshot() as db:
+                if Bots._profile(db,bot_id)["owner"] != principal.subject:
+                    raise Rejected("SCOPE_DENIED")
+                options = dict(scopes=[stream],as_of=as_of,connection=db)
+                if action == "BotMemorySearch":
+                    return memory.search(memory_actor,query=body["query"],limit=20,**options)
+                if action == "BotMemoryCompare":
+                    return memory.compare(memory_actor,record_id=body["recordId"],**options)
+                return memory.fetch(memory_actor,record_id=body["recordId"],confirm_delete=True,
+                                    correction_source=memory_correction_source,**options)
+        bots = Bots(store)
         if action == "BotSetBudget" and set(body) == {"epoch","budget"}:
             return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])
         if action == "BotPause" and set(body) == {"epoch", "enabled"}:
@@ -446,7 +448,7 @@ def main():
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
-        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
+        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | BOT_MEMORY_READS | {
             "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -464,6 +466,7 @@ def main():
             if not existing_read:
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
+                      "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotRunOverview","BotCreationState","BotCreate"} else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else

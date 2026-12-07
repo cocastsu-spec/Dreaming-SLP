@@ -63,9 +63,14 @@ class Memory:
     latest independently retained tombstones and source policy before exposing a restored copy.
     """
 
-    def __init__(self, store, *, clock=time.time, restored_tombstones=None):
+    def __init__(self, store, *, clock=time.time, restored_tombstones=None, initialize=True):
         self.store = store
         self.clock = clock
+        self._check_schema_on_read = not initialize
+        if not initialize:
+            if restored_tombstones is not None:
+                raise Rejected("VALIDATION")
+            return
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS memory_sources(
                 source_id TEXT PRIMARY KEY, scope TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -191,6 +196,14 @@ class Memory:
                                 and _SCOPE.fullmatch(grant.split("@", 1)[1])})
         if not source_ids or not source_scopes:
             return []
+        if self._check_schema_on_read:
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                "('memory_records','memory_sources','memory_tombstones')")}
+            if not tables:
+                return []  # Fresh Bot: a read does not materialize memory.
+            if len(tables) != 3:
+                raise Rejected("MEMORY_STORE_UNAVAILABLE")
         # The relational filter runs before any count, rank, content or provenance is returned.
         marks = ",".join("?" for _ in scopes)
         source_marks = ",".join("?" for _ in source_scopes)
@@ -221,14 +234,14 @@ class Memory:
             out["content"] = row["content"]
         return out
 
-    def search(self, actor, *, query, scopes, as_of=None, limit=20):
+    def search(self, actor, *, query, scopes, as_of=None, limit=20, connection=None):
         _text(query, 1024)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise Rejected("VALIDATION")
         now = self._now()
         instant = now if as_of is None else _date(as_of)
         permit = self._scopes(actor, scopes)
-        with self.store.transaction() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             visible = self._visible(db, actor, permit, instant, now)
         replaced = {r["supersedes"] for r in visible if r["supersedes"]}
         active = [r for r in visible if r["record_id"] not in replaced]

@@ -100,6 +100,8 @@ def build():
     records.append({"id":"M12-T03","kind":"PACKAGE_STAGING","status":status})
     status = _run([sys.executable,"-m","unittest","discover","-s","tests","-p","test_packaged_worktree_snapshot.py","-q"],True)
     records.append({"id":"M05-T04","kind":"PACKAGE_STAGING","status":status})
+    status = _run([sys.executable,"-m","unittest","discover","-s","tests","-p","test_packaged_memory_reads.py","-q"],True)
+    records.append({"id":"M10-T04","kind":"PACKAGE_STAGING","status":status})
     if _pinned_ledger(CHECKOUT)[0] != candidate:
         raise InvalidEvidence("Checkout changed during fixture collection.")
     return {"schemaVersion":1,"candidateCommit":candidate,"executionOS":platform.system(),
