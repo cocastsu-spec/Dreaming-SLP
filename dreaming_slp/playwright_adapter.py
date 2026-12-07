@@ -208,7 +208,10 @@ class PlaywrightBrowser:
                 target = urljoin(request.url, headers["location"])
                 self._check_url(profile, target)
                 tab.redirect = target
-                route.fulfill(status=409, headers={"content-type": "text/plain"}, body="")
+                # Chromium can abort a main-frame error response with an
+                # empty body. Commit an inert local document before manually
+                # following the authorized hop; never forward the 3xx headers.
+                route.fulfill(status=409, headers={"content-type": "text/plain"}, body="Redirect checked.")
                 return
             if "attachment" in headers.get("content-disposition", "").lower():
                 raise Rejected("BROWSER_DOWNLOAD_DISABLED")

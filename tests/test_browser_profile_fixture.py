@@ -44,3 +44,22 @@ class BrowserProfileFixtureTests(unittest.TestCase):
             self.assertEqual(self.request(path)[0], 404)
         self.assertEqual(self.request(route, Host="not-local.invalid")[0], 400)
         self.assertEqual(self.request(route, "POST")[0], 501)
+
+    def test_optional_redirects_are_exact_and_loopback_only(self):
+        from scripts.browser_profile_fixture import prepare_policy_routes
+        with create_server() as other:
+            same, cross = prepare_policy_routes(self.server, other)
+            for route, target in (
+                (same,self.server.fixture_route),
+                (cross,f"http://127.0.0.1:{other.server_port}{other.fixture_route}"),
+            ):
+                status, headers, body = self.request(route)
+                self.assertEqual((status,headers["Location"],body),(302,target,b""))
+                self.assertEqual(self.request(route + "?changed=1")[0],404)
+                self.assertEqual(self.request(route,Host="foreign.invalid")[0],400)
+            self.assertEqual(other.page_hits,0)
+            self.assertEqual(other.request_hits,0)
+            self.assertEqual(self.server.page_hits,0)
+            self.assertEqual(self.server.request_hits,4)
+        with self.assertRaises(ValueError):
+            prepare_policy_routes(self.server,self.server)

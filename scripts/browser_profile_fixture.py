@@ -47,8 +47,17 @@ class Handler(BaseHTTPRequestHandler):
         route = self.server.fixture_route
         if self.headers.get_all("Host") != [host]:
             self._send(400, b"", "text/plain")
-        elif self.path == route:
+            return
+        self.server.request_hits += 1
+        if self.path == route:
+            self.server.page_hits += 1
             self._send(200, _PAGE, "text/html; charset=utf-8")
+        elif self.path in self.server.fixture_redirects:
+            self.send_response(302)
+            self.send_header("Location", self.server.fixture_redirects[self.path])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == route.removesuffix("index.html") + "fixture.js":
             self._send(200, _SCRIPT, "text/javascript; charset=utf-8")
         else:
@@ -78,7 +87,24 @@ class Handler(BaseHTTPRequestHandler):
 def create_server():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     server.fixture_route = f"/{secrets.token_hex(12)}/index.html"
+    server.fixture_redirects = {}
+    server.page_hits = 0
+    server.request_hits = 0
     return server
+
+
+def prepare_policy_routes(server, other):
+    """Install only test-local redirect targets; no CLI/user-provided target."""
+    if (server.server_address[0] != "127.0.0.1" or other.server_address[0] != "127.0.0.1" or
+            server.server_port == other.server_port):
+        raise ValueError("distinct loopback fixtures required")
+    prefix = server.fixture_route.removesuffix("index.html")
+    same, cross = prefix + "same", prefix + "cross"
+    server.fixture_redirects = {
+        same: server.fixture_route,
+        cross: f"http://127.0.0.1:{other.server_port}{other.fixture_route}",
+    }
+    return same, cross
 
 
 def main():

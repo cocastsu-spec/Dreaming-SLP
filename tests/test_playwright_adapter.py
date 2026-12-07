@@ -45,6 +45,8 @@ class _Route:
         self.fulfilled = response.status if response is not None else status
         if 300 <= self.fulfilled < 400:
             raise AssertionError("a 3xx escaped to Chromium")
+        if response is None and status == 409 and not kwargs.get("body"):
+            raise AssertionError("an empty main-frame error can abort Chromium navigation")
 
     def abort(self, reason):
         self.aborted = reason

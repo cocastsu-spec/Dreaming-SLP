@@ -4,9 +4,10 @@ This probe starts no Orca GUI, uses no account, and never opens personal profile
 It reports booleans and package versions, not any profile IDs or page contents.
 """
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from hashlib import file_digest
 from importlib.metadata import PackageNotFoundError, version
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import re
@@ -16,12 +17,14 @@ from threading import Thread
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
 from dreaming_slp.store import Principal, Rejected, Store
-from .browser_profile_fixture import create_server
+from .browser_profile_fixture import create_server, prepare_policy_routes
 
 
 _FLAGS = (
     "freshProfilesEmpty", "distinctProfiles", "crossProfileDenied",
     "newTabsIsolated", "persistenceAfterReopen",
+    "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
+    "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -41,7 +44,65 @@ def _observe(adapter, actor, profile, tab, expected):
             [line for line in lines if line.startswith("Fixture storage: ")] == [f"Fixture storage: {expected}"])
 
 
-def exercise(config, root, url, flags, *, adapter_type=PlaywrightBrowser):
+def _denied(callback, code):
+    try:
+        callback()
+    except Rejected as exc:
+        return str(exc) == code
+    return False
+
+
+@contextmanager
+def _serving(server):
+    worker = Thread(target=server.serve_forever,daemon=True)
+    worker.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        worker.join(timeout=5)
+
+
+def _check_takeover(adapter, agent, profile, lease, flags):
+    owner = Principal("fixture-owner",frozenset({f"browser.control@profile/{profile}",
+                                               f"browser.input@profile/{profile}"}))
+    old_click = lambda: adapter.act(agent,profile=profile,lease=lease,action="click",element="arm-b")
+    owned = adapter.take_over(owner,profile=profile,lease=lease)
+    flags["staleInputBlocked"] = (_denied(old_click,"STALE_INPUT_LEASE") and
+                                    _observe(adapter,owner,profile,owned,"A"))
+    adapter.act(owner,profile=profile,lease=owned,action="click",element="arm-b")
+    flags["ownerInputAfterTakeover"] = _observe(adapter,owner,profile,owned,"B")
+    returned = adapter.return_control(owner,profile=profile,lease=owned)
+    stale_owner = lambda: adapter.act(owner,profile=profile,lease=owned,action="click",element="arm-a")
+    flags["agentReturnsWithFreshLease"] = (_denied(old_click,"STALE_INPUT_LEASE") and
+        _denied(stale_owner,"STALE_INPUT_LEASE") and returned.generation > owned.generation)
+    adapter.act(agent,profile=profile,lease=returned,action="click",element="arm-a")
+    flags["agentReturnsWithFreshLease"] &= _observe(adapter,agent,profile,returned,"A")
+
+
+def _check_redirect(adapter, actor, profile, origin_url, routes, other, flags):
+    # One benign direct request confirms the second listener is actually
+    # reachable and its counter works. The browser must not add to it.
+    client = HTTPConnection("127.0.0.1",other.server_port,timeout=3)
+    try:
+        client.request("GET",other.fixture_route)
+        response = client.getresponse()
+        response.read()
+        baseline = other.request_hits
+        if response.status != 200 or baseline != 1 or other.page_hits != 1:
+            raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
+    finally:
+        client.close()
+    same, cross = routes
+    lease = adapter.open_tab(actor,profile=profile,run="fixture-redirect",url=origin_url + same)
+    flags["sameOriginRedirectFollowed"] = _observe(adapter,actor,profile,lease,"A")
+    flags["foreignOriginRequestsBlocked"] = _denied(
+        lambda: adapter.act(actor,profile=profile,lease=lease,action="navigate",value=origin_url + cross),
+        "ORIGIN_DENIED",
+    ) and other.request_hits == baseline
+
+
+def exercise(config, root, url, flags, *, routes, other, adapter_type=PlaywrightBrowser):
     policy = Browser(Store(root / "fixture.sqlite"), root / "browser")
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
     profiles = [policy.create_profile(maker, host="fixture", allowed_origins=[origin(url)])
@@ -84,7 +145,10 @@ def exercise(config, root, url, flags, *, adapter_type=PlaywrightBrowser):
     reopened = adapter_type(Browser(Store(root / "fixture.sqlite"),root / "browser"), config)
     with ExitStack() as close:
         opening(close, reopened)
-        flags["persistenceAfterReopen"] = all_observe(reopened, tabs(reopened), ("A","B"))
+        leases = tabs(reopened)
+        flags["persistenceAfterReopen"] = all_observe(reopened, leases, ("A","B"))
+        _check_takeover(reopened,owners[0],profiles[0],leases[0],flags)
+        _check_redirect(reopened,owners[0],profiles[0],origin(url),routes,other,flags)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 
@@ -102,15 +166,11 @@ def probe(executable, expected_sha):
             if file_digest(binary,"sha256").hexdigest() != expected_sha:
                 raise Rejected("BROWSER_BINARY_UNVERIFIED")
         receipt["playwright"] = version("playwright")
-        with TemporaryDirectory(prefix="dslp-browser-probe-") as directory, create_server() as server:
-            worker = Thread(target=server.serve_forever,daemon=True)
-            worker.start()
-            try:
+        with TemporaryDirectory(prefix="dslp-browser-probe-") as directory, create_server() as server, create_server() as other:
+            routes = prepare_policy_routes(server,other)
+            with _serving(server), _serving(other):
                 exercise(HostConfig("fixture",path,timeout_ms=12_000), Path(directory).resolve(),
-                         f"http://127.0.0.1:{server.server_port}{server.fixture_route}",flags)
-            finally:
-                server.shutdown()
-                worker.join(timeout=5)
+                         f"http://127.0.0.1:{server.server_port}{server.fixture_route}",flags,routes=routes,other=other)
     except PackageNotFoundError:
         return {**receipt,"status":"BLOCKED","reason":"PLAYWRIGHT_NOT_INSTALLED"}
     except Rejected as exc:

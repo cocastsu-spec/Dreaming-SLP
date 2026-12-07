@@ -191,7 +191,10 @@ From a clean checkout with Playwright in a disposable Python environment, run
 `python -m scripts.probe_browser_profiles --browser-executable <absolute-trusted-executable> --expected-browser-sha <verified-sha256>`.
 The probe creates two fresh persistent directories and checks that each keeps its own
 cookie and localStorage across new tabs and driver restart. It also attempts a
-cross-profile read using the wrong fixture actor. It never uses personal browser
+cross-profile read using the wrong fixture actor. A simulated owner takeover checks
+that stale clicks do not change the local fixture, and only a fresh input lease can
+resume work. Same-origin redirects must work; a second loopback origin independently
+counts requests and must receive none from the browser. It never uses personal browser
 profiles or real logins. The receipt is component-only, even if all checks pass;
 it cannot certify the installed Orca panel or native M08 acceptance. Do not disable
 Chromium sandboxing to obtain a result.
