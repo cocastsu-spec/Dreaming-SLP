@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from dreaming_slp.automation import Automation, Daily
 from dreaming_slp.bots import Bots
 from dreaming_slp.bridge import dispatch
 from dreaming_slp.store import Principal, Rejected, Store
@@ -92,18 +94,31 @@ class BotTests(unittest.TestCase):
             dispatch(self.store,owner,{**request,"body":{"before":view["nextBefore"],
                                                        "storeInstance":view["storeInstance"]}})
 
-    def test_bot_history_does_not_join_schedule_summaries_across_restore(self):
-        self.wake()
+    def test_bot_history_keeps_schedule_and_budget_in_one_committed_snapshot(self):
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+        self.addCleanup(db.close)
+        scheduler = Automation(self.store)
+        rule = Daily("UTC",12,0)
+        plan = scheduler.plan_bot_schedule(self.owner,"A","daily",rule,now=0)
+        scheduler.plan_bot_schedule(self.owner,"A","daily",rule,now=0,expected_plan=plan["plan"])
         original = Bots.history
-        def read_then_restore(bots, *args, **kwargs):
+
+        def read_then_update(bots, *args, **kwargs):
             result = original(bots,*args,**kwargs)
-            self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            with self.store.transaction() as writer:
+                writer.execute("UPDATE bot_profiles SET budget=9 WHERE id='A'")
+                writer.execute("UPDATE automation_triggers SET enabled=0,generation=2 WHERE id='daily'")
             return result
+
         request = {"schemaVersion":1,"stream":"bot/A","operation":"BotHistory","body":{}}
-        with patch.object(Bots,"history",read_then_restore):
-            with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
-                dispatch(self.store,self.owner,request)
-        self.assertEqual(dispatch(self.store,self.owner,request)["runCount"],1)
+        with patch.object(Bots,"history",read_then_update):
+            before = dispatch(self.store,self.owner,request)
+        after = dispatch(self.store,self.owner,request)
+        self.assertEqual((before["budget"], before["schedules"][0]["status"]), (2,"SCHEDULED"))
+        self.assertEqual((after["budget"], after["schedules"][0]["status"]), (9,"PAUSED"))
+        for report in (before,after):
+            self.assertEqual(report["schedules"][0]["storeInstance"],report["storeInstance"])
 
     def test_pause_reports_existing_run_states_without_stopping_or_counting_a_neighbor(self):
         run_open = self.wake("open")["runId"]

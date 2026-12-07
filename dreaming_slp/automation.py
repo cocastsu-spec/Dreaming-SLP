@@ -1,6 +1,7 @@
 """Durable, local M12 trigger scheduling. No network listener or shell execution."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import datetime as dt
 from dataclasses import dataclass
 from hashlib import sha256
@@ -185,9 +186,11 @@ def _unduplicated_pairs(items):
 class Automation:
     """Automation ledger; only trusted adapters construct callers and resolve secrets."""
 
-    def __init__(self, store, *, secret_resolver=None):
+    def __init__(self, store, *, secret_resolver=None, initialize=True):
         self.store = store
         self._secret_resolver = secret_resolver
+        if not initialize:
+            return
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS automation_triggers (
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, rule TEXT NOT NULL,
@@ -591,18 +594,24 @@ class Automation:
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def bot_schedules(self, actor, bot, *, now, include_instance=False, expected_instance=None):
+    def bot_schedules(self, actor, bot, *, now, include_instance=False, expected_instance=None, connection=None):
         """Owner-only schedule summary; do not expose webhooks or secret references."""
         from .bots import Bots
 
         self.store._authorize(actor, "bot.read", "bot/" + _token(bot))
         now = _timestamp(now)
-        with self.store.transaction() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             if expected_instance is not None and self.store.instance(db) != expected_instance:
                 raise Rejected("STORE_INSTANCE_CHANGED")
             profile = Bots._profile(db, bot)
             if profile["owner"] != actor.subject:
                 return []
+            tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('automation_triggers','automation_occurrences','automation_sweeps')""")}
+            if not tables:
+                return []  # A Bot can exist before the scheduler is first enabled.
+            if len(tables) != 3:
+                raise Rejected("SCHEDULE_STORE_UNAVAILABLE")
             rows = db.execute("""SELECT t.id,t.rule,t.generation,t.enabled,t.cursor,
                   (SELECT COUNT(*) FROM automation_occurrences o
                    WHERE o.trigger_id=t.id AND o.generation=t.generation AND o.state='pending') AS pending,

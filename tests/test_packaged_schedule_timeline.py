@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dreaming_slp.automation import Automation, Daily
 from dreaming_slp.bots import Bots
 from dreaming_slp.store import Principal, Store
 from scripts.stage_orca import stage
@@ -18,6 +19,49 @@ def epoch(value):
 
 
 class PackagedScheduleTimelineTests(unittest.TestCase):
+    def test_packaged_bot_history_reads_committed_schedule_without_writer_lock(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch đọc ") as folder:
+            root = Path(folder).resolve()
+            data, plugin = root / "Dữ liệu", root / "Gói thử"
+            data.mkdir()
+            stage(plugin,data,Path(sys.executable))
+            db_path = data / "dreaming-slp.sqlite"
+            command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
+                       "--data",str(data),"--subject","human","--grant","bot.read@bot/A"]
+            request = {"schemaVersion":1,"stream":"bot/A","operation":"BotHistory","body":{}}
+
+            def history():
+                done = subprocess.run(command,cwd=plugin/"runtime",input=json.dumps(request).encode(),
+                                      capture_output=True,timeout=7,check=True)
+                self.assertEqual(done.stderr,b"")
+                return json.loads(done.stdout)
+
+            self.assertEqual(history(),{"ok":False,"error":"BOT_STORE_UNAVAILABLE"})
+            self.assertFalse(db_path.exists())
+            store = Store(db_path)
+            owner = Principal("human",frozenset({"bot.manage@bot/A"}))
+            Bots(store).create(owner,"A","synthetic",budget=2)
+            self.assertEqual(history()["result"]["schedules"],[])
+            with store.read_snapshot() as db:
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='automation_triggers'").fetchone())
+
+            schedule = Automation(store)
+            rule = Daily("UTC",12,0)
+            plan = schedule.plan_bot_schedule(owner,"A","daily",rule,now=0)
+            schedule.plan_bot_schedule(owner,"A","daily",rule,now=0,expected_plan=plan["plan"])
+            with store.transaction() as db:
+                db.execute("UPDATE bot_profiles SET budget=9 WHERE id='A'")
+                db.execute("UPDATE automation_triggers SET enabled=0,generation=2 WHERE id='daily'")
+                old = history()["result"]
+                self.assertEqual((old["budget"],old["schedules"][0]["status"]),(2,"SCHEDULED"))
+            new = history()["result"]
+            self.assertEqual((new["budget"],new["schedules"][0]["status"]),(9,"PAUSED"))
+            with store.transaction() as db:
+                db.execute("DROP TABLE automation_sweeps")
+            self.assertEqual(history(),{"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"})
+            with store.read_snapshot() as db:
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='automation_sweeps'").fetchone())
+
     def test_saved_timeline_matches_preview_and_creates_no_duplicate_runs(self):
         try:
             for zone in ("America/New_York", "Asia/Ho_Chi_Minh"):

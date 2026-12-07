@@ -31,9 +31,11 @@ _RUN_LIFECYCLE = """CASE
 
 
 class Bots:
-    def __init__(self, store, *, expected_instance=None):
+    def __init__(self, store, *, expected_instance=None, initialize=True):
         self.store = store
         self.kernel = Kernel(store)
+        if not initialize:
+            return
         with store.transaction() as db:
             self._check_instance(store, db, expected_instance)
             for sql in (
@@ -383,10 +385,10 @@ class Bots:
                                             for task in tasks.values()),
                     "evidenceRecorded":recorded}
 
-    def history(self, actor, bot, *, panel_summary=False, before=None, expected_instance=None):
+    def history(self, actor, bot, *, panel_summary=False, before=None, expected_instance=None, connection=None):
         bot = identifier(bot)
         _require(actor, "read", bot)
-        with self.store.read_snapshot() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             profile = self._profile(db, bot)
             if panel_summary:
                 instance = self.store.instance(db)
