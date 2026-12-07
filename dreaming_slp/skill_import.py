@@ -3,10 +3,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import sys
 
-from .file_identity import same_path_and_handle
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files, same_path_and_handle
 from .skills import SkillRegistry, _MAX_BYTES, _check_document_package, _digest, _manifest, _name, package_digest
 from .store import Principal, Rejected, Store, canonical
 
@@ -63,23 +64,26 @@ def main():
     args = parser.parse_args()
     try:
         register = args.operation == "register"
-        db = None
+        store = None
         if register or args.operation == "status":
             _name(args.scope)
             _digest(args.expected_digest)
             if args.data is None:
                 raise Rejected("SKILL_STORE_UNAVAILABLE")
-            db = args.data / "dreaming-slp.sqlite"
-            if not db.is_absolute() or db.resolve(strict=True) != db:
-                raise Rejected("SKILL_STORE_UNAVAILABLE")
-            _plain(db, directory=False)
+            db = checked_sqlite_files(args.data / "dreaming-slp.sqlite")
+            observed = Store(db,initialize=False)
+            with observed.read_snapshot() as connection:
+                if connection.execute("PRAGMA user_version").fetchone()[0] != 2:
+                    raise Rejected("SKILL_STORE_UNAVAILABLE")
+                instance = observed.instance(connection)
+            store = Store(db,initialize=False,expected_instance=instance)
         elif any(value is not None for value in (args.data, args.scope, args.expected_digest)):
             raise Rejected("VALIDATION")
         if args.operation == "status":
             if args.source_dir is not None:
                 raise Rejected("VALIDATION")
             actor = Principal("local-skill-status", frozenset({"skill.inspect@skills/" + args.scope}))
-            version = SkillRegistry(Store(db)).inspect_version(actor, args.scope, args.expected_digest)
+            version = SkillRegistry(store,initialize=False).inspect_version(actor, args.scope, args.expected_digest)
             print(canonical({"ok":True,"result":version}))
             return 0
         root = args.source_dir
@@ -102,13 +106,18 @@ def main():
             if value != args.expected_digest:
                 raise Rejected("SKILL_INTEGRITY")
             actor = Principal("local-skill-import", frozenset({"skill.register@skills/" + args.scope}))
-            SkillRegistry(Store(db)).register(actor, args.scope, manifest, files, expected_digest=value)
+            # Recheck path aliases after reading the selected source documents.
+            # Registry writes additionally pin the earlier database incarnation.
+            checked_sqlite_files(db)
+            SkillRegistry(store).register(actor, args.scope, manifest, files, expected_digest=value)
         print(canonical({"ok":True,"result":{"skillId":manifest["id"],"version":manifest["version"],
                          "digest":value,"resourceCount":len(files),
                          "status":"REGISTERED_ONLY" if register else "INSPECTED"}}))
         return 0
     except Rejected as error:
         print(canonical({"ok":False,"error":str(error)}))
+    except (UnsafeSQLiteFiles, sqlite3.Error):
+        print(canonical({"ok":False,"error":"SKILL_STORE_UNAVAILABLE"}))
     except (ValueError, RecursionError):
         print(canonical({"ok":False,"error":"INVALID_SKILL_MANIFEST"}))
     except (OSError, RuntimeError):

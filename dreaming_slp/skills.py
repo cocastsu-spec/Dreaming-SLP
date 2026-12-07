@@ -456,7 +456,7 @@ class SkillRegistry:
     def inspect_version(self, actor, scope, digest):
         self._auth(actor, scope, "skill.inspect")
         digest = _digest(digest)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             row = db.execute("""SELECT skill,version,revoked FROM skill_versions
                                 WHERE scope=? AND digest=?""", (scope,digest)).fetchone()
             if row is None:

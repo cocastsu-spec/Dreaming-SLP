@@ -1,9 +1,14 @@
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.skills import SkillRegistry
 from dreaming_slp.store import Principal, Rejected, Store
@@ -123,6 +128,10 @@ class LocalSkillImportTests(unittest.TestCase):
         self.assertEqual(record,{"skillId":"local-doc","version":"1.0.0","digest":digest,"status":"REGISTERED",
                                  "selectedDefault":False,"packageIntegrity":"VERIFIED","nativeLoad":"NOT_TESTED"})
         self.assertEqual(status("other")["error"],"SKILL_PACKAGE_MISSING")
+        with self.store.transaction() as writer:
+            writer.execute("UPDATE skill_versions SET revoked=1 WHERE scope='project' AND digest=?",(digest,))
+            self.assertEqual(status()["result"],record)
+            writer.rollback()
         proposal = self.registry.propose(author,"project","local-doc",digest,suite_digest="1"*64,objective="fixture")
         self.registry.review(reviewer,"project",proposal,suite_digest="1"*64,result_digest="2"*64,
                              candidate_digest=digest,baseline_digest=None,passed=True)
@@ -135,3 +144,58 @@ class LocalSkillImportTests(unittest.TestCase):
         self.registry.revoke(operator,"project","local-doc",digest,reason="fixture withdrawn")
         self.assertEqual(status()["result"],{**record,"status":"REVOKED","selectedDefault":True,
                                              "packageIntegrity":"NOT_CHECKED"})
+
+
+    def test_status_does_not_create_skill_schema_or_follow_database_sidecar_links(self):
+        data = self.root/"fresh-data"
+        data.mkdir()
+        db_path = data/"dreaming-slp.sqlite"
+        Store(db_path)
+        before = db_path.read_bytes()
+        command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.skill_import",
+                   "status","--data",str(data),"--scope","project","--expected-digest","a"*64]
+
+        def status():
+            proc = subprocess.run(command,cwd=self.stage/"runtime",capture_output=True,timeout=8)
+            self.assertEqual((proc.returncode,proc.stderr),(2,b""))
+            return json.loads(proc.stdout)
+
+        self.assertEqual(status(),{"ok":False,"error":"SKILL_STORE_UNAVAILABLE"})
+        self.assertEqual(db_path.read_bytes(),before)
+        sidecar = db_path.with_name(db_path.name+"-journal")
+        sentinel = self.root/"fixture-sentinel"
+        sentinel.write_bytes(b"not a journal")
+        try:
+            os.link(sentinel,sidecar)
+        except OSError:
+            self.skipTest("hardlink creation unavailable on this host")
+        self.assertEqual(status(),{"ok":False,"error":"SKILL_STORE_UNAVAILABLE"})
+        self.assertEqual(sentinel.read_bytes(),b"not a journal")
+        self.assertEqual(db_path.read_bytes(),before)
+
+
+    def test_registration_rejects_restored_store_between_inventory_and_publish(self):
+        from dreaming_slp import skill_import
+
+        digest = self.invoke(self.manifest)["result"]["digest"]
+        original = skill_import._read
+        rotates = []
+
+        def read_and_rotate(*args):
+            value = original(*args)
+            if not rotates:
+                rotates.append(Store(self.data/"dreaming-slp.sqlite").rotate_restored_instance(
+                    Principal("fixture-restorer",frozenset({"checkpoint.restore@system"}))))
+            return value
+
+        argv = ["skill_import","register","--source-dir",str(self.source),"--data",str(self.data),
+                "--scope","project","--expected-digest",digest]
+        stdin = SimpleNamespace(buffer=BytesIO(json.dumps(self.manifest).encode()))
+        stream = StringIO()
+        with (patch.object(sys,"argv",argv), patch.object(sys,"stdin",stdin),
+              patch.object(skill_import,"_read",side_effect=read_and_rotate), redirect_stdout(stream)):
+            self.assertEqual(skill_import.main(),2)
+        self.assertEqual(json.loads(stream.getvalue()),{"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+        self.assertEqual(len(rotates),1)
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM skill_versions").fetchone()[0],0)

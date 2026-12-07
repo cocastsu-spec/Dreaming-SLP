@@ -266,6 +266,11 @@ an exact registered version. The status distinguishes the stored default
 pointer from revocation, checks the stored package graph if not revoked,
 and never claims that any provider loaded the skill.
 
+Status reads the existing registry without creating tables or taking a write lock.
+Registration pins the selected database before reading source documents and fails if
+a restore replaces it before publication. Both commands reject linked database
+sidecars. These checks do not activate a skill or install it into a provider.
+
 From the source checkout or staged runtime, `python -m dreaming_slp.quota_preview
 --data <private-data-dir> --model <configured-model>` explains the cached quota
 policy for explicit local inputs. Pipe a private JSON array on stdin. Each row
