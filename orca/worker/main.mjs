@@ -1200,7 +1200,8 @@ async function profileRuntime(orca) {
     catch (error) { if (error.code !== 'EEXIST') return {}; }
     if (relative(root, await realpath(profile)) || relative(data, await realpath(data)) ||
         !(await lstat(data)).isDirectory()) return {};
-    return Object.freeze({python, source, data,...await profileRunbox(orca,root,data)});
+    const [runbox,codex]=await Promise.all([profileRunbox(orca,root,data), profileCodexProbe(orca)]);
+    return Object.freeze({python, source, data,...runbox,...codex});
   } catch { return {}; }
 }
 
@@ -1225,6 +1226,21 @@ async function profileRunbox(orca, profile, data) {
     if (relative(data,await realpath(data)) || relative(root,await realpath(root)) ||
         !(await lstat(root)).isDirectory()) return {};
     return {runboxRepo:repo,runboxRoot:root};
+  } catch { return {}; }
+}
+
+async function profileCodexProbe(orca) {
+  try {
+    const [codex,expected]=await Promise.all([
+      orca.settings.get('codexProbeExecutable'), orca.settings.get('codexProbeVersion'),
+    ]);
+    if (!localPath(codex) || typeof expected !== 'string' || !SERVER_VERSION.test(expected) ||
+        basename(codex) !== (process.platform==='win32'?'codex.exe':'codex')) return {};
+    const binary=await realpath(codex);
+    if (relative(codex,binary) || !(await lstat(binary)).isFile()) return {};
+    // These fields are used only by the isolated probe/model catalog. They
+    // are not dispatch authority or evidence of a provider account.
+    return {codex:binary,expectedCodexVersion:expected};
   } catch { return {}; }
 }
 

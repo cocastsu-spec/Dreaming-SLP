@@ -91,9 +91,11 @@ test('native activation uses only the configured Python and the active profile, 
   const routes=new Map(), readKeys=[], storage=new Map();
   let configuredPython='';
   let configuredRepo='';
+  let codexProbeExecutable='', codexProbeVersion='';
   const host={
     panels:{handle:(name,handler)=>{routes.set(name,handler); return {dispose:()=>routes.delete(name)};}},
-    settings:{get:key=>{readKeys.push(key); return key==='runtimePython'?configuredPython:configuredRepo;}},
+    settings:{get:key=>{readKeys.push(key); return ({runtimePython:configuredPython,runboxRepository:configuredRepo,
+      codexProbeExecutable,codexProbeVersion})[key];}},
     storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)},
   };
   const call=(name,input={})=>routes.get('dreaming.'+name)(input,ctx);
@@ -114,7 +116,8 @@ test('native activation uses only the configured Python and the active profile, 
   assert.ok(run);
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
-  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository']);
+  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion']);
+  assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
   const {storeInstance}=await call('snapshot',{run});
   const input={run,storeInstance,tier:'worktree'};
   assert.equal((await call('runboxPreflight',input)).status,'NOT_CONFIGURED');
@@ -145,6 +148,28 @@ test('native activation uses only the configured Python and the active profile, 
   assert.equal((await call('runboxPreflight',input)).status,'NOT_CONFIGURED');
   assert.equal((await readdir(data)).filter(name=>name.startsWith('runbox-')).length,2);
   deactivate();
+  codexProbeExecutable=python;
+  codexProbeVersion='0.173.0';
+  await activate(host);
+  assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
+  deactivate();
+  if (process.env.TEST_CODEX && process.env.TEST_CODEX_VERSION) {
+    codexProbeExecutable=process.env.TEST_CODEX;
+    codexProbeVersion=process.env.TEST_CODEX_VERSION;
+    await activate(host);
+    const result=await call('codexModelOptions');
+    assert.equal(result.status,'OBSERVED');
+    assert.ok(result.models.length);
+    assert.equal(result.execution,'NOT_TESTED');
+    assert.equal(result.accountAvailability,'NOT_TESTED');
+    deactivate();
+    codexProbeVersion='0.0.0';
+    await activate(host);
+    const mismatch=await call('codexModelOptions');
+    assert.equal(mismatch.status,'UNCONFIRMED');
+    assert.deepEqual(mismatch.models,[]);
+    deactivate();
+  }
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;
   await activate(host);

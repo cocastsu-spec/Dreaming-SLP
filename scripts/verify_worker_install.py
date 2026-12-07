@@ -170,6 +170,8 @@ def _manifest(raw):
     }], "settings": [
         {"key":"runtimePython", "title":"Local Python executable", "type":"string", "default":"", "maxLength":4096},
         {"key":"runboxRepository", "title":"Local Runbox repository", "type":"string", "default":"", "maxLength":4096},
+        {"key":"codexProbeExecutable", "title":"Codex executable for local diagnostics", "type":"string", "default":"", "maxLength":4096},
+        {"key":"codexProbeVersion", "title":"Exact Codex version for local diagnostics", "type":"string", "default":"", "maxLength":96},
     ]}:
         _fail("MANIFEST_PANEL_MISMATCH")
     if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]:

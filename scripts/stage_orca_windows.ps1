@@ -123,14 +123,19 @@ function Confirm-Manifest([string]$Root) {
         }
     }
     $settings = @($manifest.contributes.settings)
-    $expectedSettings = [ordered]@{ runtimePython = 'Local Python executable'; runboxRepository = 'Local Runbox repository' }
+    $expectedSettings = [ordered]@{
+        runtimePython = @{title='Local Python executable'; maxLength=4096}
+        runboxRepository = @{title='Local Runbox repository'; maxLength=4096}
+        codexProbeExecutable = @{title='Codex executable for local diagnostics'; maxLength=4096}
+        codexProbeVersion = @{title='Exact Codex version for local diagnostics'; maxLength=96}
+    }
     if ($settings.Count -ne $expectedSettings.Count) { throw 'Unexpected runtime setting count.' }
     for ($i = 0; $i -lt $settings.Count; $i++) {
         $expectedKey = @($expectedSettings.Keys)[$i]
         $setting = $settings[$i]
         if (@($setting.Keys).Count -ne 5 -or $setting.key -cne $expectedKey -or
-            $setting.type -cne 'string' -or $setting.title -cne $expectedSettings[$expectedKey] -or
-            $setting.default -cne '' -or $setting.maxLength -ne 4096) {
+            $setting.type -cne 'string' -or $setting.title -cne $expectedSettings[$expectedKey].title -or
+            $setting.default -cne '' -or $setting.maxLength -ne $expectedSettings[$expectedKey].maxLength) {
             throw 'Unexpected runtime setting declaration.'
         }
     }
