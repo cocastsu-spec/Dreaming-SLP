@@ -79,6 +79,50 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
             self.remote.stop_status(self.desktop, "H", "op")
 
+    def test_session_status_preserves_cursor_without_reviving_an_offline_route(self):
+        lan = self.attach()["connection"]
+        first = self.remote.session_status(self.mobile,"H",lan,seen_cursor=18)
+        self.assertEqual(first,{"run":"R","peer":"P","route":"lan","routeState":"recorded_available",
+                                "seenCursor":18,"latestCursor":20})
+        self.assertNotIn(self.target.thread,repr(first))
+        with self.assertRaisesRegex(Rejected,"^INVALID_CURSOR$"):
+            self.remote.session_status(self.mobile,"H",lan,seen_cursor=21)
+        with self.assertRaisesRegex(Rejected,"^CONNECTION_STALE$"):
+            self.remote.session_status(self.desktop,"H",lan,seen_cursor=18)
+        self.route("lan",healthy=False)
+        self.remote.publish(self.owner,"H",self.target,cursor=23)
+        self.route("lan",healthy=True)
+        offline = self.remote.session_status(self.mobile,"H",lan,seen_cursor=20)
+        self.assertEqual((offline["routeState"],offline["latestCursor"]),("reattach_required",None))
+        relay = self.attach(route="relay",cursor=20)["connection"]
+        self.assertEqual(self.remote.session_status(self.mobile,"H",relay,seen_cursor=20)["latestCursor"],23)
+        with self.assertRaisesRegex(Rejected,"^CONNECTION_STALE$"):
+            self.remote.session_status(self.mobile,"H",lan,seen_cursor=20)
+        self.remote.publish(self.owner,"H",replace(self.target,launch="launch2",generation=2,thread="thread2"),
+                            cursor=24)
+        with self.assertRaisesRegex(Rejected,"^STALE_TARGET$"):
+            self.remote.session_status(self.mobile,"H",relay,seen_cursor=23)
+        self.remote.revoke(self.owner,"H",self.mobile.subject)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.remote.session_status(self.mobile,"H",relay,seen_cursor=23)
+
+    def test_status_reads_last_committed_observation_without_own_writer_lock(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner,"H","fixtureEditor")
+        self.remote.request_stop(self.mobile,"H",conn,"read-stop")
+        store = Store(self.path,initialize=False)
+        with store.transaction() as writer:
+            writer.execute("UPDATE remote_route SET healthy=0 WHERE id='lan'")
+            writer.execute("UPDATE remote_stop SET state='uncertain' WHERE id='read-stop'")
+            writer.execute("UPDATE remote_focus SET surface=NULL,seq=2 WHERE host='H'")
+            reader = Remote(store,initialize=False)
+            self.assertEqual(reader.routes(self.mobile,"H")[0]["healthy"],1)
+            self.assertEqual(reader.session_status(self.mobile,"H",conn,seen_cursor=20)["latestCursor"],20)
+            self.assertEqual(reader.view_screen(self.mobile,"H",conn),{"surface":"fixtureEditor","seq":1})
+            self.assertEqual(reader.stop_status(self.mobile,"H","read-stop")["state"],"pending")
+        self.assertEqual(reader.session_status(self.mobile,"H",conn,seen_cursor=20)["routeState"],"reattach_required")
+        self.assertEqual(reader.stop_status(self.mobile,"H","read-stop")["state"],"uncertain")
+
     def test_stop_for_relaunched_target_is_not_claimed(self):
         conn = self.attach()["connection"]
         self.remote.request_stop(self.mobile, "H", conn, "op")

@@ -87,6 +87,12 @@ Do not mark the complete harness DONE from this runbook or its staging receipt. 
 
 ### Remote qualification: distinguish revoked access from an offline route
 
+The local metadata reader marks an offline or invalidated connection
+`reattach_required` and withholds the latest cursor until the device explicitly
+reattaches. A recovered route does not reactivate an old input or view lease.
+A valid connection can compare its last-seen cursor to the host’s stored cursor,
+but this is not a network liveness check, native turn receipt, or Stop acknowledgment.
+
 Use only disposable accounts, devices or test clients and Runs provisioned for the test. Keep the normal same-Peer route handoff for M09-T01 separate. For the denial control, prove the two configured routes reach the same host and establish a separate client pairing scoped to a second disposable Run. Revoke only the first test pairing while the host is reachable. Both routes must deny the revoked pairing, and queued, unclaimed Stops from it must not dispatch or be inherited by the independently paired client. Confirm the second client can view only its own Run. Compare a denial with an actual temporary route interruption. If there is a client recovery UI, verify that revoked access requires new authorization rather than repeated connection retries or an “offline host” verdict. The synthetic test covers the authority decisions only, not a handset, network handoff, retry UI or live Stop.
 
 ### Schedule pause: verify which Runs continue

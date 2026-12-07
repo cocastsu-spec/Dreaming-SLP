@@ -54,8 +54,10 @@ class Target:
 
 
 class Remote:
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store = store
+        if not initialize:
+            return
         with store.transaction() as db:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS remote_host(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL UNIQUE)",
@@ -201,7 +203,7 @@ class Remote:
         return pair["run_scope"] is None or pair["run_scope"] == run
 
     def routes(self, actor, host):
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             self._device(db, actor, host, "session.view")
             rows = db.execute("SELECT id,transport,priority,healthy FROM remote_route WHERE host=? ORDER BY priority,id", (host,))
             return [dict(r) for r in rows]
@@ -260,6 +262,24 @@ class Remote:
                          (conn["host"], conn["run"], conn["peer"])).fetchone()
         return row is not None and row["binding"] == conn["binding"]
 
+    def session_status(self, actor, host, connection, *, seen_cursor):
+        """Return only stored observation metadata, not a liveness or Stop receipt."""
+        _int(seen_cursor)
+        with self.store.read_snapshot() as db:
+            conn = self._connection(db,actor,host,connection,"session.view")
+            row = db.execute("SELECT binding,cursor FROM remote_target WHERE host=? AND run=? AND peer=?",
+                             (host,conn["run"],conn["peer"])).fetchone()
+            if row is None or row["binding"] != conn["binding"]:
+                raise Rejected("STALE_TARGET")
+            route = db.execute("SELECT healthy FROM remote_route WHERE host=? AND id=?",
+                               (host,conn["route"])).fetchone()
+            available = conn["active"] == 1 and route is not None and route["healthy"] == 1
+            if available and seen_cursor > row["cursor"]:
+                raise Rejected("INVALID_CURSOR")
+            return {"run":conn["run"],"peer":conn["peer"],"route":conn["route"],
+                    "routeState":"recorded_available" if available else "reattach_required",
+                    "seenCursor":seen_cursor,"latestCursor":row["cursor"] if available else None}
+
     def disconnect(self, actor, host, connection):
         with self.store.transaction() as db:
             row = self._connection(db, actor, host, connection, "session.view")
@@ -284,7 +304,7 @@ class Remote:
             return {"operationId": operation_id, "state": "pending"}
 
     def stop_status(self, actor, host, operation_id):
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             pair = self._device(db, actor, host, "session.stop")
             row = db.execute("SELECT state,run FROM remote_stop WHERE host=? AND id=? AND device=? AND epoch=?",
                              (host, _id(operation_id), actor.subject, pair["epoch"])).fetchone()
@@ -345,7 +365,7 @@ class Remote:
 
     def view_screen(self, actor, host, connection):
         """Check screen-view permission; return metadata only."""
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             conn = self._connection(db, actor, host, connection, "screen.view", live=True)
             if not self._current(db, conn):
                 raise Rejected("STALE_TARGET")
