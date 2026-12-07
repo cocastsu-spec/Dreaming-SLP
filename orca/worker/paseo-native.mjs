@@ -107,8 +107,14 @@ export class PaseoNative {
   async workspace(binding) {
     this.checkHost(binding);
     const workspace = this.client.workspaces.ref(binding.workspaceId);
-    if (!await workspace.refresh() || workspace.id !== binding.workspaceId ||
-        !sameWorkspacePath(workspace.directory,binding.cwd)) throw new Error('PASEO_WORKSPACE_MISMATCH');
+    const observed = await workspace?.refresh();
+    // A truthy refresh does not prove the handle's cached identity. The SDK's
+    // fresh workspace row and handle must both agree with the authorized pin.
+    if (!observed || typeof observed !== 'object' || Array.isArray(observed) ||
+        observed.id !== binding.workspaceId || !sameWorkspacePath(observed.workspaceDirectory,binding.cwd) ||
+        workspace.id !== binding.workspaceId || !sameWorkspacePath(workspace.directory,binding.cwd)) {
+      throw new Error('PASEO_WORKSPACE_MISMATCH');
+    }
     this.checkHost(binding);
     return workspace;
   }

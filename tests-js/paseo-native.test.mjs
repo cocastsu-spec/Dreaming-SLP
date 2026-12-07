@@ -12,7 +12,7 @@ function fixture() {
   const handle = {id:'P',workspaceId:'W',cwd:binding.cwd,address:{serverId:'H',agentId:'P'},
     current:()=>snapshot, refresh:async()=>({agent:snapshot}),
     async send(prompt){sent.push(prompt);}};
-  const workspace = {id:'W',directory:binding.cwd,refresh:async()=>true,
+  const workspace = {id:'W',directory:binding.cwd,refresh:async()=>({id:workspace.id,workspaceDirectory:workspace.directory}),
     agents:{async create(config){created.push(config);return handle;}}};
   let current = true;
   let daemon = 'H';
@@ -99,7 +99,7 @@ test('workspace inspection proves only authorized exact workspace and plain tran
 
 test('host change while workspace refresh is pending never creates an agent', async () => {
   const f=fixture();
-  f.workspace.refresh=async()=>{f.rebind();return true;};
+  f.workspace.refresh=async()=>{f.rebind();return {id:f.workspace.id,workspaceDirectory:f.workspace.directory};};
   await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'op'}),
     /DAEMON_MISMATCH/);
   assert.equal(f.created.length,0);
@@ -342,7 +342,7 @@ test('workspace identity preserves case and rejects Windows and Linux path alias
 test('provider discovery does not attribute a ready response after workspace rebinding', async () => {
   const f = fixture();
   let reads=0;
-  f.workspace.refresh=async()=>{reads++; return true;};
+  f.workspace.refresh=async()=>{reads++; return {id:f.workspace.id,workspaceDirectory:f.workspace.directory};};
   f.api.client.providers={waitForReady:async()=>{
     f.workspace.directory=process.cwd()+'/replacement';
     return {entries:[{provider:'codex',enabled:true,status:'ready',models:[{id:'model'}]}]};
@@ -473,5 +473,18 @@ test('optional daemon startup probe retries only read-only local transport', asy
     const result=await run([outcome]);
     assert.equal(result.result.transport,outcome);
     assert.deepEqual(result.waits,[]);
+  }
+});
+
+test('fresh workspace row must match the pin even when cached handle looks valid', async () => {
+  for (const changed of [true,null,{id:'OTHER'}, {workspaceDirectory:'/unrelated-directory'}, {workspaceDirectory:undefined,directory:process.cwd()}]) {
+    const f=fixture();
+    f.workspace.refresh=async()=>changed===true||changed===null ? changed :
+      {id:f.binding.workspaceId,workspaceDirectory:f.binding.cwd,...changed};
+    await assert.rejects(f.api.inspectWorkspace(f.binding),/PASEO_WORKSPACE_MISMATCH/);
+    await assert.rejects(f.api.create(f.binding,{providerModel:'codex/model',approvalMode:'approved',operationId:'none'}),
+      /PASEO_WORKSPACE_MISMATCH/);
+    assert.deepEqual(f.created,[]);
+    assert.deepEqual(f.sent,[]);
   }
 });
