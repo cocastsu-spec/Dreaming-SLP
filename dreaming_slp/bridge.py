@@ -412,7 +412,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool",*PROFILE_OPERATIONS}
+            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -430,7 +430,7 @@ def main():
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotRunOverview","BotCreationState","BotCreate"} else
-                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState"} else
+                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None

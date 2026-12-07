@@ -114,12 +114,19 @@ const skillPinStateLabels: Record<string,string> = {
 }
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
+  storeInstance:string, candidateEvidence:string,
   currentUncertainOperations: AttemptOperation[] | null,
   currentSkillBlock: string | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
     reconciledUnchanged:number, unknown:number, legacyUnattributed:number},
   events:{event:string, sequence:number, passed?:boolean, loadedSkills?:{id:string,digest:string}[],
     configuredProfile?:{revision:number,model:string,effort:string,evidence:string,turnModel:null}}[]}
+const candidateEvidenceLabels:Record<string,string> = {
+  REVIEW_BOUND:'Biên nhận Review khớp đúng nội dung đã bàn giao.',
+  ACCEPTANCE_BOUND:'Biên nhận bàn giao, Review và nghiệm thu khớp cùng nội dung ở lần này.',
+  LEGACY_UNVERIFIED:'Biên nhận Review cũ không ghi mã nội dung. Chưa đối chiếu được.',
+  CONFLICT:'Biên nhận không khớp. Không dùng lần này làm bằng chứng nghiệm thu.',
+}
 const attemptTimeline = atom<AttemptTimeline | null>(null)
 const attemptViewRevision = atom(0)
 const skillBlockLabels: Record<string,string> = {
@@ -913,10 +920,11 @@ function renderRetention(scope: RetentionScope, selection: ReturnType<typeof sum
 
 function renderAttemptTimeline(run:string, taskId:string, latest:number) {
   const loaded = read(attemptTimeline)
-  const current = loaded?.run === run && loaded.taskId === taskId ? loaded : null
+  const current = loaded?.run === run && loaded.taskId === taskId &&
+    loaded.storeInstance === read(runOverview)?.storeInstance ? loaded : null
   const load = (attempt:number) => void act(async () => {
     const selected = read(runOverview)
-    if (selected?.runId !== run || read(selectedRun) !== run || attempt > latest ||
+    if (selected?.runId !== run || !selected.storeInstance || read(selectedRun) !== run || attempt > latest ||
         selected.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return
     const revision = read(attemptViewRevision) + 1
     set(attemptViewRevision,revision)
@@ -924,13 +932,14 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     const active = () => read(attemptViewRevision) === revision && read(selectedRun) === run
     const result = await loadAttemptTimeline({
       active,
-      observe: () => plugin.request('dreaming.attemptTimeline',{run,taskId,attempt}),
+      observe: () => plugin.request('dreaming.attemptTimeline',{run,taskId,attempt,storeInstance:selected.storeInstance}),
       confirm: async () => {
         const snapshot = await plugin.request('dreaming.snapshot',{run})
         const confirmed = summarizeRun(snapshot,run,read(lastRunReceipt))
         if (confirmed.sequence !== selected.sequence || confirmed.generation !== selected.generation ||
+            confirmed.storeInstance !== selected.storeInstance ||
             confirmed.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return null
-        return {run,taskId,attempt,sequence:confirmed.sequence,generation:confirmed.generation}
+        return {run,taskId,attempt,sequence:confirmed.sequence,generation:confirmed.generation,storeInstance:confirmed.storeInstance}
       },
     })
     if (result && active()) set(attemptTimeline,result)
@@ -939,6 +948,7 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     <Button disabled={read(busy)} onPress={() => load(latest)}>Xem lịch sử lần làm {latest}</Button>
     {current ? <Stack gap="sm">
       <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
+      {candidateEvidenceLabels[current.candidateEvidence] ? <Text>{candidateEvidenceLabels[current.candidateEvidence]}</Text> : null}
       {current.attempt === latest && current.currentSkillBlock
         ? <Text>Lần kiểm tra skill gần nhất chưa cho chạy: {skillBlockLabels[current.currentSkillBlock]} Tải lại sau khi sửa.</Text>
         : null}
@@ -947,7 +957,7 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
           operation => attemptOperationLabels[operation]).join(', ')}. Hệ thống không tự gửi lại.</Text> : null}
       {current.events.map(row => <Stack key={row.sequence} gap="sm">
         <Text>#{row.sequence} · {attemptLabels[row.event] ?? row.event}
-          {row.passed === true ? ': đạt' : row.passed === false ? ': chưa đạt' : ''}</Text>
+          {row.passed === true && current.candidateEvidence !== 'CONFLICT' ? ': Review ghi đạt' : row.passed === false ? ': Review ghi chưa đạt' : ''}</Text>
         {row.event === 'ConfirmNativeBinding' && row.configuredProfile?.evidence === 'NATIVE_CONFIGURATION_READBACK'
           ? <Text>Cấu hình adapter xác nhận: {row.configuredProfile.model} / {row.configuredProfile.effort}. Chưa xác nhận model thực chạy.</Text> : null}
         {row.event === 'ConfirmNativeBinding' && row.loadedSkills?.length

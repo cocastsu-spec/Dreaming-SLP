@@ -390,3 +390,10 @@ confirmation when the task and grant revisions happen to match. Reading an
 empty permission list does not initialize MCP tables or take a writer lock.
 Confirmed revocation still cancels only queued calls; it does not assert that
 an in-flight call was stopped.
+
+The attempt timeline now compares the exact Handback, Review, and AcceptTask
+receipts for that attempt. It reports matching content, a legacy review without
+a digest, or conflicting evidence without exposing the digests or findings in
+the panel. A ledger match is not a quality judgment or installed acceptance.
+The read also rejects a stale database selection; a local test injects a digest
+mismatch and verifies that it cannot be shown as matching evidence.

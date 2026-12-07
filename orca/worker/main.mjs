@@ -742,14 +742,16 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     }),
     orca.panels.handle('dreaming.attemptTimeline', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'attempt,run,taskId' ||
+      if (!input || Object.keys(input).sort().join() !== 'attempt,run,storeInstance,taskId' || !validStoreInstance(input.storeInstance) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !Number.isSafeInteger(input.attempt) || input.attempt < 1 ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const result = await bridge(cfg,input.run,'OwnerAttemptTimeline',
-        {taskId:input.taskId,attempt:input.attempt},ctx.signal);
+        {taskId:input.taskId,attempt:input.attempt,storeInstance:input.storeInstance},ctx.signal);
       const operations = result?.currentUncertainOperations;
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
+          result.storeInstance !== input.storeInstance ||
+          !['UNRECORDED','LEGACY_UNVERIFIED','CONFLICT','REVIEW_BOUND','ACCEPTANCE_BOUND'].includes(result.candidateEvidence) ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
           (result.currentSkillBlock !== null && !SKILL_BLOCKS.has(result.currentSkillBlock)) ||
           !validMigrationCounts(result.migrationOutcomes) ||

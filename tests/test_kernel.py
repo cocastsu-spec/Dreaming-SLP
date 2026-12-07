@@ -79,6 +79,8 @@ class KernelTests(unittest.TestCase):
                             {"schemaVersion":1,"stream":"run/"+run,"operation":"AttemptTimeline",
                              "body":{"taskId":"job","attempt":attempt,**filters}})
         first,second = query(1),query(2)
+        self.assertEqual(first["candidateEvidence"],"REVIEW_BOUND")
+        self.assertEqual(second["candidateEvidence"],"ACCEPTANCE_BOUND")
         self.assertIsNone(first["currentUncertainOperations"])
         self.assertEqual(second["currentUncertainOperations"],[])
         self.assertEqual([r["event"] for r in first["events"]],["Assign","ConfirmNativeBinding","Handback","Review"])
@@ -92,6 +94,23 @@ class KernelTests(unittest.TestCase):
         self.assertEqual(page["events"]+query(2,after=page["nextAfter"])["events"],second["events"])
         with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
             query(2,run="other")
+        # Inject only synthetic corruption: a Review for a different digest
+        # in the same attempt must not look independently verified.
+        seq = second["events"][-2]["sequence"]
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET body=json_set(body,'$.data.digest',?) WHERE stream='run/R' AND seq=?",
+                       ("c"*64,seq))
+        conflict=query(2)
+        self.assertEqual(conflict["candidateEvidence"],"CONFLICT")
+        self.assertNotIn("c"*64,repr(conflict))
+        self.assertEqual(query(1)["candidateEvidence"],"REVIEW_BOUND")
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET body=json_remove(body,'$.data.digest') WHERE stream='run/R' AND seq=?",(seq,))
+        self.assertEqual(query(2)["candidateEvidence"],"LEGACY_UNVERIFIED")
+        with self.store.transaction() as db:
+            db.execute("UPDATE events SET body=json_set(body,'$.data.digest',?) WHERE stream='run/R' AND seq=?",
+                       ("b"*64,seq))
+        self.assertEqual(query(2)["candidateEvidence"],"ACCEPTANCE_BOUND")
         # Simulate an older stored Review receipt with no explicit attempt.
         with self.store.transaction() as db:
             db.execute("UPDATE events SET body=json_remove(body,'$.data.attempt') WHERE stream='run/R' AND seq=?",

@@ -535,12 +535,14 @@ receipt, token = fabric.claim(caller,scope,sys.argv[3],{})
 assert token is None
 print(receipt['status'])
 `,data,first,queuedMcp],{timeout:10000,encoding:'utf8'}).trim(),'denied');
-  const attemptTarget={run:first,taskId:'reviewed-task',attempt:1};
+  const attemptTarget={run:first,taskId:'reviewed-task',attempt:1,storeInstance};
   const trace=await human('attemptTimeline',attemptTarget);
   assert.deepEqual(trace.events,[{event:'Assign',sequence:assignment.result.sequence,generation:1}]);
   assert.equal(trace.through,assignment.result.sequence);
   assert.equal(trace.generation,1);
   assert.equal(trace.legacyUnattributed,0);
+  assert.equal(trace.candidateEvidence,'UNRECORDED');
+  await assert.rejects(human('attemptTimeline',{...attemptTarget,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
   assert.deepEqual(trace.currentUncertainOperations,[]);
   assert.ok(!JSON.stringify(trace).includes('box1'));
   await assert.rejects(human('attemptTimeline',{...attemptTarget,run:second}),/NOT_FOUND/);
@@ -1046,7 +1048,8 @@ test('attempt timeline re-reads migration and pending skill checks without expos
   register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
     get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked']:null}}, {python,data,source:process.cwd()});
   const context = {panel:{surface:'panel',contributionId:'slp-control'}};
-  const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt},context);
+  let timelineStore;
+  const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt,storeInstance:timelineStore},context);
   const runFixture = (source,...args) => execFileSync(python,['-B','-c',source,data,...args],
     {timeout:10000,encoding:'utf8'}).trim();
   const move = runFixture(`
@@ -1080,6 +1083,7 @@ before=Binding('left','same','peer','fixture-tree-left','codex','fixture-private
 print(Migrations(store).begin(actor,before,target_account='fixture-new',session_epoch=2,
       operation_key='fixture-move')['migrationId'])
 `);
+  timelineStore = (await routes.get('dreaming.snapshot')({run:'left'},context)).storeInstance;
   const actual = await query('left');
   const empty = {fenced:0,legacyUnattributed:0,logical:0,native:0,pendingUnconfirmed:0,reconciledUnchanged:0,unknown:0};
   assert.deepEqual(actual.migrationOutcomes,{...empty,pendingUnconfirmed:1});

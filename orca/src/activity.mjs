@@ -238,7 +238,8 @@ export function loadWorktreeRetention(request) {
 export function loadAttemptTimeline(request) {
   return readConfirmed({...request, matches: (row, scope) => (
     row && scope && row.run === scope.run && row.taskId === scope.taskId && row.attempt === scope.attempt &&
-    row.generation === scope.generation && row.through === scope.sequence
+    row.generation === scope.generation && row.through === scope.sequence &&
+    verifiedInstance(row.storeInstance) && row.storeInstance === scope.storeInstance
   ), stale:'STALE_ATTEMPT_TIMELINE'});
 }
 

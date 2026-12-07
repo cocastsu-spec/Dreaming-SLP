@@ -143,8 +143,10 @@ class Kernel:
         """Read exact attempt receipts without inferring ownership from time or current state."""
         stream = "run/" + identifier(run_id)
         self.store._authorize(principal,"read",stream)
-        if (not isinstance(options,dict) or not {"taskId","attempt"}<=set(options) or
-            not set(options)<={"taskId","attempt","after","limit"}):
+        allowed = {"taskId","attempt","after","limit"} | ({"storeInstance"} if owner_only else set())
+        if (not isinstance(options,dict) or not {"taskId","attempt"}<=set(options) or not set(options)<=allowed
+                or (owner_only and ("storeInstance" not in options or
+                    not isinstance(options["storeInstance"],str) or not re.fullmatch(r"[a-f0-9]{32}",options["storeInstance"])))):
             raise Rejected("VALIDATION")
         task_id = identifier(options["taskId"])
         attempt,after,limit = options["attempt"],options.get("after",0),options.get("limit",40)
@@ -157,6 +159,9 @@ class Kernel:
             state = {} if row is None else json.loads(row["state"])
             if row is not None and owner_only and state.get("createdBy") != principal.subject:
                 raise Rejected("SCOPE_DENIED")
+            instance = self.store.instance(db)
+            if owner_only and options["storeInstance"]!=instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             task = state.get("tasks",{}).get(task_id)
             if task is None or attempt>task.get("attempt",0):
                 raise Rejected("NOT_FOUND")
@@ -174,6 +179,7 @@ class Kernel:
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
             from .role_profiles import launch_profile_readback
+            candidate_evidence = self._attempt_candidate_evidence(db,stream,task_id,attempt)
             projected = []
             for event in rows[:limit]:
                 body = json.loads(event["body"])
@@ -189,8 +195,34 @@ class Kernel:
                 projected.append(item)
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
-                "currentSkillBlock":skill_block,
+                "currentSkillBlock":skill_block,"candidateEvidence":candidate_evidence,"storeInstance":instance,
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
+
+    @staticmethod
+    def _attempt_candidate_evidence(db, stream, task_id, attempt):
+        # Compare only durable receipts of this exact attempt; do not infer
+        # a binding from current task state, timestamp or a sibling attempt.
+        rows = db.execute("""SELECT seq,event,body FROM events WHERE stream=?
+            AND event IN ('Handback','Review','AcceptTask')
+            AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
+            ORDER BY seq LIMIT 4""",(stream,task_id,attempt)).fetchall()
+        types = [row["event"] for row in rows]
+        if not types or types==["Handback"]:
+            return "UNRECORDED"
+        if types not in (["Handback","Review"],["Handback","Review","AcceptTask"]):
+            return "CONFLICT"
+        records = [json.loads(row["body"])["data"] for row in rows]
+        passed = records[1].get("passed")
+        if type(passed) is not bool or (len(records)==3 and not passed):
+            return "CONFLICT"
+        hashes = [record.get("digest") for record in records]
+        if hashes[1] is None:
+            return "LEGACY_UNVERIFIED"
+        if any(not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{64}",value) for value in hashes):
+            return "CONFLICT"
+        if len(set(hashes))!=1:
+            return "CONFLICT"
+        return "ACCEPTANCE_BOUND" if len(records)==3 else "REVIEW_BOUND"
 
     @staticmethod
     def _current_uncertain_operations(db, stream, generation, state, *, task_id=None):
@@ -626,7 +658,7 @@ class Kernel:
         task["history"][-1]["review"] = review
         if not passed:
             task["status"] = "REVISION_REQUIRED"
-        return state, {"taskId": tid, "attempt": task["attempt"], "passed": passed}, None, False
+        return state, {"taskId": tid, "attempt": task["attempt"], "passed": passed, "digest":task["digest"]}, None, False
 
     def _revise(self, actor, state, p):
         self._lead(actor, state)
