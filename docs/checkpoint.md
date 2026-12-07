@@ -412,3 +412,5 @@ accounts receive no freshness bound. An unverified or changed account ID
 never inherits the timestamp of the old account's cached quota.
 
 Runbox Git operations use the original commit objects even when the repository has local `git replace` refs. The backend does not modify those refs or change how a separately launched Git command interprets them.
+
+The local runtime now classifies exact Peer Stop confirmations separately from launch effects. An unverified stop remains a trace with unknown outcome, not a confirmed stop. Neither trace measures user-to-provider stop latency; the latency remains unknown.

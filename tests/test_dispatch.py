@@ -57,6 +57,39 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(runtime.dispatcher.stop_peer_once(self.host,"R",readback)["status"],"idle")
         self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["status"],"STOPPED")
 
+    def test_peer_stop_telemetry_is_scoped_and_never_implies_a_latency(self):
+        runtime = LocalRuntime(self.path)
+        viewer = Principal("viewer",frozenset({"trace.read@run/R"}))
+        runtime.dispatcher.launch_once(self.host,"R",self.launch)
+        self.send("lead","StopPeer",4,taskId="job",peer="peer",attempt=1)
+
+        def readback(req):
+            return NativePeerStop(req["effectId"],req["peer"],req["worktree"],req["attempt"],req["binding"],True)
+
+        reply = runtime.dispatcher.stop_peer_once(self.host,"R",readback)
+        self.assertEqual(reply["status"],"applied")
+        self.assertEqual(runtime.dispatcher.stop_peer_once(self.host,"R",readback)["status"],"idle")
+        receipt, = runtime.telemetry.query(viewer,"R",task="job",attempt=1,generation=1,
+                                           operation=reply["effectId"])
+        self.assertEqual((receipt["kind"],receipt["outcome"],receipt["latency_ms"]),("stop","confirmed",None))
+        self.assertEqual(runtime.telemetry.query(viewer,"R",attempt=2,operation=reply["effectId"]),[])
+        self.assertEqual(runtime.telemetry.metrics(viewer,"R")["stopLatency"],
+                         dict(unit="ms",observations=1,known=0,unknown=1,p50=None,p95=None))
+
+    def test_unverified_peer_stop_telemetry_does_not_count_as_confirmed(self):
+        runtime = LocalRuntime(self.path)
+        viewer = Principal("viewer",frozenset({"trace.read@run/R"}))
+        runtime.dispatcher.launch_once(self.host,"R",self.launch)
+        self.send("lead","StopPeer",4,taskId="job",peer="peer",attempt=1)
+        reply = runtime.dispatcher.stop_peer_once(self.host,"R",lambda req:
+            NativePeerStop(req["effectId"],req["peer"],req["worktree"],2,req["binding"],True))
+        self.assertEqual(reply["status"],"uncertain")
+        receipt, = runtime.telemetry.query(viewer,"R",task="job",attempt=1,generation=1,
+                                           operation=reply["effectId"])
+        self.assertEqual((receipt["kind"],receipt["outcome"],receipt["latency_ms"]),("stop","unknown",None))
+        self.assertEqual(runtime.telemetry.metrics(viewer,"R")["stopLatency"]["observations"],0)
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]["status"],"STOPPING")
+
     def test_foreign_readback_is_never_promoted_and_never_replayed(self):
         runtime = LocalRuntime(self.path)
         result=runtime.dispatcher.launch_once(self.host,"R",lambda r:self.launch(r,"foreign"))

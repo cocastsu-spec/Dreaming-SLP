@@ -74,14 +74,14 @@ class Dispatcher:
         self.native = NativeRegistry(store)
         self.skills = SkillRegistry(store)
 
-    def _trace_task_effect(self, run, claim, outcome):
+    def _trace_task_effect(self, run, claim, outcome, *, kind="effect"):
         # No task text, native target IDs, usage, or native stop latency.
         # This is a dispatcher observation, not proof of a provider turn.
         if self.telemetry is not None:
             try:
                 self.telemetry.emit(Trace(
                     run, claim.payload["taskId"], claim.payload["attempt"], claim.generation,
-                    claim.effect_id, claim.effect_id, "effect", outcome, time.time_ns() // 1_000_000,
+                    claim.effect_id, claim.effect_id, kind, outcome, time.time_ns() // 1_000_000,
                 ))
             except Exception:
                 # Telemetry failure cannot change durable receipts or trigger replay.
@@ -381,12 +381,12 @@ class Dispatcher:
                     "payload":{key:claim.payload[key] for key in ("taskId","peer","attempt","worktree","binding")},
                 },connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
-            self._trace_task_effect(run,claim,"confirmed")
+            self._trace_task_effect(run,claim,"confirmed",kind="stop")
             return {"status":"applied","effectId":claim.effect_id,"sequence":result["sequence"]}
         except Exception:
             try:
                 self.effects.confirm(host,claim,"uncertain")
             except Rejected:
                 pass
-            self._trace_task_effect(run,claim,"unknown")
+            self._trace_task_effect(run,claim,"unknown",kind="stop")
             return {"status":"uncertain","effectId":claim.effect_id}
