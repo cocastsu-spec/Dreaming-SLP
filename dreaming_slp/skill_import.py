@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import sys
 
+from .file_identity import same_path_and_handle
 from .skills import SkillRegistry, _MAX_BYTES, _check_document_package, _digest, _manifest, _name, package_digest
 from .store import Principal, Rejected, Store, canonical
 
@@ -39,10 +40,12 @@ def _read(root, name, remaining):
         raise Rejected("INVALID_SKILL_PACKAGE")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if _signature(os.fstat(stream.fileno())) != _signature(before):
+        opened = os.fstat(stream.fileno())
+        if (getattr(opened, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not same_path_and_handle(before, opened)):
             raise Rejected("SKILL_IMPORT_CHANGED")
         payload = stream.read(before.st_size + 1)
-        if len(payload) != before.st_size or _signature(os.fstat(stream.fileno())) != _signature(before):
+        if len(payload) != before.st_size or _signature(os.fstat(stream.fileno())) != _signature(opened):
             raise Rejected("SKILL_IMPORT_CHANGED")
     if (_signature(_plain(path, directory=False)) != _signature(before) or
             [_signature(_plain(p, directory=True)) for p in parents] != before_dirs):

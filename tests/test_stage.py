@@ -41,7 +41,7 @@ class StageTests(unittest.TestCase):
             plugin, data = root / "plugin", root / "private"
             data.mkdir()
             (data / "private.txt").write_text("internal fixture", encoding="utf-8")
-            args = [sys.executable, "scripts/stage_orca.py", "--dest", str(plugin), "--data", str(data)]
+            args = [sys.executable, "-X", "utf8", "scripts/stage_orca.py", "--dest", str(plugin), "--data", str(data)]
             completed = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=True)
             info = json.loads(completed.stdout)
             self.assertEqual(info["mode"], "staged_not_installed")

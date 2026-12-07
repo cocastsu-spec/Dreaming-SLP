@@ -1,4 +1,5 @@
 """Hard process death tests with a separate durable fixture side effect."""
+from contextlib import closing
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -15,6 +16,7 @@ from dreaming_slp.store import Principal, Rejected, Store
 
 
 _CHILD = r"""
+from contextlib import closing
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -39,11 +41,11 @@ record = {"claim": asdict(claim) if claim else None, "phase": phase}
 if phase != "race":
     assert claim
     if phase != "before_send":
-        with sqlite3.connect(root / "receiver.sqlite") as receiver:
+        with closing(sqlite3.connect(root / "receiver.sqlite")) as receiver, receiver:
             # Allow duplicates: the count is independent of the sender's journal.
             receiver.execute("INSERT INTO received VALUES (?)", (claim.effect_id,))
         if phase == "after_ack":
-            with sqlite3.connect(root / "receiver.sqlite") as receiver:
+            with closing(sqlite3.connect(root / "receiver.sqlite")) as receiver, receiver:
                 record["ack"] = receiver.execute("SELECT COUNT(*) FROM received WHERE id=?",
                                                  (claim.effect_id,)).fetchone()[0] == 1
 file = root / (name + ".json")
@@ -62,7 +64,7 @@ class RecoveryProcessTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.store = Store(self.root / "kernel.sqlite")
-        with sqlite3.connect(self.root / "receiver.sqlite") as db:
+        with closing(sqlite3.connect(self.root / "receiver.sqlite")) as db, db:
             db.execute("CREATE TABLE received (id TEXT NOT NULL)")
 
     def command(self, run, actor, action, seq, payload):
@@ -109,7 +111,7 @@ class RecoveryProcessTests(unittest.TestCase):
         return Principal("recovery",frozenset({f"dispatch@run/{run}",f"recover@run/{run}"}))
 
     def external_count(self, effect_id):
-        with sqlite3.connect(self.root / "receiver.sqlite") as db:
+        with closing(sqlite3.connect(self.root / "receiver.sqlite")) as db, db:
             return db.execute("SELECT COUNT(*) FROM received WHERE id=?", (effect_id,)).fetchone()[0]
 
     def test_kill_before_send_after_send_and_after_ack_never_replays(self):

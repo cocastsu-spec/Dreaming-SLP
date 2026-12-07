@@ -1,4 +1,5 @@
 """SQLite reservations for task submission; test workers reopen independently."""
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,7 +70,7 @@ class TaskSubmissionIntentTests(unittest.TestCase):
 
         self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("a"))
         copy = Store(self.path.with_name("copy.sqlite"))
-        with sqlite3.connect(self.path) as original, sqlite3.connect(copy.path) as target:
+        with closing(sqlite3.connect(self.path)) as original, original, closing(sqlite3.connect(copy.path)) as target, target:
             original.backup(target)
         copy.rotate_restored_instance(Principal("restore",frozenset({"checkpoint.restore@system"})))
         with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):

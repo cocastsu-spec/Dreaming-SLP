@@ -9,6 +9,8 @@ import subprocess
 import sys
 from unicodedata import normalize
 
+from .file_identity import same_path_and_handle
+
 
 class RunboxError(Exception):
     pass
@@ -618,7 +620,7 @@ class Runbox:
                 raise RunboxError("UNSUPPORTED_ENTRY")
             with target.open("rb") as handle:
                 opened = os.fstat(handle.fileno())
-                if not _plain_file(opened) or not os.path.samestat(info, opened):
+                if not _plain_file(opened) or not same_path_and_handle(info, opened):
                     raise RunboxError("SNAPSHOT_SOURCE_CHANGED")
                 data = handle.read(remaining + 1)
                 after = os.fstat(handle.fileno())
@@ -632,7 +634,7 @@ class Runbox:
             executable = bool(after.st_mode & 0o100) if posix_modes else indexed_modes.get(name,False)
             entries.append({"path": name, "sha256": sha256(data).hexdigest(), "executable": executable,
                             "data": b64encode(data).decode("ascii")})
-            captured[name] = after
+            captured[name] = info
         live_tracked = _listed_paths(work, "ls-files", "-z", "--cached")
         live_owned = live_tracked | _listed_paths(work, "ls-files", "-z", "--others", "--exclude-standard")
         if live_tracked != tracked or live_owned != captured.keys():

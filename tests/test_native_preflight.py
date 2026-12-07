@@ -35,7 +35,8 @@ class NativePreflightTests(TestCase):
         with TemporaryDirectory() as tmp:
             binary = Path(tmp)/"not-executable"
             binary.write_text("fixture",encoding="utf-8")
-            with mock.patch("scripts.native_preflight.subprocess.run",return_value=mock.Mock(returncode=2)):
+            with (mock.patch("scripts.native_preflight._probe_windows_pipe",return_value={"status":"not_applicable"}),
+                  mock.patch("scripts.native_preflight.subprocess.run",return_value=mock.Mock(returncode=2))):
                 report=inspect(orca=binary.resolve(),orca_sha256=sha256(b"fixture").hexdigest(),lookup=lambda _:None)
             self.assertEqual(report["executables"]["orca"],"present")
             self.assertEqual(report["orca_identity"],"matched")
@@ -47,7 +48,8 @@ class NativePreflightTests(TestCase):
             binary = Path(tmp).resolve()/"orca-fixture"
             binary.write_bytes(b"fixture")
             lookup = lambda name: str(binary) if name=="orca-ide" else None
-            with mock.patch("scripts.native_preflight.subprocess.run") as execute:
+            with (mock.patch("scripts.native_preflight._probe_windows_pipe",return_value={"status":"not_applicable"}),
+                  mock.patch("scripts.native_preflight.subprocess.run") as execute):
                 for fields,expected in (({},"not_checked"),({"orca":binary},"not_pinned"),
                                         ({"orca":binary,"orca_sha256":"0"*64},"mismatch"),
                                         ({"orca":binary,"orca_sha256":"invalid"},"invalid_pin")):

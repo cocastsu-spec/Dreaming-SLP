@@ -67,7 +67,7 @@ function Get-PlainTree([string]$Root) {
 }
 
 function Assert-RelativeName([string]$Name) {
-    if ($Name -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$') {
+    if ($Name -cnotmatch '^[a-zA-Z0-9_][a-zA-Z0-9._-]*(/[a-zA-Z0-9_][a-zA-Z0-9._-]*)*$') {
         throw 'Invalid package path.'
     }
     foreach ($part in $Name.Split('/')) {

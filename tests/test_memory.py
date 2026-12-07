@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -86,7 +87,7 @@ class MemoryTests(unittest.TestCase):
         deleted_content = "delete this placeholder"
         rid = self.write("project/P", "P", deleted_content)["record_id"]
         restore = self.path.with_name("restore.sqlite")
-        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+        with closing(sqlite3.connect(self.path)) as source, source, closing(sqlite3.connect(restore)) as destination, destination:
             source.backup(destination)
         self.memory.delete(self.owner, record_id=rid, scope="project/P")
         with self.assertRaisesRegex(Rejected, "^TOMBSTONED$"):
@@ -100,7 +101,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_restore_snapshot_before_ingest_still_rejects_retry(self):
         restore = self.path.with_name("before.sqlite")
-        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+        with closing(sqlite3.connect(self.path)) as source, source, closing(sqlite3.connect(restore)) as destination, destination:
             source.backup(destination)
         rid = self.write("project/P", "P", "not revived")["record_id"]
         self.memory.delete(self.owner, record_id=rid, scope="project/P")
@@ -110,7 +111,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_restore_rejects_conflicting_tombstones_even_without_source_records(self):
         restore = self.path.with_name("pre-ingest.sqlite")
-        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+        with closing(sqlite3.connect(self.path)) as source, source, closing(sqlite3.connect(restore)) as destination, destination:
             source.backup(destination)
         rid = self.write("project/P", "P", "retained deletion")["record_id"]
         self.memory.delete(self.owner, record_id=rid, scope="project/P")
@@ -161,7 +162,7 @@ class MemoryTests(unittest.TestCase):
         leased = self.write("project/P", "P", content, expires_at=110)["record_id"]
         retained = self.write("project/P", "P", "retained placeholder", expires_at=111)["record_id"]
         restore = self.path.with_name("pre-expiry.sqlite")
-        with sqlite3.connect(self.path) as source, sqlite3.connect(restore) as destination:
+        with closing(sqlite3.connect(self.path)) as source, source, closing(sqlite3.connect(restore)) as destination, destination:
             source.backup(destination)
         self.now = 110
         with self.assertRaisesRegex(Rejected, "^SCOPE_DENIED$"):

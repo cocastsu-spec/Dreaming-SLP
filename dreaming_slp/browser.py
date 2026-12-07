@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .file_identity import same_path_and_handle
 from .store import Rejected, Store, canonical
 
 
@@ -111,10 +112,13 @@ def _completed_digest(path, size):
     if type(size) is not int or not 0 <= size <= _MAX_DOWNLOAD:
         raise Rejected("DOWNLOAD_INCOMPLETE")
     try:
-        before = signature(path.lstat())
+        path_before = path.lstat()
+        before = signature(path_before)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
-            if signature(os.fstat(stream.fileno())) != before:
+            handle_before = os.fstat(stream.fileno())
+            opened = signature(handle_before)
+            if not same_path_and_handle(path_before, handle_before):
                 raise Rejected("DOWNLOAD_CHANGED")
             digest, remaining = sha256(), size
             while remaining:
@@ -123,7 +127,7 @@ def _completed_digest(path, size):
                     raise Rejected("DOWNLOAD_INCOMPLETE")
                 remaining -= len(chunk)
                 digest.update(chunk)
-            if (stream.read(1) or signature(os.fstat(stream.fileno())) != before
+            if (stream.read(1) or signature(os.fstat(stream.fileno())) != opened
                     or signature(path.lstat()) != before):
                 raise Rejected("DOWNLOAD_CHANGED")
             return digest.hexdigest()

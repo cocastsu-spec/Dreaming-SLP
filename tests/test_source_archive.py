@@ -114,7 +114,7 @@ class SourceArchiveTests(TestCase):
                 call("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                      "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
                 head = call("rev-parse", "HEAD").decode("ascii").strip()
-                call("archive", "--format=zip", "--output", str(self.path), head)
+                call("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=zip", "--output", str(self.path), head)
                 expected = committed_blobs(git, repo, head)
                 self.assertEqual(verify_archive(self.path, head)["status"], "PASS")
                 if denial:

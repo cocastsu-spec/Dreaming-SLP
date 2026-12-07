@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 
+from .file_identity import same_path_and_handle
 from .store import Rejected
 
 
@@ -88,7 +89,7 @@ def _read(root, name, before, state_fd=None):
         with os.fdopen(fd, "rb") as stream:
             opened = os.fstat(stream.fileno())
             if (_is_reparse(opened) or not stat.S_ISREG(opened.st_mode)
-                    or opened.st_nlink != 1 or _identity(opened) != _identity(before)):
+                    or opened.st_nlink != 1 or not same_path_and_handle(before, opened)):
                 _reject("LEGACY_STATE_CHANGED")
             payload = stream.read(_MAX_FILE + 1)
             if _identity(os.fstat(stream.fileno())) != _identity(opened):
