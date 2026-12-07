@@ -30,8 +30,12 @@ def _git_env():
     return {key:value for key,value in os.environ.items() if not key.upper().startswith("GIT_")}
 
 
+# Pin the actual object graph even if the local repo has git-replace refs.
+_GIT = ("git", "--no-replace-objects")
+
+
 def _git(cwd, *args, timeout=45):
-    done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+    done = subprocess.run([*_GIT, "-C", str(cwd), *args], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, check=False, env=_git_env())
     if done.returncode:
         raise RunboxError(f"git {args[0]} failed (exit {done.returncode})")
@@ -39,7 +43,7 @@ def _git(cwd, *args, timeout=45):
 
 
 def _listed_paths(work, *args):
-    result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
+    result = subprocess.run([*_GIT, "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
                             capture_output=True, check=False, timeout=15, env=_git_env())
     if result.returncode:
         raise RunboxError("LIST_FAILED")
@@ -52,7 +56,7 @@ def _listed_paths(work, *args):
 
 def _change_fields(work, *args):
     try:
-        result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
+        result = subprocess.run([*_GIT, "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false", *args],
                                 capture_output=True, check=False, timeout=15, env=_git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RunboxError("CHANGE_LIST_UNAVAILABLE") from exc
@@ -93,7 +97,7 @@ def _native_posix_modes():
 
 
 def _check_index(work):
-    result = subprocess.run(["git", "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false",
+    result = subprocess.run([*_GIT, "--no-optional-locks", "-C", str(work), "-c", "core.fsmonitor=false",
                              "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--"],
                             capture_output=True, timeout=15, check=False, env=_git_env())
     if result.returncode:

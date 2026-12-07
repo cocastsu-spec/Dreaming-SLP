@@ -543,6 +543,29 @@ with socket.socket() as listener:
         self.assertEqual((restored / "dữ liệu.bin").read_bytes(), b"\x00\x98")
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_pinned_worktree_ignores_repository_replacement_refs(self):
+        original = self.commit
+        (self.repo/"seed").write_bytes(b"replacement")
+        (self.repo/"foreign-only").write_bytes(b"other tree")
+        self.git("add","--all")
+        self.git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","different tree")
+        replacement = self.git("rev-parse","HEAD")
+        self.git("replace",original,replacement)
+        self.assertEqual(self.git("show",original+":seed"),"replacement")
+
+        work = self.box.allocate("pinned",original)
+        self.assertEqual((work/"seed").read_bytes(),b"base")
+        self.assertFalse((work/"foreign-only").exists())
+        self.assertEqual(self.box.changes("pinned")["pending"],[])
+        self.assertEqual(self.box.retention("pinned")["reason"],"no_checkout_changes_observed")
+        (work/"seed").write_bytes(b"selected change")
+        manifest = self.box.snapshot("pinned")
+        self.assertEqual(manifest["base"],original)
+        restored = self.box.restore("restored-pin",manifest)
+        self.assertEqual((restored/"seed").read_bytes(),b"selected change")
+        self.assertFalse((restored/"foreign-only").exists())
+        self.assertEqual(self.git("show",original+":seed"),"replacement")
+
     def test_snapshot_ignores_inherited_git_worktree_and_index(self):
         selected = self.box.allocate("selected", self.commit)
         foreign = self.box.allocate("neighbor", self.commit)

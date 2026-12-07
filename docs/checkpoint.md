@@ -410,3 +410,5 @@ bound ends at the earlier of the observation TTL and the first known reset;
 it does not imply a reservation or live account eligibility. Held or stale
 accounts receive no freshness bound. An unverified or changed account ID
 never inherits the timestamp of the old account's cached quota.
+
+Runbox Git operations use the original commit objects even when the repository has local `git replace` refs. The backend does not modify those refs or change how a separately launched Git command interprets them.
