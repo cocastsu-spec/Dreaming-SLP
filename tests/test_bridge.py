@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -19,6 +20,43 @@ class BridgeTests(unittest.TestCase):
         result = subprocess.run(self.command, input=(json.dumps(payload, ensure_ascii=False) + "\n").encode(),
                                 capture_output=True, timeout=10, check=True)
         return json.loads(result.stdout)
+
+    def test_runtime_directory_alias_does_not_initialize_neighbor_database(self):
+        data_index = self.command.index("--data") + 1
+        data = Path(self.command[data_index]).resolve()
+        neighbor, alias = data / "neighbor", data / "alias"
+        neighbor.mkdir()
+        if os.name == "nt":
+            result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(neighbor)],
+                                    capture_output=True, timeout=10)
+            if result.returncode:
+                self.skipTest("local fixture could not create an NTFS junction")
+            self.addCleanup(alias.rmdir)
+        else:
+            alias.symlink_to(neighbor, target_is_directory=True)
+        self.command[data_index] = str(alias)
+        self.assertEqual(self.request("RunStoreContext", {}), {"ok":False,"error":"UNSAFE_RUNTIME_DATA"})
+        self.assertEqual(list(neighbor.iterdir()), [])
+
+    def test_database_and_sidecar_hardlinks_cannot_redirect_runtime(self):
+        data = Path(self.command[self.command.index("--data") + 1])
+        with tempfile.TemporaryDirectory(prefix="neighbor store ") as temp:
+            foreign = Path(temp) / "neighbor"
+            foreign.write_bytes(b"synthetic neighbor bytes")
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with self.subTest(suffix=suffix):
+                    link = data / ("dreaming-slp.sqlite" + suffix)
+                    try:
+                        os.link(foreign, link)
+                    except OSError:
+                        self.skipTest("fixture filesystem does not support hardlinks")
+                    try:
+                        self.assertEqual(self.request("RunStoreContext", {}), {"ok":False,"error":"UNSAFE_RUNTIME_DATA"})
+                        self.assertEqual(foreign.read_bytes(), b"synthetic neighbor bytes")
+                        if suffix:
+                            self.assertFalse((data / "dreaming-slp.sqlite").exists())
+                    finally:
+                        link.unlink()
 
     def test_real_process_roundtrip_and_reopen(self):
         create = {"key": "create", "version": 0, "generation": 1,

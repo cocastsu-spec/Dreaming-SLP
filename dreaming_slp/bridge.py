@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import time
 
@@ -379,6 +380,35 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                                  settle_unsent_stop=action in {"StopRun","StopPeer"})
 
 
+def _runtime_database(root):
+    """Refuse observed aliases before opening the database or SQLite sidecars."""
+    def redirected(info):
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        )
+
+    error = "UNSAFE_RUNTIME_DATA"
+    try:
+        directory = root.lstat()
+        if not root.is_absolute() or redirected(directory) or not stat.S_ISDIR(directory.st_mode):
+            raise Rejected(error)
+        if root.resolve(strict=True) != root:
+            raise Rejected(error)
+        db = root / "dreaming-slp.sqlite"
+        for name in ("dreaming-slp.sqlite", "dreaming-slp.sqlite-wal", "dreaming-slp.sqlite-shm",
+                     "dreaming-slp.sqlite-journal"):
+            entry = root / name
+            try:
+                info = entry.lstat()
+            except FileNotFoundError:
+                continue
+            if redirected(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Rejected(error)
+        return db
+    except (OSError, RuntimeError) as exc:
+        raise Rejected(error) from exc
+
+
 def main():
     if sys.argv[1:] == ["--protocol-info"]:
         # Exercise the packaged entry point without reading or creating state.
@@ -442,7 +472,7 @@ def main():
                 return codex_probe(args.codex,expected_version=args.codex_version,catalog_only=True).model_catalog
             except (ValueError,OSError):
                 return None
-        store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
+        store = Store(_runtime_database(args.data), initialize=not existing_read)
         try:
             result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog, memory_correction_source=args.memory_correction_source,
                               skill_scope_host=args.skill_scope,runbox_paths=(args.runbox_repo,args.runbox_root))
