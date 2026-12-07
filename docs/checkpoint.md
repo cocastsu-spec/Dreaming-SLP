@@ -343,3 +343,12 @@ Worktree provisioning now reserves a checkout slot before Git creates it. The lo
 A plain Runbox checkout now records a ready phase only after Git checkout and runtime-directory creation. If the host process exits before the final receipt, a trusted host can call `reconcile_prepared_allocation(key, expected_commit)` on the original Runbox. It verifies the same Git registration, clean unchanged commit and runtime directories before publishing the receipt. It does not create a second worktree, reinstall dependencies, replay a restore, remove files or clear a stale operation guard. If interruption happened before the ready receipt, or modified files or an active guard are present, leave the checkout held for manual reconciliation. The Linux subprocess fixture exits after the ready phase and runs a test from the same worktree after recovery; a stop during a real installed dependency installer still needs separate evidence for M05-T03.
 
 When the required-skill check changes after a claim but before any adapter call, the dispatcher can return that exact still-current intent to pending, with a skill-block reason. This does not create a new intent or make anything retryable after the provider may have received it. The claim also stays bound to the store instance through readback. A restored or rotated store does not inherit send, retry, or settlement authority from an earlier claim.
+
+Bot Factory now pins each pending creation to the originating store identity. A
+retry or acknowledgement cannot create a Bot in a restored store. Instead the
+owner can explicitly reconcile the draft: the panel checks the Bot ID and
+original creation fields, shows whether the same Bot survived, and clears only
+the local pending draft. An older draft without a store identity also cannot
+be replayed. Conflicting or unreadable records remain unresolved. The staged
+logic is covered by local worker and SQLite restore fixtures; installed GUI
+acceptance remains separate.

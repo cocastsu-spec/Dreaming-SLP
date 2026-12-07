@@ -7,7 +7,7 @@ const pendingCreate = atom<{run: string, objective: string} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
 const budgetDraft = atom<{bot: string, epoch: number, raw: string} | null>(null)
-const pendingBot = atom<{bot: string, objective: string, budget: number} | null>(null)
+const pendingBot = atom<{bot: string, objective: string, budget: number, recovery: 'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null,
@@ -494,8 +494,21 @@ export default function Panel() {
     <Heading>Bot Factory</Heading>
     <Input label="Mục tiêu Bot" value={read(botGoal)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botGoal, v) }} />
     <Input label="Giới hạn số Run" value={read(botBudget)} onChange={v => { if (!read(pendingBot) && !read(busy)) set(botBudget, v) }} />
-    {read(pendingBot) ? <Text>Có một Bot chưa xác nhận. Gửi lại sẽ không tạo Bot thứ hai.</Text> : null}
-    <Button disabled={read(busy) || !read(botGoal).trim() || !/^\d{1,5}$/.test(read(botBudget)) || Number(read(botBudget)) > 10000}
+    {read(pendingBot)?.recovery === 'SAME_STORE' ? <Text>Có một Bot chưa xác nhận. Gửi lại sẽ dùng cùng mã Bot.</Text> : null}
+    {read(pendingBot)?.recovery === 'UNKNOWN' ? <Text>Chưa đọc được hồ sơ Bot để kiểm tra bản nháp.</Text> : null}
+    {read(pendingBot)?.recovery === 'REPLACED_STORE' ? <>
+      <Text>Bản nháp không gắn với kho hiện tại. Có thể đối chiếu Bot nếu đã tồn tại; nếu không, chỉ bỏ bản nháp, không tự tạo Bot.</Text>
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        const pending = read(pendingBot)
+        if (!pending || pending.recovery !== 'REPLACED_STORE') return
+        const result = await plugin.request('dreaming.reconcileBotCreate',{bot:pending.bot})
+        if (result?.botId !== pending.bot || !['PRESENT','ABSENT'].includes(result.status)) throw new Error('UNVERIFIED_BOT')
+        await refreshPendingBot()
+        set(bots, await plugin.request('dreaming.bots',{}))
+        set(status, result.status === 'PRESENT' ? 'Đã đối chiếu Bot trong kho hiện tại.' : 'Không có Bot trong kho hiện tại. Đã bỏ bản nháp cũ, chưa tạo Bot.')
+      })}>Đối chiếu bản nháp với kho hiện tại</Button>
+    </> : null}
+    <Button disabled={read(busy) || (read(pendingBot) !== null && read(pendingBot)?.recovery !== 'SAME_STORE') || !read(botGoal).trim() || !/^\d{1,5}$/.test(read(botBudget)) || Number(read(botBudget)) > 10000}
       onPress={() => void act(async () => {
         let bot: string
         try {

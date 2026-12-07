@@ -59,7 +59,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   const grants = {'CreateRun': 'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
-    'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
+    'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryCompare':'bot.read', 'BotMemoryCorrect':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
     'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
@@ -441,22 +441,33 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
   }
   const validBotGoal = value => typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 4096;
   const validBotBudget = value => Number.isInteger(value) && value >= 0 && value <= 10000;
+  const validStoreInstance = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   async function pendingBotCreate() {
     const row = await orca.storage.get(BOT_CREATE_KEY);
     if (row == null) return null;
-    if (Object.keys(row).sort().join() !== 'bot,budget,objective' || typeof row.bot !== 'string' ||
+    const fields = Object.keys(row).sort().join();
+    if (!['bot,budget,objective','bot,budget,objective,storeInstance'].includes(fields) ||
+        (Object.hasOwn(row,'storeInstance') && !validStoreInstance(row.storeInstance)) || typeof row.bot !== 'string' ||
         !ID.test(row.bot) || !validBotGoal(row.objective) || !validBotBudget(row.budget)) {
       throw new Error('INVALID_BOT_INTENT');
     }
     return row;
   }
   async function confirmBot(pending, signal) {
+    if (!validStoreInstance(pending.storeInstance)) throw new Error('BOT_INTENT_STORE_CHANGED');
     const receipt = await bridge(cfg, pending.bot, 'BotCreate',
-      {objective:pending.objective,budget:pending.budget}, signal);
+      {objective:pending.objective,budget:pending.budget,storeInstance:pending.storeInstance}, signal);
     if (receipt?.botId !== pending.bot || receipt.epoch !== 1 || receipt.state !== 'SLEEPING') {
       throw new Error('UNVERIFIED_BOT');
     }
     return receipt;
+  }
+  async function botCreationProof(pending, signal) {
+    const proof = await bridge(cfg,pending.bot,'BotCreationState',
+      {objective:pending.objective,budget:pending.budget},signal);
+    if (proof?.botId !== pending.bot || !validStoreInstance(proof.storeInstance) ||
+        !['PRESENT','ABSENT'].includes(proof.status)) throw new Error('UNVERIFIED_BOT');
+    return proof;
   }
   async function schedulePlan(input, ctx, save) {
     checkContext(ctx);
@@ -872,7 +883,11 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     orca.panels.handle('dreaming.pendingBotCreate', (input, ctx) => serialize(async () => {
       checkContext(ctx);
       if (!input || Object.keys(input).length) throw new Error('VALIDATION');
-      return pendingBotCreate();
+      const pending = await pendingBotCreate();
+      if (!pending) return null;
+      const {storeInstance, ...draft} = pending;
+      const proof = await botCreationProof(pending,ctx.signal).catch(() => null);
+      return {...draft,recovery:!proof ? 'UNKNOWN' : storeInstance === proof.storeInstance ? 'SAME_STORE' : 'REPLACED_STORE'};
     })),
     orca.panels.handle('dreaming.botCreate', (input, ctx) => serialize(async () => {
       checkContext(ctx);
@@ -885,7 +900,11 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       }
       if (!pending) {
         if (ids.length >= 500) throw new Error('CAPACITY');
-        pending = {bot:randomUUID(),objective:input.objective,budget:input.budget};
+        const bot = randomUUID();
+        const scope = await bridge(cfg,bot,'BotStoreContext',{},ctx.signal);
+        if (!validStoreInstance(scope?.storeInstance)) throw new Error('UNVERIFIED_BOT');
+        checkContext(ctx);
+        pending = {bot,objective:input.objective,budget:input.budget,storeInstance:scope.storeInstance};
         await orca.storage.set(BOT_CREATE_KEY, pending);
       }
       const receipt = await confirmBot(pending, ctx.signal);
@@ -899,10 +918,29 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       }
       const pending = await pendingBotCreate();
       if (!pending || pending.bot !== input.bot || !(await list(BOTS_KEY)).includes(input.bot)) return false;
-      const history = await bridge(cfg, pending.bot, 'BotHistory', {}, ctx.signal);
-      if (history?.botId !== pending.bot) throw new Error('UNVERIFIED_BOT');
+      const proof = await botCreationProof(pending,ctx.signal);
+      if (proof.storeInstance !== pending.storeInstance) throw new Error('BOT_INTENT_STORE_CHANGED');
+      if (proof.status !== 'PRESENT') throw new Error('UNVERIFIED_BOT');
+      checkContext(ctx);
       await orca.storage.set(BOT_CREATE_KEY, null);
       return true;
+    })),
+    orca.panels.handle('dreaming.reconcileBotCreate', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      const pending = await pendingBotCreate();
+      if (!input || Object.keys(input).join() !== 'bot' || !pending || pending.bot !== input.bot)
+        throw new Error('SCOPE_DENIED');
+      const proof = await botCreationProof(pending,ctx.signal);
+      if (proof.storeInstance === pending.storeInstance) throw new Error('BOT_INTENT_SAME_STORE');
+      checkContext(ctx);
+      const ids = await list(BOTS_KEY);
+      if (proof.status === 'PRESENT' && !ids.includes(pending.bot)) {
+        if (ids.length >= 500) throw new Error('CAPACITY');
+        await orca.storage.set(BOTS_KEY,[...ids,pending.bot]);
+      }
+      // This is only the local draft. Never create, delete or reset a Bot in either database.
+      await orca.storage.set(BOT_CREATE_KEY,null);
+      return {botId:pending.bot,status:proof.status};
     })),
     orca.panels.handle('dreaming.botHistory', async (input, ctx) => {
       checkContext(ctx);

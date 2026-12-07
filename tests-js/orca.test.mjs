@@ -256,6 +256,63 @@ test('Bot creation survives lost acknowledgement and index write failure without
   assert.equal(count,'1');
 });
 
+test('Bot Factory does not replay a lost acknowledgement into a restored store', async t => {
+  const root=await mkdtemp(join(tmpdir(),'Dreaming SLP khôi phục Bot-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const [data,backups,present,absent] = ['gốc','sao lưu','còn Bot','trước khi tạo'].map(name=>join(root,name));
+  await Promise.all([data,backups,present,absent].map(dir=>mkdir(dir)));
+  const storage=new Map(), ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const boot=(directory,failIndex=false)=>{
+    const routes=new Map(), cfg={python,data:directory,source:process.cwd()};
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+      get:key=>storage.get(key),set:(key,value)=>{
+        if (failIndex && key==='portable.bots.v1') throw new Error('FAILED_INDEX_WRITE');
+        storage.set(key,value);
+      }}},cfg);
+    return (key,input)=>routes.get('dreaming.'+key)(input,ctx);
+  };
+  const checkpoint=(...args)=>execFileSync(python,['-B','-m','dreaming_slp.checkpoint_admin',
+    '--data', data,'--backups',backups,...args],{encoding:'utf8',timeout:10000});
+  const ask=boot(data,true);
+  await ask('create',{objective:'Khởi tạo kho'});
+  checkpoint('capture','before');
+  const draft={objective:'Không phát lại qua kho thay thế',budget:2};
+  await assert.rejects(ask('botCreate',draft),/FAILED_INDEX_WRITE/);
+  const {bot,recovery}=await ask('pendingBotCreate',{});
+  assert.equal(recovery,'SAME_STORE');
+  await assert.rejects(ask('reconcileBotCreate',{bot}),/BOT_INTENT_SAME_STORE/);
+  checkpoint('capture','after');
+  checkpoint('restore','before','--destination-data',absent);
+  checkpoint('restore','after','--destination-data',present);
+  const recoverPresent=boot(present), recoverAbsent=boot(absent);
+  const pending = structuredClone(storage.get('portable.bot-create.v1'));
+  for (const restored of [recoverPresent,recoverAbsent]) {
+    assert.equal((await restored('pendingBotCreate',{})).recovery,'REPLACED_STORE');
+    await assert.rejects(restored('botCreate',draft),/STORE_INSTANCE_CHANGED/);
+    assert.deepEqual(await restored('bots',{}),[]);
+  }
+  assert.deepEqual(await recoverAbsent('reconcileBotCreate',{bot}),{botId:bot,status:'ABSENT'});
+  assert.equal(await recoverAbsent('pendingBotCreate',{}),null);
+  assert.deepEqual(await recoverAbsent('bots',{}),[]);
+  await assert.rejects(recoverAbsent('botHistory',{bot}),/SCOPE_DENIED/);
+  const absentProof = await bridge({python,data:absent,source:process.cwd()},bot,'BotCreationState',draft);
+  assert.equal(absentProof.status,'ABSENT');
+  storage.set('portable.bot-create.v1',pending);
+  assert.deepEqual(await recoverPresent('reconcileBotCreate',{bot}),{botId:bot,status:'PRESENT'});
+  assert.deepEqual(await recoverPresent('bots',{}),[bot]);
+  assert.equal((await recoverPresent('botHistory',{bot})).consumed,0);
+  assert.equal(await recoverPresent('pendingBotCreate',{}),null);
+  storage.set('portable.bot-create.v1',{...pending,budget:3});
+  await assert.rejects(recoverPresent('reconcileBotCreate',{bot}),/BOT_INTENT_CONFLICT/);
+  assert.equal((await recoverPresent('pendingBotCreate',{})).recovery,'UNKNOWN');
+  // Existing unbound journal entries can only be reconciled, not replayed.
+  storage.set('portable.bot-create.v1',{...draft,bot});
+  await assert.rejects(recoverPresent('botCreate',draft),/BOT_INTENT_STORE_CHANGED/);
+  assert.deepEqual(await recoverPresent('reconcileBotCreate',{bot}),{botId:bot,status:'PRESENT'});
+});
+
 test('Human, assigned Lead, and assigned Supervisor hand off a request through the worker and real stdio entry points', async t => {
   const data=await mkdtemp(join(tmpdir(),'Dreaming SLP roles-'));
   t.after(()=>rm(data,{recursive:true,force:true}));

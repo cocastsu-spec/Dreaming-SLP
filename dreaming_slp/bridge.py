@@ -22,7 +22,7 @@ MAX_LINE = 64 * 1024
 MAX_RESPONSE = 1024 * 1024
 OPERATIONS = {"read", "LeadRequests", "SupervisorOverview", "CreateRun", "RequestTask", "ApproveTaskRequest", "AddTask", "SetTaskDependencies", "Assign", "ConfirmNativeBinding", "Handback",
               "Review", "RequestRevision", "AcceptTask", "VerifyRun", "CompleteRun", "StopRun", "StopPeer"}
-BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotHistory": "bot.read", "BotRunOverview": "bot.read",
+BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "BotCreationState":"bot.manage", "BotHistory": "bot.read", "BotRunOverview": "bot.read",
                   "BotMemorySearch": "bot.read", "BotMemoryOpen": "bot.read", "BotMemoryCompare": "bot.read", "BotMemoryCorrect": "bot.read", "BotMemoryDelete": "bot.read", "BotPause": "bot.manage",
                   "BotScheduleSetEnabled": "bot.manage", "BotSchedulePreview": "bot.manage",
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
@@ -102,9 +102,24 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             if set(body) != {"run"}:
                 raise Rejected("VALIDATION")
             return Bots.run_overview(store,principal,bot_id,body["run"])
+        if action in {"BotStoreContext","BotCreationState","BotCreate"}:
+            if action == "BotStoreContext":
+                if body:
+                    raise Rejected("VALIDATION")
+                return Bots.creation_state(store,principal,bot_id)
+            expected_fields = {"objective","budget"} | ({"storeInstance"} if action=="BotCreate" else set())
+            if (set(body)!=expected_fields or not isinstance(body["objective"],str) or
+                    not body["objective"].strip() or len(body["objective"])>4096 or
+                    type(body["budget"]) is not int or not 0<=body["budget"]<=10000):
+                raise Rejected("VALIDATION")
+            if action == "BotCreationState":
+                return Bots.creation_state(store,principal,bot_id,intent=body)
+            instance = body["storeInstance"]
+            if not isinstance(instance,str) or not re.fullmatch(r"[a-f0-9]{32}",instance):
+                raise Rejected("VALIDATION")
+            return Bots(store,expected_instance=instance).create(
+                principal,bot_id,body["objective"],budget=body["budget"],expected_instance=instance)
         bots = Bots(store)
-        if action == "BotCreate" and set(body) == {"objective", "budget"}:
-            return bots.create(principal, bot_id, body["objective"], budget=body["budget"])
         if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
             history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
             return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()))}
@@ -339,7 +354,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview","InspectTaskSkillPins",*PROFILE_OPERATIONS}
+            "BotRunOverview","BotCreationState","BotCreate","InspectTaskSkillPins",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -356,7 +371,7 @@ def main():
             if not existing_read:
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
-                      "BOT_STORE_UNAVAILABLE" if read_operation == "BotRunOverview" else
+                      "BOT_STORE_UNAVAILABLE" if read_operation in {"BotRunOverview","BotCreationState","BotCreate"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None
         response = {"ok": True, "result": result}

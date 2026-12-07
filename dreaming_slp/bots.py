@@ -31,10 +31,11 @@ _RUN_LIFECYCLE = """CASE
 
 
 class Bots:
-    def __init__(self, store):
+    def __init__(self, store, *, expected_instance=None):
         self.store = store
         self.kernel = Kernel(store)
         with store.transaction() as db:
+            self._check_instance(store, db, expected_instance)
             for sql in (
                 "CREATE TABLE IF NOT EXISTS bot_profiles (id TEXT PRIMARY KEY, owner TEXT NOT NULL, objective TEXT NOT NULL,"
                 " tools TEXT NOT NULL, budget INTEGER NOT NULL, spent INTEGER NOT NULL, enabled INTEGER NOT NULL,"
@@ -68,7 +69,28 @@ class Bots:
             raise Rejected("NOT_FOUND")
         return row
 
-    def create(self, actor, bot, objective, *, tools=(), budget=1):
+    @staticmethod
+    def _check_instance(store, db, expected_instance):
+        actual = store.instance(db)
+        if expected_instance is not None and actual != expected_instance:
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        return actual
+
+    @staticmethod
+    def creation_state(store, actor, bot, *, intent=None):
+        _require(actor, "manage", bot)
+        with store.read_snapshot() as db:
+            instance = store.instance(db)
+            if intent is None:
+                return {"storeInstance": instance}
+            table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_profiles'").fetchone()
+            saved = None if not table else db.execute(
+                "SELECT owner,objective,tools,initial_budget FROM bot_profiles WHERE id=?", (bot,)).fetchone()
+            if saved is not None and tuple(saved) != (actor.subject, intent["objective"], "[]", intent["budget"]):
+                raise Rejected("BOT_INTENT_CONFLICT")
+            return {"botId":bot,"storeInstance":instance,"status":"PRESENT" if saved is not None else "ABSENT"}
+
+    def create(self, actor, bot, objective, *, tools=(), budget=1, expected_instance=None):
         bot = identifier(bot)
         _require(actor, "manage", bot)
         if not isinstance(objective, str) or not objective.strip() or len(objective) > 4096:
@@ -78,6 +100,7 @@ class Bots:
         allowed = sorted({_key(t) for t in tools})
         tools_json = canonical(allowed)
         with self.store.transaction() as db:
+            self._check_instance(self.store, db, expected_instance)
             saved = db.execute("SELECT owner,objective,tools,initial_budget FROM bot_profiles WHERE id=?", (bot,)).fetchone()
             if saved is None:
                 db.execute("""INSERT INTO bot_profiles(id,owner,objective,tools,budget,spent,enabled,epoch,initial_budget)
