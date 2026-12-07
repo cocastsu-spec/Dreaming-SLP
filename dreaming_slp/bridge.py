@@ -412,6 +412,7 @@ def main():
     parser.add_argument("--runbox-repo", type=Path)
     parser.add_argument("--runbox-root", type=Path)
     parser.add_argument("--codex", type=Path)
+    parser.add_argument("--codex-sha")
     parser.add_argument("--codex-version")
     parser.add_argument("--memory-correction-source")
     parser.add_argument("--skill-scope")
@@ -461,7 +462,7 @@ def main():
                 return None
             from .native_probe import codex_probe
             try:
-                return codex_probe(args.codex,expected_version=args.codex_version,catalog_only=True).model_catalog
+                return codex_probe(args.codex,expected_version=args.codex_version,expected_sha=args.codex_sha,catalog_only=True).model_catalog
             except (ValueError,OSError):
                 return None
         store = Store(_runtime_database(args.data), initialize=not existing_read)

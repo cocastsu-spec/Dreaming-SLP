@@ -1,6 +1,7 @@
 """A credential-free Codex App Server probe, separate from live native acceptance."""
 import argparse
 from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 import json
 import os
 import re
@@ -12,11 +13,13 @@ import tempfile
 from threading import Event, Thread
 import time
 
+from .file_identity import same_path_and_handle
 from .model_catalog import picker_models
 from .store import Rejected
 
 
 MAX_MESSAGE = 1024 * 1024
+_MAX_BINARY_BYTES = 512 * 1024 * 1024
 _VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][A-Za-z0-9][A-Za-z0-9.-]{0,48})?"
 _AGENT = re.compile(rf"^(?:dreaming_slp_probe|codex_cli_rs)/({_VERSION})(?=\s|$)")
 
@@ -32,6 +35,7 @@ class Probe:
     version_pin: str = "unconfigured"
     isolated_profile: str = "not_tested"
     model_catalog: list | None = None
+    executable_pin: str = "unconfigured"
 
 
 class ProbeError(Exception):
@@ -171,14 +175,61 @@ def _probe_rpc(rpc, workspace, expected_version, isolated_home, *, catalog_only=
     return result("verified" if valid else "unconfirmed")
 
 
-def codex_probe(executable, *, timeout=5, expected_version=None, catalog_only=False):
+def _binary_signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _pinned_binary(path, expected):
+    try:
+        before = path.lstat()
+        if (path.resolve(strict=True) != path or not stat.S_ISREG(before.st_mode) or
+                getattr(before,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or
+                not 0 < before.st_size <= _MAX_BINARY_BYTES):
+            return "unverifiable", None
+        flags = os.O_RDONLY | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0) | getattr(os,"O_BINARY",0)
+        with os.fdopen(os.open(path,flags),"rb") as f:
+            opened = os.fstat(f.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not same_path_and_handle(before,opened,windows_executable=True):
+                return "unverifiable", None
+            remaining = before.st_size
+            digest = sha256()
+            while remaining:
+                block = f.read(min(remaining,1024*1024))
+                if not block:
+                    return "unverifiable", None
+                digest.update(block)
+                remaining -= len(block)
+            if f.read(1) or _binary_signature(os.fstat(f.fileno())) != _binary_signature(opened):
+                return "unverifiable", None
+        if _binary_signature(path.lstat()) != _binary_signature(before):
+            return "unverifiable", None
+    except (OSError,RuntimeError):
+        return "unverifiable", None
+    return ("matched",_binary_signature(before)) if digest.hexdigest() == expected else ("mismatch",None)
+
+
+def _binary_still_selected(path, signature):
+    try:
+        return _binary_signature(path.lstat()) == signature
+    except OSError:
+        return False
+
+
+def codex_probe(executable, *, timeout=5, expected_version=None, expected_sha=None, catalog_only=False):
     if catalog_only and expected_version is None:
         raise ValueError("catalog inspection requires an exact Codex version pin")
     if expected_version is not None and (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)):
         raise ValueError("invalid expected Codex version")
+    if expected_sha is not None and (not isinstance(expected_sha,str) or not re.fullmatch(r"[a-f0-9]{64}",expected_sha)):
+        raise ValueError("invalid expected Codex executable digest")
     executable = Path(executable)
     if not executable.is_absolute() or not executable.is_file() or not 0 < timeout <= 30:
         raise ValueError("absolute Codex executable and a bounded timeout required")
+    pin, signature = "unconfigured", None
+    if expected_sha is not None:
+        pin, signature = _pinned_binary(executable,expected_sha)
+        if pin != "matched":
+            return Probe("unavailable","not_tested",executable_pin=pin)
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "WINDIR", "SYSTEMROOT", "LANG"}}
     with tempfile.TemporaryDirectory(prefix="dreaming-slp-native-") as working:
         root = Path(working).resolve()
@@ -192,17 +243,22 @@ def codex_probe(executable, *, timeout=5, expected_version=None, catalog_only=Fa
         if catalog_only:
             # Do not query any live API or perform a turn for picker suggestions.
             env["OPENAI_BASE_URL"] = "http://127.0.0.1:0/v1"
+        if signature is not None and not _binary_still_selected(executable,signature):
+            return Probe("unavailable","not_tested",executable_pin="unverifiable")
         try:
             process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
                                        cwd=root / "project", env=env, stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False)
         except OSError:
-            return Probe("unavailable", "not_tested")
+            return Probe("unavailable", "not_tested",executable_pin=pin)
         try:
             rpc = Rpc(process, timeout)
-            return _probe_rpc(rpc, root / "project", expected_version, root / "codex", catalog_only=catalog_only)
+            result = _probe_rpc(rpc,root / "project",expected_version,root / "codex",catalog_only=catalog_only)
+            if signature is not None and not _binary_still_selected(executable,signature):
+                return Probe("unavailable","not_tested",executable_pin="unverifiable")
+            return replace(result,executable_pin=pin)
         except ProbeError as err:
-            return Probe(str(err), "not_tested")
+            return Probe(str(err), "not_tested",executable_pin=pin)
         finally:
             # Close only the exact process started by the probe.
             if process.poll() is None:
@@ -220,9 +276,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("codex")
     parser.add_argument("--expected-version")
+    parser.add_argument("--expected-sha")
     parser.add_argument("--catalog-only", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version,
+    print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version,expected_sha=args.expected_sha,
                             catalog_only=args.catalog_only)), sort_keys=True))
 
 

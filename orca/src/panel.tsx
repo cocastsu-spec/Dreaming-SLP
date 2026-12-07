@@ -189,7 +189,7 @@ const quotaPolicyBlocks: Record<string,string> = {
 
 type ProviderCell = {state:string, source:string | null, reason:string}
 const providerProfiles = atom<{provider:string, state:string, observedAt:number | null, capabilities:Record<string,ProviderCell>,
-  observedVersion: string | null, versionPin: string, isolatedProfile: string}[]>([])
+  observedVersion: string | null, versionPin: string, executablePin: string, isolatedProfile: string}[]>([])
 
 type CodexModelOption = {id: string, model: string, efforts: string[], defaultEffort: string}
 const codexModelOptions = atom<{status: string, models: CodexModelOption[]} | null>(null)
@@ -557,6 +557,8 @@ export default function Panel() {
       <Text>{profile.provider}: {profile.state === 'not_wired_in_panel' ? 'Chưa nối vào bảng này' :
         profile.state === 'unconfigured' ? 'Chưa cấu hình kiểm tra' : 'Đã kiểm tra kết nối cục bộ, chưa chạy model'}</Text>
       {profile.observedVersion ? <Text>Phiên bản do runtime báo: {profile.observedVersion}</Text> : null}
+      {profile.executablePin === 'mismatch' || profile.executablePin === 'unverifiable'
+        ? <Text>Không xác minh được tệp thực thi đã đặt; không dùng kết quả dò phiên.</Text> : null}
       {profile.versionPin === 'mismatch' || profile.versionPin === 'unverifiable'
         ? <Text>Chưa khớp phiên bản đã đặt, không thử tạo phiên.</Text> : null}
       {profile.observedAt !== null ? <Text>Thời điểm kiểm tra: {new Date(profile.observedAt * 1000).toLocaleString()}</Text> : null}

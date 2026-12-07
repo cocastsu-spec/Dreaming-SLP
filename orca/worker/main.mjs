@@ -123,6 +123,11 @@ export async function bridge(cfg, run, operation, body, signal) {
         typeof cfg.expectedCodexVersion !== 'string' || !SERVER_VERSION.test(cfg.expectedCodexVersion))
       throw new Error('MODEL_CATALOG_UNCONFIRMED');
     args.push('--codex',cfg.codex,'--codex-version',cfg.expectedCodexVersion);
+    if (cfg.expectedCodexSha !== undefined) {
+      if (typeof cfg.expectedCodexSha !== 'string' || !/^[a-f0-9]{64}$/.test(cfg.expectedCodexSha))
+        throw new Error('INVALID_RUNTIME_CONFIG');
+      args.push('--codex-sha',cfg.expectedCodexSha);
+    }
   }
   return pythonJson(cfg, args, input, signal, readsChanges ? 45000 : operation === 'SaveRoleProfile' ? 30000 : 15000, message => {
     if (message?.ok === true) return message.result;
@@ -249,6 +254,11 @@ export async function probeCodex(cfg, signal, {catalogOnly = false} = {}) {
       throw new Error('INVALID_RUNTIME_CONFIG');
     args.push('--expected-version',cfg.expectedCodexVersion);
   }
+  if (cfg.expectedCodexSha !== undefined) {
+    if (typeof cfg.expectedCodexSha !== 'string' || !/^[a-f0-9]{64}$/.test(cfg.expectedCodexSha))
+      throw new Error('INVALID_RUNTIME_CONFIG');
+    args.push('--expected-sha',cfg.expectedCodexSha);
+  }
   return pythonJson(cfg,args,'',signal,20000,reply => {
     const state=new Set(['initialized','not_tested','sandbox_unavailable','unavailable','rejected',
       'verified','unconfirmed','timeout','invalid_transport']);
@@ -256,7 +266,8 @@ export async function probeCodex(cfg, signal, {catalogOnly = false} = {}) {
         reply.provider_auth !== 'not_tested' || reply.native_turn !== 'not_tested' ||
         !ISOLATED_PROFILES.has(reply.isolated_profile) || (reply.ephemeral_start !== 'not_tested' &&
           (reply.transport !== 'initialized' || reply.isolated_profile !== 'empty_verified')) ||
-        !VERSION_PINS.has(reply.version_pin) || (reply.observed_version !== null &&
+        !VERSION_PINS.has(reply.version_pin) || !VERSION_PINS.has(reply.executable_pin) ||
+        (cfg.expectedCodexSha !== undefined && reply.transport === 'initialized' && reply.executable_pin !== 'matched') || (reply.observed_version !== null &&
           (typeof reply.observed_version !== 'string' || !SERVER_VERSION.test(reply.observed_version)))) {
       throw new Error('INVALID_BRIDGE_RESPONSE');
     }
@@ -269,7 +280,8 @@ export async function probeCodex(cfg, signal, {catalogOnly = false} = {}) {
       return {provider:'codex',transport:reply.transport,models:reply.model_catalog};
     }
     return {provider:'codex',transport:reply.transport,ephemeralStart:reply.ephemeral_start,
-      observedVersion:reply.observed_version,versionPin:reply.version_pin,isolatedProfile:reply.isolated_profile};
+      observedVersion:reply.observed_version,versionPin:reply.version_pin,isolatedProfile:reply.isolated_profile,
+      executablePin:reply.executable_pin};
   });
 }
 
@@ -296,6 +308,7 @@ export function providerDiagnostics(codex, observedAt = null) {
     return {provider,state,observedAt:configured ? observedAt : null,capabilities,
       observedVersion:configured ? codex.observedVersion ?? null : null,
       versionPin:configured ? codex.versionPin ?? 'unconfigured' : 'unconfigured',
+      executablePin:configured ? codex.executablePin ?? 'unconfigured' : 'unconfigured',
       isolatedProfile:configured && ISOLATED_PROFILES.has(codex.isolatedProfile) ? codex.isolatedProfile : 'not_tested'};
   })};
 }
@@ -1237,16 +1250,19 @@ async function profileRunbox(orca, profile, data) {
 
 async function profileCodexProbe(orca) {
   try {
-    const [codex,expected]=await Promise.all([
+    const [codex,expected,sha]=await Promise.all([
       orca.settings.get('codexProbeExecutable'), orca.settings.get('codexProbeVersion'),
+      orca.settings.get('codexProbeSha256'),
     ]);
+    if (sha !== undefined && sha !== null && sha !== '' && (typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha)))
+      return {};
     if (!localPath(codex) || typeof expected !== 'string' || !SERVER_VERSION.test(expected) ||
         basename(codex) !== (process.platform==='win32'?'codex.exe':'codex')) return {};
     const binary=await realpath(codex);
     if (relative(codex,binary) || !(await lstat(binary)).isFile()) return {};
     // These fields are used only by the isolated probe/model catalog. They
     // are not dispatch authority or evidence of a provider account.
-    return {codex:binary,expectedCodexVersion:expected};
+    return {codex:binary,expectedCodexVersion:expected,...(sha ? {expectedCodexSha:sha} : {})};
   } catch { return {}; }
 }
 

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bridge, providerDiagnostics, register, validModelOptions } from '../orca/worker/main.mjs';
+import { bridge, probeCodex, providerDiagnostics, register, validModelOptions } from '../orca/worker/main.mjs';
 import { loadFileChanges, loadWorktreeRetention, summarizeRun } from '../orca/src/activity.mjs';
 
 const goalScope = (run,{storeInstance,generation,sequence}) => ({run,storeInstance,generation,sequence});
@@ -978,6 +978,22 @@ else:
   await assert.rejects(open(opening),/NOT_FOUND/);
   await assert.rejects(remove(refreshed),/NOT_FOUND/);
   assert.deepEqual((await search({bot:'B',query:'nhật ký'})).items.map(item=>item.record_id),[old.recordId]);
+});
+
+test('Codex executable fingerprint mismatch never reports a runnable probe', async t => {
+  const data = await mkdtemp(join(tmpdir(),'Dreaming Codex digest-'));
+  t.after(() => rm(data,{recursive:true,force:true}));
+  const codex = join(data,'fixture');
+  await writeFile(codex,'fixture must never execute');
+  const python = process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const cfg = {python,source:process.cwd(),codex,expectedCodexVersion:'0.173.0',expectedCodexSha:'0'.repeat(64)};
+  const report = await probeCodex(cfg);
+  assert.equal(report.transport,'unavailable');
+  assert.equal(report.executablePin,'mismatch');
+  assert.equal(report.ephemeralStart,'not_tested');
+  assert.ok(!JSON.stringify(report).includes(codex));
+  assert.deepEqual(await probeCodex(cfg,undefined,{catalogOnly:true}),{provider:'codex',transport:'unavailable'});
 });
 
 test('local Codex diagnostics cannot promote native features from transport', () => {

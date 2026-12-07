@@ -172,6 +172,7 @@ def _manifest(raw):
         {"key":"runboxRepository", "title":"Local Runbox repository", "type":"string", "default":"", "maxLength":4096},
         {"key":"codexProbeExecutable", "title":"Codex executable for local diagnostics", "type":"string", "default":"", "maxLength":4096},
         {"key":"codexProbeVersion", "title":"Exact Codex version for local diagnostics", "type":"string", "default":"", "maxLength":96},
+        {"key":"codexProbeSha256", "title":"Optional Codex executable SHA-256 for local diagnostics", "type":"string", "default":"", "maxLength":64},
     ]}:
         _fail("MANIFEST_PANEL_MISMATCH")
     if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]:

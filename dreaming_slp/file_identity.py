@@ -37,12 +37,17 @@ def checked_sqlite_files(path, *, allow_missing=False):
         raise UnsafeSQLiteFiles from exc
 
 
-def same_path_and_handle(path_stat, handle_stat):
+def same_path_and_handle(path_stat, handle_stat, *, windows_executable=False):
     # On Windows, lstat may report creation time in st_ctime_ns while
     # fstat reports the NTFS change time in that slot. Use the explicitly
     # shared creation timestamp only for the path-to-handle comparison.
     # Callers should still check change timestamps within each source.
     windows = hasattr(path_stat, "st_birthtime_ns") and hasattr(handle_stat, "st_birthtime_ns") and hasattr(path_stat, "st_file_attributes")
     clock = "st_birthtime_ns" if windows else "st_ctime_ns"
-    fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", clock)
-    return all(getattr(path_stat, field) == getattr(handle_stat, field) for field in fields)
+    fields = ("st_dev", "st_ino", "st_nlink", "st_size", "st_mtime_ns", clock)
+    if not all(getattr(path_stat, field) == getattr(handle_stat, field) for field in fields):
+        return False
+    # Windows infers execute bits from the .exe filename on path stats.
+    # The opened binary handle does not carry its pathname for this inference.
+    mask = ~0o111 if windows and windows_executable else ~0
+    return (path_stat.st_mode & mask) == (handle_stat.st_mode & mask)

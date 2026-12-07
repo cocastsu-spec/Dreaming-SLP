@@ -91,11 +91,11 @@ test('native activation uses only the configured Python and the active profile, 
   const routes=new Map(), readKeys=[], storage=new Map();
   let configuredPython='';
   let configuredRepo='';
-  let codexProbeExecutable='', codexProbeVersion='';
+  let codexProbeExecutable='', codexProbeVersion='', codexProbeSha256='';
   const host={
     panels:{handle:(name,handler)=>{routes.set(name,handler); return {dispose:()=>routes.delete(name)};}},
     settings:{get:key=>{readKeys.push(key); return ({runtimePython:configuredPython,runboxRepository:configuredRepo,
-      codexProbeExecutable,codexProbeVersion})[key];}},
+      codexProbeExecutable,codexProbeVersion,codexProbeSha256})[key];}},
     storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)},
   };
   const call=(name,input={})=>routes.get('dreaming.'+name)(input,ctx);
@@ -116,7 +116,7 @@ test('native activation uses only the configured Python and the active profile, 
   assert.ok(run);
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
-  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion']);
+  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion','codexProbeSha256']);
   assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
   const {storeInstance}=await call('snapshot',{run});
   const input={run,storeInstance,tier:'worktree'};
@@ -190,6 +190,7 @@ test('native activation uses only the configured Python and the active profile, 
   if (process.env.TEST_CODEX && process.env.TEST_CODEX_VERSION) {
     codexProbeExecutable=process.env.TEST_CODEX;
     codexProbeVersion=process.env.TEST_CODEX_VERSION;
+    codexProbeSha256=process.env.TEST_CODEX_SHA ?? '';
     await activate(host);
     const result=await call('codexModelOptions');
     assert.equal(result.status,'OBSERVED');
@@ -203,6 +204,18 @@ test('native activation uses only the configured Python and the active profile, 
     assert.equal(mismatch.status,'UNCONFIRMED');
     assert.deepEqual(mismatch.models,[]);
     deactivate();
+    if (process.env.TEST_CODEX_SHA) {
+      codexProbeVersion=process.env.TEST_CODEX_VERSION;
+      codexProbeSha256='0'.repeat(64);
+      await activate(host);
+      const blocked=await call('codexModelOptions');
+      assert.equal(blocked.status,'UNCONFIRMED');
+      assert.deepEqual(blocked.models,[]);
+      const diag=await call('providerDiagnostics');
+      assert.equal(diag.profiles[0].executablePin,'mismatch');
+      assert.equal(diag.profiles[0].capabilities.transport.state,'degraded');
+      deactivate();
+    }
   }
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;

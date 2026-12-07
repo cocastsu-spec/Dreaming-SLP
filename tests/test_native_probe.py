@@ -1,9 +1,13 @@
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from dreaming_slp.native_probe import MAX_MESSAGE, ProbeError, Rpc, _probe_rpc, codex_probe
+from dreaming_slp.native_probe import MAX_MESSAGE, Probe, ProbeError, Rpc, _probe_rpc, codex_probe
 
 
 class Wire:
@@ -130,3 +134,48 @@ class NativeProbeTests(unittest.TestCase):
         self.assertEqual(len(mismatch.stdin.getvalue().splitlines()),1)
         with self.assertRaisesRegex(ValueError,"exact Codex version pin"):
             codex_probe(Path("codex"),catalog_only=True)
+
+
+    def test_executable_digest_mismatch_does_not_launch_any_process(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "codex-fixture"
+            path.write_bytes(b"fixture")
+            with patch("dreaming_slp.native_probe.subprocess.Popen") as launch:
+                report = codex_probe(path,expected_sha="0"*64)
+            launch.assert_not_called()
+            self.assertEqual((report.transport,report.executable_pin,report.ephemeral_start),
+                             ("unavailable","mismatch","not_tested"))
+            self.assertNotIn(str(path),repr(report))
+
+    def test_matched_digest_is_rechecked_before_and_after_probe(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "codex-fixture"
+            path.write_bytes(b"fixture")
+            digest = sha256(b"fixture").hexdigest()
+            for checks, reason, launches in (([False],"unverifiable",0),
+                                              ([True,False],"unverifiable",1),
+                                              ([True,True],"matched",1)):
+                with self.subTest(checks=checks), patch("dreaming_slp.native_probe._binary_still_selected",
+                     side_effect=checks), patch("dreaming_slp.native_probe.subprocess.Popen") as launch, patch(
+                     "dreaming_slp.native_probe.Rpc"), patch("dreaming_slp.native_probe._probe_rpc",
+                     return_value=Probe("initialized","not_tested")):
+                    launch.return_value.poll.return_value=0
+                    report = codex_probe(path,expected_sha=digest)
+                self.assertEqual(launch.call_count,launches)
+                self.assertEqual(report.executable_pin,reason)
+                self.assertEqual(report.transport,"initialized" if reason=="matched" else "unavailable")
+
+
+    def test_windows_executable_inference_is_not_a_file_identity_change(self):
+        from dreaming_slp.file_identity import same_path_and_handle
+
+        common = dict(st_dev=1,st_ino=2,st_nlink=1,st_size=30,st_mtime_ns=4,st_birthtime_ns=5)
+        path = SimpleNamespace(**common,st_mode=0o100777,st_ctime_ns=5,st_file_attributes=0)
+        live = SimpleNamespace(**common,st_mode=0o100666,st_ctime_ns=6)
+        self.assertFalse(same_path_and_handle(path,live))
+        self.assertTrue(same_path_and_handle(path,live,windows_executable=True))
+        live.st_ino=99
+        self.assertFalse(same_path_and_handle(path,live,windows_executable=True))
+        live.st_ino=2
+        live.st_mode=0o100444
+        self.assertFalse(same_path_and_handle(path,live,windows_executable=True))
