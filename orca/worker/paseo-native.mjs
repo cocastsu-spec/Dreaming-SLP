@@ -295,6 +295,10 @@ export class PaseoNative {
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt,'utf8') > 32768) {
       throw new Error('PASEO_VALIDATION');
     }
+    // A retained agent may still echo its old directory after the daemon
+    // workspace record is replaced. Resolve the current workspace first.
+    await this.check(binding,'send');
+    await this.workspace(binding);
     const {handle,snapshot,status}=await this.freshAgent(binding,'send');
     if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
         snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
@@ -306,7 +310,15 @@ export class PaseoNative {
     // A retained session ID alone does not establish a live, ready thread.
     // Do not ask the SDK to implicitly resume/restart an unknown or closed agent.
     if (snapshot.status !== 'idle' || snapshot.activeTurn !== null) throw new Error('PASEO_THREAD_READINESS_UNVERIFIED');
-    await handle.send(prompt);
+    try {
+      await handle.send(prompt);
+      await this.check(binding,'send');
+      this.checkHost(binding);
+    } catch {
+      // The adapter was entered. Failure or lost attribution is not proof
+      // that nothing started; keep the caller from inferring safe replay.
+      throw new Error('PASEO_SEND_OUTCOME_UNCERTAIN');
+    }
     return {status:'accepted_by_daemon',nativeThreadVerified:false};
   }
 }

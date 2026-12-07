@@ -416,3 +416,34 @@ test('configuration inspection and send refuse revoked generations and cross-dae
   await assert.rejects(g.api.send(pin,'Fixture prompt'),/DAEMON_MISMATCH/);
   assert.deepEqual([f.sent.length,g.sent.length],[0,0]);
 });
+
+test('send rejects cached agent metadata after the workspace has changed', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  let agentReads=0;
+  f.handle.refresh=async()=>{agentReads++;return {agent:f.snapshot};};
+  f.workspace.directory=process.cwd()+'/other-workspace';
+  await assert.rejects(f.api.send(pin,'Fixture prompt'),/PASEO_WORKSPACE_MISMATCH/);
+  assert.equal(agentReads,0);
+  assert.deepEqual(f.sent,[]);
+});
+
+test('send failure or daemon change after handoff returns only uncertain, never retries', async () => {
+  for (const interrupted of ['error','rebind','revoked']) {
+    const f=fixture();
+    const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+    f.handle.send=async prompt=>{
+      f.sent.push(prompt);
+      if (interrupted==='error') throw new Error('PRIVATE_PROVIDER_DIAGNOSTIC');
+      if (interrupted==='rebind') f.rebind();
+      if (interrupted==='revoked') f.revoke();
+    };
+    await assert.rejects(f.api.send(pin,'Fixture prompt'), error => {
+      assert.equal(error.message,'PASEO_SEND_OUTCOME_UNCERTAIN');
+      assert.equal(error.cause,undefined);
+      return true;
+    });
+    assert.deepEqual(f.sent,['Fixture prompt']);
+    assert.deepEqual(f.created,[]);
+  }
+});
