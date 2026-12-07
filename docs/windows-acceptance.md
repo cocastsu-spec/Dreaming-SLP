@@ -185,6 +185,17 @@ Dreaming-SLP's Goal and acceptance gates are independent of provider Goals. In t
 
 Before a live provider turn, check the binding in this same test profile: loaded candidate digest, Orca version, actual executable/version selected by the Orca worker and availability of the authorized test account. A shell version or an unauthenticated diagnostic handshake alone is not executable attestation. Record version mismatch separately from a missing test account. Never import production tokens to fill an empty test profile.
 
+### Qualify the optional local browser component without Orca
+
+From a clean checkout with Playwright in a disposable Python environment, run
+`python -m scripts.probe_browser_profiles --browser-executable <absolute-trusted-executable> --expected-browser-sha <verified-sha256>`.
+The probe creates two fresh persistent directories and checks that each keeps its own
+cookie and localStorage across new tabs and driver restart. It also attempts a
+cross-profile read using the wrong fixture actor. It never uses personal browser
+profiles or real logins. The receipt is component-only, even if all checks pass;
+it cannot certify the installed Orca panel or native M08 acceptance. Do not disable
+Chromium sandboxing to obtain a result.
+
 ### Qualify Orca's visible browser without real logins
 
 Orca 1.4.290 documents [visible per-worktree Chromium tabs](https://github.com/stablyai/orca/blob/v1.4.290/docs/site/content/docs/browser/overview.mdx#worktree-scoping) and [separate session profiles and CLI control](https://github.com/stablyai/orca/blob/v1.4.290/docs/site/content/docs/cli/overview.mdx#browser-profiles). Worktree scoping does not by itself isolate cookies. This test qualifies an upstream surface, not the Dreaming-SLP browser policy, takeover, downloads, or remote routing. Retain the policy-controlled Playwright transport; do not enable automated input through Orca on the basis of these results.

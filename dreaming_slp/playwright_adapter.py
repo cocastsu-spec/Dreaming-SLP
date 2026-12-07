@@ -60,7 +60,6 @@ class _Profile:
     lease: ProfileLease
     launch_actor: object
     allowed: frozenset[str]
-    engine: object
     context: object
     tabs: dict[str, _Tab] = field(default_factory=dict)
     pages: dict[object, _Tab] = field(default_factory=dict)
@@ -87,6 +86,8 @@ class PlaywrightBrowser:
         self.launch = launch
         self._thread = get_ident()
         self._profiles: dict[str, _Profile] = {}
+        self._engine = None
+        self._driver_exit_uncertain = False
 
     def _assert_thread(self):
         if self._thread != get_ident():
@@ -103,6 +104,8 @@ class PlaywrightBrowser:
     def _open_profile_state(self, actor, pid):
         self._assert_thread()
         self.policy._auth(actor, "route", pid)
+        if self._driver_exit_uncertain:
+            raise Rejected("BROWSER_DRIVER_EXIT_UNCONFIRMED")
         lease = self.policy.open_profile(actor, profile=pid, host=self.config.host)
         # Origins are immutable for the life of this policy profile. Capture them
         # from the trusted store, never from a panel/actor request. Route callbacks
@@ -110,9 +113,15 @@ class PlaywrightBrowser:
         with self.policy.store.transaction() as db:
             row = self.policy._matching_profile(db, lease)
             allowlist = frozenset(json.loads(row["origins"]))
-        engine = context = None
+        # The sync Playwright driver owns one event loop on this host thread.
+        # Distinct persistent contexts still launch separate browser processes
+        # and keep distinct user-data directories; only the driver is shared.
+        engine = self._engine
+        owns_driver = engine is None
+        context = None
         try:
-            engine = self.launch()
+            if owns_driver:
+                engine = self.launch()
             context = engine.chromium.launch_persistent_context(
                 user_data_dir=str(lease.storage_root),
                 executable_path=str(self.config.executable),
@@ -125,7 +134,7 @@ class PlaywrightBrowser:
                 args=["--disable-background-networking", "--disable-component-update",
                       "--disable-sync", "--disable-extensions", "--disable-quic"],
             )
-            profile = _Profile(lease, actor, allowlist, engine, context)
+            profile = _Profile(lease, actor, allowlist, context)
             # Context scope is critical: page routes miss the first popup request.
             context.route("**/*", lambda route: self._route(profile, route))
             if not hasattr(context, "route_web_socket"):
@@ -141,7 +150,7 @@ class PlaywrightBrowser:
                     exited = True
                 except Exception:
                     pass
-            if engine is not None:
+            if owns_driver and engine is not None:
                 try:
                     engine.stop()
                     # When context creation failed, Playwright owns any partial
@@ -149,12 +158,14 @@ class PlaywrightBrowser:
                     if context is None:
                         exited = True
                 except Exception:
-                    pass
+                    self._engine = engine
+                    self._driver_exit_uncertain = True
             if exited:
                 self.policy.close_profile(actor, lease, process_exited=True)
             if isinstance(exc, Rejected):
                 raise
             raise Rejected("SANDBOXED_BROWSER_LAUNCH_FAILED") from None
+        self._engine = engine
         self._profiles[pid] = profile
         return profile
 
@@ -399,4 +410,13 @@ class PlaywrightBrowser:
             self.policy.close_profile(actor, state.lease, process_exited=True)
         finally:
             self._profiles.pop(profile, None)
-            state.engine.stop()
+            if not self._profiles:
+                engine, self._engine = self._engine, None
+                try:
+                    engine.stop()
+                except Exception:
+                    # Keep the failed driver fenced instead of silently
+                    # starting another sync event loop on the same thread.
+                    self._engine = engine
+                    self._driver_exit_uncertain = True
+                    raise Rejected("BROWSER_DRIVER_EXIT_UNCONFIRMED") from None

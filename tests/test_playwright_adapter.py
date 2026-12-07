@@ -131,12 +131,14 @@ class _Context:
 class _Engine:
     def __init__(self, fixtures):
         self.chromium = self
-        self.context = _Context(fixtures)
+        self.fixtures = fixtures
+        self.context = None
         self.options = {}
         self.closed = False
 
     def launch_persistent_context(self, **options):
         self.options = options
+        self.context = _Context(self.fixtures)
         return self.context
 
     def stop(self):
@@ -182,11 +184,19 @@ class PlaywrightAdapterTests(unittest.TestCase):
         second = self.policy.create_profile(self.owner, host="H", allowed_origins=[self.url])
         owner2 = self.principal("owner", second, "open", "route")
         self.adapter.open_profile(owner2, profile=second)
-        self.assertNotEqual(root, Path(self.engines[-1].options["user_data_dir"]))
+        second_context = engine.context
+        self.assertEqual(len(self.engines),1)
+        self.assertNotEqual(root, Path(engine.options["user_data_dir"]))
         self.adapter.close_profile(self.owner, profile=self.pid)
-        self.assertTrue(state.closed and engine.closed)
+        self.assertTrue(state.closed)
+        self.assertFalse(engine.closed or second_context.closed)
         self.open()
-        self.assertEqual(Path(self.engines[-1].options["user_data_dir"]), root)
+        self.assertEqual(len(self.engines),1)
+        self.assertEqual(Path(engine.options["user_data_dir"]), root)
+        self.adapter.close_profile(owner2, profile=second)
+        self.assertFalse(engine.closed)
+        self.adapter.close_profile(self.owner, profile=self.pid)
+        self.assertTrue(engine.closed)
 
     def test_restored_browser_starts_inert_without_opening_source_profile_or_files(self):
         live = self.open()
@@ -306,6 +316,31 @@ class PlaywrightAdapterTests(unittest.TestCase):
             adapter.open_profile(self.owner, profile=self.pid)
         self.assertEqual(calls, [True])
         self.open()  # A verified driver stop releases a pre-context launch failure.
+
+    def test_failed_second_profile_does_not_stop_the_first_profile_driver(self):
+        state = self.open()
+        engine = self.engines[0]
+        second = self.policy.create_profile(self.owner, host="H", allowed_origins=[self.url])
+        owner2 = self.principal("owner", second, "open", "route")
+        with patch.object(engine,"launch_persistent_context",side_effect=RuntimeError("private error")):
+            with self.assertRaisesRegex(Rejected,"^SANDBOXED_BROWSER_LAUNCH_FAILED$"):
+                self.adapter.open_profile(owner2,profile=second)
+        self.assertFalse(state.closed or engine.closed)
+        self.adapter.open_tab(self.agent,profile=self.pid,run="R",url=self.url)
+        with self.assertRaisesRegex(Rejected,"^PROFILE_BUSY$"):
+            self.adapter.open_profile(owner2,profile=second)
+        self.adapter.close_profile(self.owner,profile=self.pid)
+        self.assertTrue(engine.closed)
+
+    def test_unconfirmed_driver_exit_fences_new_browser_launches(self):
+        self.open()
+        engine = self.engines[0]
+        with patch.object(engine,"stop",side_effect=RuntimeError("private error")):
+            with self.assertRaisesRegex(Rejected,"^BROWSER_DRIVER_EXIT_UNCONFIRMED$"):
+                self.adapter.close_profile(self.owner,profile=self.pid)
+        with self.assertRaisesRegex(Rejected,"^BROWSER_DRIVER_EXIT_UNCONFIRMED$"):
+            self.open()
+        self.assertEqual(len(self.engines),1)
 
     def test_only_current_owner_can_close_exact_tab_and_release_its_slot(self):
         self.adapter = PlaywrightBrowser(self.policy, HostConfig("H", Path(sys.executable), max_tabs=2),
