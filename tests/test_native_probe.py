@@ -136,6 +136,54 @@ class NativeProbeTests(unittest.TestCase):
             codex_probe(Path("codex"),catalog_only=True)
 
 
+    @staticmethod
+    def thread_result(sequence, identity, **overrides):
+        return {"id":sequence,"result":{"thread":{"id":identity,"ephemeral":True,
+                "cwd":str(PROFILE),"turns":[],**overrides}}}
+
+    def test_metadata_only_readback_matches_two_no_turn_ephemeral_threads(self):
+        a, b = "fixture-thread-a", "fixture-thread-b"
+        wire = Wire(HELLO, EMPTY, self.thread_result(3,a), self.thread_result(4,b),
+                    self.thread_result(5,a), self.thread_result(6,b))
+        probe = _probe_rpc(Rpc(wire,1),PROFILE,"0.172.0-alpha.2",PROFILE,thread_readback=True)
+        self.assertEqual((probe.ephemeral_start,probe.ephemeral_readback),("verified","verified"))
+        self.assertEqual((probe.provider_auth,probe.native_turn,probe.cross_account_continuity),("not_tested",)*3)
+        messages = [json.loads(line) for line in wire.stdin.getvalue().splitlines()]
+        self.assertEqual([msg["method"] for msg in messages],
+                         ["initialize","initialized","account/read","thread/start","thread/start","thread/read","thread/read"])
+        self.assertEqual(messages[3]["params"], {"cwd":str(PROFILE),"ephemeral":True,
+                         "sandbox":"read-only","approvalPolicy":"never"})
+        self.assertEqual([msg["params"] for msg in messages[-2:]],
+                         [{"threadId":identity,"includeTurns":False} for identity in (a,b)])
+        self.assertNotIn(a,repr(probe))
+        self.assertNotIn(str(PROFILE),repr(probe))
+
+    def test_readback_refuses_reused_thread_wrong_root_wrong_target_or_turns(self):
+        a, b = "left-fixture", "right-fixture"
+        for second, observed, requests in (
+            (self.thread_result(4,a),None,5),
+            (self.thread_result(4,b,cwd=str(PROFILE.parent)),None,5),
+            (self.thread_result(4,b),self.thread_result(5,b),6),
+            (self.thread_result(4,b),self.thread_result(5,a,turns=[{"fixture":"private"}]),6),
+            (self.thread_result(4,b),self.thread_result(5,a,ephemeral=False),6),
+        ):
+            with self.subTest(second=second,observed=observed):
+                wire = Wire(HELLO,EMPTY,self.thread_result(3,a),second,*([observed] if observed else []))
+                result = _probe_rpc(Rpc(wire,1),PROFILE,"0.172.0-alpha.2",PROFILE,thread_readback=True)
+                self.assertEqual(result.ephemeral_readback,"unconfirmed")
+                self.assertEqual(len(wire.stdin.getvalue().splitlines()),requests)
+                self.assertNotIn("private",repr(result))
+
+    def test_readback_requires_both_pins_and_never_sends_after_sandbox_error(self):
+        for kwargs in ({},{"expected_version":"0.172.0"},{"expected_sha":"0"*64},
+                       {"expected_version":"0.172.0","expected_sha":"0"*64,"catalog_only":True}):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError,"pins"):
+                codex_probe(Path("codex"),thread_readback=True,**kwargs)
+        wire = Wire(HELLO,EMPTY,{"id":3,"error":{"code":-1,"message":"sandbox helper unavailable"}})
+        probe = _probe_rpc(Rpc(wire,1),PROFILE,"0.172.0-alpha.2",PROFILE,thread_readback=True)
+        self.assertEqual((probe.ephemeral_start,probe.ephemeral_readback),("sandbox_unavailable","not_tested"))
+        self.assertEqual(len(wire.stdin.getvalue().splitlines()),4)
+
     def test_executable_digest_mismatch_does_not_launch_any_process(self):
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "codex-fixture"

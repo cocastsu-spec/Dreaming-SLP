@@ -207,6 +207,19 @@ base checkout or the neighboring worktree, and the LF control must stay LF.
 
 
 
+### Credential-free native thread identity diagnostic
+
+With independently pinned Codex executable bytes and reported version, run
+`python -m dreaming_slp.native_probe "<absolute executable>" --expected-version "<version>" --expected-sha "<SHA-256>" --thread-readback`.
+This starts two fresh ephemeral threads in a disposable, empty profile with a
+read-only sandbox. It requests only each thread's metadata (`includeTurns=false`),
+confirms distinct identities, and checks that each reply matches its own thread
+and test workspace. The receipt does not contain thread IDs, paths, or content.
+An unavailable sandbox, a rejected metadata request, or a mismatching reply
+cannot produce `ephemeral_readback=verified`. The probe never signs in, refreshes
+an account, runs a provider turn or attempts resume. This diagnostic cannot
+satisfy M03-T02, native turn, or cross-account continuity acceptance.
+
 ### Native private-marker continuity is separate from the SLP Goal
 
 For M03-T02 use a fresh synthetic marker and an authorized disposable native thread. Verify the exact worktree and native thread, recover the intended terminal if it is still connected but orphaned, then read its fresh stream cursor before consuming a one-use input claim. If readiness cannot be established, do not consume that claim. Verify first-turn delivery exactly once from the selected stream, request recall in a second turn on that same native thread without supplying the marker again, and compare the response in memory. Do not write the marker to test files, local checkpoints, acceptance artifacts, or screenshots; record only the permitted digest and scoped evidence. A prior result on another version is not a result for this build.

@@ -36,6 +36,7 @@ class Probe:
     isolated_profile: str = "not_tested"
     model_catalog: list | None = None
     executable_pin: str = "unconfigured"
+    ephemeral_readback: str = "not_tested"
 
 
 class ProbeError(Exception):
@@ -121,7 +122,7 @@ class Rpc:
                 raise ProbeError("timeout")
 
 
-def _probe_rpc(rpc, workspace, expected_version, isolated_home, *, catalog_only=False):
+def _probe_rpc(rpc, workspace, expected_version, isolated_home, *, catalog_only=False, thread_readback=False):
     greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
     info = greeting.get("result")
     if not isinstance(info, dict):
@@ -157,22 +158,59 @@ def _probe_rpc(rpc, workspace, expected_version, isolated_home, *, catalog_only=
             return replace(result("not_tested"),model_catalog=picker_models(reply.get("result")))
         except (ProbeError, Rejected):
             return result("not_tested")
+    launch = {"cwd":str(workspace), "ephemeral":True, "sandbox":"read-only", "approvalPolicy":"never"}
     try:
-        reply = rpc.request("thread/start", {"cwd":str(workspace), "ephemeral":True,
-                                             "sandbox":"read-only", "approvalPolicy":"never"})
+        reply = rpc.request("thread/start", launch)
     except ProbeError as err:
         return result(str(err))
     if "error" in reply:
         error = reply["error"]
         message = str(error.get("message", "")).lower() if isinstance(error, dict) else ""
         return result("sandbox_unavailable" if "sandbox helper" in message or "bubblewrap" in message else "rejected")
+    identity = _ephemeral_identity(reply)
+    started = result("verified" if identity is not None else "unconfirmed")
+    if not thread_readback or identity is None:
+        return started
+    try:
+        status = _readback_isolated_threads(rpc, reply, launch, workspace)
+    except ProbeError as err:
+        status = str(err)
+    return replace(started,ephemeral_readback=status)
+
+
+def _ephemeral_identity(reply, workspace=None):
     payload = reply.get("result")
     thread = payload.get("thread") if isinstance(payload, dict) else None
     identity = thread.get("id") if isinstance(thread, dict) else None
-    valid = (isinstance(identity, str) and 0 < len(identity) <= 256
-             and identity.isascii() and all("!" <= char <= "~" for char in identity)
-             and thread.get("ephemeral") is True)
-    return result("verified" if valid else "unconfirmed")
+    if (not isinstance(identity, str) or not 0 < len(identity) <= 256
+            or not identity.isascii() or not all("!" <= char <= "~" for char in identity)
+            or thread.get("ephemeral") is not True):
+        return None
+    if workspace is not None:
+        cwd = thread.get("cwd")
+        if (type(cwd) is not str or len(cwd) > 4096 or Path(cwd) != workspace
+                or thread.get("turns") != []):
+            return None
+    return identity
+
+
+def _readback_isolated_threads(rpc, first, launch, workspace):
+    first_id = _ephemeral_identity(first, workspace)
+    if first_id is None:
+        return "unconfirmed"
+    second = rpc.request("thread/start", launch)
+    if "error" in second:
+        return "rejected"
+    second_id = _ephemeral_identity(second, workspace)
+    if second_id is None or second_id == first_id:
+        return "unconfirmed"
+    for identity in (first_id, second_id):
+        reply = rpc.request("thread/read", {"threadId":identity,"includeTurns":False})
+        if "error" in reply:
+            return "rejected"
+        if _ephemeral_identity(reply, workspace) != identity:
+            return "unconfirmed"
+    return "verified"
 
 
 def _binary_signature(info):
@@ -215,7 +253,10 @@ def _binary_still_selected(path, signature):
         return False
 
 
-def codex_probe(executable, *, timeout=5, expected_version=None, expected_sha=None, catalog_only=False):
+def codex_probe(executable, *, timeout=5, expected_version=None, expected_sha=None, catalog_only=False,
+                thread_readback=False):
+    if thread_readback and (catalog_only or expected_version is None or expected_sha is None):
+        raise ValueError("thread readback requires exact Codex version and executable pins, without catalog mode")
     if catalog_only and expected_version is None:
         raise ValueError("catalog inspection requires an exact Codex version pin")
     if expected_version is not None and (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)):
@@ -240,8 +281,8 @@ def codex_probe(executable, *, timeout=5, expected_version=None, expected_sha=No
                    XDG_CONFIG_HOME=str(root / "home"), XDG_DATA_HOME=str(root / "home"),
                    XDG_CACHE_HOME=str(root / "tmp"), XDG_RUNTIME_DIR=str(root / "runtime"), TEMP=str(root / "tmp"), TMP=str(root / "tmp"),
                    TMPDIR=str(root / "tmp"))
-        if catalog_only:
-            # Do not query any live API or perform a turn for picker suggestions.
+        if catalog_only or thread_readback:
+            # Neither diagnostic requires a live API or a provider turn.
             env["OPENAI_BASE_URL"] = "http://127.0.0.1:0/v1"
         if signature is not None and not _binary_still_selected(executable,signature):
             return Probe("unavailable","not_tested",executable_pin="unverifiable")
@@ -253,7 +294,8 @@ def codex_probe(executable, *, timeout=5, expected_version=None, expected_sha=No
             return Probe("unavailable", "not_tested",executable_pin=pin)
         try:
             rpc = Rpc(process, timeout)
-            result = _probe_rpc(rpc,root / "project",expected_version,root / "codex",catalog_only=catalog_only)
+            result = _probe_rpc(rpc,root / "project",expected_version,root / "codex",catalog_only=catalog_only,
+                                thread_readback=thread_readback)
             if signature is not None and not _binary_still_selected(executable,signature):
                 return Probe("unavailable","not_tested",executable_pin="unverifiable")
             return replace(result,executable_pin=pin)
@@ -277,10 +319,12 @@ def main():
     parser.add_argument("codex")
     parser.add_argument("--expected-version")
     parser.add_argument("--expected-sha")
-    parser.add_argument("--catalog-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--catalog-only", action="store_true")
+    mode.add_argument("--thread-readback", action="store_true")
     args = parser.parse_args()
     print(json.dumps(asdict(codex_probe(args.codex,expected_version=args.expected_version,expected_sha=args.expected_sha,
-                            catalog_only=args.catalog_only)), sort_keys=True))
+                            catalog_only=args.catalog_only,thread_readback=args.thread_readback)), sort_keys=True))
 
 
 if __name__ == "__main__":
