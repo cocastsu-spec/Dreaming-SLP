@@ -260,7 +260,11 @@ try {
     $phase = 'sourceArchive'
     $archive = Join-Path $temporary 'candidate-source.zip'
     $candidateSource = Join-Path $temporary 'source'
-    $archiveResult = Invoke-Tool $gitExe @('--no-replace-objects', '-C', $repo, 'archive', '--format=zip', '--output', $archive, $receipt.candidate)
+    # git archive can otherwise rewrite text with the host's core.autocrlf/core.eol.
+    # These are command-local overrides; Git attributes still face blob verification.
+    $archiveResult = Invoke-Tool $gitExe @('-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+                                         '--no-replace-objects', '-C', $repo, 'archive',
+                                         '--format=zip', '--output', $archive, $receipt.candidate)
     if ($archiveResult.Code -ne 0) { throw 'Could not export the pinned commit.' }
     $archiveCheck = Invoke-Tool $pythonExe @('-I', '-B', (Join-Path $PSScriptRoot 'check_source_archive.py'),
                                           '--source', $archive, '--candidate', $receipt.candidate,

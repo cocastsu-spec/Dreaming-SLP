@@ -26,6 +26,15 @@ class StageTests(unittest.TestCase):
         self.assertIn("-ScratchRoot $scratch", workflow)
         self.assertIn("$receipt.scratchRootMode -cne 'EXPLICIT'", workflow)
 
+    def test_windows_archive_overrides_line_endings_for_that_command_only(self):
+        script = (Path(__file__).resolve().parents[1] / "scripts/stage_orca_windows.ps1").read_text("utf-8")
+        export = re.search(r"(?s)\$archiveResult = Invoke-Tool \$gitExe @\((.*?)\)", script)
+        self.assertIsNotNone(export)
+        argv = re.findall(r"'([^']+)'", export.group(1))
+        self.assertEqual(argv[:5], ["-c","core.autocrlf=false","-c","core.eol=lf","--no-replace-objects"])
+        self.assertIn("archive", argv)
+        self.assertNotIn("config", argv)
+
     def test_stage_allowlist_and_real_bridge_from_packaged_copy(self):
         with tempfile.TemporaryDirectory(prefix="Dreaming-Gói-") as folder:
             root = Path(folder)
