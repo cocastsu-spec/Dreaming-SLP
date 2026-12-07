@@ -33,7 +33,7 @@ def _source(data):
     except UnsafeSQLiteFiles as exc:
         raise Rejected("CHECKPOINT_SOURCE_UNAVAILABLE") from exc
     store = Store(path,initialize=False)
-    with store.transaction() as db:
+    with store.read_snapshot() as db:
         if (db.execute("PRAGMA user_version").fetchone()[0] not in (1,2)
                 or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aggregates'").fetchone()):
             raise Rejected("CHECKPOINT_SOURCE_UNSUPPORTED")

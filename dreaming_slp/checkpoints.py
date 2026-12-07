@@ -265,7 +265,11 @@ class Checkpoints:
             browser_fences = Browser.fence_restored(staged_store,actor)
             connectors_paused = Connectors(staged_store).fence_restored(actor)
             self._source()
-            with self.store.transaction() as active:
+            # A rehearsal never exposes its copy and needs only a coherent view
+            # of committed authority. Real publication still holds a writer
+            # reservation until the fresh destination is linked.
+            access = self.store.transaction if publish else self.store.read_snapshot
+            with access() as active:
                 restored.apply_recovery_authority(actor,active)
                 skills.apply_recovery_authority(actor,active)
                 triggers = automation.fence_restored_triggers(actor,active,now=int(time.time()))

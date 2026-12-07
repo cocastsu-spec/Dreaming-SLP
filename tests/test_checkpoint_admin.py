@@ -7,11 +7,49 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from dreaming_slp.store import Store
+from dreaming_slp.bots import Bots
+from dreaming_slp.store import Principal, Store
 from scripts.stage_orca import stage
 
 
 class CheckpointAdminTests(unittest.TestCase):
+    def test_staged_capture_and_rehearsal_use_committed_state_without_a_writer_lock(self):
+        with TemporaryDirectory(prefix="Kiểm thử phục hồi ") as tmp:
+            root = Path(tmp).resolve()
+            data, backups, dest = (root/name for name in ("source","backups","destination"))
+            for directory in (data,backups,dest):
+                directory.mkdir()
+            plugin = root/"Gói thử"
+            stage(plugin,data,Path(sys.executable))
+            source = Store(data/"dreaming-slp.sqlite")
+            Bots(source).create(Principal("owner",frozenset({"bot.manage@bot/A"})),"A","fixture",budget=2)
+            cmd = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.checkpoint_admin",
+                   "--data",str(data),"--backups",str(backups)]
+
+            def run(*args):
+                result = subprocess.run(cmd+list(args),cwd=plugin/"runtime",
+                                        capture_output=True,encoding="utf-8",timeout=8)
+                self.assertEqual(result.stderr,"")
+                self.assertNotIn(str(root),result.stdout)
+                return result.returncode,json.loads(result.stdout)
+
+            with source.transaction() as writer:
+                writer.execute("UPDATE bot_profiles SET owner='other' WHERE id='A'")
+                code, capture = run("capture","before")
+                self.assertEqual((code,capture["classification"]),(0,"LOCAL_DATABASE_ONLY"))
+                archive = Store(backups/"before"/"state.sqlite",initialize=False)
+                with archive.read_snapshot() as db:
+                    self.assertEqual(db.execute("SELECT owner FROM bot_profiles WHERE id='A'").fetchone()[0],"owner")
+                code, preview = run("rehearse","before","--destination-data",str(dest))
+                self.assertEqual((code,preview["result"]["published"],preview["result"]["botsPaused"]),
+                                 (0,False,1))
+                self.assertEqual(list(dest.iterdir()),[])
+            self.assertEqual(run("rehearse","before","--destination-data",str(dest)),
+                             (2,{"ok":False,"error":"BOT_RECOVERY_OWNER_CONFLICT"}))
+            self.assertEqual(run("restore","before","--destination-data",str(dest)),
+                             (2,{"ok":False,"error":"BOT_RECOVERY_OWNER_CONFLICT"}))
+            self.assertEqual(list(dest.iterdir()),[])
+
     def test_staged_operator_capture_and_restore_isolated_database(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
