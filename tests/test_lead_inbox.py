@@ -45,6 +45,26 @@ class LeadInboxTest(unittest.TestCase):
         self.assertEqual(view["request"]["status"],"PENDING_LEAD")
         self.assertEqual(self.store.snapshot(self.human,"run/R")["state"]["tasks"],{})
 
+    def test_proof_detail_is_bound_to_the_same_store_even_with_identical_run_sequence(self):
+        first = self.store.snapshot(self.human,"run/R",include_instance=True)
+        old = first["storeInstance"]
+        detail = self.inbox(self.lead,{"requestId":"A","storeInstance":old})
+        self.assertEqual(detail["storeInstance"],old)
+        self.assertEqual(detail["request"]["paths"],[self.path])
+        self.assertNotIn("storeInstance",self.inbox(self.lead,{"requestId":"A"}))
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            self.inbox(self.lead,{"requestId":"A","storeInstance":None})
+        impersonator = Principal("human", frozenset({"LeadRequests@run/R"}))
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.inbox(impersonator,{"requestId":"A","storeInstance":old})
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        after = self.store.snapshot(self.human,"run/R",include_instance=True)
+        self.assertEqual((after["sequence"],after["generation"]),(first["sequence"],first["generation"]))
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            self.inbox(self.lead,{"requestId":"A","storeInstance":old})
+        self.assertEqual(self.inbox(self.lead,{"requestId":"A","storeInstance":after["storeInstance"]})["request"],
+                         detail["request"])
+
     def test_paging_rejects_stale_cursor_after_lead_approves(self):
         first=self.inbox(self.lead,{"limit":1})
         self.assertEqual(first["requests"],[{"requestId":"A","goalPreview":"first"}])

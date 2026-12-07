@@ -6,6 +6,7 @@ import sys
 MAX_PACKET = 4 * 1024 * 1024
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 SHA = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
+STORE = re.compile(r"[a-f0-9]{32}")
 FIELDS = ("goal", "scope", "output", "criteria", "paths")
 BASE_ACTION_COUNT = 5  # select Run, fill goal/scope/output, submit
 
@@ -59,19 +60,23 @@ def check(packet):
 
     before, after = packet["before"], packet["after"]
     initial, observed = snapshot(before), snapshot(after)
-    require(initial.get("taskRequests", {}) == {} and initial.get("objective") == observed.get("objective") and
+    instance = before.get("storeInstance")
+    require(isinstance(instance,str) and STORE.fullmatch(instance) and after.get("storeInstance")==instance,
+            "STORE_MISMATCH")
+    require(initial.get("taskRequests", {}) == {} and
+            {key:value for key,value in initial.items() if key!="taskRequests"} ==
+            {key:value for key,value in observed.items() if key!="taskRequests"} and
             before["sequence"] + 1 == after["sequence"] and before["generation"] == after["generation"],
             "UNEXPECTED_STATE_CHANGE")
     requests = observed.get("taskRequests")
     require(isinstance(requests, dict) and len(requests) == 1, "REQUEST_COUNT")
     request_id, request = next(iter(requests.items()))
     require(isinstance(request_id, str) and UUID.fullmatch(request_id) and isinstance(request, dict) and
-            request.get("requestedBy") == "human" and request.get("status") == "PENDING_LEAD" and
-            all(request.get(key) == expected[key] for key in FIELDS), "REQUEST_MISMATCH")
+            request == {**expected,"requestedBy":"human","status":"PENDING_LEAD"}, "REQUEST_MISMATCH")
     lead = packet["lead"]
     require(isinstance(lead, dict) and lead.get("run") == run and type(lead.get("sequence")) is int and
             lead["sequence"] == after["sequence"] and type(lead.get("generation")) is int and
-            lead["generation"] == after["generation"] and
+            lead["generation"] == after["generation"] and lead.get("storeInstance")==instance and
             lead.get("request") == {**expected, "requestId": request_id, "status": "PENDING_LEAD"}, "LEAD_MISMATCH")
     return {"check": "M02-T01_TASK_SUBMISSION", "candidate": candidate, "status": "CONSISTENT",
             "sourceAuthenticity": "NOT_ASSESSED", "leadWindowJump": "NOT_ASSESSED", "releaseReady": False}

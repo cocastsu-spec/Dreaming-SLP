@@ -46,7 +46,11 @@ class Kernel:
         if not isinstance(options, dict):
             raise Rejected("VALIDATION")
         detail = "requestId" in options
-        if detail and set(options) != {"requestId"}:
+        if detail and set(options) not in ({"requestId"},{"requestId","storeInstance"}):
+            raise Rejected("VALIDATION")
+        bound = detail and "storeInstance" in options
+        expected_instance = options.get("storeInstance")
+        if bound and (not isinstance(expected_instance,str) or not re.fullmatch(r"[a-f0-9]{32}",expected_instance)):
             raise Rejected("VALIDATION")
         if not detail and not set(options) <= {"cursor", "limit"}:
             raise Rejected("VALIDATION")
@@ -60,6 +64,11 @@ class Kernel:
             requests = state.get("taskRequests", {})
             base = {"run":run_id,"sequence":row["version"],"generation":row["generation"]}
             if detail:
+                if bound:
+                    instance = self.store.instance(db)
+                    if instance != expected_instance:
+                        raise Rejected("STORE_INSTANCE_CHANGED")
+                    base["storeInstance"] = instance
                 request_id = identifier(options["requestId"])
                 item = requests.get(request_id)
                 if item is None:

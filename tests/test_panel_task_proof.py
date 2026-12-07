@@ -1,9 +1,14 @@
 import copy
+import json
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
+from dreaming_slp.store import Principal, Store
 from scripts.check_panel_task_proof import check, ProofError
+from scripts.stage_orca import stage
 
 
 def packet():
@@ -12,14 +17,15 @@ def packet():
     state = {"lead": "lead-" + run, "objective": "fixture run", "tasks": {}, "taskRequests": {}}
     expected = {"goal": "Kiểm tra", "scope": "fixture", "output": "receipt",
                 "criteria": ["Đúng yêu cầu"], "paths": [r"D:\Dự án thử\đầu vào.md"]}
+    marker = "b"*32
     return {"candidate": "a" * 40, "run": run, "expected": expected,
             "shot": {"settled": True, "restored": True, "errors": [], "pendingRequests": 0,
                      "actions": [{"ok": True}] * 7, "path": "/private/Sensitive.png"},
-            "before": {"stream": "run/" + run, "sequence": 1, "generation": 1, "state": state},
-            "after": {"stream": "run/" + run, "sequence": 2, "generation": 1,
+            "before": {"stream": "run/" + run, "sequence": 1, "generation": 1, "storeInstance":marker, "state": state},
+            "after": {"stream": "run/" + run, "sequence": 2, "generation": 1, "storeInstance":marker,
                       "state": {**state, "taskRequests": {task: {**expected, "requestedBy": "human",
                                                                 "status": "PENDING_LEAD"}}}},
-            "lead": {"run": run, "sequence": 2, "generation": 1,
+            "lead": {"run": run, "sequence": 2, "generation": 1,"storeInstance":marker,
                      "request": {**expected, "requestId": task, "status": "PENDING_LEAD"}}}
 
 
@@ -51,6 +57,24 @@ class PanelProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ProofError, "REQUEST_MISMATCH"):
             check(data)
 
+    def test_packet_cannot_join_restored_state_or_hide_other_state_mutations(self):
+        for side, reason in (("before","STORE_MISMATCH"),("after","STORE_MISMATCH"),
+                             ("lead","LEAD_MISMATCH")):
+            with self.subTest(side=side):
+                data = packet()
+                data[side]["storeInstance"] = "c"*32
+                with self.assertRaisesRegex(ProofError,reason):
+                    check(data)
+        altered = packet()
+        altered["after"]["state"]["supervisor"] = "unexpected"
+        with self.assertRaisesRegex(ProofError,"UNEXPECTED_STATE_CHANGE"):
+            check(altered)
+        altered = packet()
+        next(iter(altered["after"]["state"]["taskRequests"].values()))["unexpected"] = True
+        with self.assertRaisesRegex(ProofError,"REQUEST_MISMATCH"):
+            check(altered)
+        self.assertNotIn("b"*32,repr(check(packet())))
+
     def test_multiple_criteria_and_attachments_require_exact_order_and_action_budget(self):
         data = packet()
         data["expected"]["criteria"] = ["Giữ dấu", "Kiểm tra đầu ra", "Giữ bản gốc"]
@@ -80,6 +104,48 @@ class PanelProofTests(unittest.TestCase):
         data["lead"]["request"]["paths"] = []
         data["shot"]["actions"].pop()
         self.assertEqual(check(data)["status"], "CONSISTENT")
+
+    def test_staged_human_submit_and_lead_readback_are_consistent_until_restore(self):
+        data = packet()
+        run, expected = data["run"], data["expected"]
+        request_id = data["lead"]["request"]["requestId"]
+        lead = "lead-" + run
+        with tempfile.TemporaryDirectory(prefix="Nghiệm thu biểu mẫu ") as folder:
+            root = Path(folder).resolve()
+            storage, plugin = root/"Dữ liệu", root/"Gói thử"
+            storage.mkdir()
+            stage(plugin,storage,Path(sys.executable))
+            def invoke(subject, operation, body, grant):
+                command = [sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge","--data",str(storage),
+                           "--subject",subject,"--grant",grant+"@run/"+run]
+                payload = {"schemaVersion":1,"stream":"run/"+run,"operation":operation,"body":body}
+                outcome = subprocess.run(command,cwd=plugin/"runtime",input=json.dumps(payload).encode(),
+                                         capture_output=True,timeout=15,check=True)
+                self.assertEqual(outcome.stderr,b"")
+                return json.loads(outcome.stdout)
+            def seen():
+                return invoke("human","Snapshot",{"taskSubmission":True},"read")["result"]
+            def detail(instance):
+                return invoke(lead,"LeadRequests",{"requestId":request_id,"storeInstance":instance},"LeadRequests")
+            self.assertTrue(invoke("human","CreateRun",{"version":0,"generation":1,"key":"new",
+                "payload":{"lead":lead,"supervisor":"fixture-supervisor","objective":"fixture"}},"CreateRun")["ok"])
+            data["before"] = seen()
+            instance = data["before"]["storeInstance"]
+            self.assertEqual(detail(instance),{"ok":False,"error":"NOT_FOUND"})
+            self.assertTrue(invoke("human","ReserveTaskSubmission",{"storeInstance":instance,
+                            "payload":{**expected,"requestId":request_id}},"RequestTask")["ok"])
+            self.assertTrue(invoke("human","CommitTaskSubmission",{"storeInstance":instance,
+                            "requestId":request_id},"RequestTask")["ok"])
+            data["after"], data["lead"] = seen(), detail(instance)["result"]
+            self.assertEqual(check(data)["status"],"CONSISTENT")
+
+            store = Store(storage/"dreaming-slp.sqlite",initialize=False)
+            store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            self.assertEqual(detail(instance),{"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+            current = seen()
+            self.assertEqual(current["sequence"],data["after"]["sequence"])
+            with self.assertRaisesRegex(ProofError,"STORE_MISMATCH"):
+                check({**data,"after":current,"lead":detail(current["storeInstance"])["result"]})
 
     def test_cli_rejects_duplicate_fields_without_returning_private_data(self):
         out = subprocess.run([sys.executable, "scripts/check_panel_task_proof.py"],
