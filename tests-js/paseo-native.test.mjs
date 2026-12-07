@@ -447,3 +447,31 @@ test('send failure or daemon change after handoff returns only uncertain, never 
     assert.deepEqual(f.created,[]);
   }
 });
+
+test('optional daemon startup probe retries only read-only local transport', async () => {
+  const {probeDuringStartup}=await import('../scripts/probe_paseo.mjs');
+  const endpoint='ws://127.0.0.1:6799/ws';
+  const run=async outcomes=>{
+    const probes=[], waits=[];
+    const result=await probeDuringStartup(endpoint,{
+      probe:async input=>{
+        probes.push(input);
+        return {transport:outcomes[probes.length-1],providerAuth:'not_tested',nativeTurn:'not_tested'};
+      },
+      wait:async ms=>waits.push(ms),
+    });
+    assert.ok(probes.every(input=>input.endpoint===endpoint && Object.keys(input).length===1));
+    assert.equal(result.attempts,probes.length);
+    return {result,waits};
+  };
+  const recovered=await run(['connection_unavailable','daemon_connected']);
+  assert.deepEqual(recovered,{result:{transport:'daemon_connected',providerAuth:'not_tested',nativeTurn:'not_tested',attempts:2},waits:[1000]});
+  const unavailable=await run(Array(3).fill('connection_unavailable'));
+  assert.deepEqual(unavailable.waits,[1000,2000]);
+  assert.equal(unavailable.result.attempts,3);
+  for (const outcome of ['invalid_endpoint','sdk_unavailable','cleanup_unconfirmed','daemon_unconfirmed']) {
+    const result=await run([outcome]);
+    assert.equal(result.result.transport,outcome);
+    assert.deepEqual(result.waits,[]);
+  }
+});
