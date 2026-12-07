@@ -205,12 +205,14 @@ class NativeRegistry:
             raise Rejected("NATIVE_THREAD_AMBIGUOUS")
         return target
 
-    def targets_for_run_stop(self, actor, run, generation):
+    def targets_for_run_stop(self, actor, run, generation, *, expected_instance=None):
         """Resolve original handles only for a currently fenced Run's pending Stop."""
         self.store._authorize(actor, "native.stop", "run/"+run)
         if type(generation) is not int:
             raise Rejected("STALE_GENERATION")
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
+            if expected_instance is not None and self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             row=db.execute("SELECT state,generation FROM aggregates WHERE stream=?",("run/"+run,)).fetchone()
             if not row or generation!=row["generation"]:
                 raise Rejected("STALE_GENERATION")
@@ -244,10 +246,12 @@ class NativeRegistry:
             # assignment does not prove a sibling assignment never launched.
             return tuple(targets), tuple(sorted(unresolved | (expected - seen)))
 
-    def target_for_peer_stop(self, actor, run, task_id, generation):
+    def target_for_peer_stop(self, actor, run, task_id, generation, *, expected_instance=None):
         """Return the pinned target, or None only for a proven unsent launch."""
         self.store._authorize(actor,"native.stop","run/"+run)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
+            if expected_instance is not None and self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             row=db.execute("SELECT state,generation FROM aggregates WHERE stream=?",("run/"+run,)).fetchone()
             if not row or type(generation) is not int or generation!=row["generation"]:
                 raise Rejected("STALE_GENERATION")

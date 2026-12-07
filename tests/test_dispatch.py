@@ -132,6 +132,47 @@ class DispatcherTests(unittest.TestCase):
         state=self.store.snapshot(self.host,"run/R")["state"]
         self.assertEqual(state["stopReceipt"]["status"],"STOPPED")
 
+    def test_peer_stop_claim_from_old_store_is_not_sent_or_mutated(self):
+        dispatcher = Dispatcher(self.store)
+        self.send("lead","StopPeer",3,taskId="job",peer="peer",attempt=1)
+        restorer = Principal("restorer",frozenset({"checkpoint.restore@system"}))
+        claim = dispatcher.effects.claim
+
+        def claim_then_restore(*args, **kwargs):
+            found = claim(*args, **kwargs)
+            self.store.rotate_restored_instance(restorer)
+            return found
+
+        calls = []
+        with patch.object(dispatcher.effects,"claim",side_effect=claim_then_restore):
+            result = dispatcher.stop_peer_once(self.host,"R",lambda req: calls.append(req["effectId"]))
+        self.assertEqual(calls,[])
+        self.assertEqual(result["status"],"uncertain")
+        state = self.store.snapshot(self.host,"run/R")["state"]
+        self.assertEqual(state["tasks"]["job"]["status"],"STOPPING")
+        with self.store.read_snapshot() as db:
+            effect = db.execute("SELECT state FROM effects WHERE id=?",(result["effectId"],)).fetchone()
+            self.assertEqual(effect["state"],"claimed")
+
+    def test_run_stop_late_ack_does_not_write_into_replacement_store(self):
+        dispatcher = Dispatcher(self.store)
+        self.send("human","StopRun",3)
+        restorer = Principal("restorer",frozenset({"checkpoint.restore@system"}))
+        calls = []
+
+        def native(req):
+            calls.append(req["effectId"])
+            self.store.rotate_restored_instance(restorer)
+            return NativeStop(req["effectId"],req["peers"],True)
+
+        result = dispatcher.stop_once(self.host,"R",native)
+        self.assertEqual(result["status"],"uncertain")
+        self.assertEqual(calls,[result["effectId"]])
+        self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
+        with self.store.read_snapshot() as db:
+            effect = db.execute("SELECT state FROM effects WHERE id=?",(result["effectId"],)).fetchone()
+            self.assertEqual(effect["state"],"claimed")
+
     def test_native_stop_confirmations_cannot_bypass_claim_and_readback(self):
         dispatcher = Dispatcher(self.store)
         self.send("human", "StopPeer", 3, taskId="job", peer="peer", attempt=1)

@@ -267,6 +267,26 @@ class Dispatcher:
             return {"status":"uncertain","effectId":claim.effect_id}
 
 
+    def _claim_stop(self, host, stream, kind):
+        instance = None
+        def pin(db, rows):
+            nonlocal instance
+            if rows:
+                instance = self.store.instance(db)
+        claim = self.effects.claim(host,stream,kinds=(kind,),after_scan=pin)
+        return claim, instance
+
+    def _check_stop_claim(self, db, claim, instance):
+        if self.store.instance(db) != instance:
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        effect = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
+                            (claim.effect_id,claim.stream,claim.generation)).fetchone()
+        agg = db.execute("SELECT generation,version,state FROM aggregates WHERE stream=?",(claim.stream,)).fetchone()
+        if (not effect or not agg or effect["state"]!="claimed" or effect["claim"]!=claim.token or
+                agg["generation"]!=claim.generation):
+            raise Rejected("DISPATCH_FENCED")
+        return agg
+
     def stop_registered_run_once(self, host, run, stop_target):
         """Stop only fully resolved, previously verified native handles.
 
@@ -275,11 +295,14 @@ class Dispatcher:
         """
         self.store._authorize(host,"native.stop","run/"+identifier(run))
 
-        def stop(request):
+        def stop(request, instance):
             effect_id, generation=request["effectId"], request["generation"]
-            targets, unresolved=self.native.targets_for_run_stop(host,run,generation)
+            targets, unresolved=self.native.targets_for_run_stop(host,run,generation,expected_instance=instance)
             incomplete = bool(unresolved)
             for target in targets:
+                with self.store.read_snapshot() as db:
+                    if self.store.instance(db) != instance:
+                        raise Rejected("STORE_INSTANCE_CHANGED")
                 try:
                     receipt=stop_target(target,effect_id,generation)
                 except Exception:
@@ -293,30 +316,30 @@ class Dispatcher:
                 raise Rejected("STOP_READBACK_UNVERIFIED")
             return NativeStop(effect_id,request["peers"],True)
 
-        return self.stop_once(host,run,stop)
+        return self._stop_once(host,run,stop)
 
     def stop_once(self, host, run, stop_adapter):
+        return self._stop_once(host,run,lambda request, _: stop_adapter(request))
+
+    def _stop_once(self, host, run, stop_adapter):
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmRunStop",stream)
-        claim = self.effects.claim(host,stream,kinds=("stop",))
+        claim, instance = self._claim_stop(host,stream,"stop")
         if claim is None:
             return {"status":"idle"}
         expected = claim.payload.get("peers")
         try:
             if not isinstance(expected,list) or not all(isinstance(x,str) for x in expected):
                 raise Rejected("STOP_READBACK_UNVERIFIED")
+            with self.store.read_snapshot() as db:
+                self._check_stop_claim(db,claim,instance)
             native = stop_adapter({"effectId":claim.effect_id,"run":run,
-                                   "generation":claim.generation,"peers":tuple(expected)})
+                                   "generation":claim.generation,"peers":tuple(expected)},instance)
             if (type(native) is not NativeStop or native.stopped is not True or
                 native.effect_id != claim.effect_id or tuple(sorted(native.peers)) != tuple(expected)):
                 raise Rejected("STOP_READBACK_UNVERIFIED")
             with self.store.transaction() as db:
-                row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
-                                 (claim.effect_id,stream,claim.generation)).fetchone()
-                agg = db.execute("SELECT generation,version FROM aggregates WHERE stream=?",(stream,)).fetchone()
-                if (not row or not agg or row["state"]!="claimed" or row["claim"]!=claim.token or
-                    agg["generation"]!=claim.generation):
-                    raise Rejected("DISPATCH_FENCED")
+                agg = self._check_stop_claim(db,claim,instance)
                 reply = self.kernel.command(host,run,"ConfirmRunStop",{
                     "key":"native-stop-"+claim.effect_id,"version":agg["version"],"generation":claim.generation,
                     "payload":{"peers":expected},
@@ -325,7 +348,7 @@ class Dispatcher:
             return {"status":"applied","effectId":claim.effect_id,"sequence":reply["sequence"]}
         except Exception:
             try:
-                self.effects.confirm(host,claim,"uncertain")
+                self.effects.confirm(host,claim,"uncertain",expected_instance=instance)
             except Rejected:
                 pass
             return {"status":"uncertain","effectId":claim.effect_id}
@@ -335,9 +358,9 @@ class Dispatcher:
         """Acknowledge only an exact quiesced target or an atomically fenced unsent launch."""
         self.store._authorize(host,"native.stop","run/"+identifier(run))
 
-        def stop(request):
+        def stop(request, instance):
             effect, generation = request["effectId"], request["generation"]
-            target = self.native.target_for_peer_stop(host,run,request["taskId"],generation)
+            target = self.native.target_for_peer_stop(host,run,request["taskId"],generation,expected_instance=instance)
             if target is not None:
                 receipt = stop_target(target,effect,generation)
                 if (type(receipt) is not NativeTargetStop or receipt.target!=target or
@@ -347,20 +370,19 @@ class Dispatcher:
             return NativePeerStop(effect,request["peer"],request["worktree"],request["attempt"],
                                   request["binding"],True)
 
-        return self.stop_peer_once(host,run,stop)
+        return self._stop_peer_once(host,run,stop)
 
     def stop_peer_once(self, host, run, stop_adapter):
+        return self._stop_peer_once(host,run,lambda request, _: stop_adapter(request))
+
+    def _stop_peer_once(self, host, run, stop_adapter):
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmPeerStop",stream)
-        claim = self.effects.claim(host,stream,kinds=("stop-peer",))
+        claim, instance = self._claim_stop(host,stream,"stop-peer")
         if claim is None:
             return {"status":"idle"}
         def target(db):
-            effect = db.execute("SELECT claim,state FROM effects WHERE id=? AND stream=?", (claim.effect_id,stream)).fetchone()
-            agg = db.execute("SELECT generation,version,state FROM aggregates WHERE stream=?",(stream,)).fetchone()
-            if (effect is None or agg is None or effect["claim"]!=claim.token or effect["state"]!="claimed" or
-                agg["generation"] != claim.generation):
-                raise Rejected("DISPATCH_FENCED")
+            agg = self._check_stop_claim(db,claim,instance)
             state = json.loads(agg["state"])
             task = state.get("tasks",{}).get(claim.payload["taskId"],{})
             if (state.get("stopped") or task.get("status")!="STOPPING" or
@@ -368,9 +390,9 @@ class Dispatcher:
                 raise Rejected("DISPATCH_FENCED")
             return agg
         try:
-            with self.store.transaction() as db:
+            with self.store.read_snapshot() as db:
                 target(db)
-            native=stop_adapter({"effectId":claim.effect_id,"run":run,"generation":claim.generation,**claim.payload})
+            native=stop_adapter({"effectId":claim.effect_id,"run":run,"generation":claim.generation,**claim.payload},instance)
             if (type(native) is not NativePeerStop or native.stopped is not True or native.effect_id != claim.effect_id or
                 any(getattr(native,name)!=claim.payload[name] for name in ("peer","worktree","binding","attempt"))):
                 raise Rejected("STOP_READBACK_UNVERIFIED")
@@ -385,7 +407,7 @@ class Dispatcher:
             return {"status":"applied","effectId":claim.effect_id,"sequence":result["sequence"]}
         except Exception:
             try:
-                self.effects.confirm(host,claim,"uncertain")
+                self.effects.confirm(host,claim,"uncertain",expected_instance=instance)
             except Rejected:
                 pass
             self._trace_task_effect(run,claim,"unknown",kind="stop")
