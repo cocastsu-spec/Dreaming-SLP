@@ -27,7 +27,10 @@ jobs:
       - name: Verify Windows staging from clean source
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/stage_orca_windows.ps1
+        run: |
+          $raw = & ./scripts/stage_orca_windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') -Encoding utf8
       - name: Verify Windows staging from a scratch path with spaces and Unicode
         if: runner.os == 'Windows'
         shell: pwsh
@@ -45,7 +48,20 @@ jobs:
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
             throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }
-          $raw
+          $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') -Encoding utf8
+          python -m scripts.compare_windows_stages --candidate $env:GITHUB_SHA `
+            --default (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') `
+            --unicode (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'slp-windows-path-parity.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Store Windows path parity receipt
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-windows-staging-path-parity
+          path: ${{ runner.temp }}/slp-windows-path-parity.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Reject an implicit Windows Orca CLI
         if: runner.os == 'Windows'
         shell: pwsh
