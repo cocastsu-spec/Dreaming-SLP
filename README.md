@@ -22,6 +22,8 @@ To stage the plugin into a fresh folder for an isolated test profile:
 
 The script emits configuration for explicit fixture hosts and writes package file digests. It does not install, launch, or overwrite any plugin. Installed Orca uses the settings above, not that fixture environment. The package does not include Python or Orca itself.
 
+Optional: set **Local Runbox repository** to a trusted local Git checkout outside the Orca profile and restart the worker. Each configured repository gets a separate allocation directory inside the current profile. The configuration alone does not run Git, allocate worktrees, or run an agent. The Runbox check can inspect the selected repository; File Changes still requires a matching Run/Task allocation. This is worktree separation, not OS process isolation.
+
 ## Verify a checkpoint without certifying an installation
 
 From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass its JSON to `python scripts/export_acceptance.py --fixtures-stdin`. The result binds the observations to the full commit and execution OS; the 89 product verdicts remain separate. Linux staging and component preview are not Windows/Orca Desktop acceptance. See `docs/checkpoint.md`, `docs/windows-acceptance.md` and `docs/dependency-boundaries.md`.

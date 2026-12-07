@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { focusLeadPane } from './lead-focus.mjs';
 import { launchLeadOnce } from './lead-launch-adapter.mjs';
 
@@ -1200,7 +1200,31 @@ async function profileRuntime(orca) {
     catch (error) { if (error.code !== 'EEXIST') return {}; }
     if (relative(root, await realpath(profile)) || relative(data, await realpath(data)) ||
         !(await lstat(data)).isDirectory()) return {};
-    return Object.freeze({python, source, data});
+    return Object.freeze({python, source, data,...await profileRunbox(orca,root,data)});
+  } catch { return {}; }
+}
+
+const containsPath = (parent, child) => {
+  const rel=relative(parent,child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !/^\.\.[\\/]/.test(rel));
+};
+
+async function profileRunbox(orca, profile, data) {
+  try {
+    // Opt-in host setting, never a path supplied by a panel request. Reading
+    // this setting does not inspect Git or allocate a worktree.
+    const selected=await orca.settings.get('runboxRepository');
+    if (!localPath(selected)) return {};
+    const repo=await realpath(selected);
+    if (relative(selected,repo) || !(await lstat(repo)).isDirectory() ||
+        containsPath(profile,repo) || containsPath(repo,profile)) return {};
+    const key=createHash('sha256').update(process.platform==='win32'?repo.toLowerCase():repo).digest('hex');
+    const root=resolve(data,'runbox-'+key);
+    try { await mkdir(root,{mode:0o700}); }
+    catch (error) { if (error.code !== 'EEXIST') return {}; }
+    if (relative(data,await realpath(data)) || relative(root,await realpath(root)) ||
+        !(await lstat(root)).isDirectory()) return {};
+    return {runboxRepo:repo,runboxRoot:root};
   } catch { return {}; }
 }
 

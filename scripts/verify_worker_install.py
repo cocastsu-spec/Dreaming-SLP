@@ -167,9 +167,10 @@ def _manifest(raw):
     if manifest["contributes"] != {"panels": [{
         "id": "slp-control", "title": "Dreaming-SLP", "icon": "layers",
         "entry": "src/panel.tsx", "ui": "components",
-    }], "settings": [{
-        "key":"runtimePython", "title":"Local Python executable", "type":"string", "default":"", "maxLength":4096,
-    }]}:
+    }], "settings": [
+        {"key":"runtimePython", "title":"Local Python executable", "type":"string", "default":"", "maxLength":4096},
+        {"key":"runboxRepository", "title":"Local Runbox repository", "type":"string", "default":"", "maxLength":4096},
+    ]}:
         _fail("MANIFEST_PANEL_MISMATCH")
     if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]:
         _fail("MANIFEST_CAPABILITIES_MISMATCH")

@@ -90,9 +90,10 @@ test('native activation uses only the configured Python and the active profile, 
   const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
   const routes=new Map(), readKeys=[], storage=new Map();
   let configuredPython='';
+  let configuredRepo='';
   const host={
     panels:{handle:(name,handler)=>{routes.set(name,handler); return {dispose:()=>routes.delete(name)};}},
-    settings:{get:key=>{readKeys.push(key); return configuredPython;}},
+    settings:{get:key=>{readKeys.push(key); return key==='runtimePython'?configuredPython:configuredRepo;}},
     storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)},
   };
   const call=(name,input={})=>routes.get('dreaming.'+name)(input,ctx);
@@ -109,11 +110,40 @@ test('native activation uses only the configured Python and the active profile, 
   assert.equal((await call('health')).backend,'protocol-ready');
   const data=join(profile,'dreaming-slp-runtime-v1');
   assert.deepEqual(await readdir(data),[]);
-  assert.ok(await call('create',{objective:'Profile-bound fixture'}));
+  const run=await call('create',{objective:'Profile-bound fixture'});
+  assert.ok(run);
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
-  assert.ok(readKeys.every(key=>key==='runtimePython'));
-  assert.equal(readKeys.length,2);
+  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository']);
+  const {storeInstance}=await call('snapshot',{run});
+  const input={run,storeInstance,tier:'worktree'};
+  assert.equal((await call('runboxPreflight',input)).status,'NOT_CONFIGURED');
+  deactivate();
+
+  const repos=[join(root,'Repo một'),join(root,'Repo hai')];
+  for (const repo of repos) {
+    await mkdir(repo);
+    execFileSync('git',['-C',repo,'init','-q'],{timeout:10000});
+    execFileSync('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+      '-c','commit.gpgsign=false','commit','--allow-empty','-qm','test baseline'],{timeout:10000});
+    configuredRepo=repo;
+    await activate(host);
+    const status=await call('runboxPreflight',input);
+    assert.equal(status.status,'WORKTREE_LAYOUT_VERIFIED');
+    assert.equal(status.processIsolation,false);
+    assert.ok(!JSON.stringify(status).includes(repo));
+    await assert.rejects(call('runboxPreflight',{...input,repo:neighbor}),/SCOPE_DENIED/);
+    assert.equal(execFileSync('git',['-C',repo,'status','--porcelain'],{encoding:'utf8',timeout:10000}),'');
+    deactivate();
+  }
+  const roots=(await readdir(data)).filter(name=>/^runbox-[a-f0-9]{64}$/.test(name));
+  assert.equal(roots.length,2);
+  for (const name of roots) assert.deepEqual(await readdir(join(data,name)),[]);
+  configuredRepo=root; // Would place a Runbox underneath its own repo.
+  await activate(host);
+  assert.equal((await call('health')).backend,'protocol-ready');
+  assert.equal((await call('runboxPreflight',input)).status,'NOT_CONFIGURED');
+  assert.equal((await readdir(data)).filter(name=>name.startsWith('runbox-')).length,2);
   deactivate();
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;

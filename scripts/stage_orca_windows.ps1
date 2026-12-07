@@ -123,11 +123,16 @@ function Confirm-Manifest([string]$Root) {
         }
     }
     $settings = @($manifest.contributes.settings)
-    if ($settings.Count -ne 1 -or @($settings[0].Keys).Count -ne 5 -or
-        $settings[0].key -cne 'runtimePython' -or $settings[0].type -cne 'string' -or
-        $settings[0].title -cne 'Local Python executable' -or $settings[0].default -cne '' -or
-        $settings[0].maxLength -ne 4096) {
-        throw 'Unexpected runtime setting declaration.'
+    $expectedSettings = [ordered]@{ runtimePython = 'Local Python executable'; runboxRepository = 'Local Runbox repository' }
+    if ($settings.Count -ne $expectedSettings.Count) { throw 'Unexpected runtime setting count.' }
+    for ($i = 0; $i -lt $settings.Count; $i++) {
+        $expectedKey = @($expectedSettings.Keys)[$i]
+        $setting = $settings[$i]
+        if (@($setting.Keys).Count -ne 5 -or $setting.key -cne $expectedKey -or
+            $setting.type -cne 'string' -or $setting.title -cne $expectedSettings[$expectedKey] -or
+            $setting.default -cne '' -or $setting.maxLength -ne 4096) {
+            throw 'Unexpected runtime setting declaration.'
+        }
     }
     $capabilities = @($manifest.capabilities | ForEach-Object { $_.kind } | Sort-Object)
     if (($capabilities -join ',') -cne 'settings:own,storage:own,workspace:read') {
