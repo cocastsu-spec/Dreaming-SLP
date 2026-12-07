@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dreaming_slp.automation import Daily, OwnedTarget, preview_schedule
 from dreaming_slp.bots import Bots
+from dreaming_slp.file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from dreaming_slp.kernel import identifier
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
@@ -61,6 +62,7 @@ def batch_sweep(runtime, targets, now, limit, *, private_output=False):
 
 
 def pin_runtime(db_path):
+    checked_sqlite_files(db_path)
     existing = Store(db_path,initialize=False)
     with existing.read_snapshot() as db:
         instance = existing.instance(db)
@@ -119,8 +121,6 @@ def main():
         if args.data is None or not args.data.is_absolute() or not args.data.is_dir():
             parser.error("an existing absolute isolated data directory is required")
         db_path = args.data / "dreaming-slp.sqlite"
-        if not db_path.is_file() or db_path.resolve() != db_path:
-            raise Rejected("SCHEDULE_STORE_UNAVAILABLE")
         if args.command in ("tick-many","watch"):
             targets = args.target
             if args.bot is not None or args.trigger is not None or not 1 <= len(targets) <= 20 or not 1 <= args.limit <= 20:
@@ -141,6 +141,7 @@ def main():
             cycle, all_ok = 0, True
             try:
                 while not args.cycles or cycle < args.cycles:
+                    checked_sqlite_files(db_path)
                     cycle += 1
                     report = batch_sweep(runtime,targets,int(time.time()),args.limit,private_output=True)
                     all_ok = all_ok and report["ok"]
@@ -182,7 +183,7 @@ def main():
     except Rejected as error:
         print(json.dumps({"ok":False,"error":str(error)},ensure_ascii=False))
         return 2
-    except (OSError,sqlite3.Error):
+    except (OSError,sqlite3.Error,UnsafeSQLiteFiles):
         print(json.dumps({"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"}))
         return 2
     return 0

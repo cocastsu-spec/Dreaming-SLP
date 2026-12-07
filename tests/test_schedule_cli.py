@@ -22,6 +22,35 @@ from scripts import run_local_schedule as schedule_cli
 
 
 class ScheduleCLITest(unittest.TestCase):
+    def test_scheduler_refuses_invalid_database_file_set_before_opening_store(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch thử ") as folder:
+            root = Path(folder).resolve()
+            data = root / "state"
+            data.mkdir()
+            db = data / "dreaming-slp.sqlite"
+            with patch.object(schedule_cli, "Store") as open_store:
+                with self.assertRaises(schedule_cli.UnsafeSQLiteFiles):
+                    schedule_cli.pin_runtime(db)
+                open_store.assert_not_called()
+                db.touch()
+                sidecar = db.with_name(db.name + "-journal")
+                sidecar.mkdir()
+                with self.assertRaises(schedule_cli.UnsafeSQLiteFiles):
+                    schedule_cli.pin_runtime(db)
+                open_store.assert_not_called()
+
+            stage_path = root / "Gói thử"
+            stage(stage_path, data, Path(sys.executable))
+            command = [sys.executable, "-B", "-E", "-s", "-X", "utf8",
+                       str(stage_path / "runtime" / "scripts" / "run_local_schedule.py"),
+                       "--data", str(data), "watch", "--target", "test.daily", "fixture", "--cycles", "1"]
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(result.stdout), {"ok":False,"error":"SCHEDULE_STORE_UNAVAILABLE"})
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual(db.read_bytes(), b"")
+            self.assertEqual(list(sidecar.iterdir()), [])
+
     def test_staged_preview_uses_selected_timezone_without_falling_back_to_utc(self):
         with tempfile.TemporaryDirectory(prefix="Lịch xem trước ") as folder:
             root = Path(folder).resolve()

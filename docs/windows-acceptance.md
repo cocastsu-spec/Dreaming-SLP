@@ -346,6 +346,11 @@ The staged CLI should preview `Asia/Ho_Chi_Minh` with `+07:00` and skip the
 nonexistent 02:30 local time on the New York spring-forward date. An unavailable
 zone must return `TIMEZONE_UNAVAILABLE`, never silently switch to UTC.
 The preview is read-only and does not prove a scheduled wake.
+For commands that use the isolated schedule database, the host CLI checks the
+database and SQLite sidecars before opening them. A foreground watcher repeats
+that check before each sweep and stops with `SCHEDULE_STORE_UNAVAILABLE` instead
+of proceeding on an observed invalid path. This is not an OS sandbox or
+protection against concurrent filesystem replacement.
 
 Use the isolated candidate store and an injected clock for this negative
 control; do not adjust the machine clock. Collect a due tick, claim it at a
