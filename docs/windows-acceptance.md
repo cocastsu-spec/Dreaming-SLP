@@ -44,6 +44,14 @@ Windows CI uses a fresh canonical runner-owned temp directory to keep fixture pa
 
 If the test machine already has the exact trusted Orca version, add `-Orca 'C:\path\to\Orca\resources\bin\orca.exe' -OrcaSha256 '<reference-cli-sha256>'` to the wrapper command. The path must be explicit and absolute; the wrapper never looks up Orca on PATH. It runs only the official offline `plugin validate` command against a fresh copy of the validated staged bytes. It does not run `plugin check`, install the plugin, or open the desktop. The receipt records `orcaOfflineValidate=PASS` and `package.canonicalStageSha256` on success. If the flag is absent the gate stays `NOT_RUN`; if it is requested and fails the wrapper exits nonzero. None of these outcomes changes an installed acceptance verdict.
 
+For two receipts produced with offline Orca validation enabled, compare the
+default and Unicode paths with `scripts.compare_windows_stages` and pass both
+`--expected-orca-sha` (the independently verified CLI digest) and
+`--expected-stage-sha` (the canonical package digest from a separate stage).
+A mixed offline-validated and manifest-only pair is rejected. The comparison
+checks the supplied receipts; it cannot authenticate their origin or certify
+an installed app.
+
 The wrapper requires `-OrcaSha256` with an independently verified
 SHA-256 of the exact console CLI (not the Desktop executable or installer digest). A
 missing pin or a mismatch prevents the CLI from being run and fails the wrapper. A match records

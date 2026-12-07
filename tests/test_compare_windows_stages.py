@@ -60,3 +60,25 @@ class WindowsStageComparison(unittest.TestCase):
             (candidate if group is None else candidate[group])[key] = new_value
             with self.assertRaisesRegex(ValueError,"^STAGE_PATH_PARITY_MISMATCH$"):
                 compare(self.receipt("DEFAULT"),candidate,self.commit)
+
+    def test_pinned_offline_receipts_are_compared_but_do_not_certify_install(self):
+        regular, unicode = self.receipt("DEFAULT"), self.receipt("EXPLICIT")
+        for source in (regular,unicode):
+            source["evidence"]["orcaOfflineValidate"] = "PASS"
+            source["package"].update(orcaCliSha256="d"*64,canonicalStageSha256="e"*64)
+        opts = {"expected_orca_sha":"d"*64,"expected_stage_sha":"e"*64}
+        result = compare(regular,unicode,self.commit,**opts)
+        self.assertEqual(result["orcaOfflineValidate"],"PASS")
+        self.assertEqual(result["package"]["canonicalStageSha256"],"e"*64)
+        self.assertEqual(result["cleanOrcaInstall"],"NOT_RUN")
+        with self.assertRaisesRegex(ValueError,"^STAGE_OFFLINE_PINS_REQUIRED$"):
+            compare(regular,unicode,self.commit,expected_orca_sha="d"*64)
+        with self.assertRaisesRegex(ValueError,"^STAGE_EVIDENCE_INVALID$"):
+            compare(regular,unicode,self.commit)
+        with self.assertRaisesRegex(ValueError,"^STAGE_EVIDENCE_INVALID$"):
+            compare(regular,self.receipt("EXPLICIT"),self.commit,**opts)
+        for key in ("orcaCliSha256","canonicalStageSha256"):
+            drift = deepcopy(unicode)
+            drift["package"][key] = "f"*64
+            with self.subTest(pin=key), self.assertRaisesRegex(ValueError,"^STAGE_OFFLINE_PIN_MISMATCH$"):
+                compare(regular,drift,self.commit,**opts)
