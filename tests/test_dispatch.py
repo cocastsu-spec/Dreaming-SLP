@@ -198,6 +198,34 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(reply["status"],"uncertain")
         self.assertEqual(self.store.snapshot(self.host,"run/R")["state"]["stopReceipt"]["status"],"STOPPING")
 
+    def test_goal_reconciliation_limits_current_task_rows_without_effect_ids(self):
+        dispatcher = Dispatcher(self.store)
+        for i in reversed(range(21)):
+            seq = self.store.snapshot(self.host, "run/R")["sequence"]
+            task = f"task-{i:02d}"
+            self.send("lead", "AddTask", seq, taskId=task, criteria=["fixture"],
+                      contract={"goal": "run", "scope": "local", "output": "receipt"})
+            self.send("lead", "Assign", seq+1, taskId=task, peer="peer", reviewer="review",
+                      worktree=f"box-{i}")
+        effects = [dispatcher.launch_once(self.host, "R", lambda _: None) for _ in range(22)]
+        self.assertTrue(all(result["status"] == "uncertain" for result in effects))
+        goal = dispatch(self.store, self.host, {"schemaVersion": 1, "stream": "run/R",
+                                               "operation": "GoalStatus", "body": {}})
+        self.assertEqual(goal["uncertainEffectCount"], 22)
+        self.assertEqual(goal["reconciliation"], [
+            {"taskId": task, "operation": "launch", "attempt": 1}
+            for task in ["job", *(f"task-{i:02d}" for i in range(19))]
+        ])
+        self.assertFalse(any(result["effectId"] in str(goal) for result in effects))
+        self.send("human", "StopRun", goal["sequence"])
+        stop = dispatcher.stop_once(self.host, "R", lambda _: None)
+        self.assertEqual(stop["status"], "uncertain")
+        current = self.kernel.goal_progress(self.host, "R")
+        self.assertEqual(current["uncertainEffectCount"], 1)
+        self.assertEqual(current["reconciliation"], [
+            {"taskId": None, "operation": "stop", "attempt": None},
+        ])
+
     def test_stop_one_peer_does_not_fence_a_second_launch(self):
         self.send("lead","AddTask",3,taskId="two",criteria=["fixture"],contract={"goal":"run","scope":"local","output":"receipt"})
         self.send("lead","Assign",4,taskId="two",peer="other",reviewer="review",worktree="other-tree")

@@ -70,8 +70,9 @@ const stopRunDraft = atom<ReturnType<typeof summarizeRun> | null>(null)
 type RunReceipt = {runId: string, storeInstance: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
+type ReconciliationItem = {taskId: string | null, operation: AttemptOperation | 'stop', attempt: number | null}
 type GoalStatus = {run: string, sequence: number, generation: number, status: string, taskCount: number,
-  acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, gates: {id: string, status: string}[]}
+  acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[], gates: {id: string, status: string}[]}
 const goalStatus = atom<GoalStatus | null>(null)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
   storeInstance: string,
@@ -1045,7 +1046,12 @@ function renderGoalStatus(run: string) {
       set(goalStatus,null)
       const result = await plugin.request('dreaming.goalStatus',{run})
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
-          !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0) {
+          !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0 ||
+          !Array.isArray(result.reconciliation) || result.reconciliation.length !== Math.min(result.uncertainEffectCount,20) ||
+          result.reconciliation.some((row: ReconciliationItem) => !row || (row.operation === 'stop'
+            ? row.taskId !== null || row.attempt !== null
+            : !Object.hasOwn(attemptOperationLabels,row.operation) || typeof row.taskId !== 'string' ||
+              !/^[A-Za-z0-9_-]{1,80}$/.test(row.taskId) || !Number.isSafeInteger(row.attempt) || (row.attempt ?? 0) < 1))) {
         throw new Error('UNVERIFIED_GOAL_STATUS')
       }
       set(goalStatus,result)
@@ -1055,6 +1061,11 @@ function renderGoalStatus(run: string) {
       <Text>Task đã nghiệm thu: {current.acceptedTaskCount}/{current.taskCount} · Yêu cầu chờ Lead: {current.pendingLeadRequests}</Text>
       {current.uncertainEffectCount > 0
         ? <Text>Thao tác chưa xác minh: {current.uncertainEffectCount}. Hệ thống không tự gửi lại.</Text> : null}
+      {current.reconciliation.map(row => <Text key={`${row.taskId ?? ''}:${row.operation}`}>
+        {row.operation === 'stop' ? 'Dừng Run' : `Task ${row.taskId}, lần ${row.attempt}: ${attemptOperationLabels[row.operation]}`}
+      </Text>)}
+      {current.uncertainEffectCount > current.reconciliation.length
+        ? <Text>Còn {current.uncertainEffectCount - current.reconciliation.length} thao tác chưa hiển thị.</Text> : null}
       {current.gates.map(gate => <Text key={gate.id}>{gate.id}: {gate.status === 'PASS' ?
         'Đạt' : gate.status === 'FAIL' ? 'Chưa đạt' : 'Chưa xác minh'}</Text>)}
     </Stack> : null}

@@ -77,6 +77,7 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   const goal=await call('goalStatus',{run});
   assert.equal(goal.status,'WAITING_LEAD_REQUESTS');
   assert.equal(goal.pendingLeadRequests,1);
+  assert.deepEqual(goal.reconciliation,[]);
   assert.equal(goal.sequence,selected.sequence);
   assert.deepEqual(selected.state.taskRequests[draft.requestId].paths,[windowsPath]);
   assert.equal(Object.keys(selected.state.tasks).length,0);
@@ -1094,7 +1095,7 @@ test('attempt timeline re-reads migration and pending skill checks without expos
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
   const routes = new Map();
   register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
-    get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked']:null}}, {python,data,source:process.cwd()});
+    get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked','uncertain']:null}}, {python,data,source:process.cwd()});
   const context = {panel:{surface:'panel',contributionId:'slp-control'}};
   let timelineStore;
   const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt,storeInstance:timelineStore},context);
@@ -1110,7 +1111,7 @@ from dreaming_slp.providers import Binding
 from dreaming_slp.store import Principal, Store
 store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
 kernel=Kernel(store)
-for run in ('left','right','foreign','blocked'):
+for run in ('left','right','foreign','blocked','uncertain'):
     def send(subject,action,version,payload):
         actor=Principal(subject,frozenset({action+'@run/'+run}))
         kernel.command(actor,run,action,dict(version=version,generation=1,key=action,payload=payload))
@@ -1123,6 +1124,10 @@ for run in ('left','right','foreign','blocked'):
         host=Principal('adapter',frozenset({'dispatch@run/blocked','ConfirmNativeBinding@run/blocked'}))
         receipt=Dispatcher(store).launch_once(host,run,lambda _request: (_ for _ in ()).throw(AssertionError('no launch')))
         assert receipt=={'status':'skill_blocked','reason':'SKILL_HOST_UNCONFIGURED'}
+        continue
+    if run=='uncertain':
+        host=Principal('adapter',frozenset({'dispatch@run/uncertain','ConfirmNativeBinding@run/uncertain'}))
+        assert Dispatcher(store).launch_once(host,run,lambda _: None)['status']=='uncertain'
         continue
     send('adapter','ConfirmNativeBinding',3,dict(taskId='same',peer='peer',worktree='fixture-tree-'+run,
          provider='codex',thread='fixture-private-thread',attempt=1))
@@ -1148,6 +1153,11 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   }
   assert.equal((await call('snapshot',{run:'left'})).stream,'run/left');
   assert.equal((await call('goalStatus',{run:'left'})).run,'left');
+  assert.deepEqual((await call('goalStatus',{run:'left'})).reconciliation,[]);
+  const waiting = await call('goalStatus',{run:'uncertain'});
+  assert.equal(waiting.status,'NEEDS_EFFECT_RECONCILIATION');
+  assert.deepEqual(waiting.reconciliation,[{taskId:'same',operation:'launch',attempt:1}]);
+  assert.ok(!JSON.stringify(waiting).includes('fixture-tree-uncertain'));
   const beforeStop = await call('snapshot',{run:'blocked'});
   await call('stop',{run:'blocked',generation:beforeStop.generation,sequence:beforeStop.sequence,
     storeInstance:beforeStop.storeInstance});

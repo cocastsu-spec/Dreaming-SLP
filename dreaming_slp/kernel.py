@@ -282,9 +282,16 @@ class Kernel:
             progress = "VERIFICATION_FAILED"
         else:
             progress = "READY_FOR_LEAD"
+        # Run Stop comes first. Task identifiers are already accessible to this
+        # Run reader; effect/claim IDs and native binding never leave the store.
+        displayed = sorted(uncertain, key=lambda item: (item[0] is not None, item[0] or "", item[1]))[:20]
+        reconciliation = [{"taskId":task,"operation":kind,
+                           "attempt":tasks[task]["attempt"] if task is not None else None}
+                          for task,kind in displayed]
         return {"run":run_id,"sequence":snapshot["sequence"],"generation":snapshot["generation"],
                 "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
-                "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),"gates":verdicts}
+                "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),
+                "reconciliation":reconciliation,"gates":verdicts}
 
     def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
         stream = "run/" + identifier(run_id)
