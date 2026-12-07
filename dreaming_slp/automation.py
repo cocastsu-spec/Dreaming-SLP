@@ -333,12 +333,13 @@ class Automation:
                 raise Rejected("KERNEL_EVENT_PROOF_REQUIRED")
             return self._accept_local(db,trigger,rule,event_id,now)
 
-    def receive_run_completion(self, actor, trigger_id, *, now, generation):
+    def receive_run_completion(self, actor, trigger_id, *, now, generation, expected_target=None):
         """Queue only the stored completion of the one bound Run; no renderer event input."""
         self._authorize(actor,"ingress",trigger_id)
         now = _timestamp(now)
         with self.store.transaction() as db:
             trigger, rule = self._local_ingress(actor,db,trigger_id,generation)
+            self._require_target(db,trigger,expected_target)
             if rule["eventType"] != _RUN_COMPLETED_EVENT:
                 raise Rejected("WRONG_EVENT_TYPE")
             stream = rule["runStream"]

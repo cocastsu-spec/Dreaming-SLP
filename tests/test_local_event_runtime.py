@@ -1,5 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
+import subprocess
+import sys
 from threading import Barrier
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +13,7 @@ from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected
+from scripts.stage_orca import stage
 
 
 class LocalEventRuntimeTests(unittest.TestCase):
@@ -17,7 +21,9 @@ class LocalEventRuntimeTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.path = self.root / "fixture.sqlite"
+        self.data = self.root / "state"
+        self.data.mkdir()
+        self.path = self.data / "dreaming-slp.sqlite"
         self.now = 2_000_000_000
         self.owner = Principal("owner", frozenset({
             "manage@trigger/listener","subscribe@source/fixture-source",
@@ -120,9 +126,8 @@ class LocalEventRuntimeTests(unittest.TestCase):
                                                now=self.now+5)
         self.assertEqual(receipt["status"],"woken")
 
-    def test_kernel_completion_is_bound_and_read_from_committed_run(self):
+    def open_source_run(self, owner="owner", run="source-run"):
         kernel = Kernel(self.runtime.store)
-        run = "source-run"
         stream = "run/" + run
         version = 0
 
@@ -133,7 +138,25 @@ class LocalEventRuntimeTests(unittest.TestCase):
             version = result["sequence"]
             return result
 
-        issue("owner","CreateRun",lead="lead",supervisor="supervisor",objective="synthetic source")
+        issue(owner,"CreateRun",lead="lead",supervisor="supervisor",objective="synthetic source")
+        return kernel, run, stream, issue
+
+    def complete_source_run(self,kernel,stream,issue,reader):
+        issue("lead","AddTask",taskId="T",criteria=["verify"],
+              contract={"goal":"check","scope":"local fixture","output":"receipt"})
+        issue("lead","Assign",taskId="T",peer="peer",reviewer="reviewer",worktree="fixture-tree")
+        issue("adapter","ConfirmNativeBinding",taskId="T",peer="peer",worktree="fixture-tree",
+              provider="codex",thread="synthetic-thread",attempt=1)
+        digest = "a"*64
+        issue("peer","Handback",taskId="T",attempt=1,digest=digest,evidence=["receipt"])
+        issue("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"verify":True})
+        issue("lead","AcceptTask",taskId="T",attempt=1,digest=digest)
+        candidate = kernel._accepted_digest(self.runtime.store.snapshot(reader,stream)["state"])
+        issue("supervisor","VerifyRun",candidate=candidate,checks={"integration":True},evidence=["receipt"])
+        self.assertEqual(issue("lead","CompleteRun",candidate=candidate)["data"]["status"],"COMPLETED")
+
+    def test_kernel_completion_is_bound_and_read_from_committed_run(self):
+        kernel,run,stream,issue = self.open_source_run()
         event_type = "kernel.run.completed"
         with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
             self.runtime.automation.save_local_subscription(self.owner,"listener","B","fixture-source",
@@ -150,18 +173,7 @@ class LocalEventRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^RUN_SOURCE_NOT_COMPLETED$"):
             self.runtime.automation.receive_run_completion(observer,"listener",now=self.now+1,generation=1)
 
-        issue("lead","AddTask",taskId="T",criteria=["verify"],
-              contract={"goal":"check","scope":"local fixture","output":"receipt"})
-        issue("lead","Assign",taskId="T",peer="peer",reviewer="reviewer",worktree="fixture-tree")
-        issue("adapter","ConfirmNativeBinding",taskId="T",peer="peer",worktree="fixture-tree",
-              provider="codex",thread="synthetic-thread",attempt=1)
-        digest = "a"*64
-        issue("peer","Handback",taskId="T",attempt=1,digest=digest,evidence=["receipt"])
-        issue("reviewer","Review",taskId="T",attempt=1,digest=digest,checks={"verify":True})
-        issue("lead","AcceptTask",taskId="T",attempt=1,digest=digest)
-        candidate = kernel._accepted_digest(self.runtime.store.snapshot(reader,stream)["state"])
-        issue("supervisor","VerifyRun",candidate=candidate,checks={"integration":True},evidence=["receipt"])
-        self.assertEqual(issue("lead","CompleteRun",candidate=candidate)["data"]["status"],"COMPLETED")
+        self.complete_source_run(kernel,stream,issue,reader)
 
         reopened = LocalRuntime(self.path)
         for unscoped in (self.producer, Principal(self.producer.subject,self.producer.grants | {"read@run/neighbor"})):
@@ -194,3 +206,45 @@ class LocalEventRuntimeTests(unittest.TestCase):
             with self.subTest(panel=panel, receipt="unmatched"):
                 entry, = reopened.bots.history(history_reader,"B",panel_summary=panel)["runs"]
                 self.assertEqual(entry["wakeOrigin"],"unknown")
+
+    def test_staged_cli_arms_and_observes_only_the_exact_owned_pair(self):
+        _,run,_,_ = self.open_source_run()
+        human = Principal("human",frozenset({"bot.manage@bot/cli-bot"}))
+        self.runtime.bots.create(human,"cli-bot","synthetic",budget=2)
+        staged = self.root / "Gói thử"
+        stage(staged,self.data,Path(sys.executable))
+        script = staged/"runtime"/"scripts"/"run_local_schedule.py"
+        entry = [sys.executable,"-B","-E","-s","-X","utf8",str(script),"--data",str(self.data),
+                 "--trigger","completion-private"]
+
+        def cli(action,*,bot="cli-bot",source=run,generation=1,wanted=0,extra=()):
+            args = ["--source-run",source]
+            if action=="observe-completion":
+                args += ["--generation",str(generation)]
+            result = subprocess.run([*entry,"--bot",bot,*extra,action,*args],capture_output=True,timeout=15)
+            self.assertEqual((result.returncode,result.stderr),(wanted,b""))
+            self.assertFalse(any(value in result.stdout for value in
+                                 (b"completion-private",b"cli-bot",b"source-run",b"wakeId",b"runId")))
+            return json.loads(result.stdout)
+
+        self.assertEqual(cli("arm-completion",wanted=2),{"ok":False,"error":"SCOPE_DENIED"})
+        # Create an owned Run through Kernel only; nothing changes ownership of the other Run.
+        kernel,owned,owned_scope,owned_issue = self.open_source_run(owner="human",run="cli-run")
+        self.assertEqual(cli("arm-completion",source=owned),
+                         {"ok":True,"result":{"status":"ARMED","generation":1}})
+        self.assertEqual(cli("observe-completion",source=owned,wanted=2),
+                         {"ok":False,"error":"RUN_SOURCE_NOT_COMPLETED"})
+        self.complete_source_run(kernel,owned_scope,owned_issue,
+                                 Principal("human",frozenset({"read@"+owned_scope})))
+        self.assertEqual(cli("observe-completion",wanted=2),{"ok":False,"error":"SCOPE_DENIED"})
+        self.assertEqual(cli("observe-completion",bot="B",source=owned,wanted=2),
+                         {"ok":False,"error":"LOCAL_EVENT_TARGET_MISMATCH"})
+        self.assertEqual(cli("observe-completion",source=owned,generation=2,wanted=2),
+                         {"ok":False,"error":"STALE_GENERATION"})
+        self.assertEqual(cli("observe-completion",source=owned,wanted=2,extra=("--at","100")),
+                         {"ok":False,"error":"VALIDATION"})
+        self.assertEqual(cli("observe-completion",source=owned),{"ok":True,"result":{"status":"woken","newRuns":1}})
+        self.assertEqual(cli("observe-completion",source=owned),{"ok":True,"result":{"status":"woken","newRuns":0}})
+        with self.runtime.store.read_snapshot() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT bot,count(*) FROM bot_wakes GROUP BY bot")],
+                             [("cli-bot",1)])

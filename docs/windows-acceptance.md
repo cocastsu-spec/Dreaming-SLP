@@ -475,6 +475,18 @@ caller-supplied event ID cannot impersonate that completion. The integration
 fixture verifies an independently reviewed Run and retries the same observation
 without creating another downstream Run. No source polling service is installed.
 
+From a staged package, an operator can arm and check one pair explicitly:
+
+```powershell
+python -B -E -s -X utf8 .\runtime\scripts\run_local_schedule.py --data 'D:\Isolated SLP data' --trigger 'fixture.completed' --bot 'fixture' arm-completion --source-run 'fixture-run'
+python -B -E -s -X utf8 .\runtime\scripts\run_local_schedule.py --data 'D:\Isolated SLP data' --trigger 'fixture.completed' --bot 'fixture' observe-completion --source-run 'fixture-run' --generation 1
+```
+
+Use the same test data directory and the generation returned by arming. Both
+the Run and the Bot must be owned by the local human profile. Checking before
+completion does not queue work; a repeated successful check reports zero new
+Runs. This command does not configure a background service or start a provider.
+
 ### Peer filter persistence
 
 In the installed panel, choose a Run with an active and a non-stoppable Peer. Use the keyboard to cycle the Peer filter buttons and confirm the written filter label and rendered Peer list agree. Reopen the panel and verify the choice remains; select a second Run and confirm none of the first Run's Peer rows or Stop controls remain. Restore **Tất cả Peer** and verify the task/Run states did not change. The portable worker tests cover preference readback and selection scoping, not native keyboard focus, rendering, or live Stop.

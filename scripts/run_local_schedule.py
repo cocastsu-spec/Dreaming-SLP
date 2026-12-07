@@ -18,6 +18,8 @@ from dreaming_slp.kernel import identifier
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
 
+_LOCAL_COMPLETION_SOURCE = "kernel-completion-cli"
+
 
 def exact_trigger(automation, trigger, bot, *, kind):
     bot = identifier(bot)
@@ -76,6 +78,26 @@ def toggle_exact(automation, trigger, bot, enabled, *, now, generation):
                                                expected_generation=generation)
 
 
+def arm_completion(runtime, trigger, bot, run, now):
+    owner = Principal("human",frozenset({"manage@trigger/"+trigger,"bot.manage@bot/"+bot,
+        "wake@bot/"+bot,"read@run/"+run,"subscribe@source/"+_LOCAL_COMPLETION_SOURCE}))
+    runtime.automation.save_local_subscription(owner,trigger,bot,_LOCAL_COMPLETION_SOURCE,
+                                                "kernel.run.completed",now=now,source_run=run)
+    return {"status":"ARMED","generation":1}
+
+
+def observe_completion(runtime, trigger, bot, run, generation, now):
+    target = OwnedTarget("human",bot,"local_event",generation)
+    observer = Principal(_LOCAL_COMPLETION_SOURCE,frozenset({"ingress@trigger/"+trigger,"read@run/"+run}))
+    accepted = runtime.automation.receive_run_completion(observer,trigger,now=now,generation=generation,
+                                                          expected_target=target)
+    worker = Principal(_LOCAL_COMPLETION_SOURCE,frozenset({"claim@trigger/"+trigger,"dispatch@trigger/"+trigger,
+                                                          "wake@bot/"+bot,"bot.wake@bot/"+bot}))
+    receipts = runtime.drain_local_events(worker,trigger,target,now=now,limit=1)
+    return {"status":receipts[0]["status"] if receipts else accepted["status"],
+            "newRuns":sum(receipt["runId"] is not None for receipt in receipts)}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path)
@@ -99,6 +121,11 @@ def main():
     tick.add_argument("--limit", default=20, type=int)
     webhook = sub.add_parser("drain-webhook",help="drain already verified events for one owned local webhook")
     webhook.add_argument("--limit",default=10,type=int)
+    arm = sub.add_parser("arm-completion",help="bind one owned open Run and one owned Bot")
+    arm.add_argument("--source-run",required=True)
+    observe = sub.add_parser("observe-completion",help="check and dispatch one authorized Kernel completion")
+    observe.add_argument("--source-run",required=True)
+    observe.add_argument("--generation",required=True,type=int)
     batch = sub.add_parser("tick-many",help="one bounded sweep over explicitly listed local schedules")
     batch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
     batch.add_argument("--limit",default=10,type=int,help="maximum claims per schedule, 1 to 20")
@@ -156,7 +183,15 @@ def main():
             raise Rejected("VALIDATION")
         runtime = pin_runtime(db_path)
         automation = runtime.automation
-        if args.command == "drain-webhook":
+        if args.command in {"arm-completion","observe-completion"}:
+            if args.at is not None:
+                raise Rejected("VALIDATION")
+            run = identifier(args.source_run)
+            if args.command == "arm-completion":
+                result = arm_completion(runtime,trigger,bot,run,now)
+            else:
+                result = observe_completion(runtime,trigger,bot,run,args.generation,now)
+        elif args.command == "drain-webhook":
             if args.at is not None or not 1 <= args.limit <= 20:
                 raise Rejected("VALIDATION")
             owner,status = exact_trigger(automation,trigger,bot,kind="webhook")
