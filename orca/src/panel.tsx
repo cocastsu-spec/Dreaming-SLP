@@ -164,7 +164,8 @@ type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: nu
 const quota = atom<QuotaRow[] | null>(null)
 const quotaModel = atom('')
 type QuotaPolicyView = {status:string, model?:string, selectedAlias?:string|null,
-  leaseEvaluation?:string, reasons?:{alias:string,reason:string}[]}
+  leaseEvaluation?:string, evaluatedAt?:number,
+  reasons?:{alias:string,reason:string,observedAt:number|null,cachedThrough:number|null}[]}
 const quotaPolicyView = atom<QuotaPolicyView | null>(null)
 const quotaPolicyReasons: Record<string,string> = {
   EXCLUDED:'Bị loại theo chính sách', AUTH_REQUIRED:'Chính sách ghi cần đăng nhập lại',
@@ -643,12 +644,16 @@ function renderQuotaPolicy() {
         if (read(quotaModel) === model) set(quotaPolicyView,reply)
       })}>Xem tài khoản đủ điều kiện</Button>
     {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
-      <Text>{result.selectedAlias ? 'Ưu tiên theo dữ liệu đã lưu: ' + result.selectedAlias :
-        'Chưa có tài khoản đủ điều kiện.'}</Text>
+      <Text>{result.selectedAlias ? 'Ưu tiên tại thời điểm kiểm tra: ' + result.selectedAlias :
+        'Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'}</Text>
+      {result.evaluatedAt !== undefined ? <Text>Đối chiếu lúc {new Date(result.evaluatedAt*1000).toLocaleString()}.</Text> : null}
       {result.leaseEvaluation === 'NO_LEASE_LEDGER' ? <Text>Chưa có sổ giữ tài khoản để đối chiếu.</Text> : null}
-      {result.reasons?.map(row => <Text key={row.alias}>
-        {row.alias}: {quotaPolicyReasons[row.reason] ?? 'Chưa rõ'}
-      </Text>)}
+      {result.reasons?.map(row => <Stack key={row.alias} gap="sm">
+        <Text>{row.alias}: {quotaPolicyReasons[row.reason] ?? 'Chưa rõ'}</Text>
+        {row.observedAt !== null ? <Text>Quan sát gốc: {new Date(row.observedAt*1000).toLocaleString()}.</Text> : null}
+        {row.cachedThrough !== null ?
+          <Text>Dữ liệu này chỉ còn đủ mới tối đa tới {new Date(row.cachedThrough*1000).toLocaleString()}; không giữ chỗ tài khoản.</Text> : null}
+      </Stack>)}
       <Text>Chưa xác minh đăng nhập hoặc chuyển phiên với provider.</Text>
     </Stack> : result ? <Text>{quotaPolicyBlocks[result.status] ?? 'Chưa đọc được chính sách.'}</Text> : null}
   </Stack>

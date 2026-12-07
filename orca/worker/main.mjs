@@ -328,12 +328,16 @@ async function previewAccountPolicy(cfg,model,signal) {
     }
     if (code !== 0 || packet?.ok !== true) throw new Error('INVALID_BRIDGE_RESPONSE');
     const result=packet.result;
-    if (!result || Object.keys(result).sort().join() !== 'leaseEvaluation,migration,mode,nativeAuth,reasons,selectedAlias,state' ||
+    if (!result || Object.keys(result).sort().join() !== 'evaluatedAt,leaseEvaluation,migration,mode,nativeAuth,reasons,selectedAlias,state' ||
+        !validMemoryTime(result.evaluatedAt) ||
         result.mode !== 'CACHE_PREVIEW_ONLY' || result.nativeAuth !== 'NOT_TESTED' || result.migration !== 'NOT_RUN' ||
         !['OBSERVED_ONLY','NO_LEASE_LEDGER'].includes(result.leaseEvaluation) ||
         !Array.isArray(result.reasons) || result.reasons.length > 30 ||
-        result.reasons.some(row=>!row || Object.keys(row).sort().join() !== 'alias,reason' ||
-          typeof row.alias !== 'string' || !ID.test(row.alias) || !POLICY_REASONS.has(row.reason)) ||
+        result.reasons.some(row=>!row || Object.keys(row).sort().join() !== 'alias,cachedThrough,observedAt,reason' ||
+          typeof row.alias !== 'string' || !ID.test(row.alias) || !POLICY_REASONS.has(row.reason) ||
+          (row.observedAt !== null && (!validMemoryTime(row.observedAt) || row.observedAt > result.evaluatedAt)) ||
+          (row.reason === 'ELIGIBLE' ? !validMemoryTime(row.observedAt) || !validMemoryTime(row.cachedThrough) ||
+            row.cachedThrough < result.evaluatedAt || row.cachedThrough > row.observedAt + 120 : row.cachedThrough !== null)) ||
         new Set(result.reasons.map(row=>row.alias)).size !== result.reasons.length)
       throw new Error('INVALID_BRIDGE_RESPONSE');
     const first = result.reasons.find(row=>row.reason==='ELIGIBLE')?.alias ?? null;

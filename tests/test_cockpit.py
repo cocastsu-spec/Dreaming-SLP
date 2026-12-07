@@ -41,6 +41,25 @@ class CockpitTests(unittest.TestCase):
         refreshed = parse_quota(json.dumps(data).encode(), alias="work", expected_account_id="private-account")
         self.assertEqual(decision(refreshed.observation(models=["model"], priority=1), 111).account, "work")
 
+    def test_policy_evidence_preserves_observation_and_expires_at_first_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache=QuotaCache(Store(Path(directory)/"quota.sqlite"))
+            writer=Principal("host",frozenset({"quota.write@quota/human"}))
+            planner=Principal("owner",frozenset({"quota.plan@quota/human"}))
+            candidate=CockpitCandidate("work","private-account",frozenset({"model"}),1,True)
+            receipt=parse_quota(payload(),alias="work",expected_account_id="private-account")
+            cache.record(writer,"human",receipt,now=101,started_ns=1)
+            def preview(now):
+                return cache.preview_selection(planner,"human",[candidate],model="model",now=now,include_evidence=True)
+            decision, rows=preview(109)
+            self.assertEqual(decision.account,"work")
+            self.assertEqual(rows,[{"alias":"work","reason":"ELIGIBLE","observedAt":100,"cachedThrough":109}])
+            decision, rows=preview(110)
+            self.assertIsNone(decision.account)
+            self.assertEqual(rows,[{"alias":"work","reason":"REFRESH_REQUIRED","observedAt":100,"cachedThrough":None}])
+            _, rows=preview(99)
+            self.assertEqual(rows,[{"alias":"work","reason":"OBSERVATION_STALE","observedAt":None,"cachedThrough":None}])
+
     def test_both_windows_gate_eligibility_and_reset_does_not_imply_allowance(self):
         result = parse_quota(payload(hourly=0),alias="work",expected_account_id="private-account")
         self.assertEqual((result.allowance,result.reset_at),(0,110))

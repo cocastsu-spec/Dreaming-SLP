@@ -89,14 +89,13 @@ def main():
         cache = QuotaCache(Store(db, initialize=False), initialize=False)
         now = int(time.time())
         if args.check_reservations:
-            decision, lease_evaluation = cache.preview_observed_reservations(
-                actor,"human",candidates,model=args.model,now=now)
+            (decision,evidence), lease_evaluation = cache.preview_observed_reservations(
+                actor,"human",candidates,model=args.model,now=now,include_evidence=True)
         else:
-            decision = cache.preview_selection(actor,"human",candidates,model=args.model,now=now)
+            decision,evidence = cache.preview_selection(actor,"human",candidates,model=args.model,now=now,include_evidence=True)
             lease_evaluation = "NOT_RUN"
         print(canonical({"ok":True,"result":{"mode":"CACHE_PREVIEW_ONLY","selectedAlias":decision.account,
-                         "state":decision.state,"reasons":[{"alias":alias,"reason":reason}
-                                                          for alias,reason in decision.reasons],
+                         "state":decision.state,"reasons":evidence,"evaluatedAt":now,
                          "leaseEvaluation":lease_evaluation,"nativeAuth":"NOT_TESTED","migration":"NOT_RUN"}}))
         return 0
     except Rejected as error:

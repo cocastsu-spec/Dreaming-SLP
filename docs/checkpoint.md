@@ -403,3 +403,10 @@ reopen it only reads that indexed, owner-visible Run in the same database; it
 does not create a Run, attach a live session, or fall back to a different Run.
 A restored store requires an explicit selection. The preference is shared
 within the Orca profile, not a mapping from chat windows to Run identities.
+
+The account policy preview now distinguishes the evaluation time from the
+original quota observation. For an eligible account the cached freshness
+bound ends at the earlier of the observation TTL and the first known reset;
+it does not imply a reservation or live account eligibility. Held or stale
+accounts receive no freshness bound. An unverified or changed account ID
+never inherits the timestamp of the old account's cached quota.

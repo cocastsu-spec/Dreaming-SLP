@@ -211,7 +211,7 @@ class QuotaCache:
 
 
     def preview_selection(self, actor, viewer, candidates, *, model, now, maximum_age=120, reserved=frozenset(),
-                          connection=None):
+                          connection=None, include_evidence=False):
         """Read-only planner input. No lease, login, migration, or provider turn."""
         self.store._authorize(actor,"quota.plan",self._scope(viewer))
         if (not isinstance(candidates,(tuple,list)) or len(candidates)>30 or
@@ -244,20 +244,36 @@ class QuotaCache:
                 allowance,row["observed_at"] if verified else None, authenticated=candidate.authenticated,
                 excluded=candidate.excluded,refresh_at=earliest,
                 refresh_failed=bool(verified and row["check_state"]!="confirmed")))
-        return select(observed,provider="codex",model=model,now=now,maximum_age=maximum_age,reserved=reserved)
+        decision = select(observed,provider="codex",model=model,now=now,maximum_age=maximum_age,reserved=reserved)
+        if not include_evidence:
+            return decision
+        by_alias = {row.account:row for row in observed}
+        evidence = []
+        for alias, reason in decision.reasons:
+            row = by_alias[alias]
+            original = row.observed_at if type(row.observed_at) is int and 0 <= row.observed_at <= now else None
+            # This is an upper bound on cached freshness, not a lease or a
+            # guarantee that usages, holds or account eligibility won't change.
+            through = min(original+maximum_age,253402300799) if reason=="ELIGIBLE" and original is not None else None
+            if through is not None and row.refresh_at is not None:
+                through = min(through,row.refresh_at-1)
+            evidence.append({"alias":alias,"reason":reason,"observedAt":original,"cachedThrough":through})
+        return decision, evidence
 
-    def preview_observed_reservations(self, actor, viewer, candidates, *, model, now):
+    def preview_observed_reservations(self, actor, viewer, candidates, *, model, now, include_evidence=False):
         """Preview cached quota plus existing global holds; never reserve an account."""
         self.store._authorize(actor,"quota.plan",self._scope(viewer))
         if viewer!="human":
             raise Rejected("SCOPE_DENIED")
         with self.store.read_snapshot() as db:
             # Validate candidate identities before using any alias for a lookup.
-            baseline = self.preview_selection(actor,viewer,candidates,model=model,now=now,connection=db)
+            initial = self.preview_selection(actor,viewer,candidates,model=model,now=now,connection=db,
+                                             include_evidence=include_evidence)
+            baseline = initial[0] if include_evidence else initial
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
                 AND name IN ('provider_leases','provider_moves')""")}
             if not tables:
-                return baseline,"NO_LEASE_LEDGER"
+                return initial,"NO_LEASE_LEDGER"
             reserved = set()
             # Do not reveal hold status for an alias whose identity and
             # eligibility could not already be verified by the quota policy.
@@ -270,7 +286,8 @@ class QuotaCache:
                 if live_lease or migration_hold:
                     reserved.add(alias)
             decision = self.preview_selection(actor,viewer,candidates,model=model,now=now,
-                                              reserved=frozenset(reserved),connection=db) if reserved else baseline
+                                              reserved=frozenset(reserved),connection=db,
+                                              include_evidence=include_evidence) if reserved else initial
             return decision,"OBSERVED_ONLY"
 
 

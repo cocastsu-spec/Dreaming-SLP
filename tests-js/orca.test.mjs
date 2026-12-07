@@ -1274,7 +1274,8 @@ if sys.argv[2]=='hold':
   assert.equal(packet.state,'WAITING_FOR_ACCOUNT');
   assert.equal(packet.migration,'NOT_RUN');
   assert.equal(packet.nativeAuth,'NOT_TESTED');
-  assert.deepEqual(packet.reasons,[
+  assert.ok(Number.isSafeInteger(packet.evaluatedAt));
+  assert.deepEqual(packet.reasons.map(({alias,reason})=>({alias,reason})),[
     {alias:'blocked',reason:'EXCLUDED'},{alias:'out',reason:'AUTH_REQUIRED'},
     {alias:'primary',reason:'DEPLETED'},{alias:'alternate',reason:'LEASE_UNAVAILABLE'},
   ]);
@@ -1289,6 +1290,11 @@ with sqlite3.connect(Path(sys.argv[1])/'dreaming-slp.sqlite') as db:
   const available=await call(input);
   assert.equal(available.selectedAlias,'alternate');
   assert.equal(available.state,'SELECTED');
+  const explained = available.reasons.find(row=>row.alias==='alternate');
+  assert.equal(explained.observedAt,packet.reasons.find(row=>row.alias==='alternate').observedAt);
+  assert.equal(explained.cachedThrough,explained.observedAt+120);
+  assert.ok(explained.observedAt < available.evaluatedAt);
+  assert.equal(packet.reasons.find(row=>row.alias==='alternate').cachedThrough,null);
   assert.equal(JSON.stringify(available).includes(path),false);
   execFileSync(python,['-B','-c',`
 import sqlite3,sys

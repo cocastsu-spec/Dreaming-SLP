@@ -57,7 +57,11 @@ class QuotaPreviewTests(unittest.TestCase):
             report = run(rows)["result"]
             policy = root / "Chính sách riêng.json"
             policy.write_text(json.dumps(rows),encoding="utf-8")
-            self.assertEqual(run([], "--policy-file", str(policy))["result"],report)
+            same = run([], "--policy-file", str(policy))["result"]
+            self.assertGreaterEqual(same.pop("evaluatedAt"),report["evaluatedAt"])
+            self.assertEqual(same,{key:val for key,val in report.items() if key!="evaluatedAt"})
+            self.assertEqual(report["reasons"][-1],{"alias":"secondary","reason":"ELIGIBLE",
+                                                    "observedAt":now-10,"cachedThrough":now+110})
             linked = root / "Alias.json"
             try:
                 os.link(policy,linked)
@@ -91,13 +95,15 @@ class QuotaPreviewTests(unittest.TestCase):
                 observed = run(rows,"--check-reservations")["result"]
             self.assertEqual(store.path.read_bytes(),before)
             self.assertEqual((observed["leaseEvaluation"],observed["state"]),("OBSERVED_ONLY","WAITING_FOR_ACCOUNT"))
-            self.assertEqual(observed["reasons"][-1],{"alias":"secondary","reason":"LEASE_UNAVAILABLE"})
+            self.assertEqual(observed["reasons"][-1],{"alias":"secondary","reason":"LEASE_UNAVAILABLE",
+                                                      "observedAt":now-10,"cachedThrough":None})
             self.assertNotIn("PrivateRun",str(observed))
             self.assertNotIn(lease.lease_id,str(observed))
             self.assertEqual(leases.acquire(holder,binding,now=now,expires=now+60),lease)
             rows[-1]["accountId"] = "private-wrong-account"
             self.assertIsNone(run(rows)["result"]["selectedAlias"])
-            self.assertEqual(run(rows,"--check-reservations")["result"]["reasons"][-1]["reason"],"OBSERVATION_STALE")
+            self.assertEqual(run(rows,"--check-reservations")["result"]["reasons"][-1],
+                             {"alias":"secondary","reason":"OBSERVATION_STALE","observedAt":None,"cachedThrough":None})
             rows[-1]["accountId"] = rows[-2]["accountId"]
             self.assertEqual(run(rows)["error"],"VALIDATION")
 
