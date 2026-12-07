@@ -67,6 +67,10 @@ const leadFocusLabels: Record<string,string> = {
 }
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 const stopRunDraft = atom<ReturnType<typeof summarizeRun> | null>(null)
+type SupervisorHistory = {run:string,storeInstance:string,sequence:number,generation:number,currentSupervisor:string,more:boolean,
+  events:{sequence:number,previous:string,supervisor:string,changedBy:string,reason:string,recordedAt:number}[]}
+const supervisorHistory = atom<{selection:ReturnType<typeof summarizeRun>,report:SupervisorHistory} | null>(null)
+
 type RunReceipt = {runId: string, storeInstance: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
@@ -233,6 +237,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(supervisorHistory,null)
   set(runboxPreflight,null)
   set(stopRunDraft,null)
   set(taskSkillPins,null)
@@ -780,6 +785,35 @@ function renderRunboxPreflight(view: ReturnType<typeof summarizeRun>) {
   </Stack>
 }
 
+function renderSupervisorHistory(view: ReturnType<typeof summarizeRun>) {
+  const active = () => read(runOverview) === view && read(selectedRun) === view.runId
+  const state = read(supervisorHistory)
+  const report = state?.selection === view ? state.report : null
+  return <Stack gap="sm">
+    <Button disabled={read(busy) || !view.storeInstance} onPress={() => void act(async () => {
+      if (!active() || !view.storeInstance) return
+      set(supervisorHistory,null)
+      const scope = {run:view.runId,storeInstance:view.storeInstance,sequence:view.sequence,generation:view.generation}
+      const next = await plugin.request('dreaming.supervisorHistory',scope) as SupervisorHistory
+      if (!active()) return
+      if (!next || next.run !== scope.run || next.storeInstance !== scope.storeInstance ||
+          next.sequence !== scope.sequence || next.generation !== scope.generation || next.currentSupervisor !== view.supervisor ||
+          !Array.isArray(next.events)) throw new Error('UNVERIFIED_SUPERVISOR_HISTORY')
+      set(supervisorHistory,{selection:view,report:next})
+    })}>Xem lịch sử bàn giao Supervisor</Button>
+    {report ? <Stack gap="sm">
+      {!report.events.length ? <Text>Chưa có lần bàn giao nào được ghi nhận.</Text> : null}
+      {report.events.map(event => <Stack key={String(event.sequence)} gap="sm">
+        <Text>#{event.sequence} · {event.previous} → {event.supervisor}</Text>
+        <Text>{event.changedBy} · {new Date(event.recordedAt * 1000).toISOString().slice(0,16).replace('T',' ')} UTC</Text>
+        <Text>{event.reason}</Text>
+      </Stack>)}
+      {report.more ? <Text>Chỉ hiển thị 10 lần bàn giao gần nhất.</Text> : null}
+      <Text>Chỉ đọc lịch sử đã lưu; không chuyển Supervisor hay mở agent.</Text>
+    </Stack> : null}
+  </Stack>
+}
+
 function renderRunOverview() {
   const view = read(runOverview)
   if (!view || view.runId !== read(selectedRun)) return null
@@ -787,6 +821,7 @@ function renderRunOverview() {
     <Heading>Đội ngũ Run</Heading>
     <Text>Lead: {view.lead} · Supervisor: {view.supervisor}</Text>
     <Text>Phân vai đã ghi nhận. Chưa xác minh phiên provider.</Text>
+    {renderSupervisorHistory(view)}
     {renderLeadFocus(view)}
     {renderRunboxPreflight(view)}
     <Heading>Đồ thị Task</Heading>

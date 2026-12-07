@@ -9,6 +9,47 @@ import { loadFileChanges, loadWorktreeRetention, summarizeRun } from '../orca/sr
 
 const goalScope = (run,{storeInstance,generation,sequence}) => ({run,storeInstance,generation,sequence});
 
+test('owner panel reads Supervisor handovers only for the exact selected Run snapshot', async t => {
+  const data=await mkdtemp(join(tmpdir(),'SLP supervisor history-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim();
+  const routes=new Map(), storage=new Map();
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+    storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},
+    {python,data,source:process.cwd()});
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const call=(name,body,context=ctx)=>routes.get('dreaming.'+name)(body,context);
+  const run=await call('create',{objective:'Supervisor history fixture'});
+  assert.equal(await call('ackCreate',{run}),true);
+  const original=await call('snapshot',{run});
+  const before=goalScope(run,original);
+  assert.deepEqual((await call('supervisorHistory',before)).events,[]);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal,Store
+path,run,instance,previous=sys.argv[1:]
+Kernel(Store(Path(path)/'dreaming-slp.sqlite')).command(
+    Principal('human',frozenset({'ReplaceSupervisor@run/'+run})),run,'ReplaceSupervisor',{
+      'version':1,'generation':1,'key':'handoff',
+      'payload':{'previous':previous,'supervisor':'new-supervisor','reason':'Bàn giao ca trực','storeInstance':instance}
+    })
+`,data,run,before.storeInstance,original.state.supervisor],{timeout:15000});
+  await assert.rejects(call('supervisorHistory',before),/STALE_SUPERVISOR_HISTORY/);
+  const current=goalScope(run,await call('snapshot',{run}));
+  const latest=await call('supervisorHistory',current);
+  assert.equal(latest.currentSupervisor,'new-supervisor');
+  assert.equal(latest.events.length,1);
+  assert.deepEqual({...latest.events[0],recordedAt:0},{sequence:2,previous:original.state.supervisor,
+    supervisor:'new-supervisor',changedBy:'human',reason:'Bàn giao ca trực',recordedAt:0});
+  await assert.rejects(call('supervisorHistory',{...current,run:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(call('supervisorHistory',{...current,storeInstance:'0'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(call('supervisorHistory',{...current,actor:'human'}),/SCOPE_DENIED/);
+  assert.equal(routes.has('dreaming.replaceSupervisor'),false);
+});
+
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
   t.after(() => rm(data, {recursive: true, force: true}));

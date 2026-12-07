@@ -68,6 +68,37 @@ class SupervisorOverviewTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
             submit()
 
+    def test_owner_history_is_bounded_ordered_and_snapshot_scoped(self):
+        owner=Principal("human",frozenset({"ReplaceSupervisor@run/A","read@run/A"}))
+        first=self.store.snapshot(owner,"run/A",include_instance=True)
+        def selection(snapshot):
+            return {key:snapshot[key] for key in ("sequence","generation","storeInstance")}
+        def history(actor,snapshot):
+            return dispatch(self.store,actor,{"schemaVersion":1,"stream":"run/A",
+                                              "operation":"OwnerSupervisorHistory","body":selection(snapshot)})
+        self.assertEqual(history(owner,first)["events"],[])
+        old="supervisor"
+        for index in range(11):
+            new=f"shift-{index}"
+            self.kernel.command(owner,"A","ReplaceSupervisor",{
+                "version":4+index,"generation":1,"key":f"handoff-{index}",
+                "payload":{"previous":old,"supervisor":new,"storeInstance":first["storeInstance"],"reason":"fixture"},
+            })
+            old=new
+        current=self.store.snapshot(owner,"run/A",include_instance=True)
+        result=history(owner,current)
+        self.assertEqual(result["currentSupervisor"],"shift-10")
+        self.assertEqual([row["sequence"] for row in result["events"]],list(range(15,5,-1)))
+        self.assertTrue(result["more"])
+        self.assertNotIn("private",repr(result))
+        with self.assertRaisesRegex(Rejected,"^STALE_SUPERVISOR_HISTORY$"):
+            history(owner,first)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            history(Principal("shift-10",frozenset({"read@run/A"})),current)
+        self.store.rotate_restored_instance(Principal("fixture-restorer",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            history(owner,current)
+
     def test_status_projection_does_not_expose_private_contract_or_infer_connectivity(self):
         view=self.read(self.observer,taskId="T")
         self.assertEqual(view["tasks"],[{"taskId":"T","peer":"peer","attempt":1,"status":"IN_PROGRESS",

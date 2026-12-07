@@ -60,7 +60,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   const grants = {'CreateRun': 'CreateRun', 'OwnerCreateRun':'CreateRun', 'RunStoreContext':'CreateRun',
-    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
+    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerSupervisorHistory':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
@@ -789,6 +789,36 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const result = await bridge(cfg,run,'OwnerGoalStatus',scope,ctx.signal);
       if (result?.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]))
         throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
+    orca.panels.handle('dreaming.supervisorHistory', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance' ||
+          typeof input.run !== 'string' || !ID.test(input.run) || !validStoreInstance(input.storeInstance) ||
+          !['sequence','generation'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const {run,...scope}=input;
+      const result=await bridge(cfg,run,'OwnerSupervisorHistory',scope,ctx.signal);
+      checkContext(ctx);
+      const role = value => typeof value === 'string' && !/\s/.test(value) && ID.test(value);
+      if (!result || Object.keys(result).sort().join() !== 'currentSupervisor,events,generation,more,run,sequence,storeInstance' ||
+          result.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]) ||
+          !role(result.currentSupervisor) || typeof result.more !== 'boolean' ||
+          !Array.isArray(result.events) || result.events.length>10 || (result.more && result.events.length!==10)) {
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      }
+      let current=result.currentSupervisor, last=scope.sequence+1;
+      for (const event of result.events) {
+        if (!event || Object.keys(event).sort().join()!=='changedBy,previous,reason,recordedAt,sequence,supervisor' ||
+            !role(event.previous) || !role(event.changedBy) || event.supervisor!==current ||
+            event.previous===event.supervisor || !Number.isSafeInteger(event.sequence) ||
+            event.sequence<1 || event.sequence>=last || typeof event.reason!=='string' ||
+            !event.reason.trim() || Array.from(event.reason).length>240 || /[\x00-\x1f\x7f]/.test(event.reason) ||
+            !Number.isSafeInteger(event.recordedAt) || event.recordedAt<=0 || event.recordedAt>253402300799)
+          throw new Error('INVALID_BRIDGE_RESPONSE');
+        current=event.previous;
+        last=event.sequence;
+      }
       return result;
     }),
     orca.panels.handle('dreaming.attemptTimeline', async (input,ctx) => {

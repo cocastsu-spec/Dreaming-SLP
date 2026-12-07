@@ -149,6 +149,43 @@ class Kernel:
                     "stopStatus":None if stop is None else stop["status"],
                     "providerConnectivity":"UNKNOWN","providerTranscript":"NOT_CONNECTED"}
 
+    def supervisor_history(self, principal, run_id, selection):
+        """Return up to ten owner-visible handovers for an exact Run snapshot."""
+        stream = "run/" + identifier(run_id)
+        if (not isinstance(selection,dict) or set(selection) != {"storeInstance","sequence","generation"}
+                or not isinstance(selection["storeInstance"],str)
+                or not re.fullmatch(r"[a-f0-9]{32}",selection["storeInstance"])
+                or any(type(selection[key]) is not int or not 1 <= selection[key] <= 2**53-1
+                       for key in ("sequence","generation"))):
+            raise Rejected("VALIDATION")
+        with self.store.read_snapshot() as db:
+            self._require_role_read_schema(db)
+            snap = self.store.snapshot(principal,stream,include_instance=True,connection=db,owner_only=True)
+            if snap["storeInstance"] != selection["storeInstance"]:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            if any(snap[key] != selection[key] for key in ("sequence","generation")):
+                raise Rejected("STALE_SUPERVISOR_HISTORY")
+            current = identifier(snap["state"].get("supervisor"))
+            rows = db.execute("""SELECT seq,body FROM events WHERE stream=? AND event='ReplaceSupervisor'
+                                 AND seq<=? ORDER BY seq DESC LIMIT 11""",(stream,selection["sequence"])).fetchall()
+            events, expected = [], current
+            for row in rows[:10]:
+                try:
+                    data = json.loads(row["body"])["data"]
+                    previous, supervisor, actor = (identifier(data[key]) for key in ("previous","supervisor","changedBy"))
+                    reason, recorded = data["reason"], data["recordedAt"]
+                    if (supervisor != expected or supervisor == previous or actor != principal.subject or
+                            type(reason) is not str or not 1 <= len(reason) <= 240 or not reason.strip()
+                            or any(ord(ch) < 32 or ord(ch) == 127 for ch in reason) or
+                            type(recorded) is not int or not 0 < recorded <= 253402300799):
+                        raise ValueError
+                except (KeyError,TypeError,ValueError,RecursionError,Rejected):
+                    raise Rejected("SUPERVISOR_HISTORY_UNVERIFIED") from None
+                events.append({"sequence":row["seq"],"previous":previous,"supervisor":supervisor,
+                               "changedBy":actor,"reason":reason,"recordedAt":recorded})
+                expected = previous
+            return {"run":run_id,**selection,"currentSupervisor":current,"events":events,"more":len(rows)>10}
+
     def attempt_timeline(self, principal, run_id, options, *, owner_only=False):
         """Read exact attempt receipts without inferring ownership from time or current state."""
         stream = "run/" + identifier(run_id)

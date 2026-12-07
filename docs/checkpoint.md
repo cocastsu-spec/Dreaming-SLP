@@ -469,3 +469,9 @@ new agent or change tasks, worktrees, or provider bindings. An old
 Supervisor's in-progress view is discarded even if they are reappointed
 while the provider read is outstanding. Currently this is a host bridge
 command, not a panel action or installed workflow.
+
+The Run owner's panel now offers the latest ten recorded Supervisor handovers
+for the exact selected snapshot, including the reason and time. It rejects
+late, restored-store, or unrelated-Run readbacks and does not expose a
+handover write button. A stand-in Orca host exercises the packaged worker's
+routing; installed panel acceptance is still separate.
