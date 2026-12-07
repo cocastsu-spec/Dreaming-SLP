@@ -456,6 +456,17 @@ worker uses actual wall time per sweep and rejects `--at`; one-shot
 Run ledger after restarting the worker. For the installed Windows sleep
 case, use real Windows sleep/resume and collect separate timestamps.
 
+### Local event subscription (M12)
+
+The local runtime can bind one trusted producer and event type to an owned
+Bot. Subscription setup requires explicit source and Bot permissions. Only the
+named producer can queue an opaque event ID, and the drain requires the exact
+target and current generation. The ledger persists acceptance before dispatch,
+replays return the existing receipt, and restoring a checkpoint pauses the
+copied subscription. The restore receipt shows `localSubscriptionsPaused`.
+These are host API operations; the panel does not yet bind external sources,
+and no event listener, OS service, or provider is started by this path.
+
 ### Peer filter persistence
 
 In the installed panel, choose a Run with an active and a non-stoppable Peer. Use the keyboard to cycle the Peer filter buttons and confirm the written filter label and rendered Peer list agree. Reopen the panel and verify the choice remains; select a second Run and confirm none of the first Run's Peer rows or Stop controls remain. Restore **Tất cả Peer** and verify the task/Run states did not change. The portable worker tests cover preference readback and selection scoping, not native keyboard focus, rendering, or live Stop.

@@ -99,7 +99,7 @@ class OwnedTarget:
     def __post_init__(self):
         _token(self.owner)
         _token(self.bot)
-        if self.kind not in ("schedule","webhook"):
+        if self.kind not in ("schedule","webhook","local_event"):
             raise Rejected("VALIDATION")
         _integer(self.generation,1,2**63-1)
 
@@ -243,7 +243,9 @@ class Automation:
         if trigger["owner"] != expected.owner:
             raise Rejected("SCOPE_DENIED")
         if (trigger["kind"],trigger["target_bot"]) != (expected.kind,expected.bot):
-            raise Rejected("SCHEDULE_TARGET_MISMATCH" if expected.kind=="schedule" else "WEBHOOK_TARGET_MISMATCH")
+            code = {"schedule":"SCHEDULE_TARGET_MISMATCH","webhook":"WEBHOOK_TARGET_MISMATCH",
+                    "local_event":"LOCAL_EVENT_TARGET_MISMATCH"}
+            raise Rejected(code[expected.kind])
         profile = db.execute("SELECT owner FROM bot_profiles WHERE id=?",(expected.bot,)).fetchone()
         if not profile or profile["owner"] != expected.owner:
             raise Rejected("SCOPE_DENIED")
@@ -272,6 +274,55 @@ class Automation:
 
     def save_webhook(self, actor, trigger_id, target_bot, event_type, auth_ref, *, now):
         self._create(actor, trigger_id, "webhook", {"eventType": _token(event_type)}, target_bot, now, _token(auth_ref))
+
+    def save_local_subscription(self, actor, trigger_id, target_bot, source, event_type, *, now):
+        """Bind an internal producer and one event type to an owned Bot."""
+        from .bots import Bots
+
+        self._authorize(actor, "manage", trigger_id)
+        bot_scope = "bot/" + _token(target_bot)
+        self.store._authorize(actor, "bot.manage", bot_scope)
+        self.store._authorize(actor, "wake", bot_scope)
+        source, event_type, now = _token(source), _token(event_type), _timestamp(now)
+        self.store._authorize(actor, "subscribe", "source/" + source)
+        with self.store.transaction() as db:
+            if Bots._profile(db,target_bot)["owner"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            if db.execute("SELECT 1 FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone():
+                raise Rejected("ALREADY_EXISTS")
+            self._insert_trigger(db,actor,trigger_id,"local_event",
+                                 canonical({"source":source,"eventType":event_type}),target_bot,now)
+
+    def receive_local_event(self, actor, trigger_id, event_id, event_type, *, now, generation):
+        """Accept an ID from a trusted producer; never accept a command or event payload."""
+        self._authorize(actor,"ingress",trigger_id)
+        event_id, event_type, now = _token(event_id), _token(event_type), _timestamp(now)
+        _integer(generation,1,2**63-1)
+        with self.store.transaction() as db:
+            trigger = self._trigger(db,trigger_id)
+            if trigger["kind"] != "local_event":
+                raise Rejected("WRONG_TRIGGER_KIND")
+            rule = json.loads(trigger["rule"])
+            if rule["source"] != actor.subject:
+                raise Rejected("SCOPE_DENIED")
+            self._require_target(db,trigger,OwnedTarget(trigger["owner"],trigger["target_bot"],"local_event",generation))
+            if rule["eventType"] != event_type:
+                raise Rejected("INVALID_DELIVERY")
+            if not trigger["enabled"]:
+                raise Rejected("TRIGGER_PAUSED")
+            fingerprint = sha256(canonical([rule["source"],event_type,event_id]).encode()).hexdigest()
+            return self._accept(db,trigger,"local:"+fingerprint,now,None,fingerprint,"internal",now)
+
+    def _require_dispatch_target(self, actor, db, trigger, expected):
+        self._require_target(db,trigger,expected)
+        if trigger["kind"] != "local_event":
+            return
+        if type(expected) is not OwnedTarget:
+            raise Rejected("LOCAL_EVENT_TARGET_REQUIRED")
+        scope = "bot/" + expected.bot
+        self._authorize(actor,"dispatch",trigger["id"])
+        self.store._authorize(actor,"wake",scope)
+        self.store._authorize(actor,"bot.wake",scope)
 
     @staticmethod
     def _select_occurrence(db, trigger_id, event_key):
@@ -380,7 +431,7 @@ class Automation:
         now, lease_seconds = _timestamp(now), _integer(lease_seconds, 1, 300)
         with self.store.transaction() as db:
             trigger = self._trigger(db, trigger_id)
-            self._require_target(db,trigger,expected_target)
+            self._require_dispatch_target(actor,db,trigger,expected_target)
             if webhook_bot is not None:
                 bot_scope = "bot/" + _token(webhook_bot)
                 self._authorize(actor, "dispatch", trigger_id)
@@ -447,7 +498,7 @@ class Automation:
         now = _timestamp(now)
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
-            self._require_target(db,trigger,expected_target)
+            self._require_dispatch_target(actor,db,trigger,expected_target)
             self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
             if row["state"] in {"woken", "suppressed"}:
                 return self._receipt(row)
@@ -474,13 +525,14 @@ class Automation:
                 WHERE trigger_id=? AND event_key=?""", (run_id, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def retry(self, actor, claim, *, now):
+    def retry(self, actor, claim, *, now, expected_target=None):
         if not isinstance(claim, Claim):
             raise Rejected("VALIDATION")
         self._authorize(actor, "dispatch", claim.trigger_id)
         now = _timestamp(now)
         with self.store.transaction() as db:
             trigger, row = self._active_claim(actor, db, claim, now)
+            self._require_dispatch_target(actor,db,trigger,expected_target)
             if row["state"] not in {"woken", "suppressed"}:
                 expired = self._expire_webhook(db, trigger, row, claim, now)
                 if expired is not None:
@@ -649,7 +701,7 @@ class Automation:
             return {"triggerId": trigger_id, "generation": generation, "enabled": enabled}
 
     def fence_restored_triggers(self, actor, active, *, now):
-        """Pause copied schedules and webhook ingress pending explicit resume.
+        """Pause copied schedules and event ingress pending explicit resume.
 
         The caller holds the active Store lock until the copy is published.
         No secrets, external data, or provider credentials are imported.
@@ -659,7 +711,7 @@ class Automation:
         has_triggers = active.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_triggers'").fetchone()
         with self.store.transaction() as db:
-            counts = {"schedule":0,"webhook":0}
+            counts = {"schedule":0,"webhook":0,"local_event":0}
             rows = db.execute("SELECT id,kind,generation,cursor FROM automation_triggers").fetchall()
             for row in rows:
                 if row["kind"] not in counts:

@@ -3,7 +3,7 @@ import asyncio
 from pathlib import Path
 
 from .a2a import A2AGateway
-from .automation import Automation
+from .automation import Automation, OwnedTarget
 from .bots import Bots
 from .browser import Browser
 from .connectors import Connectors
@@ -74,6 +74,12 @@ class LocalRuntime:
         if type(limit) is not int or not 1 <= limit <= 100 or not isinstance(bot, str):
             raise Rejected("VALIDATION")
         return self._drain(actor, trigger_id, now, limit, webhook_bot=bot,expected_target=expected_target)
+
+    def drain_local_events(self, actor, trigger_id, target, *, now, limit=20):
+        """Drain only an explicit local subscription and its current target generation."""
+        if type(target) is not OwnedTarget or target.kind != "local_event" or type(limit) is not int or not 1 <= limit <= 100:
+            raise Rejected("VALIDATION")
+        return self._drain(actor,trigger_id,now,limit,expected_target=target)
 
     def _drain(self, actor, trigger_id, now, limit, *, webhook_bot=None, expected_target=None):
         receipts = []

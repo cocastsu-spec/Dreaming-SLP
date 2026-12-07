@@ -285,6 +285,7 @@ class Checkpoints:
                 **({"published":False} if not publish else {}),
                 "sourceUnchanged":True,"artifactsVerified":audited,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
+                "localSubscriptionsPaused":triggers["local_event"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
                 "botsPaused":paused_bots, "connectorsNeedingAuthorization":connectors_paused,
                 **provider_fences, **remote_fences, **browser_fences}
