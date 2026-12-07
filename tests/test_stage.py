@@ -21,6 +21,8 @@ class StageTests(unittest.TestCase):
         self.assertIn("ScratchRoot", declared)
         self.assertIn("ScratchRoot", bound)
         self.assertLessEqual(set(bound), declared)
+        self.assertLess(script.index("'--extracted', $candidateSource"),script.index("$phase = 'packageStage'"))
+        self.assertIn("$receipt.extractedGitBlobs -cne 'MATCHED'",workflow)
         self.assertIn("-ScratchRoot $scratch", workflow)
         self.assertIn("$receipt.scratchRootMode -cne 'EXPLICIT'", workflow)
 

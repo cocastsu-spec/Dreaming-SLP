@@ -142,6 +142,7 @@ $receipt = [ordered]@{
     evidence = [ordered]@{
         cleanSource = 'NOT_RUN'
         sourceArchive = 'NOT_RUN'
+        extractedSource = 'NOT_RUN'
         packageStage = 'NOT_RUN'
         manifestAndFiles = 'NOT_RUN'
         orcaOfflineValidate = 'NOT_RUN'
@@ -265,10 +266,22 @@ try {
         throw 'Candidate archive validator did not confirm the selected commit.'
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $candidateSource
-    Get-PlainTree $candidateSource | Out-Null
     $receipt.sourceArchiveFiles = $archiveReceipt.files
     $receipt.sourceArchiveGitBlobs = $archiveReceipt.gitBlobs
     $receipt.evidence.sourceArchive = 'PASS'
+
+    $phase = 'extractedSource'
+    $extractedCheck = Invoke-Tool $pythonExe @('-I', '-B', (Join-Path $PSScriptRoot 'check_source_archive.py'),
+                                            '--extracted', $candidateSource, '--candidate', $receipt.candidate,
+                                            '--git', $gitExe, '--checkout', $repo)
+    if ($extractedCheck.Code -ne 0) { throw 'Extracted source rejected before execution.' }
+    $extractedReceipt = $extractedCheck.Text | ConvertFrom-Json
+    if ($extractedReceipt.status -cne 'PASS' -or $extractedReceipt.candidate -cne $receipt.candidate -or
+        $extractedReceipt.extractedGitBlobs -cne 'MATCHED' -or $extractedReceipt.files -ne $archiveReceipt.files) {
+        throw 'Extracted source does not match the checked archive and commit.'
+    }
+    $receipt.extractedGitBlobs = $extractedReceipt.extractedGitBlobs
+    $receipt.evidence.extractedSource = 'PASS'
 
     $phase = 'packageStage'
     $stage = Invoke-Tool $pythonExe @('-I', '-X', 'utf8', '-B', (Join-Path $candidateSource 'scripts/stage_orca.py'),

@@ -39,6 +39,7 @@ jobs:
           $receipt = ($raw -join "`n") | ConvertFrom-Json
           if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
               $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or $receipt.sourceArchiveGitBlobs -cne 'MATCHED' -or
+              $receipt.extractedGitBlobs -cne 'MATCHED' -or $receipt.evidence.extractedSource -cne 'PASS' -or
               $receipt.nodeTests -lt 1 -or $receipt.nodeTestFiles -lt 1 -or
               $receipt.pythonTests -le $receipt.pythonTestsSkipped -or
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {

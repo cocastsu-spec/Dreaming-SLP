@@ -1,9 +1,10 @@
+from hashlib import sha1
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from zipfile import ZipFile
 
-from scripts.check_source_archive import ArchiveRejected, verify_archive
+from scripts.check_source_archive import ArchiveRejected, verify_archive, verify_extracted
 
 
 class SourceArchiveTests(TestCase):
@@ -41,6 +42,49 @@ class SourceArchiveTests(TestCase):
         self.write("private-folder/AUX.md")
         with self.assertRaisesRegex(ArchiveRejected,"^NONPORTABLE_MEMBER$"):
             verify_archive(self.path,self.candidate)
+
+    def test_extracted_tree_requires_exact_bytes_and_inventory(self):
+        self.write("docs/","docs/Tiếng Việt.md")
+        destination = self.path.parent.resolve() / "Giải nén thử"
+        committed = {}
+        with ZipFile(self.path) as archive:
+            archive.extractall(destination)
+            for entry in archive.infolist():
+                if not entry.is_dir():
+                    data = archive.read(entry)
+                    committed[entry.filename] = sha1(
+                        f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
+                    ).hexdigest()
+        self.assertEqual(verify_extracted(destination,self.candidate,committed),
+                         {"status":"PASS","candidate":self.candidate,"files":3,"extractedGitBlobs":"MATCHED"})
+        source = destination/"scripts/stage_orca.py"
+        source.write_bytes(b"FIXTURE")
+        with self.assertRaisesRegex(ArchiveRejected,"^GIT_BLOB_MISMATCH$"):
+            verify_extracted(destination,self.candidate,committed)
+        source.unlink()
+        with self.assertRaisesRegex(ArchiveRejected,"^GIT_TREE_INVENTORY_MISMATCH$"):
+            verify_extracted(destination,self.candidate,committed)
+        source.write_bytes(b"fixture")
+        (destination/"unexpected-private-dir").mkdir()
+        with self.assertRaisesRegex(ArchiveRejected,"^GIT_TREE_INVENTORY_MISMATCH$"):
+            verify_extracted(destination,self.candidate,committed)
+
+    def test_extracted_tree_rejects_hardlinked_entry(self):
+        import os
+
+        self.write()
+        destination = self.path.parent.resolve() / "sample"
+        with ZipFile(self.path) as archive:
+            archive.extractall(destination)
+        source = destination/"scripts/stage_orca.py"
+        try:
+            os.link(source,self.path.parent/"outside")
+        except OSError:
+            self.skipTest("Hard links unavailable")
+        digest = sha1(b"blob 7\0fixture",usedforsecurity=False).hexdigest()
+        committed = dict.fromkeys(("scripts/stage_orca.py","orca/orca-plugin.json"),digest)
+        with self.assertRaisesRegex(ArchiveRejected,"^UNSUPPORTED_EXTRACTED_MEMBER$"):
+            verify_extracted(destination,self.candidate,committed)
 
     def test_git_archive_must_match_every_committed_blob(self):
         from shutil import which
