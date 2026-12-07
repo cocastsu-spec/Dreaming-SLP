@@ -394,6 +394,27 @@ class Browser:
             db.execute("UPDATE browser_downloads SET state='interrupted' WHERE tab=? AND state='pending'", (tab["id"],))
             return TabLease(tab["id"], generation, new_owner)
 
+    def control_status(self, actor, *, profile_lease, tab_lease, run_id, native_target):
+        """Read the exact recorded control lease, without giving a caller input authority."""
+        if not isinstance(profile_lease, ProfileLease):
+            raise Rejected("VALIDATION")
+        self._auth(actor, "read", profile_lease.profile_id)
+        _id(run_id)
+        _id(native_target)
+        with self.store.read_snapshot() as db:
+            profile = self._matching_profile(db, profile_lease)
+            tab = self._tab(db, profile, tab_lease)
+            if tab["run_id"] != run_id or actor.subject not in {profile["owner"],tab["agent"]}:
+                raise Rejected("SCOPE_DENIED")
+            if tab["native_target"] != native_target:
+                raise Rejected("NATIVE_TARGET_MISMATCH")
+            if tab["owner"] not in {profile["owner"],tab["agent"]}:
+                raise Rejected("INVALID_CONTROL_STATE")
+            return {"source":"recorded_control","profileGeneration":profile["generation"],
+                    "tabGeneration":tab["generation"],
+                    "controller":"assigned_actor" if tab["owner"]==tab["agent"] else "profile_owner_takeover",
+                    "nativeProcess":"not_tested"}
+
     def take_over(self, actor, *, profile_lease, tab_lease):
         return self._control(actor, profile_lease, tab_lease, "takeover")
 

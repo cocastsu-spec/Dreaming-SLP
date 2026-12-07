@@ -389,6 +389,17 @@ class PlaywrightBrowser:
             raise Rejected("PROFILE_NOT_OPEN")
         return state
 
+    def control_status(self, actor, *, profile, lease, run):
+        """Inspect a tab already bound on this host; never launch or input."""
+        self._assert_thread()
+        self.policy._auth(actor, "read", profile)
+        state = self._profiles.get(profile)
+        if state is None:
+            raise Rejected("PROFILE_NOT_OPEN")
+        tab = self._tab(state, lease)
+        return self.policy.control_status(actor,profile_lease=state.lease,tab_lease=lease,
+                                          run_id=run,native_target=tab.native)
+
     def take_over(self, actor, *, profile, lease):
         state = self._controlled_profile(actor, profile)
         self._tab(state, lease)

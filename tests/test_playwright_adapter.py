@@ -200,6 +200,47 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.adapter.close_profile(self.owner, profile=self.pid)
         self.assertTrue(engine.closed)
 
+    def test_control_status_tracks_one_tab_without_granting_input_or_leaking_details(self):
+        reader = self.principal("owner",self.pid,"read")
+        with self.assertRaisesRegex(Rejected,"^PROFILE_NOT_OPEN$"):
+            self.adapter.control_status(reader,profile=self.pid,lease=None,run="R")
+        self.assertEqual(self.engines,[])
+        self.open()
+        lease = self.adapter.open_tab(self.agent,profile=self.pid,run="R",url=self.url)
+        other = self.adapter.open_tab(self.agent,profile=self.pid,run="neighbor",url=self.url)
+        def status(actor=reader, which=lease, run="R"):
+            return self.adapter.control_status(actor,profile=self.pid,lease=which,run=run)
+
+        expected = {"source":"recorded_control","profileGeneration":1,"tabGeneration":1,
+                    "controller":"assigned_actor","nativeProcess":"not_tested"}
+        self.assertEqual(status(),expected)
+        self.assertEqual(status(self.principal("agent",self.pid,"read")),expected)
+        for untrusted in (self.agent,self.principal("stranger",self.pid,"read")):
+            with self.subTest(untrusted=untrusted.subject), self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                status(untrusted)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            status(which=other)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.adapter.act(reader,profile=self.pid,lease=lease,action="click",element="submit")
+
+        taken=self.adapter.take_over(self.owner,profile=self.pid,lease=lease)
+        with self.assertRaisesRegex(Rejected,"^STALE_INPUT_LEASE$"):
+            status()
+        expected.update(tabGeneration=2,controller="profile_owner_takeover")
+        with self.policy.store.transaction() as writer:
+            writer.execute("UPDATE browser_tabs SET generation=99 WHERE id=?",(taken.tab_id,))
+            self.assertEqual(status(which=taken),expected)
+            writer.execute("UPDATE browser_tabs SET generation=2 WHERE id=?",(taken.tab_id,))
+        returned=self.adapter.return_control(self.owner,profile=self.pid,lease=taken)
+        expected.update(tabGeneration=3,controller="assigned_actor")
+        self.assertEqual(status(which=returned),expected)
+        self.assertEqual(status(which=other,run="neighbor")["tabGeneration"],1)
+        page = self.adapter._profiles[self.pid].tabs[returned.tab_id].page
+        self.assertEqual(page.clicks,[])
+        self.adapter.close_tab(self.agent,profile=self.pid,lease=returned)
+        with self.assertRaisesRegex(Rejected,"^TAB_NOT_OPEN$"):
+            status(which=returned)
+
     def test_restored_browser_starts_inert_without_opening_source_profile_or_files(self):
         live = self.open()
         lease = self.adapter.open_tab(self.agent,profile=self.pid,run="R",url=self.url)

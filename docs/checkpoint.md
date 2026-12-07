@@ -452,3 +452,11 @@ An unrelated optional Windows filesystem test cannot suppress all five rows.
 A missing, skipped, incomplete, or unexpectedly broad test selection cannot
 produce a passing observation. The full Runbox suite still runs separately, and
 these observations do not change installed acceptance.
+
+The local browser host can read the recorded controller for an already bound
+Run and tab without taking the SQLite writer lock. It matches the current
+profile and input lease and the host-owned native target, withholds status
+from an unrelated Run or principal, and returns no target ID, owner ID, URL,
+or profile path. Reading does not launch or interact with the browser. This
+is bookkeeping for takeover and return, not native browser liveness or
+installed GUI evidence.

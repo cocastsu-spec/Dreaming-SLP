@@ -24,6 +24,7 @@ _FLAGS = (
     "freshProfilesEmpty", "distinctProfiles", "crossProfileDenied",
     "newTabsIsolated", "persistenceAfterReopen",
     "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
+    "recordedControlTracksTakeover",
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
 )
 _FAILURES = {
@@ -64,15 +65,30 @@ def _serving(server):
 
 
 def _check_takeover(adapter, agent, profile, lease, flags):
-    owner = Principal("fixture-owner",frozenset({f"browser.control@profile/{profile}",
-                                               f"browser.input@profile/{profile}"}))
+    owner = Principal("fixture-owner",frozenset(f"browser.{verb}@profile/{profile}"
+                                                for verb in ("control","input","read")))
+
+    def read(tab, run="fixture-A"):
+        return adapter.control_status(owner,profile=profile,lease=tab,run=run)
+
+    def tracks(status, tab, mode):
+        return status == {"source":"recorded_control","profileGeneration":before["profileGeneration"],
+                           "tabGeneration":tab.generation,"controller":mode,"nativeProcess":"not_tested"}
+
+    before = read(lease)
+    before_valid = tracks(before,lease,"assigned_actor") and _denied(
+        lambda: read(lease,"fixture-B"),"SCOPE_DENIED")
     old_click = lambda: adapter.act(agent,profile=profile,lease=lease,action="click",element="arm-b")
     owned = adapter.take_over(owner,profile=profile,lease=lease)
+    during_valid = tracks(read(owned),owned,"profile_owner_takeover") and _denied(
+        lambda: read(lease),"STALE_INPUT_LEASE")
     flags["staleInputBlocked"] = (_denied(old_click,"STALE_INPUT_LEASE") and
                                     _observe(adapter,owner,profile,owned,"A"))
     adapter.act(owner,profile=profile,lease=owned,action="click",element="arm-b")
     flags["ownerInputAfterTakeover"] = _observe(adapter,owner,profile,owned,"B")
     returned = adapter.return_control(owner,profile=profile,lease=owned)
+    flags["recordedControlTracksTakeover"] = before_valid and during_valid and tracks(
+        read(returned),returned,"assigned_actor") and _denied(lambda: read(owned),"STALE_INPUT_LEASE")
     stale_owner = lambda: adapter.act(owner,profile=profile,lease=owned,action="click",element="arm-a")
     flags["agentReturnsWithFreshLease"] = (_denied(old_click,"STALE_INPUT_LEASE") and
         _denied(stale_owner,"STALE_INPUT_LEASE") and returned.generation > owned.generation)

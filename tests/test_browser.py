@@ -80,6 +80,17 @@ class BrowserTests(unittest.TestCase):
             audit = db.execute("SELECT generation,action,actor,at FROM browser_control ORDER BY generation").fetchall()
         self.assertEqual([tuple(row) for row in audit], [(2,"takeover","human",123), (3,"return","human",123)])
 
+    def test_control_status_rejects_stale_profile_and_mismatched_native_target(self):
+        def status(profile=self.profile, target="T1"):
+            return self.browser.control_status(self.human,profile_lease=profile,tab_lease=self.tab,
+                                               run_id="run1",native_target=target)
+        self.assertEqual(status()["controller"],"assigned_actor")
+        with self.assertRaisesRegex(Rejected,"^NATIVE_TARGET_MISMATCH$"):
+            status(target="T2")
+        self.browser.close_profile(self.human,self.profile,process_exited=True)
+        with self.assertRaisesRegex(Rejected,"^STALE_PROFILE_LEASE$"):
+            status()
+
     def test_origin_redirect_popup_and_sensitive_url_omission(self):
         self.assertEqual(origin("https://Fixture.Example:443/path"), "https://fixture.example")
         for url in ("javascript:alert(1)", "https://fixture.example@example.com", "https://fixture.example\\@evil.test",
