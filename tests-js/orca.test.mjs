@@ -171,6 +171,54 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   await assert.rejects(call('botHistory', {bot: 'foreign'}), /SCOPE_DENIED/);
 });
 
+test('last opened Run survives worker restart but is only a hint for the original database', async t=>{
+  const data=await realpath(await mkdtemp(join(tmpdir(),'Dreaming SLP last Run-')));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const storage=new Map(), ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const boot=()=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+      get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},{python,data,source:process.cwd()});
+    return (key,input,context=ctx)=>routes.get('dreaming.'+key)(input,context);
+  };
+  const call=boot();
+  assert.equal(await call('lastOpenRun',{}),null);
+  assert.deepEqual(await readdir(data),[]);
+  const make=async objective=>{
+    const run=await call('create',{objective});
+    assert.equal(await call('ackCreate',{run}),true);
+    return run;
+  };
+  const a=await make('A'), b=await make('B');
+  const select=async run=>({run,storeInstance:(await call('snapshot',{run})).storeInstance});
+  const first=await select(a), second=await select(b);
+  assert.deepEqual(await call('rememberOpenRun',first),first);
+  assert.deepEqual(await call('rememberOpenRun',second),second);
+  const reopened=boot();
+  assert.deepEqual(await reopened('lastOpenRun',{}),second);
+  assert.equal((await reopened('snapshot',second)).state.objective,'B');
+  await assert.rejects(reopened('rememberOpenRun',{...second,run:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(reopened('lastOpenRun',{},{panel:{surface:'panel',contributionId:'another'}}),/SCOPE_DENIED/);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Store, Principal
+Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
+    Principal('fixture-restorer',frozenset({'checkpoint.restore@system'})))
+`,data],{timeout:10000});
+  await assert.rejects(reopened('snapshot',second),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(reopened('rememberOpenRun',second),/STORE_INSTANCE_CHANGED/);
+  assert.deepEqual(await reopened('lastOpenRun',{}),second);
+  const explicit = await select(b);
+  assert.notEqual(explicit.storeInstance,second.storeInstance);
+  assert.deepEqual(await reopened('rememberOpenRun',explicit),explicit);
+  assert.deepEqual((await reopened('events',{run:b,after:0})).map(row=>row.type),['CreateRun']);
+  storage.set('portable.runs.v1',[a]);
+  assert.equal(await boot()('lastOpenRun',{}),null);
+});
+
 test('a lost creation reply and worker restart reserve and replay the exact Run only once', async t => {
   const data=await mkdtemp(join(tmpdir(),'Dreaming SLP create-'));
   t.after(()=>rm(data,{recursive:true,force:true}));

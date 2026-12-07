@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -35,6 +35,7 @@ type OrcaHostCheck = {api: 'COMPATIBLE_VERSION' | 'UNKNOWN_OR_TOO_OLD',
 const orcaHostCheck = atom<OrcaHostCheck | null>(null)
 const orcaMethodLabels = {EXPOSED:'có trong API', NOT_EXPOSED:'worker không thấy', UNKNOWN:'chưa xác minh'} as const
 const selectedRun = atom<string | null>(null)
+const runPreferenceNotice = atom('')
 const requests = atom<{requestId: string, status: string, goal: string}[]>([])
 const taskDrafts = atom(new Map())
 const retiredStores = atom(new Set<string>())
@@ -258,7 +259,8 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(lastRunReceipt,stale)
   set(offlineRun,stale)
 }
-async function selectRun(run: string) {
+async function selectRun(run: string, expectedInstance?: string) {
+  set(runPreferenceNotice,'')
   set(stopRunDraft,null)
   set(stopPeerDraft,null)
   set(leadFocusOffer,null)
@@ -273,12 +275,13 @@ async function selectRun(run: string) {
   let loaded
   try {
     loaded = await loadRunSelection(run,previous ?? {storeInstance:oldStore},read(retiredStores),
-      () => plugin.request('dreaming.snapshot',{run}))
+      () => plugin.request('dreaming.snapshot',expectedInstance ? {run,storeInstance:expectedInstance} : {run}))
   } catch (err) {
     dropLiveRun(run,err)
     throw err
   }
   const {snapshot,overview,rotated} = loaded
+  if (expectedInstance && overview.storeInstance !== expectedInstance) throw new Error('STORE_INSTANCE_CHANGED')
   if (rotated && oldStore) {
     set(retiredStores,new Set(read(retiredStores)).add(oldStore))
     clearRunSelection()
@@ -331,6 +334,18 @@ async function selectRun(run: string) {
   set(status, rotated ? 'Đã mở dữ liệu vừa khôi phục. Không gửi lại yêu cầu từ bản trước.' :
     snapshot.state.objective + ' · ' + (snapshot.state.stopped ? 'Đã chặn điều phối' : 'Đã lưu mục tiêu'))
 }
+async function openAndRememberRun(run:string) {
+  await selectRun(run)
+  const selection=read(runOverview)
+  if (!selection?.storeInstance || selection.runId !== run || read(selectedRun) !== run) return
+  try {
+    const saved = await plugin.request('dreaming.rememberOpenRun',{run,storeInstance:selection.storeInstance})
+    if (saved?.run !== run || saved.storeInstance !== selection.storeInstance)
+      throw new Error('UNVERIFIED_PREFERENCE')
+  } catch {
+    set(runPreferenceNotice,'Đã mở Run nhưng chưa lưu được lựa chọn khi mở lại panel.')
+  }
+}
 async function refresh() {
   let result
   try {
@@ -355,7 +370,17 @@ async function refresh() {
     throw err
   }
   set(runs, available)
-  await refreshRunSelection(read(selectedRun) ?? read(offlineRun)?.runId, available, {select: selectRun, clear: clearRunSelection})
+  const current = read(selectedRun) ?? read(offlineRun)?.runId
+  if (current) await refreshRunSelection(current,available,{select:selectRun,clear:clearRunSelection})
+  else if (result.backend === 'protocol-ready') {
+    const restored = await reopenLastRun(available,{
+      readPreference:()=>plugin.request('dreaming.lastOpenRun',{}),
+      open:selectRun,
+    }).catch(()=>'UNAVAILABLE')
+    if (restored === 'REPLACED_STORE' || restored === 'UNAVAILABLE')
+      set(runPreferenceNotice,restored === 'REPLACED_STORE' ? 'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.' :
+        'Chưa mở được Run xem gần nhất. Chọn Run trong danh sách.')
+  }
   try {
     const preference = await plugin.request('dreaming.activityFilter', {})
     if (Object.hasOwn(filters,preference.mode)) set(activityFilter, preference.mode)
@@ -455,7 +480,7 @@ export default function Panel() {
         try {
           run = await plugin.request('dreaming.create', {objective: read(goal)})
           set(runs, await plugin.request('dreaming.runs', {}))
-          await selectRun(run)
+          await openAndRememberRun(run)
           if (await plugin.request('dreaming.ackCreate', {run}) !== true) throw new Error('UNVERIFIED_RUN')
         } catch (err) {
           const pending = await plugin.request('dreaming.pendingCreate', {})
@@ -469,9 +494,10 @@ export default function Panel() {
       })}>{read(pendingCreate) ? 'Xác nhận lại mục tiêu Run' : 'Tạo mục tiêu'}</Button>
       <Button disabled={read(busy)} onPress={() => void act(refresh)}>Tải lại</Button>
     </Row>
+    {read(runPreferenceNotice) ? <Text>{read(runPreferenceNotice)}</Text> : null}
     {read(runs).map(run => <Button key={run} disabled={read(busy)} onPress={() => void act(async () => {
-      await selectRun(run)
-    })}>{run}</Button>)}
+      await openAndRememberRun(run)
+    })}>{run}{run === read(selectedRun) ? ' (đang xem)' : ''}</Button>)}
     {renderRunOverview()}
     {renderRunStop()}
     {renderRoleProfiles()}

@@ -250,6 +250,20 @@ export function loadPeerTools(request) {
   ), stale:'MCP_ASSIGNMENT_UNVERIFIED'});
 }
 
+export async function reopenLastRun(available, {readPreference, open}) {
+  // A preference is a hint, not new authority to attach sessions or operate
+  // on restored data. Only an owner's explicit selection may adopt a new store.
+  const hint = await readPreference();
+  if (!hint || typeof hint.run !== 'string' || !available.includes(hint.run) ||
+      !verifiedInstance(hint.storeInstance)) return 'NO_PREFERENCE';
+  try {
+    await open(hint.run,hint.storeInstance);
+    return 'OPENED';
+  } catch (error) {
+    return error?.message === 'STORE_INSTANCE_CHANGED' ? 'REPLACED_STORE' : 'UNAVAILABLE';
+  }
+}
+
 /** Refresh only the selected Run; an authoritative list may remove it. */
 export async function refreshRunSelection(runId, available, {select, clear}) {
   if (!runId) return;

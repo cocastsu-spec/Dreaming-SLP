@@ -14,6 +14,7 @@ const KEY = 'portable.runs.v1';
 const CREATE_KEY = 'portable.run-create.v1';
 const BOTS_KEY = 'portable.bots.v1';
 const BOT_CREATE_KEY = 'portable.bot-create.v1';
+const RUN_PREF_KEY = 'portable.last-open-run.v1';
 const ACTIVITY_PREF_KEY = 'portable.activity-filter.v1';
 const RUNBOX_TIERS = new Set(['worktree','process','wsl2','container','vm','remote']);
 const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
@@ -693,10 +694,32 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       await orca.storage.set(CREATE_KEY,null);
       return {run:pending.run,status:proof.status};
     })),
+    orca.panels.handle('dreaming.lastOpenRun', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).length) throw new Error('VALIDATION');
+      const row = await orca.storage.get(RUN_PREF_KEY);
+      if (!row || Object.keys(row).sort().join() !== 'run,storeInstance' ||
+          !validStoreInstance(row.storeInstance) || !(await list()).includes(row.run)) return null;
+      return {run:row.run,storeInstance:row.storeInstance};
+    })),
+    orca.panels.handle('dreaming.rememberOpenRun', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance' ||
+          !validStoreInstance(input.storeInstance) || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const {run,storeInstance} = input;
+      const snapshot=await ownerStoreSnapshot(run,{storeInstance},ctx.signal);
+      checkContext(ctx);
+      if (snapshot.storeInstance !== storeInstance) throw new Error('STORE_INSTANCE_CHANGED');
+      await orca.storage.set(RUN_PREF_KEY,{run,storeInstance});
+      return {run,storeInstance};
+    })),
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      return ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
+      const keys = input ? Object.keys(input).sort().join() : '';
+      if (!['run','run,storeInstance'].includes(keys) ||
+          (keys !== 'run' && !validStoreInstance(input.storeInstance)) || !(await list()).includes(input.run))
+        throw new Error('SCOPE_DENIED');
+      return ownerStoreSnapshot(input.run,keys==='run' ? {stopPreflight:true} : {storeInstance:input.storeInstance},ctx.signal);
     }),
     orca.panels.handle('dreaming.leadFocusStatus', (input,ctx) => serialize(async () => {
       checkContext(ctx);

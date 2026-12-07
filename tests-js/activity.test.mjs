@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const OWN_STORE = '1'.repeat(32);
 
@@ -444,4 +444,19 @@ test('whole-Run confirmation stays pinned to selected Run, exact state and store
     {status:'COMPLETED'}, {runId:'run-B'}]) {
     assert.equal(runStopInput(shown,{...shown,...change},'run-A'),null);
   }
+});
+
+test('remembered Run reopens only its indexed identity and never falls back to another Run', async () => {
+  const calls=[];
+  const run={run:'B',storeInstance:OWN_STORE};
+  const open=async (...args)=>{calls.push(args);};
+  assert.equal(await reopenLastRun(['A','B'],{readPreference:async()=>run,open}),'OPENED');
+  assert.deepEqual(calls,[['B',OWN_STORE]]);
+  assert.equal(await reopenLastRun(['A'],{readPreference:async()=>run,open}),'NO_PREFERENCE');
+  assert.equal(await reopenLastRun(['A','B'],{readPreference:async()=>({...run,storeInstance:'invalid'}),open}),'NO_PREFERENCE');
+  assert.deepEqual(calls,[['B',OWN_STORE]]);
+  assert.equal(await reopenLastRun(['A','B'],{readPreference:async()=>run,open:async (...args)=>{
+    assert.deepEqual(args,['B',OWN_STORE]);
+    throw new Error('STORE_INSTANCE_CHANGED');
+  }}),'REPLACED_STORE');
 });
