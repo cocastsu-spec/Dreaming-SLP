@@ -78,6 +78,13 @@ def _orca_launch(store, principal, run, operation, body):
     return registry.launch_ack(principal, intent)
 
 
+def _bot_view_instance(body):
+    instance = body.get("storeInstance")
+    if not isinstance(instance,str) or not re.fullmatch(r"[a-f0-9]{32}",instance):
+        raise Rejected("VALIDATION")
+    return instance
+
+
 def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None, runbox_paths=(None,None)):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
@@ -100,9 +107,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             raise Rejected("UNSUPPORTED")
         store._authorize(principal, BOT_OPERATIONS[action], stream)
         if action == "BotRunOverview":
-            if set(body) != {"run"}:
+            if set(body) != {"run","storeInstance"}:
                 raise Rejected("VALIDATION")
-            return Bots.run_overview(store,principal,bot_id,body["run"])
+            return Bots.run_overview(store,principal,bot_id,body["run"],expected_instance=_bot_view_instance(body))
         if action in {"BotStoreContext","BotCreationState","BotCreate"}:
             if action == "BotStoreContext":
                 if body:
@@ -121,9 +128,15 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return Bots(store,expected_instance=instance).create(
                 principal,bot_id,body["objective"],budget=body["budget"],expected_instance=instance)
         bots = Bots(store)
-        if action == "BotHistory" and (not body or (set(body) == {"before"} and isinstance(body["before"], str))):
-            history = bots.history(principal, bot_id, panel_summary=True, before=body.get("before"))
-            return {**history, "schedules":Automation(store).bot_schedules(principal, bot_id, now=int(time.time()), include_instance=True)}
+        if action == "BotHistory":
+            if body and set(body) != {"before","storeInstance"}:
+                raise Rejected("VALIDATION")
+            before = identifier(body["before"]) if body else None
+            instance = _bot_view_instance(body) if body else None
+            history = bots.history(principal,bot_id,panel_summary=True,before=before,expected_instance=instance)
+            schedules = Automation(store).bot_schedules(principal,bot_id,now=int(time.time()),include_instance=True,
+                                                       expected_instance=history["storeInstance"])
+            return {**history, "schedules":schedules}
         if action in {"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare", "BotMemoryCorrect", "BotMemoryDelete"}:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must

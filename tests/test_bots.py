@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.bots import Bots
 from dreaming_slp.bridge import dispatch
@@ -79,12 +80,30 @@ class BotTests(unittest.TestCase):
         self.assertEqual(self.bots.history(reader,"C")["runs"][-1]["evidence"],[])
         newer = self.bots.wake(owner, "C", "newer-event", epoch=1, now=2, expires=10)["runId"]
         self.assertNotIn(newer, runs)
-        older = dispatch(self.store, owner, {**request,"body":{"before":view["nextBefore"]}})
+        older = dispatch(self.store, owner, {**request,"body":{"before":view["nextBefore"],"storeInstance":view["storeInstance"]}})
         self.assertEqual([row["run"] for row in older["runs"]], runs[:2])
         self.assertIsNone(older["nextBefore"])
         foreign = self.wake()["runId"]
         with self.assertRaisesRegex(Rejected, "^HISTORY_CURSOR_NOT_FOUND$"):
-            dispatch(self.store, owner, {**request,"body":{"before":foreign}})
+            dispatch(self.store, owner, {**request,"body":{"before":foreign,"storeInstance":view["storeInstance"]}})
+
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        with self.assertRaisesRegex(Rejected, "^STORE_INSTANCE_CHANGED$"):
+            dispatch(self.store,owner,{**request,"body":{"before":view["nextBefore"],
+                                                       "storeInstance":view["storeInstance"]}})
+
+    def test_bot_history_does_not_join_schedule_summaries_across_restore(self):
+        self.wake()
+        original = Bots.history
+        def read_then_restore(bots, *args, **kwargs):
+            result = original(bots,*args,**kwargs)
+            self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            return result
+        request = {"schemaVersion":1,"stream":"bot/A","operation":"BotHistory","body":{}}
+        with patch.object(Bots,"history",read_then_restore):
+            with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+                dispatch(self.store,self.owner,request)
+        self.assertEqual(dispatch(self.store,self.owner,request)["runCount"],1)
 
     def test_pause_reports_existing_run_states_without_stopping_or_counting_a_neighbor(self):
         run_open = self.wake("open")["runId"]

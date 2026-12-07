@@ -1212,17 +1212,29 @@ for instant in (due,due+86400):
   assert.notEqual(laterRun,run);
   assert.deepEqual(history.runs.map(row=>row.run),[run,laterRun]);
   assert.equal(history.runs[0].wakeOrigin,'schedule');
+  const {storeInstance}=history;
   const expected={botId:'B',run,wakeEpoch:1,phase:'OPEN',sequence:1,taskCount:0,
     acceptedTaskCount:0,evidenceRecorded:false};
-  assert.deepEqual(await call('botRunOverview',{bot:'B',run}),expected);
-  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run}),expected);
-  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run:laterRun}),{...expected,run:laterRun});
-  await assert.rejects(call('botRunOverview',{bot:'C',run}),/SCOPE_DENIED/);
-  await assert.rejects(call('botRunOverview',{bot:'D',run}),/SCOPE_DENIED/);
-  await assert.rejects(call('botRunOverview',{bot:'B',run,includeEvidence:true}),/SCOPE_DENIED/);
+  assert.deepEqual(await call('botRunOverview',{bot:'B',run,storeInstance}),expected);
+  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run,storeInstance}),expected);
+  assert.deepEqual(await boot()('botRunOverview',{bot:'B',run:laterRun,storeInstance}),{...expected,run:laterRun});
+  await assert.rejects(call('botRunOverview',{bot:'C',run,storeInstance}),/SCOPE_DENIED/);
+  await assert.rejects(call('botRunOverview',{bot:'D',run,storeInstance}),/SCOPE_DENIED/);
+  await assert.rejects(call('botRunOverview',{bot:'B',run,storeInstance,includeEvidence:true}),/SCOPE_DENIED/);
   await assert.rejects(call('snapshot',{run}),/SCOPE_DENIED/);
   await assert.rejects(call('stop',{run}),/SCOPE_DENIED/);
-  assert.deepEqual(await call('botRunOverview',{bot:'B',run}),expected);
+  assert.deepEqual(await call('botRunOverview',{bot:'B',run,storeInstance}),expected);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Store, Principal
+Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
+    Principal('restore-fixture',frozenset({'checkpoint.restore@system'})))
+`,data],{timeout:10000});
+  await assert.rejects(call('botRunOverview',{bot:'B',run,storeInstance}),/STORE_INSTANCE_CHANGED/);
+  const fresh=await call('botHistory',{bot:'B'});
+  assert.notEqual(fresh.storeInstance,storeInstance);
+  assert.deepEqual(await call('botRunOverview',{bot:'B',run,storeInstance:fresh.storeInstance}),expected);
 });
 
 test('account policy panel reports cached precedence and reasons without private identities or reservations', async t=>{

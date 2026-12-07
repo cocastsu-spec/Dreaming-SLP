@@ -352,7 +352,7 @@ class Bots:
             db.execute("INSERT OR IGNORE INTO bot_run_results VALUES(?,?,?)", (run, bot, canonical(refs)))
 
     @staticmethod
-    def run_overview(store, actor, bot, run):
+    def run_overview(store, actor, bot, run, *, expected_instance=None):
         """Read one owner-bound wake without exposing the private Run snapshot."""
         bot, run = identifier(bot), identifier(run)
         _require(actor, "read", bot)
@@ -360,6 +360,8 @@ class Bots:
             profile = db.execute("SELECT owner FROM bot_profiles WHERE id=?", (bot,)).fetchone()
             if profile is None or actor.subject != profile["owner"]:
                 raise Rejected("SCOPE_DENIED")
+            if expected_instance is not None and store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             record = db.execute(f"""SELECT w.epoch,a.state,a.version,r.evidence,
                                       {_RUN_LIFECYCLE} AS phase
                 FROM bot_wakes w LEFT JOIN aggregates a ON a.stream=('run/' || w.run)
@@ -381,12 +383,15 @@ class Bots:
                                             for task in tasks.values()),
                     "evidenceRecorded":recorded}
 
-    def history(self, actor, bot, *, panel_summary=False, before=None):
+    def history(self, actor, bot, *, panel_summary=False, before=None, expected_instance=None):
         bot = identifier(bot)
         _require(actor, "read", bot)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             profile = self._profile(db, bot)
             if panel_summary:
+                instance = self.store.instance(db)
+                if expected_instance is not None and instance != expected_instance:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
                 cursor = None
                 if before is not None:
                     cursor = db.execute("SELECT rowid FROM bot_wakes WHERE bot=? AND run=?",
@@ -435,5 +440,5 @@ class Bots:
                     "remaining": max(0, profile["budget"] - profile["spent"]),
                     "runCount": total, "runs":history}
             if panel_summary:
-                result.update(counts, nextBefore=next_before)
+                result.update(counts, nextBefore=next_before, storeInstance=instance)
             return result

@@ -416,3 +416,5 @@ Runbox Git operations use the original commit objects even when the repository h
 The local runtime now classifies exact Peer Stop confirmations separately from launch effects. An unverified stop remains a trace with unknown outcome, not a confirmed stop. Neither trace measures user-to-provider stop latency; the latency remains unknown.
 
 Run Stop and Peer Stop pin the original database at claim time. A restore detected before handoff or during registered target resolution blocks dispatch; an ACK arriving after restore cannot complete that claim in the replacement. This does not undo a native Stop already sent before the restore.
+
+Bot history pagination and the selected Run summary stay bound to the database shown in the Bot panel. The history and its schedule summaries must share that database identity. After restore, reopen Bot history before using its Run links or history cursor.

@@ -1039,17 +1039,24 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     orca.panels.handle('dreaming.botHistory', async (input, ctx) => {
       checkContext(ctx);
       const fields = input ? Object.keys(input).sort().join() : '';
-      if ((fields !== 'bot' && fields !== 'before,bot') ||
-          (fields === 'before,bot' && (typeof input.before !== 'string' || !ID.test(input.before))) ||
+      const paging = fields === 'before,bot,storeInstance';
+      if ((fields !== 'bot' && !paging) ||
+          (paging && (typeof input.before !== 'string' || !ID.test(input.before) ||
+                      !validStoreInstance(input.storeInstance))) ||
           !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.bot, 'BotHistory', fields === 'bot' ? {} : {before: input.before}, ctx.signal);
+      const reply = await bridge(cfg,input.bot,'BotHistory',paging ?
+        {before:input.before,storeInstance:input.storeInstance} : {},ctx.signal);
+      checkContext(ctx);
+      if (reply?.botId !== input.bot || !validStoreInstance(reply.storeInstance) ||
+          (paging && reply.storeInstance !== input.storeInstance)) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return reply;
     }),
     orca.panels.handle('dreaming.botRunOverview', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'bot,run' ||
-          typeof input.run !== 'string' || !ID.test(input.run) ||
+      if (!input || Object.keys(input).sort().join() !== 'bot,run,storeInstance' ||
+          typeof input.run !== 'string' || !ID.test(input.run) || !validStoreInstance(input.storeInstance) ||
           !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.bot,'BotRunOverview',{run:input.run},ctx.signal);
+      const result = await bridge(cfg,input.bot,'BotRunOverview',{run:input.run,storeInstance:input.storeInstance},ctx.signal);
       checkContext(ctx);
       const ready = result?.phase !== 'UNVERIFIED';
       if (result?.botId !== input.bot || result.run !== input.run ||

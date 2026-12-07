@@ -492,13 +492,15 @@ class Automation:
                             "retry-limit" if exhausted else None, claim.trigger_id, claim.event_key))
             return self._receipt(self._select_occurrence(db, claim.trigger_id, claim.event_key))
 
-    def bot_schedules(self, actor, bot, *, now, include_instance=False):
+    def bot_schedules(self, actor, bot, *, now, include_instance=False, expected_instance=None):
         """Owner-only schedule summary; do not expose webhooks or secret references."""
         from .bots import Bots
 
         self.store._authorize(actor, "bot.read", "bot/" + _token(bot))
         now = _timestamp(now)
         with self.store.transaction() as db:
+            if expected_instance is not None and self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             profile = Bots._profile(db, bot)
             if profile["owner"] != actor.subject:
                 return []

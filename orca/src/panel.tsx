@@ -14,7 +14,7 @@ type ScheduleSummary = {triggerId: string, generation: number, storeInstance:str
   pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
   activeRunCount?: number, activeRuns?: {run: string, phase: 'OPEN' | 'STOPPING'}[],
   recentSuppressions?: {instant: number, reason: string}[]}
-type BotSelection = {botId: string, epoch: number, enabled: boolean, consumed: number,
+type BotSelection = {botId: string, storeInstance: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
   openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
   runs: {run: string, wakeOrigin?: string, phase: string}[], schedules: ScheduleSummary[]}
@@ -1092,7 +1092,7 @@ function renderBot() {
     </Row>)}
     {renderBotRunSummary(bot)}
     {bot.nextBefore ? <Button disabled={read(busy)} onPress={() => void act(async () => {
-      const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore})
+      const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore, storeInstance:bot.storeInstance})
       if (view.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
       set(selectedBot, view)
     })}>Xem các Run cũ hơn</Button> : null}
@@ -1306,7 +1306,7 @@ function renderBotMemory(bot: string) {
 async function inspectBotRun(selection: BotSelection, run:string) {
   if (read(selectedBot) !== selection) return
   set(botRunSummary,null)
-  const summary = await plugin.request('dreaming.botRunOverview',{bot:selection.botId,run})
+  const summary = await plugin.request('dreaming.botRunOverview',{bot:selection.botId,run,storeInstance:selection.storeInstance})
   if (summary.botId !== selection.botId || summary.run !== run) throw new Error('UNVERIFIED_BOT_RUN')
   if (read(selectedBot) === selection) set(botRunSummary,{selection,summary})
 }
