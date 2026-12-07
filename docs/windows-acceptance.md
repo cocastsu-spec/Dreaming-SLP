@@ -486,6 +486,12 @@ Use the same test data directory and the generation returned by arming. Both
 the Run and the Bot must be owned by the local human profile. Checking before
 completion does not queue work; a repeated successful check reports zero new
 Runs. This command does not configure a background service or start a provider.
+Add `--wait 30` to retry the same pair in the foreground for up to 30 seconds.
+It retries only while the Run is open or the accepted wake is pending, and
+exits on a scope or generation change. If still waiting at the deadline, it
+reports `COMPLETION_WAIT_TIMEOUT` without starting another check. An in-progress
+SQLite transaction may finish after the deadline. The timeout does not cancel
+an occurrence already accepted into the ledger. Ctrl+C stops the foreground observer.
 
 ### Peer filter persistence
 

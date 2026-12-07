@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from threading import Barrier
 from tempfile import TemporaryDirectory
 import unittest
@@ -217,10 +218,12 @@ class LocalEventRuntimeTests(unittest.TestCase):
         entry = [sys.executable,"-B","-E","-s","-X","utf8",str(script),"--data",str(self.data),
                  "--trigger","completion-private"]
 
-        def cli(action,*,bot="cli-bot",source=run,generation=1,wanted=0,extra=()):
+        def cli(action,*,bot="cli-bot",source=run,generation=1,wanted=0,extra=(),wait=None):
             args = ["--source-run",source]
             if action=="observe-completion":
                 args += ["--generation",str(generation)]
+                if wait is not None:
+                    args += ["--wait",str(wait)]
             result = subprocess.run([*entry,"--bot",bot,*extra,action,*args],capture_output=True,timeout=15)
             self.assertEqual((result.returncode,result.stderr),(wanted,b""))
             self.assertFalse(any(value in result.stdout for value in
@@ -234,16 +237,52 @@ class LocalEventRuntimeTests(unittest.TestCase):
                          {"ok":True,"result":{"status":"ARMED","generation":1}})
         self.assertEqual(cli("observe-completion",source=owned,wanted=2),
                          {"ok":False,"error":"RUN_SOURCE_NOT_COMPLETED"})
-        self.complete_source_run(kernel,owned_scope,owned_issue,
-                                 Principal("human",frozenset({"read@"+owned_scope})))
-        self.assertEqual(cli("observe-completion",wanted=2),{"ok":False,"error":"SCOPE_DENIED"})
-        self.assertEqual(cli("observe-completion",bot="B",source=owned,wanted=2),
+        self.assertEqual(cli("observe-completion",source=owned,wanted=2,wait=1),
+                         {"ok":False,"error":"COMPLETION_WAIT_TIMEOUT"})
+        self.assertEqual(cli("observe-completion",source=owned,wanted=2,wait=3601),
+                         {"ok":False,"error":"VALIDATION"})
+        self.assertEqual(cli("observe-completion",wanted=2,wait=10),{"ok":False,"error":"SCOPE_DENIED"})
+        self.assertEqual(cli("observe-completion",bot="B",source=owned,wanted=2,wait=10),
                          {"ok":False,"error":"LOCAL_EVENT_TARGET_MISMATCH"})
-        self.assertEqual(cli("observe-completion",source=owned,generation=2,wanted=2),
+        self.assertEqual(cli("observe-completion",source=owned,generation=2,wanted=2,wait=10),
                          {"ok":False,"error":"STALE_GENERATION"})
         self.assertEqual(cli("observe-completion",source=owned,wanted=2,extra=("--at","100")),
                          {"ok":False,"error":"VALIDATION"})
-        self.assertEqual(cli("observe-completion",source=owned),{"ok":True,"result":{"status":"woken","newRuns":1}})
+
+        # This fixture marks the first actual wait, so the independent
+        # observer must start before the Kernel commits the source completion.
+        marker = self.root / "observer-ready"
+        shim = """import pathlib,runpy,sys,time
+marker=pathlib.Path(sys.argv.pop(1))
+sys.argv.pop(0)
+sleep=time.sleep
+def marked_sleep(seconds):
+    marker.touch()
+    return sleep(seconds)
+time.sleep=marked_sleep
+runpy.run_path(sys.argv[0],run_name='__main__')
+"""
+        flags, script_and_args = entry[:6], entry[6:]
+        cmd = [*flags,"-c",shim,str(marker),*script_and_args,"--bot","cli-bot",
+               "observe-completion","--source-run",owned,"--generation","1","--wait","10"]
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as process:
+            try:
+                deadline = time.monotonic()+8
+                while not marker.exists() and process.poll() is None and time.monotonic()<deadline:
+                    time.sleep(0.05)
+                self.assertTrue(marker.is_file())
+                with self.runtime.store.read_snapshot() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],0)
+                self.complete_source_run(kernel,owned_scope,owned_issue,
+                                         Principal("human",frozenset({"read@"+owned_scope})))
+                stdout,stderr = process.communicate(timeout=12)
+                self.assertEqual((process.returncode,stderr),(0,b""))
+                self.assertEqual(json.loads(stdout),{"ok":True,"result":{"status":"woken","newRuns":1}})
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
         self.assertEqual(cli("observe-completion",source=owned),{"ok":True,"result":{"status":"woken","newRuns":0}})
         with self.runtime.store.read_snapshot() as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT bot,count(*) FROM bot_wakes GROUP BY bot")],

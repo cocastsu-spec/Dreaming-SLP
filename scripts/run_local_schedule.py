@@ -98,6 +98,27 @@ def observe_completion(runtime, trigger, bot, run, generation, now):
             "newRuns":sum(receipt["runId"] is not None for receipt in receipts)}
 
 
+def wait_for_completion(runtime, trigger, bot, run, generation, wait_seconds):
+    """Foreground only. Retry a not-yet-complete Run or a live pending wake."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Rejected("COMPLETION_WAIT_TIMEOUT")
+        checked_sqlite_files(runtime.store.path)
+        try:
+            observed = observe_completion(runtime,trigger,bot,run,generation,int(time.time()))
+        except Rejected as error:
+            if str(error) != "RUN_SOURCE_NOT_COMPLETED":
+                raise
+        else:
+            if observed["status"] not in {"pending","claimed"}:
+                return observed
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(1,remaining))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path)
@@ -126,6 +147,8 @@ def main():
     observe = sub.add_parser("observe-completion",help="check and dispatch one authorized Kernel completion")
     observe.add_argument("--source-run",required=True)
     observe.add_argument("--generation",required=True,type=int)
+    observe.add_argument("--wait",type=int,default=0,metavar="SECONDS",
+                         help="foreground wait of up to 3600 seconds; 0 checks once")
     batch = sub.add_parser("tick-many",help="one bounded sweep over explicitly listed local schedules")
     batch.add_argument("--target",action="append",nargs=2,required=True,metavar=("TRIGGER","BOT"))
     batch.add_argument("--limit",default=10,type=int,help="maximum claims per schedule, 1 to 20")
@@ -190,7 +213,15 @@ def main():
             if args.command == "arm-completion":
                 result = arm_completion(runtime,trigger,bot,run,now)
             else:
-                result = observe_completion(runtime,trigger,bot,run,args.generation,now)
+                if not 0 <= args.wait <= 3600:
+                    raise Rejected("VALIDATION")
+                if args.wait:
+                    try:
+                        result = wait_for_completion(runtime,trigger,bot,run,args.generation,args.wait)
+                    except KeyboardInterrupt:
+                        return 130
+                else:
+                    result = observe_completion(runtime,trigger,bot,run,args.generation,now)
         elif args.command == "drain-webhook":
             if args.at is not None or not 1 <= args.limit <= 20:
                 raise Rejected("VALIDATION")
