@@ -85,8 +85,12 @@ for viewer,alias in [('human','allowed'),('foreign','not-shared')]:
   assert.equal(Object.hasOwn(log[1],'data'),false);
   assert.deepEqual(await call('events',{run,after:2}),[]);
   await assert.rejects(call('events',{run:'foreign',after:0}),/SCOPE_DENIED/);
-  assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
-  assert.deepEqual(await call('stop',{run}),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
+  const stop = {run,generation:selected.generation,sequence:selected.sequence,storeInstance:selected.storeInstance};
+  await assert.rejects(call('stop',{run}),/SCOPE_DENIED/);
+  await assert.rejects(call('stop',{...stop,sequence:stop.sequence-1}),/STALE_RUN_STOP_TARGET/);
+  assert.equal((await call('snapshot',{run})).state.stopped,false);
+  assert.deepEqual(await call('stop',stop),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
+  await assert.rejects(call('stop',stop),/STALE_RUN_STOP_TARGET/);
   assert.equal((await call('goalStatus',{run})).status,'STOPPED');
   assert.equal((await call('snapshot', {run})).state.stopped, true);
   const bot = await call('botCreate', {objective: 'Chỉ chạy fixture', budget: 1});
@@ -215,6 +219,42 @@ test('health rejects an incompatible bridge even when all configured paths exist
   assert.deepEqual(await routes.get('dreaming.health')({}, {panel:{surface:'panel',contributionId:'slp-control'}}),
     {registered:true,backend:'unavailable'});
   assert.deepEqual(await readdir(data),[]);
+});
+
+test('whole-Run Stop rejects a restored store and requires a new exact preview', async t=>{
+  const data=await realpath(await mkdtemp(join(tmpdir(),'Dreaming SLP dừng Run-')));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ??
+    execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const routes=new Map(), storage=new Map(), ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
+    get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},{python,data,source:process.cwd()});
+  const call=(key,input)=>routes.get('dreaming.'+key)(input,ctx);
+  const create=async objective=>{
+    const run=await call('create',{objective});
+    assert.equal(await call('ackCreate',{run}),true);
+    return run;
+  };
+  const run=await create('Run đang chọn'), other=await create('Run bên cạnh');
+  const target=async run=>{
+    const {storeInstance,sequence,generation} = await call('snapshot',{run});
+    return {run,storeInstance,sequence,generation};
+  };
+  const before = await target(run);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Store, Principal
+Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
+    Principal('fixture-restorer',frozenset({'checkpoint.restore@system'})))
+`,data],{timeout:10000});
+  const refreshed = await target(run);
+  assert.notEqual(refreshed.storeInstance,before.storeInstance);
+  assert.deepEqual({...refreshed,storeInstance:before.storeInstance},before);
+  await assert.rejects(call('stop',before),/STORE_INSTANCE_CHANGED/);
+  assert.equal((await call('snapshot',{run})).state.stopped,false);
+  assert.deepEqual(await call('stop',refreshed),{status:'STOPPED',proof:'NO_NATIVE_LAUNCH'});
+  assert.equal((await call('snapshot',{run:other})).state.stopped,false);
 });
 
 test('Bot creation survives lost acknowledgement and index write failure without duplicate profiles', async t => {
@@ -490,7 +530,9 @@ claim=Effects(Store(Path(sys.argv[1])/'dreaming-slp.sqlite')).claim(
     Principal('adapter',frozenset({'dispatch@'+stream})),stream,kinds=('launch',))
 assert claim and claim.payload['taskId']=='unknown'
 `,data,first],{timeout:10000});
-  assert.equal((await human('stop',{run:first})).status,'STOPPING');
+  const wholeRun = await human('snapshot',{run:first});
+  assert.equal((await human('stop',{run:first,generation:wholeRun.generation,sequence:wholeRun.sequence,
+    storeInstance:wholeRun.storeInstance})).status,'STOPPING');
   assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');
   assert.equal(inspect('supervisor-'+second,second).result.stopStatus,null);
 });
@@ -977,7 +1019,9 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   }
   assert.equal((await call('snapshot',{run:'left'})).stream,'run/left');
   assert.equal((await call('goalStatus',{run:'left'})).run,'left');
-  await call('stop',{run:'blocked'});
+  const beforeStop = await call('snapshot',{run:'blocked'});
+  await call('stop',{run:'blocked',generation:beforeStop.generation,sequence:beforeStop.sequence,
+    storeInstance:beforeStop.storeInstance});
   assert.equal((await query('blocked')).currentSkillBlock,null);
   assert.deepEqual((await call('events',{run:'left',after:3})),[
     {type:'ConfirmNativeBinding',sequence:4,generation:1},

@@ -352,3 +352,11 @@ the local pending draft. An older draft without a store identity also cannot
 be replayed. Conflicting or unreadable records remain unresolved. The staged
 logic is covered by local worker and SQLite restore fixtures; installed GUI
 acceptance remains separate.
+
+Whole-Run Stop is now a distinct confirmation on the selected Run, not a
+one-click action on every Run row. Both the worker preflight and the write
+use the confirmed store identity, Run generation, and event sequence. A stale
+confirmation must be reviewed again; it cannot stop the replacement store or
+a later state of the Run. Pending provider acknowledgement is not shown as
+stopped. The local tests exercise rotated-store readback and a neighboring Run;
+native stop delivery and installed GUI checks are still separate.

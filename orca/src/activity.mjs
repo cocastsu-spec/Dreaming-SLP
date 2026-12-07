@@ -56,6 +56,16 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
   });
 }
 
+export function runStopInput(rendered, current, selectedRun) {
+  // Whole-Run Stop is confirmed against the exact state the owner reviewed.
+  if (!rendered || !current || rendered.runId !== selectedRun || current.runId !== selectedRun ||
+      rendered.status !== 'OPEN' || current.status !== 'OPEN' ||
+      !verifiedInstance(rendered.storeInstance) || rendered.storeInstance !== current.storeInstance ||
+      !Number.isSafeInteger(rendered.generation) || rendered.generation < 1 || rendered.generation !== current.generation ||
+      !Number.isSafeInteger(rendered.sequence) || rendered.sequence < 1 || rendered.sequence !== current.sequence) return null;
+  return {run:selectedRun,generation:rendered.generation,sequence:rendered.sequence,storeInstance:rendered.storeInstance};
+}
+
 export function peerStopInput(row, selection) {
   // The control carries its render-time Run/Task/attempt, never whichever
   // Run happens to be selected later when the click arrives.

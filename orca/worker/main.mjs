@@ -1056,12 +1056,16 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     })),
     orca.panels.handle('dreaming.stop', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).join() !== 'run' || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance' ||
+          !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !(await list()).includes(input.run))
+        throw new Error('SCOPE_DENIED');
       const snapshot = await ownerStoreSnapshot(input.run,{stopPreflight:true},ctx.signal);
-      if (snapshot.state.stopped) return {status: snapshot.state.stopReceipt?.status ?? 'STOPPING',
-        proof:snapshot.state.stopReceipt?.proof};
-      return (await bridge(cfg, input.run, 'OwnerStopRun', {storeInstance:snapshot.storeInstance,key: 'stop-' + snapshot.generation,
-        version: snapshot.sequence, generation: snapshot.generation, payload: {}}, ctx.signal)).data;
+      checkContext(ctx);
+      if (snapshot.storeInstance !== input.storeInstance) throw new Error('STORE_INSTANCE_CHANGED');
+      if (snapshot.generation !== input.generation || snapshot.sequence !== input.sequence ||
+          snapshot.state.stopped || snapshot.state.completed) throw new Error('STALE_RUN_STOP_TARGET');
+      return (await bridge(cfg, input.run, 'OwnerStopRun', {storeInstance:input.storeInstance,key: 'stop-' + input.generation,
+        version: input.sequence, generation: input.generation, payload: {}}, ctx.signal)).data;
     })),
   ];
 }

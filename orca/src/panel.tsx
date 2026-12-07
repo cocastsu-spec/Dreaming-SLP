@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -60,6 +60,7 @@ const leadFocusLabels: Record<string,string> = {
   UNVERIFIED:'Chưa xác nhận được kết quả mở cửa sổ Lead.',
 }
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
+const stopRunDraft = atom<ReturnType<typeof summarizeRun> | null>(null)
 type RunReceipt = {runId: string, storeInstance: string, sequence: number, observedAt: number, tasks: number, accepted: number}
 const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
@@ -205,6 +206,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(stopRunDraft,null)
   set(taskSkillPins,null)
   set(roleView,null)
   set(roleDraft,null)
@@ -238,6 +240,7 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(offlineRun,stale)
 }
 async function selectRun(run: string) {
+  set(stopRunDraft,null)
   set(stopPeerDraft,null)
   set(leadFocusOffer,null)
   set(peerToolsRevision, read(peerToolsRevision) + 1)
@@ -406,7 +409,10 @@ export default function Panel() {
         </Row>
       </Stack> : peerStopInput(row, overview) ?
         <Button disabled={read(busy)} onPress={() => {
-          if (!read(busy) && peerStopInput(row,read(runOverview))) set(stopPeerDraft,row)
+          if (!read(busy) && peerStopInput(row,read(runOverview))) {
+            set(stopRunDraft,null)
+            set(stopPeerDraft,row)
+          }
         }}>Stop Peer</Button> : null}
     </Stack>)}
     <Input label="Mục tiêu Run" value={read(goal)} onChange={v => { if (!read(pendingCreate) && !read(busy)) set(goal, v) }} />
@@ -431,19 +437,11 @@ export default function Panel() {
       })}>{read(pendingCreate) ? 'Xác nhận lại mục tiêu Run' : 'Tạo mục tiêu'}</Button>
       <Button disabled={read(busy)} onPress={() => void act(refresh)}>Tải lại</Button>
     </Row>
-    {read(runs).map(run => <Row key={run} gap="sm">
-      <Button disabled={read(busy)} onPress={() => void act(async () => {
-        await selectRun(run)
-      })}>{run}</Button>
-      <Button disabled={read(busy) || offline?.runId === run} onPress={() => void act(async () => {
-        if (read(offlineRun)?.runId === run) return
-        const reply = await plugin.request('dreaming.stop', {run})
-        if (read(selectedRun) === run) await selectRun(run)
-        set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :
-          reply.status === 'STOPPED' ? 'Đã xác nhận dừng.' : 'Đã ghi yêu cầu dừng; chưa có xác nhận provider.')
-      })}>Stop</Button>
-    </Row>)}
+    {read(runs).map(run => <Button key={run} disabled={read(busy)} onPress={() => void act(async () => {
+      await selectRun(run)
+    })}>{run}</Button>)}
     {renderRunOverview()}
+    {renderRunStop()}
     {renderRoleProfiles()}
     {renderTaskRequest()}
     {renderTimeline()}
@@ -621,6 +619,45 @@ function renderLeadFocus(view: ReturnType<typeof summarizeRun>) {
       if (active()) set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
     })}>Mở cửa sổ Lead</Button> : null}
   </Row>
+}
+
+function renderRunStop() {
+  const shown = read(runOverview)
+  const draft = read(stopRunDraft)
+  if (!shown || !runStopInput(shown,shown,read(selectedRun))) return null
+  if (!draft) return <Button disabled={read(busy)} onPress={() => {
+    if (!read(busy) && runStopInput(shown,read(runOverview),read(selectedRun))) {
+      set(stopPeerDraft,null)
+      set(stopRunDraft,shown)
+    }
+  }}>Dừng toàn bộ Run</Button>
+  return <Stack gap="sm">
+    <Text>Dừng toàn bộ Run {draft.runId}? Run sẽ không nhận thêm điều phối. Đây không phải Stop một Peer.</Text>
+    <Row gap="sm">
+      <Button disabled={read(busy)} onPress={() => void act(async () => {
+        if (read(stopRunDraft) !== draft) return
+        set(stopRunDraft,null)
+        const input = runStopInput(draft,read(runOverview),read(selectedRun))
+        if (!input) {
+          set(status,'Run đã đổi. Chưa gửi lệnh dừng.')
+          return
+        }
+        let reply
+        try { reply = await plugin.request('dreaming.stop',input) }
+        catch (error) {
+          if (!(error instanceof Error) || !['STALE_RUN_STOP_TARGET','STORE_INSTANCE_CHANGED','VERSION_CONFLICT','STALE_GENERATION'].includes(error.message)) throw error
+          await selectRun(input.run)
+          set(status,'Trạng thái Run đã đổi. Chưa xác nhận dừng; chọn lại nếu vẫn cần.')
+          return
+        }
+        if (!['STOPPED','STOPPING'].includes(reply?.status)) throw new Error('UNVERIFIED_STOP')
+        await selectRun(input.run)
+        set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :
+          reply.status === 'STOPPED' ? 'Đã xác nhận dừng toàn bộ Run.' : 'Đã ghi yêu cầu dừng Run; chưa có xác nhận provider.')
+      })}>Xác nhận dừng toàn bộ Run</Button>
+      <Button disabled={read(busy)} onPress={() => set(stopRunDraft,null)}>Hủy</Button>
+    </Row>
+  </Stack>
 }
 
 function renderRunOverview() {

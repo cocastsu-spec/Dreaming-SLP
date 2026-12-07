@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  loadAttemptTimeline, loadFileChanges, loadPeerTools, observeTimelineHead, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const OWN_STORE = '1'.repeat(32);
 
@@ -434,4 +434,14 @@ test('a task draft keyed by database stays private and only emits the Run id on 
   assert.equal(draftFor(drafts,second).goal,'');
   assert.equal(restorePendingDraft(drafts,second,{...payload,run:'B'},'A'),drafts);
   assert.equal(draftFor(restorePendingDraft(drafts,second,payload,'A'),second).pending.run,'A');
+});
+
+test('whole-Run confirmation stays pinned to selected Run, exact state and store', () => {
+  const shown={runId:'run-A',status:'OPEN',generation:3,sequence:10,storeInstance:OWN_STORE};
+  assert.deepEqual(runStopInput(shown,shown,'run-A'),{run:'run-A',generation:3,sequence:10,storeInstance:OWN_STORE});
+  assert.equal(runStopInput(shown,shown,'run-B'),null);
+  for (const change of [{generation:4}, {sequence:11}, {storeInstance:'a'.repeat(32)}, {status:'STOP_FENCED'},
+    {status:'COMPLETED'}, {runId:'run-B'}]) {
+    assert.equal(runStopInput(shown,{...shown,...change},'run-A'),null);
+  }
 });
