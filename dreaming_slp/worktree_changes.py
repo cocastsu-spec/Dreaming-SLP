@@ -1,5 +1,6 @@
 """In-process projection of one authorized task's private Git filenames."""
 import json
+import re
 
 from .kernel import identifier
 from .runbox import RunboxError
@@ -49,3 +50,33 @@ def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False, exp
         raise Rejected("STALE_WORKTREE_READ")
     return {**result, "run":run_id,"taskId":task_id,"generation":generation,
             "sequence":sequence,"attempt":attempt,"storeInstance":instance}
+
+
+def capture_task_snapshot(store, owner, run_id, task_id, runbox, *, selection):
+    """Private in-process capture; never expose file bytes through panel or stdio.
+
+    The trusted host chooses the Runbox and may retain the manifest privately.
+    A restore creates a new allocation; it grants no Run or Task ownership.
+    """
+    stream = "run/" + identifier(run_id)
+    task_id = identifier(task_id)
+    store._authorize(owner,"WorktreeSnapshot",stream)
+    if (not isinstance(selection,dict) or set(selection) != {"generation","sequence","attempt","storeInstance"}
+            or not isinstance(selection["storeInstance"],str)
+            or not re.fullmatch(r"[a-f0-9]{32}",selection["storeInstance"])
+            or any(type(selection[key]) is not int or not 1 <= selection[key] <= 2**53-1
+                   for key in ("generation","sequence","attempt"))):
+        raise Rejected("VALIDATION")
+    before = _read_assignment(store,owner,stream,task_id)
+    generation, sequence, attempt, ref, instance = before
+    if selection["storeInstance"] != instance:
+        raise Rejected("STORE_INSTANCE_CHANGED")
+    if (generation,sequence,attempt) != (selection["generation"],selection["sequence"],selection["attempt"]):
+        raise Rejected("STALE_WORKTREE_READ")
+    try:
+        manifest = runbox.snapshot(ref)
+    except RunboxError:
+        raise Rejected("WORKTREE_SNAPSHOT_UNAVAILABLE") from None
+    if _read_assignment(store,owner,stream,task_id) != before:
+        raise Rejected("STALE_WORKTREE_READ")
+    return manifest
