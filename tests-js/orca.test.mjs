@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -677,9 +677,12 @@ repo.mkdir()
 def git(*args):
     return subprocess.check_output(['git','-C',str(repo),*args],text=True).strip()
 git('init','-q')
+hooks=data/'fixture-no-hooks'
+hooks.mkdir()
+git('config','--local','core.hooksPath',hooks.as_posix())
 (repo/'tracked').touch()
 git('add','tracked')
-git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','base')
+git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','base')
 base=git('rev-parse','HEAD')
 box=Runbox(repo,data/'allocations')
 kernel=Kernel(Store(data/'dreaming-slp.sqlite'))
@@ -819,8 +822,51 @@ Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
   await assert.rejects(read(good,context,'worktreeRetention'),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(loadFileChanges({active:()=>true,observe:()=>lastObserved,
     confirm:()=>({...scope,storeInstance:restored.storeInstance})}),/STALE_WORKTREE_READ/);
-  const refreshed=await read({...good,storeInstance:restored.storeInstance});
+  const leftTarget = {...good,storeInstance:restored.storeInstance};
+  const refreshed=await read(leftTarget);
   assert.deepEqual(refreshed.pending,lastObserved.pending);
+
+  // Rehearse two conversations sharing a repo, with the same Task label.
+  // The application sees only filenames/status; Git and file contents are
+  // independently checked in the disposable worktrees.
+  const middleTarget = {...leftTarget,run:'middle'};
+  const firstWork = join(root,'first','work'), thirdWork=join(root,'third','work');
+  const git = (cwd,...args) => execFileSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:25000});
+  await writeFile(join(repo,'tracked'),'dirty base');
+  await writeFile(join(firstWork,'tracked'),'edit left');
+  await writeFile(join(thirdWork,'tracked'),'edit middle');
+  await rm(join(thirdWork,'third-private'));
+  await writeFile(join(thirdWork,'ghi-chú-B.md'),'fixture B');
+  const baseBefore=git(repo,'status','--porcelain=v1','-z');
+  const rightBefore=git(join(root,'second','work'),'status','--porcelain=v1','-z');
+  const middleBefore=git(thirdWork,'status','--porcelain=v1','-z');
+  const firstBefore=git(firstWork,'status','--porcelain=v1','-z');
+  assert.equal(firstBefore,' M tracked\0?? tệp-mới.md\0');
+  assert.equal(middleBefore,' M tracked\0?? ghi-chú-B.md\0');
+
+  await visit(leftTarget);
+  assert.deepEqual(displayed.pending.map(item=>item.path),['tracked','tệp-mới.md']);
+  await visit(middleTarget);
+  assert.deepEqual(displayed.pending.map(item=>item.path),['tracked','ghi-chú-B.md']);
+  await visit(leftTarget);
+  assert.deepEqual(displayed.pending.map(item=>item.path),['tracked','tệp-mới.md']);
+  git(firstWork,'add','--','tracked','tệp-mới.md');
+  git(firstWork,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false',
+      'commit','--quiet','-m','Left fixture only');
+  await visit(leftTarget);
+  assert.deepEqual(displayed.pending,[]);
+  assert.deepEqual(Object.fromEntries(displayed.committed.map(({path,status})=>[path,status])),
+    {tracked:'M','tệp-mới.md':'A'});
+  await visit(middleTarget);
+  assert.deepEqual(displayed.committed,[]);
+  assert.deepEqual(displayed.pending.map(item=>item.path),['tracked','ghi-chú-B.md']);
+  assert.equal(git(thirdWork,'status','--porcelain=v1','-z'),middleBefore);
+  assert.equal(git(join(root,'second','work'),'status','--porcelain=v1','-z'),rightBefore);
+  assert.equal(git(repo,'status','--porcelain=v1','-z'),baseBefore);
+  assert.equal(await readFile(join(repo,'tracked'),'utf8'),'dirty base');
+  assert.equal(await readFile(join(thirdWork,'tracked'),'utf8'),'edit middle');
+  assert.ok(!JSON.stringify(displayed).includes('edit middle'));
+  await assert.rejects(read({...leftTarget,run:'right'}),/SCOPE_DENIED/);
 });
 
 test('Bot memory routes honor fixed host source grants and recheck open', async t => {

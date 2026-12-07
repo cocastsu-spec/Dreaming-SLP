@@ -160,6 +160,16 @@ For the File Changes portion of M05-T01, prepare a disposable Git repository and
 
 On each Task, press `Xem file thay đổi`. Compare only that Task's list against independently captured Git base-to-HEAD and working-tree status for its registered worktree. As a control, edit the committed file back to its allocated base bytes without committing again. The path should appear in both lists even though its current bytes match the base. Advance the default branch in the disposable repository independently; it must not change either Run's allocated base. Select the other Run and verify no first-Run filenames or prior list remain. An unauthorized neighboring Run must not expose filenames even if it has the same Task ID. Keep synthetic filenames in screenshots and report only sanitized receipts. To close M05-T01 also verify genuinely overlapping host execution, each Run's cwd, temp/data directory, live port and exit, and that the base checkout's dirty state stayed unchanged. The portable test obtains distinct loopback ports from the OS; it does not verify a host port allocator or certify this installed flow.
 
+Before native collection, the fixture command
+`node --test --test-name-pattern="opt-in Orca worker reads only" tests-js/orca.test.mjs`
+rehearses A → B → A with the worker, using two different edits to the same
+tracked path and distinct Vietnamese filenames. It commits A, checks that B
+stays dirty, and includes a third Run whose worktree is denied. Record this as
+worker evidence only. For the installed result, repeat the same sequence in
+the rendered panel and keep the candidate hash, Orca version, selected Run/Task,
+and independent Git status for each step. An upstream [source-build renderer journey](https://github.com/stablyai/orca/blob/v1.4.290/tests/e2e/golden-journeys/golden-source-control-open-diff.spec.ts)
+is a separate rehearsal, not the installed candidate.
+
 For M05-T04, include a tracked script whose executable bit is recorded in the
 base Git tree. A Windows capture must carry that bit from the Git index rather
 than from filesystem metadata. For a Linux snapshot containing a new executable
