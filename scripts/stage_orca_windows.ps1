@@ -122,8 +122,15 @@ function Confirm-Manifest([string]$Root) {
             throw 'Required Orca entry point not covered by package inventory.'
         }
     }
+    $settings = @($manifest.contributes.settings)
+    if ($settings.Count -ne 1 -or @($settings[0].Keys).Count -ne 5 -or
+        $settings[0].key -cne 'runtimePython' -or $settings[0].type -cne 'string' -or
+        $settings[0].title -cne 'Local Python executable' -or $settings[0].default -cne '' -or
+        $settings[0].maxLength -ne 4096) {
+        throw 'Unexpected runtime setting declaration.'
+    }
     $capabilities = @($manifest.capabilities | ForEach-Object { $_.kind } | Sort-Object)
-    if (($capabilities -join ',') -cne 'storage:own,workspace:read') {
+    if (($capabilities -join ',') -cne 'settings:own,storage:own,workspace:read') {
         throw 'Orca manifest privileges changed; require independent review.'
     }
     return @{

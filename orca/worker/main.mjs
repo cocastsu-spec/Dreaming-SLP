@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { stat } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { focusLeadPane } from './lead-focus.mjs';
 import { launchLeadOnce } from './lead-launch-adapter.mjs';
@@ -1172,17 +1173,40 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
   ];
 }
 
+const DATA_DIRECTORY = 'dreaming-slp-runtime-v1';
+function localPath(value) {
+  return typeof value === 'string' && value.length <= 4096 && !value.includes('\0') &&
+    isAbsolute(value) && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(value));
+}
+
+async function profileRuntime(orca) {
+  try {
+    // Only the host's profile path is inherited. The executable is explicitly
+    // configured by the local owner through Orca; UI requests cannot select it.
+    const profile = process.env.ORCA_USER_DATA_PATH;
+    if (!localPath(profile)) return {};
+    const python = await orca.settings.get('runtimePython');
+    if (!localPath(python) ||
+        !/^python(?:3(?:\.[0-9]{1,3})?t?)?(?:\.exe)?$/i.test(basename(python))) return {};
+    const source = fileURLToPath(new URL('../runtime/', import.meta.url));
+    const root = await realpath(profile);
+    if (relative(profile, root) || !(await lstat(root)).isDirectory()) return {};
+    const [interpreter, bridge] = await Promise.all([
+      stat(python), lstat(resolve(source, 'dreaming_slp', 'bridge.py')),
+    ]);
+    if (!interpreter.isFile() || !bridge.isFile()) return {};
+    const data = resolve(root, DATA_DIRECTORY);
+    try { await mkdir(data, {mode:0o700}); }
+    catch (error) { if (error.code !== 'EEXIST') return {}; }
+    if (relative(root, await realpath(profile)) || relative(data, await realpath(data)) ||
+        !(await lstat(data)).isDirectory()) return {};
+    return Object.freeze({python, source, data});
+  } catch { return {}; }
+}
+
 let handles = [];
-export default function activate(orca) {
-  handles = register(orca, {python: process.env.DREAMING_SLP_PYTHON,
-    source: process.env.DREAMING_SLP_SOURCE, data: process.env.DREAMING_SLP_DATA, codex: process.env.DREAMING_SLP_CODEX,
-    runboxRepo: process.env.DREAMING_SLP_RUNBOX_REPO, runboxRoot: process.env.DREAMING_SLP_RUNBOX_ROOT,
-    botMemorySources: process.env.DREAMING_SLP_BOT_MEMORY_SOURCES,
-    botMemoryManage: process.env.DREAMING_SLP_BOT_MEMORY_MANAGE,
-    botMemoryCorrectionSource: process.env.DREAMING_SLP_BOT_MEMORY_CORRECTION_SOURCE,
-    skillScopes: process.env.DREAMING_SLP_SKILL_SCOPES,
-    quotaPolicyFile: process.env.DREAMING_SLP_QUOTA_POLICY_FILE,
-    expectedCodexVersion: process.env.DREAMING_SLP_CODEX_VERSION});
+export default async function activate(orca) {
+  handles = register(orca, await profileRuntime(orca));
 }
 export function deactivate() {
   for (const handle of handles.splice(0)) handle.dispose();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,4 +63,62 @@ test('staged worker and bridge round-trip on a fresh Unicode package and reopen 
   assert.equal(roleRead('LeadRequests','supervisor-'+run,{requestId}).error,'SCOPE_DENIED');
   assert.deepEqual(await readdir(config.data),['dreaming-slp.sqlite']);
   await assert.rejects(reopened('snapshot',{run:'not-this-run'}),/SCOPE_DENIED/);
+});
+
+test('native activation uses only the configured Python and the active profile, with packaged source', async t => {
+  const root = await mkdtemp(join(tmpdir(),'Dreaming SLP profile fixture-'));
+  const keys = ['ORCA_USER_DATA_PATH','DREAMING_SLP_PYTHON','DREAMING_SLP_SOURCE','DREAMING_SLP_DATA'];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  t.after(async()=>{
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key]=previous[key];
+    }
+    await rm(root,{recursive:true,force:true,maxRetries:4});
+  });
+  const plugin=join(root,'Gói thử');
+  const fixture=join(root,'fixture');
+  const profile=join(root,'profile');
+  const neighbor=join(root,'neighbor');
+  await Promise.all([fixture,profile,neighbor].map(p=>mkdir(p)));
+  const python=process.env.TEST_PYTHON ?? execFileSync('python',
+    ['-X','utf8','-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
+  const stageScript=fileURLToPath(new URL('../scripts/stage_orca.py',import.meta.url));
+  const stage=JSON.parse(execFileSync(python,['-X','utf8',stageScript,'--dest',plugin,'--data',
+    fixture,'--python',python],{cwd:root,encoding:'utf8',timeout:15000}));
+  const {default:activate,deactivate}=await import(pathToFileURL(join(stage.plugin,'worker','main.mjs')).href);
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const routes=new Map(), readKeys=[], storage=new Map();
+  let configuredPython='';
+  const host={
+    panels:{handle:(name,handler)=>{routes.set(name,handler); return {dispose:()=>routes.delete(name)};}},
+    settings:{get:key=>{readKeys.push(key); return configuredPython;}},
+    storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)},
+  };
+  const call=(name,input={})=>routes.get('dreaming.'+name)(input,ctx);
+  process.env.ORCA_USER_DATA_PATH=profile;
+  process.env.DREAMING_SLP_PYTHON=python;
+  process.env.DREAMING_SLP_SOURCE=neighbor;
+  process.env.DREAMING_SLP_DATA=neighbor;
+  await activate(host);
+  assert.equal((await call('health')).backend,'unconfigured');
+  assert.deepEqual(await readdir(profile),[]);
+  deactivate();
+  configuredPython=python;
+  await activate(host);
+  assert.equal((await call('health')).backend,'protocol-ready');
+  const data=join(profile,'dreaming-slp-runtime-v1');
+  assert.deepEqual(await readdir(data),[]);
+  assert.ok(await call('create',{objective:'Profile-bound fixture'}));
+  assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
+  assert.deepEqual(await readdir(neighbor),[]);
+  assert.ok(readKeys.every(key=>key==='runtimePython'));
+  assert.equal(readKeys.length,2);
+  deactivate();
+  await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
+  process.env.ORCA_USER_DATA_PATH=fixture;
+  await activate(host);
+  assert.equal((await call('health')).backend,'unconfigured');
+  assert.deepEqual(await readdir(neighbor),[]);
+  deactivate();
 });

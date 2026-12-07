@@ -167,9 +167,11 @@ def _manifest(raw):
     if manifest["contributes"] != {"panels": [{
         "id": "slp-control", "title": "Dreaming-SLP", "icon": "layers",
         "entry": "src/panel.tsx", "ui": "components",
+    }], "settings": [{
+        "key":"runtimePython", "title":"Local Python executable", "type":"string", "default":"", "maxLength":4096,
     }]}:
         _fail("MANIFEST_PANEL_MISMATCH")
-    if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}]:
+    if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]:
         _fail("MANIFEST_CAPABILITIES_MISMATCH")
     if (not isinstance(manifest["version"], str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9a-zA-Z.-]{1,40})?", manifest["version"])
             or not isinstance(manifest["engines"], dict) or set(manifest["engines"]) != {"orca"}

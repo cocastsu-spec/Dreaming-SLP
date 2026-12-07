@@ -8,6 +8,7 @@
   "execution": "trusted-worker",
   "main": "worker/main.mjs",
   "pluginApi": 1,
-  "contributes": {"panels": [{"id": "slp-control", "title": "Dreaming-SLP", "icon": "layers", "entry": "src/panel.tsx", "ui": "components"}]},
-  "capabilities": [{"kind": "workspace:read"}, {"kind": "storage:own"}]
+  "contributes": {"panels": [{"id": "slp-control", "title": "Dreaming-SLP", "icon": "layers", "entry": "src/panel.tsx", "ui": "components"}],
+    "settings": [{"key": "runtimePython", "title": "Local Python executable", "type": "string", "default": "", "maxLength": 4096}] },
+  "capabilities": [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]
 }
