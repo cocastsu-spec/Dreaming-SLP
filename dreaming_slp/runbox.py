@@ -30,9 +30,9 @@ def _git_env():
     return {key:value for key,value in os.environ.items() if not key.upper().startswith("GIT_")}
 
 
-def _git(cwd, *args):
+def _git(cwd, *args, timeout=45):
     done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=45, check=False, env=_git_env())
+                          encoding="utf-8", errors="replace", timeout=timeout, check=False, env=_git_env())
     if done.returncode:
         raise RunboxError(f"git {args[0]} failed (exit {done.returncode})")
     return done.stdout.strip()
@@ -148,6 +148,36 @@ def _reject_known_secret_paths(paths):
             or private_dirs.intersection(parts[:-1])
             or tuple(parts[-2:]) in {(".codex","auth.json"), (".docker","config.json"), ("gh","hosts.yml")}):
             raise RunboxError("SNAPSHOT_CREDENTIAL_PATH")
+
+
+ISOLATION_CHOICES = frozenset({"worktree","process","wsl2","container","vm","remote"})
+
+
+def inspect_host(repo, root, tier):
+    """Read configuration and Git layout only: no allocation, workload, or capacity claim."""
+    if not isinstance(tier,str) or tier not in ISOLATION_CHOICES:
+        raise RunboxError("INVALID_ISOLATION_TIER")
+    base = {"backend":"worktree","requestedTier":tier,"processIsolation":False}
+    if tier not in Runbox.tiers:
+        return {**base,"status":"TIER_UNSUPPORTED"}
+    if repo is None and root is None:
+        return {**base,"status":"NOT_CONFIGURED"}
+    try:
+        for path in (repo,root):
+            if (path is None or not path.is_absolute() or not path.is_dir() or path.resolve()!=path or
+                    getattr(path.lstat(),"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return {**base,"status":"HOST_PATHS_UNVERIFIED"}
+        if root.is_relative_to(repo) or repo.is_relative_to(root):
+            return {**base,"status":"HOST_PATHS_UNVERIFIED"}
+        observed = Path(_git(repo,"rev-parse","--show-toplevel",timeout=5))
+        if not observed.is_absolute() or observed.resolve(strict=True)!=repo:
+            return {**base,"status":"GIT_UNVERIFIED"}
+        head = _git(repo,"rev-parse","--verify","HEAD^{commit}",timeout=5)
+        if not _COMMIT.fullmatch(head):
+            return {**base,"status":"GIT_UNVERIFIED"}
+    except (RunboxError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        return {**base,"status":"GIT_UNVERIFIED"}
+    return {**base,"status":"WORKTREE_LAYOUT_VERIFIED"}
 
 
 class Runbox:

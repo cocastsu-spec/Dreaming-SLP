@@ -78,7 +78,7 @@ def _orca_launch(store, principal, run, operation, body):
     return registry.launch_ack(principal, intent)
 
 
-def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None):
+def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None, runbox_paths=(None,None)):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -250,6 +250,24 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             return NativeRegistry(store).supervisor_activity(
                 principal, actor, run_id, body["taskId"], observe)
         return Kernel(store).supervisor_overview(principal,run_id,body)
+    if action == "OwnerRunboxPreflight":
+        from .runbox import inspect_host, RunboxError
+        expected = body.get("storeInstance")
+        if (set(body)!={"tier","storeInstance"} or not isinstance(expected,str) or
+                not re.fullmatch(r"[a-f0-9]{32}",expected)):
+            raise Rejected("VALIDATION")
+        before = store.snapshot(principal,stream,include_instance=True,owner_only=True)
+        if before["storeInstance"]!=expected:
+            raise Rejected("STORE_INSTANCE_CHANGED")
+        try:
+            result = inspect_host(*runbox_paths,body["tier"])
+        except RunboxError as exc:
+            raise Rejected(str(exc)) from None
+        after = store.snapshot(principal,stream,include_instance=True,owner_only=True)
+        fields = ("storeInstance","generation","sequence")
+        if any(before[field]!=after[field] for field in fields):
+            raise Rejected("STALE_RUNBOX_PREFLIGHT")
+        return {**result,"run":run_id,**{field:after[field] for field in fields}}
     if action in WORKTREE_READS:
         if (set(body) not in ({"taskId"},{"taskId","storeInstance"}) or
                 ("storeInstance" in body and (not isinstance(body["storeInstance"],str) or
@@ -389,7 +407,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | {
-            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins",*PROFILE_OPERATIONS}
+            "BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -401,7 +419,7 @@ def main():
         store = Store(args.data / "dreaming-slp.sqlite", initialize=not existing_read)
         try:
             result = dispatch(store, actor, request, runbox_host=runbox_host, model_catalog_host=catalog, memory_correction_source=args.memory_correction_source,
-                              skill_scope_host=args.skill_scope)
+                              skill_scope_host=args.skill_scope,runbox_paths=(args.runbox_repo,args.runbox_root))
         except sqlite3.Error:
             if not existing_read:
                 raise

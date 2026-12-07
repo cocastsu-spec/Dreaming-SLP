@@ -636,6 +636,25 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   };
   const read=wire({runboxRepo:repo,runboxRoot:root});
   const initial=await read({run:'left'},context,'snapshot');
+  const initialScope={run:'left',storeInstance:initial.storeInstance,tier:'worktree'};
+  const preflight=(probe=initialScope,wireRead=read)=>wireRead(probe,context,'runboxPreflight');
+  assert.deepEqual(await preflight(),{run:'left',storeInstance:initial.storeInstance,requestedTier:'worktree',
+    backend:'worktree',processIsolation:false,status:'WORKTREE_LAYOUT_VERIFIED',generation:1,sequence:3});
+  for (const tier of ['process','wsl2','container','vm','remote']) {
+    const result=await preflight({...initialScope,tier});
+    assert.equal(result.status,'TIER_UNSUPPORTED');
+    assert.equal(result.requestedTier,tier);
+    assert.equal(result.processIsolation,false);
+  }
+  assert.equal((await preflight(initialScope,wire({}))).status,'NOT_CONFIGURED');
+  const missingRoot=join(data,'no-allocation-here');
+  assert.equal((await preflight(initialScope,wire({runboxRepo:repo,runboxRoot:missingRoot}))).status,'HOST_PATHS_UNVERIFIED');
+  assert.ok(!(await readdir(data)).includes('no-allocation-here'));
+  assert.equal((await preflight(initialScope,wire({runboxRepo:root,runboxRoot:repo}))).status,'GIT_UNVERIFIED');
+  await assert.rejects(preflight({...initialScope,run:'right'}),/SCOPE_DENIED/);
+  await assert.rejects(preflight({...initialScope,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(preflight({...initialScope,repo}),/SCOPE_DENIED/);
+  assert.deepEqual((await readdir(root)).sort(),['first','second','third']);
   const good={run:'left',taskId:'same',storeInstance:initial.storeInstance};
   await assert.rejects(wire({})(good),/WORKTREE_HOST_UNCONFIGURED/);
   const row=await read(good);

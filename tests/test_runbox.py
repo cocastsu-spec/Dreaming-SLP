@@ -38,6 +38,19 @@ class RunboxTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True).strip()
 
+    def test_isolation_preflight_never_runs_git_or_allocates_for_unsupported_tier(self):
+        root = self.box.root / "not-created"
+        before = self.git("worktree", "list", "--porcelain")
+        with patch("dreaming_slp.runbox.subprocess.run", side_effect=AssertionError("no Git or workload")):
+            for tier in ("process","wsl2","container","vm","remote"):
+                with self.subTest(tier=tier):
+                    self.assertEqual(runbox.inspect_host(self.box.repo,root,tier),
+                        {"backend":"worktree","requestedTier":tier,"processIsolation":False,"status":"TIER_UNSUPPORTED"})
+            with self.assertRaisesRegex(RunboxError, "^INVALID_ISOLATION_TIER$"):
+                runbox.inspect_host(self.box.repo,root,["worktree"])
+        self.assertFalse(root.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain"),before)
+
     def test_allocations_reject_device_keys_without_touching_git_or_files(self):
         before = self.git("worktree", "list", "--porcelain")
         with patch("dreaming_slp.runbox._git", side_effect=AssertionError("must not query Git")):

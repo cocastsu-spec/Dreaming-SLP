@@ -368,3 +368,11 @@ receipt and exact owner/goal/role fields: it can index a surviving Run, or drop
 an absent draft without creating anything. The local restore fixture verifies
 both outcomes, an unbound older draft and a conflict. It is not installed Orca
 evidence.
+
+The selected Run's Runbox panel can now check the requested isolation tier. The
+current backend supports only worktrees; process, WSL2, container, VM and
+remote requests are rejected without silently downgrading. The supported
+check only observes the host-configured separate directories, Git repo root
+and existing HEAD. A verified layout is not a sandbox, free-capacity claim,
+allocation or workload test. Paths never leave the host, and readback uses the
+owner, store identity and current Run sequence.

@@ -90,6 +90,17 @@ const revokeToolDraft = atom<{view:PeerToolView,server:string,name:string,revisi
 const toolStates: Record<string,string> = {REVOKED:'Đã thu hồi', EXPIRED:'Đã hết hạn',
   SCHEMA_CHANGED:'Schema đã đổi', SERVER_DISABLED:'Server đã tắt',
   INVOKE_GRANTED:'Đã cấp quyền gọi', DISCOVERY_ONLY:'Chỉ được tìm'}
+const runboxTierLabels = {worktree:'Worktree',process:'Tiến trình',wsl2:'WSL2',container:'Container',vm:'Máy ảo',remote:'Host từ xa'} as const
+type RunboxTier = keyof typeof runboxTierLabels
+const runboxPreflight = atom<{run:string,storeInstance:string,generation:number,sequence:number,
+  requestedTier:RunboxTier, status:string} | null>(null)
+const runboxPreflightText: Record<string,string> = {
+  NOT_CONFIGURED:'Host chưa cấu hình đường dẫn repo và thư mục Runbox.',
+  HOST_PATHS_UNVERIFIED:'Đường dẫn host không hợp lệ hoặc không tách riêng.',
+  GIT_UNVERIFIED:'Chưa xác minh được repo và commit hiện tại.',
+  WORKTREE_LAYOUT_VERIFIED:'Đã kiểm tra repo, commit và đường dẫn riêng của Runbox.',
+  TIER_UNSUPPORTED:'Backend này không hỗ trợ mức cô lập đã chọn; không tự hạ xuống worktree.',
+}
 const worktreePage = atom(0)
 const worktreeViewRevision = atom(0)
 type SkillPinView = {run:string,taskId:string,attempt:number,generation:number,sequence:number,storeInstance:string,
@@ -206,6 +217,7 @@ async function act(action: () => Promise<void>) {
   finally { set(busy, false) }
 }
 function clearRunSelection() {
+  set(runboxPreflight,null)
   set(stopRunDraft,null)
   set(taskSkillPins,null)
   set(roleView,null)
@@ -673,6 +685,28 @@ function renderRunStop() {
   </Stack>
 }
 
+function renderRunboxPreflight(view: ReturnType<typeof summarizeRun>) {
+  const report = read(runboxPreflight)
+  const current = report?.run === view.runId && report?.storeInstance === view.storeInstance &&
+    report?.generation === view.generation && report?.sequence === view.sequence
+  return <Stack gap="sm">
+    <Heading>Runbox của Run đang chọn</Heading>
+    <Text>Kiểm tra backend theo mức cô lập yêu cầu. Worktree chỉ tách thư mục mã, không phải sandbox.</Text>
+    {(Object.keys(runboxTierLabels) as RunboxTier[]).map(tier => <Button key={tier} disabled={read(busy) || !view.storeInstance}
+      onPress={() => void act(async () => {
+        if (read(runOverview) !== view || read(selectedRun) !== view.runId || !view.storeInstance) return
+        set(runboxPreflight,null)
+        const next = await plugin.request('dreaming.runboxPreflight',{run:view.runId,storeInstance:view.storeInstance,tier})
+        if (read(runOverview) !== view || read(selectedRun) !== view.runId) return
+        if (next?.run !== view.runId || next.storeInstance !== view.storeInstance || next.requestedTier !== tier ||
+            next.generation !== view.generation || next.sequence !== view.sequence || next.processIsolation !== false ||
+            !Object.hasOwn(runboxPreflightText,next.status)) throw new Error('UNVERIFIED_RUNBOX_PREFLIGHT')
+        set(runboxPreflight,next)
+      })}>Kiểm tra {runboxTierLabels[tier]}</Button>)}
+    {current && report ? <Text>{runboxTierLabels[report.requestedTier]}: {runboxPreflightText[report.status]} Chưa cấp phát hay chạy thử workload.</Text> : null}
+  </Stack>
+}
+
 function renderRunOverview() {
   const view = read(runOverview)
   if (!view || view.runId !== read(selectedRun)) return null
@@ -681,6 +715,7 @@ function renderRunOverview() {
     <Text>Lead: {view.lead} · Supervisor: {view.supervisor}</Text>
     <Text>Phân vai đã ghi nhận. Chưa xác minh phiên provider.</Text>
     {renderLeadFocus(view)}
+    {renderRunboxPreflight(view)}
     <Heading>Đồ thị Task</Heading>
     <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
     {renderGoalStatus(view.runId)}

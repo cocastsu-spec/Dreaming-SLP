@@ -15,6 +15,7 @@ const CREATE_KEY = 'portable.run-create.v1';
 const BOTS_KEY = 'portable.bots.v1';
 const BOT_CREATE_KEY = 'portable.bot-create.v1';
 const ACTIVITY_PREF_KEY = 'portable.activity-filter.v1';
+const RUNBOX_TIERS = new Set(['worktree','process','wsl2','container','vm','remote']);
 const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
 const LIMIT = 1024 * 1024;
 const MIGRATION_COUNTS = ['fenced','legacyUnattributed','logical','native','pendingUnconfirmed',
@@ -63,7 +64,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
     'BotMemorySearch':'bot.read', 'BotMemoryOpen':'bot.read', 'BotMemoryCompare':'bot.read', 'BotMemoryCorrect':'bot.read', 'BotMemoryDelete':'bot.read',
     'BotPause': 'bot.manage', 'BotSetBudget': 'bot.budget', 'BotScheduleSetEnabled': 'bot.manage', 'BotSchedulePreview':'bot.manage',
-    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention',
+    'BotScheduleSave':'bot.manage', 'QuotaOverview':'quota.read', 'WorktreeChanges':'WorktreeChanges','WorktreeRetention':'WorktreeRetention','OwnerRunboxPreflight':'read',
     'McpPeerTools':'mcp.inspect_assignment', 'McpRevokePeerTool':'mcp.revoke_assignment',
     'ReadRoleProfiles':'role_profile.read','SaveRoleProfile':'role_profile.write',
     'InspectTaskSkillPins':'skill.inspect_task'};
@@ -96,6 +97,11 @@ export async function bridge(cfg, run, operation, body, signal) {
       throw new Error('WORKTREE_HOST_UNCONFIGURED');
     }
     args.push('--runbox-repo',cfg.runboxRepo,'--runbox-root',cfg.runboxRoot);
+  }
+  if (operation === 'OwnerRunboxPreflight') {
+    for (const [flag,path] of [['--runbox-repo',cfg.runboxRepo],['--runbox-root',cfg.runboxRoot]]) {
+      if (typeof path === 'string' && path) args.push(flag,path);
+    }
   }
   if (operation === 'InspectTaskSkillPins') {
     const raw = cfg.skillScopes;
@@ -757,6 +763,24 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
           (operations !== null && (!Array.isArray(operations) || operations.length > 3 ||
            operations.some(value => !['launch','revise','stop-peer'].includes(value)) ||
            new Set(operations).size !== operations.length))) throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
+    orca.panels.handle('dreaming.runboxPreflight', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,tier' ||
+          !validStoreInstance(input.storeInstance) || !RUNBOX_TIERS.has(input.tier) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const result = await bridge(cfg,input.run,'OwnerRunboxPreflight',
+        {storeInstance:input.storeInstance,tier:input.tier},ctx.signal);
+      checkContext(ctx);
+      const worktree = ['NOT_CONFIGURED','HOST_PATHS_UNVERIFIED','GIT_UNVERIFIED','WORKTREE_LAYOUT_VERIFIED'];
+      if (!result || Object.keys(result).sort().join() !==
+            'backend,generation,processIsolation,requestedTier,run,sequence,status,storeInstance' ||
+          result.run !== input.run || result.storeInstance !== input.storeInstance ||
+          result.requestedTier !== input.tier || result.backend !== 'worktree' || result.processIsolation !== false ||
+          !(input.tier === 'worktree' ? worktree : ['TIER_UNSUPPORTED']).includes(result.status) ||
+          ![result.generation,result.sequence].every(value=>Number.isSafeInteger(value) && value>0))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
     orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
