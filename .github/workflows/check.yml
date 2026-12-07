@@ -87,6 +87,8 @@ jobs:
               $receipt.failurePhase -cne 'orcaOfflineValidate' -or $receipt.cleanOrcaInstall -cne 'NOT_RUN') {
             throw 'An unpinned Orca CLI was not rejected before staging.'
           }
+          # The validator's nonzero exit is the asserted result, not a job failure.
+          exit 0
 
       - name: Reject an absolute Orca path without a pinned digest
         if: runner.os == 'Windows'
@@ -102,6 +104,8 @@ jobs:
               $receipt.cleanOrcaInstall -cne 'NOT_RUN') {
             throw 'An explicit path without a digest did not fail before staging.'
           }
+          # The validator's nonzero exit is the asserted result, not a job failure.
+          exit 0
 
       - name: Reject a wrong Windows Orca executable digest before execution
         if: runner.os == 'Windows'
@@ -118,6 +122,8 @@ jobs:
               $receipt.cleanOrcaInstall -cne 'NOT_RUN' -or $receipt.stageCleanup -cne 'REMOVED') {
             throw 'The offline check did not prove pre-execution digest rejection.'
           }
+          # The validator's nonzero exit is the asserted result, not a job failure.
+          exit 0
 
       - name: Export sanitized fixture observations
         shell: bash
