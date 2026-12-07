@@ -1,6 +1,6 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, loadAttemptTimeline, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
-import { atom, Button, Heading, Input, plugin, read, Row, set, Stack, Text } from 'orca'
+import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Stack, Text } from 'orca'
 
 const goal = atom('')
 const pendingCreate = atom<{run: string, objective: string,recovery:'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
@@ -27,6 +27,11 @@ type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: nu
 const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
+const pythonSetup = atom<'hidden' | 'first-run' | 'restart-needed'>('hidden')
+const pythonDraft = atom('')
+const validPythonPath = (path: string) => path.length <= 4096 && path === path.trim() &&
+  !/[\u0000-\u001f\u007f]/.test(path) && /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) &&
+  /(?:^|[\\/])python(?:3(?:\.[0-9]{1,3})?t?)?(?:\.exe)?$/i.test(path)
 const busy = atom(false)
 const orcaHostMethods = {workspaceList:'Danh sách workspace', agentList:'Danh sách agent',
   agentLaunch:'Khởi chạy agent', terminalFocus:'Chuyển đến terminal', workspaceContext:'Đọc workspace đang mở'} as const
@@ -359,6 +364,14 @@ async function refresh() {
   const backend = result.backend === 'protocol-ready' ? 'Bridge đã phản hồi đúng giao thức.'
     : result.backend === 'unconfigured' ? 'Bridge chưa được cấu hình.' : 'Bridge không phản hồi đúng giao thức.'
   set(status, backend + ' Chưa xác minh runtime provider.')
+  if (result.backend === 'unconfigured') {
+    // Read only whether a choice exists; never put an existing path in the panel.
+    const current = await settings.get('runtimePython').catch(() => null)
+    set(pythonSetup, current === '' ? 'first-run' : current ? 'restart-needed' : 'hidden')
+  } else {
+    set(pythonSetup,'hidden')
+    set(pythonDraft,'')
+  }
   let available: string[]
   try {
     available = await plugin.request('dreaming.runs', {})
@@ -410,6 +423,21 @@ export default function Panel() {
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
+    {read(pythonSetup) === 'first-run' ? <Stack gap="sm">
+      <Text>Chọn tệp Python 3.12+ mà bạn tin cậy. Orca sẽ chạy tệp này sau khi worker khởi động lại.</Text>
+      <Input label="Đường dẫn Python cục bộ" value={read(pythonDraft)}
+        onChange={value => { if (!read(busy) && value.length <= 4096) set(pythonDraft,value) }} />
+      <Button disabled={read(busy) || !validPythonPath(read(pythonDraft))} onPress={() => void act(async () => {
+        const path = read(pythonDraft)
+        if (!validPythonPath(path) || await settings.get('runtimePython') !== '') return
+        await settings.set('runtimePython',path)
+        if (await settings.get('runtimePython') !== path) throw new Error('PYTHON_SETTING_UNVERIFIED')
+        set(pythonDraft,'')
+        set(pythonSetup,'restart-needed')
+        set(status,'Đã lưu Python cho profile này. Khởi động lại worker để kiểm tra kết nối.')
+      })}>Dùng Python này</Button>
+    </Stack> : read(pythonSetup) === 'restart-needed' ?
+      <Text>Cấu hình Python đã có. Khởi động lại worker, hoặc kiểm tra Local Python executable trong cài đặt plugin.</Text> : null}
     {offline ? <Stack gap="sm">
       <Text>Không xác minh được trạng thái Run {offline.runId}. Chỉ xem bản ghi trước đó.</Text>
       <Text>{new Date(offline.observedAt).toLocaleString()} · Sự kiện #{offline.sequence} · {offline.accepted}/{offline.tasks} Task đã nghiệm thu</Text>

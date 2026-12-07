@@ -14,7 +14,7 @@ Install Node.js 22+ for the worker contract checks:
 
     node --test tests-js/orca.test.mjs
 
-The Orca plugin source lives in `orca/`. Stage it before loading it into a separate Orca test profile. In the plugin's settings, set **Local Python executable** to the absolute path to a trusted Python 3.12+ interpreter. Restart the test profile so the worker loads that setting. It uses the Python sources bundled beside the worker and keeps its database in `dreaming-slp-runtime-v1` inside the host's current Orca profile. A missing setting or ambiguous profile leaves the backend unconfigured. This checkpoint exposes creation and inspection of a saved Run objective and a durable Stop request; it does not dispatch native agents. It is **not** a release or a replacement for SLP-Orca 1.3.0.
+The Orca plugin source lives in `orca/`. Stage it before loading it into a separate Orca test profile. On first run, use the panel’s Python setup, or in the plugin’s settings set **Local Python executable** to the absolute path to a trusted Python 3.12+ interpreter. Restart the test profile so the worker loads that setting. It uses the Python sources bundled beside the worker and keeps its database in `dreaming-slp-runtime-v1` inside the host's current Orca profile. A missing setting or ambiguous profile leaves the backend unconfigured. This checkpoint exposes creation and inspection of a saved Run objective and a durable Stop request; it does not dispatch native agents. It is **not** a release or a replacement for SLP-Orca 1.3.0.
 
 To stage the plugin into a fresh folder for an isolated test profile:
 
