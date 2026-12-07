@@ -348,7 +348,14 @@ class CheckpointTests(unittest.TestCase):
     def test_restore_fences_mcp_grants_and_does_not_replay_copied_calls(self):
         from dreaming_slp.mcp import Tool, ToolFabric
 
+        from dreaming_slp.kernel import Kernel
+
         scope = "run/local"
+        creator = Principal("owner",frozenset({"CreateRun@"+scope}))
+        Kernel(self.store).command(creator,"local","CreateRun",{
+            "version":0,"generation":1,"key":"create",
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"Local MCP restore fixture"},
+        })
         admin = Principal("admin", frozenset({"mcp.manage@" + scope}))
         peer = Principal("peer", frozenset({"mcp.discover@" + scope, "mcp.invoke@" + scope}))
         worker = Principal("worker", frozenset({"mcp.worker@" + scope}))

@@ -1,9 +1,11 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.mcp import LocalMcp, Tool, ToolFabric
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -17,6 +19,11 @@ class ToolFabricTests(unittest.TestCase):
         self.scope = "run/R"
         self.policy_time = 100.0
         self.fabric = ToolFabric(Store(self.path), now=lambda: self.policy_time)
+        self.owner = Principal("owner",frozenset({"CreateRun@run/R","StopRun@run/R"}))
+        Kernel(self.fabric.store).command(self.owner,"R","CreateRun",{
+            "key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"Local MCP fixture"},
+        })
         self.lead = self.principal("lead", "manage")
         self.peer = self.principal("peer", "discover", "invoke")
         self.other = self.principal("other", "discover", "invoke")
@@ -39,6 +46,52 @@ class ToolFabricTests(unittest.TestCase):
 
     def enqueue(self, ref=None, args=None):
         return self.fabric.enqueue(self.peer, self.scope, ref or self.ref_b, self.call_key, self.args if args is None else args)
+
+    def stop_run(self):
+        Kernel(Store(self.path)).command(self.owner,"R","StopRun",{
+            "key":"stop","version":1,"generation":1,"payload":{},
+        })
+
+    def test_closed_run_denies_queued_dispatch_without_catalog_or_call(self):
+        self.grant(self.ref_b)
+        held = self.enqueue()["callId"]
+        self.stop_run()
+        log, connection = self.connect("B")
+        with connection, patch.object(connection,"catalog",side_effect=AssertionError("no catalog lookup")):
+            denied = self.fabric.dispatch_local(self.peer,self.worker,self.scope,held,self.args,connection)
+        self.assertEqual(denied["status"],"denied")
+        self.assertFalse(log.exists())
+        with self.assertRaisesRegex(Rejected,"^MCP_RUN_NOT_OPEN$"):
+            self.fabric.enqueue(self.peer,self.scope,self.ref_b,"new",self.args)
+
+    def test_run_stop_during_catalog_never_sends_call_or_retains_late_payload(self):
+        log, connection = self.connect("B")
+        with connection:
+            ref, = self.fabric.register(self.lead,self.scope,"B",connection.catalog(),version="1")
+            self.grant(ref)
+            active = self.fabric.enqueue(self.peer,self.scope,ref,"earlier",self.args)["callId"]
+            _, ticket = self.fabric.claim(self.peer,self.scope,active,self.args)
+            queued = self.enqueue(ref)["callId"]
+            catalog = connection.catalog
+            def stop_then_observe():
+                self.stop_run()
+                return catalog()
+            with patch.object(connection,"catalog",side_effect=stop_then_observe):
+                denied = self.fabric.dispatch_local(self.peer,self.worker,self.scope,queued,self.args,connection)
+        self.assertEqual(denied["status"],"denied")
+        self.assertFalse(log.exists())
+        done = self.fabric.finish(self.worker,self.scope,active,ticket,outcome="completed",result="late fixture")
+        self.assertEqual(done["status"],"result_omitted")
+        self.assertIsNone(self.fabric.result(self.peer,self.scope,active)["output"])
+
+    def test_tool_registration_is_not_a_run_or_dispatch_grant(self):
+        scope = "run/missing"
+        admin=Principal("admin",frozenset({"mcp.manage@"+scope}))
+        peer=Principal("peer",frozenset({"mcp.invoke@"+scope}))
+        ref,=self.fabric.register(admin,scope,"A",[self.tool()],version="1")
+        self.fabric.grant(admin,scope,peer.subject,ref,invoke=True)
+        with self.assertRaisesRegex(Rejected,"^MCP_RUN_NOT_OPEN$"):
+            self.fabric.enqueue(peer,scope,ref,"test",self.args)
 
     def test_discovery_namespaced_and_acl_before_schema(self):
         self.grant(self.ref_b)
@@ -429,7 +482,6 @@ for line in sys.stdin:
             return kernel.command(actor,"R",action,{"version":sequence,"generation":1,
                                   "key":action,"payload":payload})
 
-        apply("owner","CreateRun",0,lead="lead",supervisor="supervisor",objective="Fixture")
         apply("lead","AddTask",1,taskId="T",criteria=["review"],dependencies=[],
               contract={"goal":"fixture","scope":"local","output":"receipt"})
         apply("lead","Assign",2,taskId="T",peer="peer",reviewer="reviewer",worktree="work")

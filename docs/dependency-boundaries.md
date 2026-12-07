@@ -215,3 +215,10 @@ Stop blocks new queues and old permits without requiring a separate connector
 revocation. It cannot retract a request the callback already handed off.
 The verification uses local injected callbacks; it is not an OAuth login or
 live connector dispatch test.
+
+For MCP calls scoped to a Run, tool registration and grants cannot start
+work without an existing open Run. The local transport checks the Run before
+asking for its catalog and rechecks before claiming the operation. A Stop
+during catalog review denies dispatch; after a claim, a late successful
+reply is recorded without retaining its payload if the Run has closed.
+This does not cancel a call already handed to a provider or claim it had no effect.

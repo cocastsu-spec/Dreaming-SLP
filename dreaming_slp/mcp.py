@@ -475,6 +475,20 @@ class ToolFabric:
             # operation had taken effect, but never its output.
             return self._receipt(row)
 
+    @staticmethod
+    def _allows_dispatch(db, scope):
+        if not scope.startswith("run/"):
+            return True
+        row = db.execute("SELECT state FROM aggregates WHERE stream=?", (scope,)).fetchone()
+        if row is None:
+            return False
+        try:
+            state = json.loads(row["state"])
+        except (ValueError, RecursionError):
+            return False
+        return (isinstance(state,dict) and state.get("stopped") is False and
+                state.get("completed") is False)
+
     def dispatch_local(self, actor, worker, scope, call_id, args, connection):
         """Run one claimed call using a connection already bound by the trusted host."""
         self._scope(worker, "worker", scope)
@@ -493,6 +507,9 @@ class ToolFabric:
                                 (scope,ref.server)).fetchone()
             if not server or connection.server_version != server["version"]:
                 raise Rejected("SERVER_VERSION_MISMATCH")
+            can_dispatch = self._allows_dispatch(db,scope)
+        if not can_dispatch:
+            return self.claim(actor,scope,call_id,args)[0]
         observed = connection.catalog()
         if not any(_bound_ref(connection.server, tool) == ref for tool in observed):
             raise Rejected("STALE_TOOL_REF")
@@ -536,6 +553,8 @@ class ToolFabric:
                         (ref.server, ref.name, ref.schema, args_fingerprint)):
                     raise Rejected("IDEMPOTENCY_CONFLICT")
                 return self._receipt(old)
+            if not self._allows_dispatch(db,scope):
+                raise Rejected("MCP_RUN_NOT_OPEN")
             call_id = str(uuid4())
             db.execute("INSERT INTO mcp_calls VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued',NULL,NULL,NULL)",
                        (call_id, scope, actor.subject, operation_key, ref.server, ref.name, ref.schema, args_fingerprint,
@@ -554,6 +573,8 @@ class ToolFabric:
                 return self._receipt(row), None
             ref = ToolRef(row["server"], row["name"], row["schema"])
             try:
+                if not self._allows_dispatch(db,scope):
+                    raise Rejected("MCP_RUN_NOT_OPEN")
                 tool = self._tool(db, scope, ref)
                 grant = self._grant(db, actor, scope, ref, invoke=True)
                 if (tool["server_revision"] != row["server_revision"] or grant["revision"] != row["grant_revision"]):
@@ -596,7 +617,8 @@ class ToolFabric:
                 # be dropped. Never retain a late reply after policy changed
                 # or the caller requested cancellation.
                 now = self.now()
-                if row["status"] != "in_flight" or not self._result_policy_current(db,row,now):
+                if (row["status"] != "in_flight" or not self._allows_dispatch(db,scope)
+                        or not self._result_policy_current(db,row,now)):
                     status = "result_omitted"
                 else:
                     try:
