@@ -25,6 +25,13 @@ def digest(value):
     return value
 
 
+def git_review_digest(commit):
+    """Domain digest for the full Git object ID of an immutable commit."""
+    if not isinstance(commit,str) or not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?",commit):
+        raise Rejected("GIT_REVIEW_COMMIT_INVALID")
+    return sha256(b"dreaming-slp:git-commit:v1\0"+commit.encode("ascii")).hexdigest()
+
+
 class Kernel:
     def __init__(self, store):
         self.store = store
@@ -347,7 +354,44 @@ class Kernel:
                 "reconciliation":reconciliation,"gates":verdicts,
                 **({"storeInstance":snapshot["storeInstance"]} if selection is not None else {})}
 
-    def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False):
+    def accept_git_task(self, principal, run_id, request, *, runbox, store_instance):
+        """Trusted host entry point. Recheck the checkout before the Run CAS.
+
+        A successful receipt accepts the immutable commit, not future checkout
+        state. No external Git I/O is done in the SQLite writer transaction.
+        """
+        from .worktree_changes import preview_git_review_head
+
+        stream = "run/" + identifier(run_id)
+        self.store._authorize(principal,"AcceptTask",stream)
+        self.store._authorize(principal,"GitReviewHead",stream)
+        if (not isinstance(store_instance,str) or not re.fullmatch(r"[a-f0-9]{32}",store_instance)
+                or not isinstance(request,dict) or set(request)!={"version","generation","key","payload"}
+                or not isinstance(request["payload"],dict)
+                or set(request["payload"])!={"taskId","attempt","digest"}):
+            raise Rejected("VALIDATION")
+        payload = dict(request["payload"])
+        request = {**request,"payload":{**payload,"storeInstance":store_instance}}
+        task_id = identifier(payload["taskId"])
+        candidate = digest(payload["digest"])
+        selection = {"sequence":request["version"],"generation":request["generation"],
+                     "attempt":payload["attempt"],"storeInstance":store_instance}
+        failure = None
+        try:
+            preview_git_review_head(self.store,principal,run_id,task_id,runbox,
+                                    selection=selection,reviewed_digest=candidate)
+        except Rejected as exc:
+            # Store may still return an exact existing receipt. A failed
+            # observation can never authorize a new state transition.
+            failure = exc
+        with self.store.transaction() as db:
+            if self.store.instance(db) != store_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            return self.command(principal,run_id,"AcceptTask",request,connection=db,
+                                _git_accept_context=(store_instance,failure))
+
+    def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False,
+                _git_accept_context=None):
         stream = "run/" + identifier(run_id)
         actions = {
             "CreateRun": self._create,
@@ -411,6 +455,17 @@ class Kernel:
                 current = state.get("tasks",{}).get(tid,{})
                 if principal.subject == state.get("lead") and leased_move_holds_dispatch(db,run_id,tid,current.get("peer")):
                     raise Rejected("MIGRATION_DISPATCH_HELD")
+            if name == "AcceptTask":
+                self._lead(principal.subject,state)
+                _, task = self._task(state,payload,{"REVIEWING"})
+                if task.get("gitCommit") is not None or "storeInstance" in payload:
+                    if _git_accept_context is None:
+                        raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
+                    if _git_accept_context[1] is not None:
+                        raise _git_accept_context[1]
+                    if (task.get("gitCommit") is None or connection is None
+                            or self.store.instance(db) != _git_accept_context[0]):
+                        raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
             result = actions[name](principal.subject, state, payload)
             if name == "StopPeer":
                 db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"
@@ -730,8 +785,17 @@ class Kernel:
             raise Rejected("INSUFFICIENT_EVIDENCE")
         for item in evidence:
             identifier(item)
+        commit = None
+        if "gitCommit" in p:
+            commit = p["gitCommit"]
+            if git_review_digest(commit) != contents:
+                raise Rejected("GIT_HANDBACK_DIGEST_MISMATCH")
+        elif task.get("gitCommit") is not None:
+            raise Rejected("GIT_HANDBACK_REQUIRED")
         task.update(digest=contents, evidence=evidence, status="REVIEWING", review=None)
-        task["history"].append({"attempt": task["attempt"], "digest": contents, "evidence": evidence})
+        pin = {"gitCommit": commit} if commit is not None else {}
+        task.update(pin)
+        task["history"].append({"attempt":task["attempt"],"digest":contents,"evidence":evidence,**pin})
         return state, {"taskId": tid, "attempt": task["attempt"], "digest": contents}, None, False
 
     def _review(self, actor, state, p):

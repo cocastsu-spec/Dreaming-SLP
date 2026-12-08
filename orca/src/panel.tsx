@@ -77,6 +77,9 @@ const offlineRun = atom<RunReceipt | null>(null)
 type ReconciliationItem = {taskId: string | null, operation: AttemptOperation | 'stop', attempt: number | null}
 type GoalStatus = {run: string, storeInstance: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[], gates: {id: string, status: string}[]}
+type BrowserControlView = {run:string; generation:number; sequence:number; storeInstance:string;
+  state:'RECORDED' | 'NOT_CONFIGURED'; assignedActor:number; ownerTakeover:number}
+const browserControl = atom<BrowserControlView | null>(null)
 const goalStatus = atom<GoalStatus | null>(null)
 const goalViewRevision = atom(0)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
@@ -255,6 +258,7 @@ function clearRunSelection() {
   set(requests, [])
   set(timeline, emptyTimeline(null))
   set(goalStatus, null)
+  set(browserControl, null)
   set(goalViewRevision, read(goalViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
   set(worktreeChanges, null)
@@ -275,6 +279,7 @@ function dropLiveRun(run: string | null, error: unknown) {
 }
 async function selectRun(run: string, expectedInstance?: string) {
   set(goalStatus,null)
+  set(browserControl,null)
   set(goalViewRevision, read(goalViewRevision) + 1)
   set(runPreferenceNotice,'')
   set(stopRunDraft,null)
@@ -827,6 +832,7 @@ function renderRunOverview() {
     <Heading>Đồ thị Task</Heading>
     <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
     {renderGoalStatus(view.runId)}
+    {renderBrowserControl(view)}
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
     {view.taskRows.map(row => <Stack key={row.taskId} gap="sm">
       <Text>Tầng phụ thuộc {row.dependencyLevel} · {row.taskId} · {row.status} · Review: {row.review}</Text>
@@ -1075,6 +1081,26 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
       </Stack> : null}
       {current.attempt > 1 ? <Button disabled={read(busy)} onPress={() => load(current.attempt-1)}>Xem lần trước</Button> : null}
     </Stack> : null}
+  </Stack>
+}
+
+function renderBrowserControl(view: ReturnType<typeof summarizeRun>) {
+  const scope = goalStatusScope(view, view.runId)
+  if (!scope) return null
+  const result = read(browserControl)
+  const same = (item:BrowserControlView) => item.run === scope.run && item.storeInstance === scope.storeInstance &&
+    item.sequence === scope.sequence && item.generation === scope.generation
+  return <Stack gap="sm">
+    <Heading>Quyền điều khiển trình duyệt đã ghi</Heading>
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      if (read(runOverview) !== view) return
+      set(browserControl,null)
+      const reply = await plugin.request('dreaming.browserControlOverview',scope)
+      if (read(runOverview) === view && reply && same(reply)) set(browserControl,reply)
+    })}>Đọc trạng thái trình duyệt của Run</Button>
+    {result && same(result) ? <Text>{result.state === 'NOT_CONFIGURED' ? 'Chưa có kho trạng thái trình duyệt.' :
+      `Agent giữ quyền: ${result.assignedActor} tab. Chủ hồ sơ giữ quyền: ${result.ownerTakeover} tab.`}
+      {' '}Chưa xác minh trình duyệt đang chạy.</Text> : null}
   </Stack>
 }
 

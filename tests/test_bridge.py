@@ -337,3 +337,46 @@ class BridgeTests(unittest.TestCase):
                              {"ok":True,"result":None})
         self.command[self.command.index("--subject")+1]="other-owner"
         self.assertEqual(self.request("OrcaLeadResolve",lookup),{"ok":False,"error":"SCOPE_DENIED"})
+
+
+    def test_owner_browser_overview_is_read_only_exact_and_metadata_only(self):
+        from dreaming_slp.browser import Browser
+        from dreaming_slp.store import Principal, Store
+
+        data = Path(self.command[self.command.index("--data") + 1])
+        db_path = data / "dreaming-slp.sqlite"
+        create = {"key":"create","version":0,"generation":1,
+                  "payload":{"lead":"lead","supervisor":"super","objective":"fixture"}}
+        action = "OwnerBrowserControlOverview"
+        self.assertFalse(self.request(action,{"generation":1,"sequence":1,"storeInstance":"a"*32})["ok"])
+        self.assertFalse(db_path.exists())
+        self.assertTrue(self.request("CreateRun",create)["ok"])
+        scope = {k:v for k,v in self.request("OwnerSnapshot",{"stopPreflight":True})["result"].items()
+                 if k in ("generation","sequence","storeInstance")}
+        store = Store(db_path, initialize=False)
+        before = db_path.read_bytes()
+        empty = self.request(action,scope)["result"]
+        self.assertEqual((empty["state"],empty["assignedActor"],empty["nativeProcess"]),
+                         ("NOT_CONFIGURED",0,"NOT_TESTED"))
+        self.assertEqual(db_path.read_bytes(),before)
+        browser = Browser(store,data/"isolated-browser")
+        profile_owner = Principal("owner",frozenset({"browser.create@host/local"}))
+        profile = browser.create_profile(profile_owner,host="local",allowed_origins=["https://fixture.example"])
+        human = Principal("owner",frozenset({"browser.host@host/local","browser.open@profile/"+profile,
+                                             "browser.control@profile/"+profile}))
+        agent = Principal("agent",frozenset({"browser.input@profile/"+profile}))
+        lease = browser.open_profile(human,profile=profile,host="local")
+        site = "https://fixture.example/private-path?placeholder=private-query"
+        a = browser.open_tab(agent,profile_lease=lease,native_target="private-target-1",run_id="R",url=site)
+        browser.open_tab(agent,profile_lease=lease,native_target="private-target-2",run_id="R",url=site)
+        browser.open_tab(agent,profile_lease=lease,native_target="private-target-3",run_id="foreign",url=site)
+        browser.take_over(human,profile_lease=lease,tab_lease=a)
+        before = db_path.read_bytes()
+        view = self.request(action,scope)["result"]
+        self.assertEqual(view,{**scope,"run":"R","source":"RECORDED_CONTROL_ONLY","state":"RECORDED",
+                               "assignedActor":1,"ownerTakeover":1,"nativeProcess":"NOT_TESTED"})
+        self.assertEqual(db_path.read_bytes(),before)
+        self.assertEqual(self.request(action,{**scope,"sequence":2})["error"],"STALE_BROWSER_STATUS")
+        self.assertEqual(self.request(action,{**scope,"storeInstance":"f"*32})["error"],"STORE_INSTANCE_CHANGED")
+        self.command[self.command.index("--subject")+1] = "agent"
+        self.assertEqual(self.request(action,scope)["error"],"SCOPE_DENIED")

@@ -114,6 +114,13 @@ test('native activation uses only the configured Python and the active profile, 
   assert.deepEqual(await readdir(data),[]);
   const run=await call('create',{objective:'Profile-bound fixture'});
   assert.ok(run);
+  const snapshot = await call('snapshot',{run});
+  const context = {run,sequence:snapshot.sequence,generation:snapshot.generation,storeInstance:snapshot.storeInstance};
+  assert.deepEqual(await call('browserControlOverview',context),{...context,
+    source:'RECORDED_CONTROL_ONLY',state:'NOT_CONFIGURED',assignedActor:0,ownerTakeover:0,nativeProcess:'NOT_TESTED'});
+  await assert.rejects(call('browserControlOverview',{...context,run:'neighbor'}),/SCOPE_DENIED/);
+  await assert.rejects(call('browserControlOverview',{...context,sequence:context.sequence+1}),/STALE_BROWSER_STATUS/);
+
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
   assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion','codexProbeSha256']);

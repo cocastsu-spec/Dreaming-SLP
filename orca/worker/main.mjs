@@ -60,7 +60,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   const grants = {'CreateRun': 'CreateRun', 'OwnerCreateRun':'CreateRun', 'RunStoreContext':'CreateRun',
-    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerSupervisorHistory':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
+    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerBrowserControlOverview':'read', 'OwnerSupervisorHistory':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
@@ -788,6 +788,25 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const {run,...scope}=input;
       const result = await bridge(cfg,run,'OwnerGoalStatus',scope,ctx.signal);
       if (result?.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]))
+        throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
+    orca.panels.handle('dreaming.browserControlOverview', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance' ||
+          typeof input.run !== 'string' || !ID.test(input.run) || !validStoreInstance(input.storeInstance) ||
+          !['sequence','generation'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
+          !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const {run,...scope} = input;
+      const result = await bridge(cfg,run,'OwnerBrowserControlOverview',scope,ctx.signal);
+      checkContext(ctx);
+      if (!result || Object.keys(result).sort().join() !==
+          'assignedActor,generation,nativeProcess,ownerTakeover,run,sequence,source,state,storeInstance' ||
+          result.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]) ||
+          result.source !== 'RECORDED_CONTROL_ONLY' || result.nativeProcess !== 'NOT_TESTED' ||
+          !['RECORDED','NOT_CONFIGURED'].includes(result.state) ||
+          !['assignedActor','ownerTakeover'].every(key=>Number.isSafeInteger(result[key]) && result[key]>=0) ||
+          (result.state === 'NOT_CONFIGURED' && (result.assignedActor || result.ownerTakeover)))
         throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),

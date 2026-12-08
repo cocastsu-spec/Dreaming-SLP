@@ -8,7 +8,7 @@ UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 SHA = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 STORE = re.compile(r"[a-f0-9]{32}")
 FIELDS = ("goal", "scope", "output", "criteria", "paths")
-BASE_ACTION_COUNT = 5  # select Run, fill goal/scope/output, submit
+MAX_SHOT_ACTIONS = 20  # Orca 1.4.290 live --act limit
 
 
 class ProofError(ValueError):
@@ -20,9 +20,31 @@ def require(condition, reason):
         raise ProofError(reason)
 
 
+def task_actions(run, expected):
+    """Canonical direct-submit actions for one live Orca panel shot."""
+    def press(text):
+        return {"press":{"text":text}}
+
+    def enter(label, text):
+        return {"type":{"label":label},"text":text}
+
+    actions = [press(run)] + [enter(label,expected[field]) for label,field in
+                              (("Mục tiêu Task","goal"),("Phạm vi","scope"),("Đầu ra","output"))]
+    for index, value in enumerate(expected["criteria"],1):
+        if index > 1:
+            actions.append(press("Thêm tiêu chí"))
+        actions.append(enter("Tiêu chí" if index == 1 else f"Tiêu chí {index}",value))
+    for index, value in enumerate(expected["paths"],1):
+        if index > 1:
+            actions.append(press("Thêm đường dẫn"))
+        label = "Đường dẫn tài liệu 1 (tùy chọn)" if index == 1 else f"Đường dẫn tài liệu {index}"
+        actions.append(enter(label,value))
+    return actions + [press("Gửi cho Lead")]
+
+
 def check(packet):
     require(isinstance(packet, dict) and set(packet) ==
-            {"candidate", "run", "shot", "before", "after", "lead", "expected"}, "PACKET")
+            {"candidate", "run", "shot", "before", "after", "lead", "expected", "submittedActions"}, "PACKET")
     candidate, run = packet["candidate"], packet["run"]
     require(isinstance(candidate, str) and SHA.fullmatch(candidate) and
             isinstance(run, str) and UUID.fullmatch(run), "IDENTITY")
@@ -40,11 +62,13 @@ def check(packet):
             len(set(criteria)) == len(criteria) and isinstance(paths, list) and len(paths) <= 16 and
             all(isinstance(value, str) and value.strip() and len(value) <= 1024 and
                 all(ord(char) >= 32 for char in value) for value in paths), "EXPECTED_PAYLOAD")
-    # One typed input per row. Each row after the first also requires an
-    # explicit add action. Edits/removals require a separate manual check.
-    action_count = BASE_ACTION_COUNT + len(criteria) + len(paths) + len(criteria) - 1 + max(0,len(paths) - 1)
+    submitted = task_actions(run,expected)
+    require(len(submitted) <= MAX_SHOT_ACTIONS,"SHOT_ACTION_BUDGET")
+    # Orca returns positional success booleans, not the original action body.
+    # Compare to the separately retained private --act input, not to guesses.
+    require(packet["submittedActions"] == submitted,"SHOT_INPUT_MISMATCH")
     actions = shot.get("actions")
-    require(isinstance(actions, list) and len(actions) == action_count and
+    require(isinstance(actions, list) and len(actions) == len(submitted) and
             all(isinstance(action, dict) and action.get("ok") is True and not action.get("error")
                 for action in actions), "SHOT_ACTIONS")
 
@@ -79,7 +103,7 @@ def check(packet):
             lead["generation"] == after["generation"] and lead.get("storeInstance")==instance and
             lead.get("request") == {**expected, "requestId": request_id, "status": "PENDING_LEAD"}, "LEAD_MISMATCH")
     return {"check": "M02-T01_TASK_SUBMISSION", "candidate": candidate, "status": "CONSISTENT",
-            "sourceAuthenticity": "NOT_ASSESSED", "leadWindowJump": "NOT_ASSESSED", "releaseReady": False}
+            "sourceAuthenticity": "NOT_ASSESSED", "actionInput": "CONSISTENT", "leadWindowJump": "NOT_ASSESSED", "releaseReady": False}
 
 
 def main():

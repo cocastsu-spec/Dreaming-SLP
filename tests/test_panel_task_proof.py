@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from dreaming_slp.store import Principal, Store
-from scripts.check_panel_task_proof import check, ProofError
+from scripts.check_panel_task_proof import check, ProofError, task_actions
 from scripts.stage_orca import stage
 
 
@@ -19,6 +19,7 @@ def packet():
                 "criteria": ["Đúng yêu cầu"], "paths": [r"D:\Dự án thử\đầu vào.md"]}
     marker = "b"*32
     return {"candidate": "a" * 40, "run": run, "expected": expected,
+            "submittedActions": task_actions(run,expected),
             "shot": {"settled": True, "restored": True, "errors": [], "pendingRequests": 0,
                      "actions": [{"ok": True}] * 7, "path": "/private/Sensitive.png"},
             "before": {"stream": "run/" + run, "sequence": 1, "generation": 1, "storeInstance":marker, "state": state},
@@ -82,6 +83,7 @@ class PanelProofTests(unittest.TestCase):
         for row in (next(iter(data["after"]["state"]["taskRequests"].values())), data["lead"]["request"]):
             row.update(data["expected"])
         data["shot"]["actions"] = [{"ok":True}] * 13
+        data["submittedActions"] = task_actions(data["run"],data["expected"])
         receipt = check(data)
         self.assertEqual(receipt["status"], "CONSISTENT")
         self.assertNotIn("Giữ dấu", repr(receipt))
@@ -102,8 +104,42 @@ class PanelProofTests(unittest.TestCase):
         data["expected"]["paths"] = []
         next(iter(data["after"]["state"]["taskRequests"].values()))["paths"] = []
         data["lead"]["request"]["paths"] = []
+        data["submittedActions"] = task_actions(data["run"],data["expected"])
         data["shot"]["actions"].pop()
         self.assertEqual(check(data)["status"], "CONSISTENT")
+
+    def test_positional_success_cannot_substitute_for_the_exact_action_input(self):
+        for wrong in ({"press":{"text":"neighbor"}},{"type":{"label":"Phạm vi"},"text":"placeholder"}):
+            with self.subTest(wrong=wrong):
+                data=packet()
+                data["submittedActions"][0]=wrong
+                with self.assertRaisesRegex(ProofError,"^SHOT_INPUT_MISMATCH$"):
+                    check(data)
+        data=packet()
+        data["submittedActions"][4]["submit"]=True
+        with self.assertRaisesRegex(ProofError,"^SHOT_INPUT_MISMATCH$"):
+            check(data)
+        data=packet()
+        data["submittedActions"][1],data["submittedActions"][2]=data["submittedActions"][2],data["submittedActions"][1]
+        with self.assertRaisesRegex(ProofError,"^SHOT_INPUT_MISMATCH$"):
+            check(data)
+
+    def test_orca_limit_accepts_twenty_actions_but_not_an_impossible_single_shot(self):
+        data=packet()
+        data["expected"]["criteria"]=[f"criterion {i}" for i in range(8)]
+        data["expected"]["paths"]=[]
+        for row in (next(iter(data["after"]["state"]["taskRequests"].values())),data["lead"]["request"]):
+            row.update(data["expected"])
+        data["submittedActions"]=task_actions(data["run"],data["expected"])
+        self.assertEqual(len(data["submittedActions"]),20)
+        data["shot"]["actions"]=[{"ok":True} for _ in data["submittedActions"]]
+        self.assertEqual(check(data)["status"],"CONSISTENT")
+        data["expected"]["paths"]=["D:/fixture.md"]
+        data["submittedActions"]=task_actions(data["run"],data["expected"])
+        self.assertEqual(len(data["submittedActions"]),21)
+        data["shot"]["actions"]=[{"ok":True} for _ in data["submittedActions"]]
+        with self.assertRaisesRegex(ProofError,"^SHOT_ACTION_BUDGET$"):
+            check(data)
 
     def test_staged_human_submit_and_lead_readback_are_consistent_until_restore(self):
         data = packet()

@@ -144,17 +144,19 @@ $statusCode = $LASTEXITCODE
 
 This checks part of `M02-T01`, not the Lead window jump. Start with an empty disposable Run, no Peers or provider session, and retain a private raw snapshot. On an isolated Orca desktop hosting the exact candidate, use the loaded plugin key (not a directory and not `--scenario`). Minimize or hide the window before using actions. [Orca 1.4.290 panel action reference](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-plugin-authoring/references/workflow.md#L36-L71)
 
-In one live shot: press the exact Run ID, type into `Mục tiêu Task`, `Phạm vi`, `Đầu ra`, `Tiêu chí` and `Đường dẫn tài liệu 1 (tùy chọn)`, then press `Gửi cho Lead`. Do not select a production Run: panel state may roll back after the shot, but the Task request persists. Keep the screenshot and raw receipt private. Do not retry an uncertain submission until readback establishes whether it committed.
+In one live shot: start without the disposable Run selected, then press its exact Run ID, type into `Mục tiêu Task`, `Phạm vi`, `Đầu ra`, `Tiêu chí` and `Đường dẫn tài liệu 1 (tùy chọn)`, then press `Gửi cho Lead`. Do not select a production Run: panel state may roll back after the shot, but the Task request persists. Keep the screenshot and raw receipt private. Do not retry an uncertain submission until readback establishes whether it committed.
 
-After the shot, read the exact Run snapshot again and the exact request through the authorized Lead inbox, before approval or any other mutation. A local JSON packet can be piped into `python scripts/check_panel_task_proof.py`: include `candidate` (full SHA), `run` (Run UUID), `shot` (Orca result body), `before`/`after` (snapshot result bodies), `lead` (the `LeadRequests` detail result), and `expected` with `goal`, `scope`, `output`, `criteria`, and `paths` taken independently from the intended form inputs. The Human snapshots must include the database instance (request `{"taskSubmission": true}`), and the assigned Lead reads the detail with `{"requestId": "<request UUID>", "storeInstance": "<instance from the Human snapshot>"}`. The checker requires one instance across all three readbacks and rejects changes outside the single new request. The literal attachment string is compared without reading its file. It emits no raw request fields, cannot authenticate the sources, and does not promote the ledger. Verify actual Lead B selection and window jump separately; this check alone cannot pass `M02-T01`.
+After the shot, read the exact Run snapshot again and the exact request through the authorized Lead inbox, before approval or any other mutation. A local JSON packet can be piped into `python scripts/check_panel_task_proof.py`: include `candidate` (full SHA), `run` (Run UUID), `shot` (Orca result body), `submittedActions` (the exact private array passed to `--act`), `before`/`after` (snapshot result bodies), `lead` (the `LeadRequests` detail result), and `expected` with `goal`, `scope`, `output`, `criteria`, and `paths` taken independently from the intended form inputs. The Human snapshots must include the database instance (request `{"taskSubmission": true}`), and the assigned Lead reads the detail with `{"requestId": "<request UUID>", "storeInstance": "<instance from the Human snapshot>"}`. The checker requires one instance across all three readbacks and rejects changes outside the single new request. The literal attachment string is compared without reading its file. It emits no raw request fields, cannot authenticate the sources, and does not promote the ledger. Verify actual Lead B selection and window jump separately; this check alone cannot pass `M02-T01`.
 
 In a separate disposable Run, use `Thêm đường dẫn` to enter multiple
 references with spaces and Vietnamese text, then remove one middle row.
 Compare the complete ordered literal list in Lead's inbox. To use the evidence checker for multiple untouched rows, log one add action
 per row after the first and one fill per retained row; leave the first path
 untouched if supplying no attachments. Run any edit/remove journey separately:
-the checker expects the direct compose-and-submit sequence and does not prove
-which controls were clicked.
+the checker accepts the direct compose-and-submit sequence only, validates
+the recorded action input and Orca 1.4.290’s maximum of 20 actions per shot,
+and cannot authenticate which controls actually ran. If the sequence exceeds
+20 actions, use an independently observed manual desktop journey instead.
 Also add distinct **Tiêu chí** rows, remove a middle row, and verify the Lead
 inbox and the approved Task preserve the remaining order. Check that an empty
 or duplicate criterion cannot be submitted, and that a pending draft keeps

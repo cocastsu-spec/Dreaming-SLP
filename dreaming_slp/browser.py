@@ -207,6 +207,37 @@ class Browser:
             return {"browserProfilesNeedingReplacement":profiles,"browserArtifactsUnavailable":unavailable}
 
     @staticmethod
+    def run_control_overview(store, actor, run, selection):
+        """Read the current Run owner's browser control counts, never browser liveness."""
+        with store.read_snapshot() as db:
+            snap = store.snapshot(actor, "run/" + _id(run), connection=db,
+                                  owner_only=True, include_instance=True)
+            if selection["storeInstance"] != snap["storeInstance"]:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            if any(selection[key] != snap[key] for key in ("generation", "sequence")):
+                raise Rejected("STALE_BROWSER_STATUS")
+            tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('browser_profiles','browser_tabs')""")}
+            if tables and len(tables) != 2:
+                raise Rejected("BROWSER_STORE_UNAVAILABLE")
+            agents = takeovers = 0
+            if tables:
+                agents, takeovers, invalid = db.execute("""
+                    SELECT count(CASE WHEN t.owner=t.agent THEN 1 END),
+                           count(CASE WHEN t.owner<>t.agent AND t.owner=p.owner THEN 1 END),
+                           count(CASE WHEN t.owner<>t.agent AND t.owner<>p.owner THEN 1 END)
+                    FROM browser_tabs t JOIN browser_profiles p ON t.profile=p.id
+                          AND t.profile_generation=p.generation
+                    WHERE t.run_id=? AND p.owner=? AND t.state='open' AND p.token IS NOT NULL
+                    """, (run,actor.subject)).fetchone()
+                if invalid:
+                    raise Rejected("INVALID_CONTROL_STATE")
+        return {"run":run,"generation":snap["generation"],"sequence":snap["sequence"],
+                "storeInstance":snap["storeInstance"],"source":"RECORDED_CONTROL_ONLY",
+                "state":"RECORDED" if tables else "NOT_CONFIGURED","assignedActor":agents,
+                "ownerTakeover":takeovers,"nativeProcess":"NOT_TESTED"}
+
+    @staticmethod
     def _auth(actor, action, profile):
         Store._authorize(actor, "browser." + action, "profile/" + _id(profile))
 

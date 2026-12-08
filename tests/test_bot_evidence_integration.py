@@ -1,15 +1,42 @@
 """E05 portable integration slice: schedule, Bot, memory, skills, MCP and evidence."""
 from hashlib import sha256
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from dreaming_slp.automation import Daily
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.mcp import Tool
+from dreaming_slp.mcp import LocalMcp
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.skills import package_digest
 from dreaming_slp.store import Principal, Rejected, Store
+
+
+_LOCAL_TOOL = r"""
+import json
+from pathlib import Path
+import sys
+
+name, log = sys.argv[1:]
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize":
+        result = {"protocolVersion":request["params"]["protocolVersion"],"capabilities":{"tools":{}},
+                  "serverInfo":{"name":"scoped-fixture","version":"1"}}
+    elif method == "tools/list":
+        result = {"tools":[{"name":"read","description":"local fixture",
+                            "inputSchema":{"type":"object","properties":{},"additionalProperties":False}}]}
+    elif method == "tools/call":
+        assert request["params"] == {"name":"read","arguments":{}}
+        with Path(log).open("a",encoding="utf-8") as out:
+            out.write(name + "\n")
+        result = {"content":[{"type":"text","text":"fixture " + name}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}),flush=True)
+"""
 
 
 class BotEvidenceIntegration(unittest.TestCase):
@@ -72,17 +99,32 @@ class BotEvidenceIntegration(unittest.TestCase):
             lead=mcp_actor("lead","manage")
             peer=mcp_actor("peer","discover","invoke")
             worker=mcp_actor("adapter","worker")
-            tool=Tool("read","local fixture",{"type":"object","properties":{},"additionalProperties":False},"read")
-            a,=runtime.mcp.register(lead,scope,"A",[tool],version="1")
-            b,=runtime.mcp.register(lead,scope,"B",[tool],version="1")
-            runtime.mcp.grant(lead,scope,peer.subject,b,invoke=True)
-            self.assertEqual([row["ref"] for row in runtime.mcp.discover(peer,scope,"read")],[b])
-            with self.assertRaisesRegex(Rejected,"GRANT_DENIED"):
-                runtime.mcp.enqueue(peer,scope,a,"wrong",{})
-            pending=runtime.mcp.enqueue(peer,scope,b,"read-one",{})
-            _, claim=runtime.mcp.claim(peer,scope,pending["callId"],{})
-            runtime.mcp.finish(worker,scope,pending["callId"],claim,outcome="completed",result="fixture B")
-            output=runtime.mcp.result(peer,scope,pending["callId"])["output"]
+            fixture_dir = path.parent.resolve()
+            traces={server:fixture_dir/(server + ".counter") for server in ("A","B")}
+
+            def connect(server):
+                return LocalMcp(server,[str(Path(sys.executable).resolve()),"-I","-u","-B","-c",_LOCAL_TOOL,
+                                        server,str(traces[server])],directory=fixture_dir,read_tools=("read",))
+
+            with connect("A") as server_a, connect("B") as server_b:
+                a,=runtime.mcp.refresh_local(lead,scope,server_a,expected_version="1")
+                b,=runtime.mcp.refresh_local(lead,scope,server_b,expected_version="1")
+                runtime.mcp.grant(lead,scope,peer.subject,b,invoke=True)
+                self.assertEqual([row["ref"] for row in runtime.mcp.discover(peer,scope,"read")],[b])
+                with self.assertRaisesRegex(Rejected,"GRANT_DENIED"):
+                    runtime.mcp.enqueue(peer,scope,a,"wrong",{})
+                pending=runtime.mcp.enqueue(peer,scope,b,"read-one",{})
+                with self.assertRaisesRegex(Rejected,"SERVER_BINDING_MISMATCH"):
+                    runtime.mcp.dispatch_local(peer,worker,scope,pending["callId"],{},server_a)
+                done=runtime.mcp.dispatch_local(peer,worker,scope,pending["callId"],{},server_b)
+                self.assertEqual(done["status"],"completed")
+                self.assertEqual(runtime.mcp.dispatch_local(peer,worker,scope,pending["callId"],{},server_b),done)
+            self.assertFalse(traces["A"].exists())
+            self.assertEqual(traces["B"].read_text(encoding="utf-8").splitlines(),["B"])
+            reopened_runtime=LocalRuntime(path)
+            result=reopened_runtime.mcp.result(peer,scope,pending["callId"])["output"]
+            self.assertEqual(result,{"content":[{"type":"text","text":"fixture B"}]})
+            output=result["content"][0]["text"]
 
             kernel=Kernel(runtime.store)
             seq=1

@@ -363,6 +363,13 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         if body:
             raise Rejected("VALIDATION")
         return Kernel(store).goal_progress(principal,run_id)
+    if action == "OwnerBrowserControlOverview":
+        if (set(body) != {"generation","sequence","storeInstance"} or
+                not isinstance(body["storeInstance"],str) or not re.fullmatch(r"[a-f0-9]{32}",body["storeInstance"]) or
+                any(type(body[key]) is not int or not 1 <= body[key] <= 2**53-1 for key in ("generation","sequence"))):
+            raise Rejected("VALIDATION")
+        from .browser import Browser
+        return Browser.run_control_overview(store,principal,run_id,body)
     if action == "OwnerGoalStatus":
         if (set(body) != {"generation","sequence","storeInstance"} or
                 not isinstance(body["storeInstance"],str) or not re.fullmatch(r"[a-f0-9]{32}",body["storeInstance"]) or
@@ -386,6 +393,16 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             if not row or json.loads(row["state"]).get("createdBy") != principal.subject:
                 raise Rejected("SCOPE_DENIED")
             return Kernel(store).command(principal,run_id,operation,body,connection=db,settle_unsent_stop=True)
+    if action == "AcceptGitTask":
+        store._authorize(principal,"AcceptTask",stream)
+        store._authorize(principal,"GitReviewHead",stream)
+        if runbox_host is None:
+            raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
+        if set(body)!={"version","generation","key","payload","storeInstance"}:
+            raise Rejected("VALIDATION")
+        request = {key:value for key,value in body.items() if key!="storeInstance"}
+        return Kernel(store).accept_git_task(principal,run_id,request,runbox=runbox_host,
+                                            store_instance=body["storeInstance"])
     if action not in OPERATIONS or action == "read":
         raise Rejected("UNSUPPORTED")
     if action == "RequestTask" and "storeInstance" in body:
@@ -462,7 +479,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
         existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
-            "BotHistory","BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory",*PROFILE_OPERATIONS}
+            "BotHistory","BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -482,6 +499,7 @@ def main():
                       "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_FOCUS_READS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate"} else
+                      "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
