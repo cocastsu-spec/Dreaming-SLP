@@ -56,3 +56,28 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 self.assertEqual(set(start.call_args.kwargs["env"]),
                     {"HOME","PATH","LANG","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME","XDG_RUNTIME_DIR"})
                 stop.assert_called_once_with(123,probe.signal.SIGTERM)
+
+
+    def test_electron_display_is_local_and_forwards_no_parent_environment(self):
+        with TemporaryDirectory() as folder:
+            temp=Path(folder).resolve()
+            auth=temp/"private-cookie"
+            auth.write_bytes(b"fixture-only")
+            with patch.dict(probe.os.environ,{"DISPLAY":"network-host:0","XAUTHORITY":str(auth)},clear=True):
+                self.assertIsNone(probe._display())
+            with patch.dict(probe.os.environ,{"DISPLAY":":99","XAUTHORITY":str(auth),"PRIVATE":"not forwarded"},clear=True):
+                display=probe._display()
+            self.assertEqual(display,{"DISPLAY":":99","XAUTHORITY":str(auth)})
+            absent=("RUNTIME_UNREACHABLE",None)
+            same=("RUNTIME_REACHABLE",("local",9))
+            with patch.object(probe,"local_status",side_effect=[absent,same,absent,same]), \
+                 patch.object(probe.subprocess,"Popen") as start, \
+                 patch.object(probe.os,"killpg",create=True), \
+                 patch.object(probe.signal,"SIGKILL",9,create=True):
+                start.return_value=Mock(pid=123,poll=Mock(return_value=None))
+                self.assertEqual(probe.inspect_runtime("fixture",temp,"/fixture/node",display=display),
+                                 "LOCAL_HEADLESS_RUNTIME_OBSERVED")
+                argv=start.call_args.args[0]
+                self.assertNotIn("--no-sandbox",argv)
+                self.assertEqual(start.call_args.kwargs["env"]["ORCA_SERVE_RUNTIME"],"electron")
+                self.assertNotIn("PRIVATE",start.call_args.kwargs["env"])

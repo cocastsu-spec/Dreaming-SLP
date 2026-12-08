@@ -83,8 +83,14 @@ def inspect_worker(cli, env, temp):
             return _approved_asset(observed,directory,generated_types=generated_types)
         if not inspect():
             return "PLUGIN_CONTENT_MISMATCH"
-        inventory = _ok(_rpc(cli,env,"plugin","list"))
-        if inventory.get("plugins") != []:
+        inventory_reply = _rpc(cli,env,"plugin","list")
+        inventory = _ok(inventory_reply).get("plugins")
+        if not isinstance(inventory,list):
+            error = inventory_reply[1].get("error") or {}
+            if error.get("code") == "runtime_unsupported" or error.get("message") == "Plugin service is not available on this runtime":
+                return "PLUGIN_SERVICE_UNAVAILABLE"
+            return "PLUGIN_INVENTORY_UNCONFIRMED"
+        if inventory:
             return "PROFILE_NOT_EMPTY"
         code,system = _rpc(cli,env,"plugin","system","on")
         if code or system.get("ok") is not True:

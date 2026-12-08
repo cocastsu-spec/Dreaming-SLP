@@ -20,6 +20,8 @@ VERSION = "1.4.290"
 PACKAGE_SHA = "ba2c8d8a12b856e419198d00f5f32eace11e0dfce3073e17f73190ed1ca1f3cf"
 CLI_SHA = "169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240"
 PORT = "6779"
+ELECTRON_SHA = "03100c52299d74c8f05a8f95338e24ffc65bcff36eb40776a00389fc2fc409af"
+INSTALL = Path("/opt/Orca")
 
 
 def digest(path):
@@ -58,9 +60,12 @@ def local_status(cli, env):
     return "RUNTIME_REACHABLE",(identity,app["pid"])
 
 
-def inspect_runtime(cli, temp, node_dir, worker=None):
+def inspect_runtime(cli, temp, node_dir, worker=None, display=None):
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
+    if display is not None:
+        env.update(display,ORCA_SERVE_RUNTIME="electron")
+        sibling.update(display,ORCA_SERVE_RUNTIME="electron")
     if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
         return "PROFILE_BASELINE_UNCONFIRMED"
     with (temp/"private-start.log").open("wb") as log:
@@ -102,7 +107,16 @@ def inspect_runtime(cli, temp, node_dir, worker=None):
                     continue
 
 
-def probe(package, *, worker=None):
+def _display():
+    name, authority = (os.environ.get(key,"") for key in ("DISPLAY","XAUTHORITY"))
+    cookie = Path(authority)
+    if (not re.fullmatch(r":[0-9]{1,5}(?:[.][0-9]{1,2})?",name) or
+            not cookie.is_absolute() or cookie.is_symlink() or not cookie.is_file()):
+        return None
+    return {"DISPLAY":name,"XAUTHORITY":authority}
+
+
+def probe(package, *, worker=None, electron=False):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return "UNSUPPORTED_HOST"
     try:
@@ -121,13 +135,22 @@ def probe(package, *, worker=None):
                 if exc.errno in (errno.EPERM,errno.EACCES):
                     return "LOCAL_LISTENER_DENIED"
                 raise
-            payload = temp/"payload"
-            subprocess.run(["/usr/bin/dpkg-deb","-x",package,payload],stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=50,check=True)
-            cli = payload/"opt/Orca/resources/bin/orca-ide"
+            display = None
+            if electron:
+                display = _display()
+                if display is None:
+                    return "LOCAL_DISPLAY_UNVERIFIED"
+                if digest(INSTALL/"orca-ide") != ELECTRON_SHA:
+                    return "ELECTRON_DIGEST_MISMATCH"
+                cli = INSTALL/"resources/bin/orca-ide"
+            else:
+                payload = temp/"payload"
+                subprocess.run(["/usr/bin/dpkg-deb","-x",package,payload],stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=50,check=True)
+                cli = payload/"opt/Orca/resources/bin/orca-ide"
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
-            return inspect_runtime(cli,temp,Path(node).parent,worker)
+            return inspect_runtime(cli,temp,Path(node).parent,worker,display)
     except (OSError,ValueError,subprocess.SubprocessError):
         return "LOCAL_PROBE_FAILED"
 
@@ -136,13 +159,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package",type=Path)
     parser.add_argument("--worker",action="store_true")
+    parser.add_argument("--electron",action="store_true")
     option = parser.parse_args()
     if option.worker:
         from .probe_orca_dev_worker import inspect_worker
     else:
         inspect_worker = None
-    verdict = probe(option.package.resolve(),worker=inspect_worker)
+    verdict = probe(option.package.resolve(),worker=inspect_worker,electron=option.electron)
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
+                      "runtimeMode":"ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if verdict == "LOCAL_DEV_WORKER_OBSERVED" else "NOT_RUN",
                       "runSnapshot":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in ("LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED") else 2

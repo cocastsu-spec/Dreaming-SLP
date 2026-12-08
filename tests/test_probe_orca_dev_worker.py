@@ -68,3 +68,14 @@ class OrcaWorkerProbeTests(unittest.TestCase):
                  patch.object(probe,"_rpc",side_effect=[ok(package(directory)),ok({"plugins":[{"pluginKey":probe.KEY}]})]) as rpc:
                 self.assertEqual(probe.inspect_worker("fixture",{},temp),"PROFILE_NOT_EMPTY")
                 self.assertEqual(rpc.call_count,2)
+
+
+    def test_unavailable_inventory_is_not_mistaken_for_a_nonempty_profile(self):
+        with TemporaryDirectory() as folder:
+            temp=Path(folder)
+            directory=temp/"staged-plugin"
+            sequence=[ok(package(directory)),error(1,"runtime_unsupported",{})]
+            with patch.object(probe,"stage"), patch.object(probe,"_snapshot",return_value=(None,probe.STAGE_SHA)), \
+                 patch.object(probe,"_rpc",side_effect=sequence) as rpc:
+                self.assertEqual(probe.inspect_worker("fixture",{},temp),"PLUGIN_SERVICE_UNAVAILABLE")
+                self.assertEqual(rpc.call_count,2)
