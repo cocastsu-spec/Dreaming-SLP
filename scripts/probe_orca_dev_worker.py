@@ -106,7 +106,7 @@ def _bundled_inventory(rows):
     return True
 
 
-def inspect_worker(cli, env, temp, *, configured=False):
+def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False):
     try:
         data, directory = temp/"bridge-data",temp/"staged-plugin"
         data.mkdir(mode=0o700)
@@ -153,7 +153,7 @@ def inspect_worker(cli, env, temp, *, configured=False):
             return "WORKER_READBACK_NOT_OBSERVED"
         if not worker_denied(call(METHOD,{"unexpected":True}),METHOD,"VALIDATION"):
             return "WORKER_DENIAL_NOT_OBSERVED"
-        outcome = inspect_run(call,directory,temp,env) if configured else "LOCAL_DEV_WORKER_OBSERVED"
+        outcome = inspect_run(call,directory,temp,env,task_inbox=task_inbox) if configured else "LOCAL_DEV_WORKER_OBSERVED"
         return outcome if inspect(generated_types=True) else "PLUGIN_CONTENT_CHANGED"
     except (OSError,TypeError,AttributeError,ValueError,subprocess.SubprocessError,StageVerificationError):
         return "WORKER_PROBE_FAILED"

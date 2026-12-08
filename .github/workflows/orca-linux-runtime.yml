@@ -74,7 +74,7 @@ jobs:
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron "$scratch/orca.deb" \
             > orca-dev-worker-receipt.json
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
-            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --run-snapshot "$scratch/orca.deb" \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --run-snapshot --task-inbox "$scratch/orca.deb" \
             > orca-run-snapshot-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()

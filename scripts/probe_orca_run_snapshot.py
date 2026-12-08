@@ -57,21 +57,25 @@ def worker_denied(reply,name,reason):
             fault.get("message") == f"{_KEY} answered {name} with action_failed: {reason}")
 
 
-def _owner_snapshot(directory,data,env,run):
-    body = {"schemaVersion":1,"stream":"run/"+run,"operation":"OwnerSnapshot","body":{"stopPreflight":True}}
+def _bridge_read(directory,data,env,run,subject,grant,operation,payload):
+    body = {"schemaVersion":1,"stream":"run/"+run,"operation":operation,"body":payload}
     result = subprocess.run([str(PYTHON),"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
-                             "--data",str(data),"--subject","human","--grant","read@run/"+run],
+                             "--data",str(data),"--subject",subject,"--grant",grant+"@run/"+run],
                             cwd=directory/"runtime",env=env,input=(_json(body)+"\n").encode("utf-8"),
                             capture_output=True,timeout=10,check=False)
     if result.returncode or not 0 < len(result.stdout) <= 128*1024:
         raise ValueError("Independent bridge could not read")
-    envelope = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def _owner_snapshot(directory,data,env,run):
+    envelope = _bridge_read(directory,data,env,run,"human","read","OwnerSnapshot",{"stopPreflight":True})
     if envelope.get("ok") is not True or not isinstance(envelope.get("result"),dict):
         raise ValueError("Independent bridge rejected the read")
     return envelope["result"]
 
 
-def inspect_run(call,directory,temp,env):
+def inspect_run(call,directory,temp,env,*, task_inbox=False):
     try:
         profile = temp/"primary"/"profile"
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
@@ -100,6 +104,49 @@ def inspect_run(call,directory,temp,env):
         if not worker_denied(call("dreaming.snapshot",{"run":run,"storeInstance":wrong}),
                              "dreaming.snapshot","STORE_INSTANCE_CHANGED"):
             return "RUN_STORE_DENIAL_NOT_OBSERVED"
-        return "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED"
     except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
         return "RUN_SNAPSHOT_PROBE_FAILED"
+    if not task_inbox:
+        return "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED"
+    return _inspect_task_inbox(call,directory,data,env,run,before)
+
+
+def _inspect_task_inbox(call,directory,data,env,run,before):
+    """Submit one synthetic task, then independently read the assigned Lead inbox."""
+    try:
+        lead,instance = "lead-"+run,before["storeInstance"]
+        if before["state"].get("lead") != lead or before["state"].get("taskRequests") != {}:
+            return "TASK_BASELINE_UNCONFIRMED"
+        request = _result(call("dreaming.requestTaskId",{}),"dreaming.requestTaskId")
+        if not isinstance(request,str) or not _RUN.fullmatch(request):
+            return "TASK_REQUEST_ID_UNCONFIRMED"
+        draft = {"goal":"Giữ nguyên tên tệp","scope":"Chỉ đọc bản thử","output":"Biên nhận",
+                 "criteria":["Chuỗi đường dẫn giữ nguyên"],
+                 "paths":[r"D:\Dự án thử\đầu vào.md"]}
+        payload = {"run":run,"requestId":request,"storeInstance":instance,**draft}
+        ack = {"requestId":request,"status":"PENDING_LEAD","lead":lead}
+        if _result(call("dreaming.requestTask",payload),"dreaming.requestTask") != ack:
+            return "TASK_SUBMISSION_UNCONFIRMED"
+        after = _owner_snapshot(directory,data,env,run)
+        # A deliberate duplicate after acknowledged success is the idempotency
+        # test, not an automatic retry of an uncertain submission.
+        if (_result(call("dreaming.requestTask",payload),"dreaming.requestTask") != ack or
+                _json(_owner_snapshot(directory,data,env,run)) != _json(after)):
+            return "TASK_DUPLICATE_CHANGED_STORE"
+        expected = {**draft,"requestedBy":"human","status":"PENDING_LEAD"}
+        expected_state = {**before["state"],"taskRequests":{request:expected}}
+        if _json(after) != _json({**before,"sequence":before["sequence"]+1,"state":expected_state}):
+            return "TASK_STORE_DIVERGED"
+        query = {"requestId":request,"storeInstance":instance}
+        inbox = _bridge_read(directory,data,env,run,lead,"LeadRequests","LeadRequests",query)
+        detail = inbox.get("result") or {}
+        if (inbox.get("ok") is not True or detail.get("run") != run or detail.get("storeInstance") != instance or
+                _json(detail.get("request")) != _json({**draft,"requestId":request,"status":"PENDING_LEAD"}) or
+                _json([detail.get("sequence"),detail.get("generation")]) != _json([after["sequence"],after["generation"]])):
+            return "TASK_LEAD_INBOX_DIVERGED"
+        denied = _bridge_read(directory,data,env,run,"human","LeadRequests","LeadRequests",query)
+        if denied != {"ok":False,"error":"SCOPE_DENIED"}:
+            return "TASK_LEAD_SCOPE_NOT_ENFORCED"
+        return "LOCAL_TEST_TASK_INBOX_OBSERVED"
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
+        return "TASK_INBOX_PROBE_FAILED"

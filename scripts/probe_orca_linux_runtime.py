@@ -169,23 +169,30 @@ def main():
     parser.add_argument("--worker",action="store_true")
     parser.add_argument("--electron",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
+    parser.add_argument("--task-inbox",action="store_true")
     option = parser.parse_args()
+    if option.task_inbox and not option.run_snapshot:
+        parser.error("--task-inbox requires --run-snapshot")
     if option.run_snapshot and not (option.worker and option.electron):
         parser.error("--run-snapshot requires --worker and --electron")
     if option.worker:
         from .probe_orca_dev_worker import inspect_worker
-        worker = partial(inspect_worker,configured=option.run_snapshot)
+        worker = partial(inspect_worker,configured=option.run_snapshot,task_inbox=option.task_inbox)
     else:
         worker = None
     verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
                     configured=option.run_snapshot)
-    worker_read = verdict in ("LOCAL_DEV_WORKER_OBSERVED","LOCAL_TEST_RUN_SNAPSHOT_OBSERVED")
+    inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
+    snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
+    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
                       "runtimeMode":"ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
-                      "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" else "NOT_RUN",
+                      "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
+                      "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
                       "provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if worker_read or verdict == "LOCAL_HEADLESS_RUNTIME_OBSERVED" else 2
+    return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
+                            "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED"} else 2
 
 
 if __name__ == "__main__":
