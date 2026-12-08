@@ -304,3 +304,36 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(memory.search(actor,query="fixture",scopes=[stream])["count"],0)
         with self.assertRaisesRegex(Rejected,"^TOMBSTONED$"):
             memory.ingest(actor,**item)
+
+    def test_orca_owner_focus_read_does_not_initialize_store_or_reserve_writer(self):
+        from contextlib import closing
+        from dreaming_slp.orca_launches import OrcaLaunchRegistry, OrcaLeadLaunch
+        from dreaming_slp.store import Principal, Store
+
+        data = Path(self.command[self.command.index("--data")+1])
+        db_path = data/"dreaming-slp.sqlite"
+        self.command.extend(["--grant","orca.launch.focus@run/R"])
+        lookup = {"runtimeId":"fixture-runtime"}
+        self.assertEqual(self.request("OrcaLeadResolve",lookup),
+                         {"ok":False,"error":"ORCA_LEAD_STORE_UNAVAILABLE"})
+        self.assertFalse(db_path.exists())
+        self.assertTrue(self.request("CreateRun", {"key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"fixture"}})["ok"])
+        self.assertEqual(self.request("OrcaLeadResolve",lookup),{"ok":True,"result":None})
+        with closing(sqlite3.connect(db_path)) as check:
+            row = check.execute("SELECT 1 FROM sqlite_master WHERE name='orca_lead_launches'").fetchone()
+        self.assertIsNone(row)
+
+        host=Principal("fixture-host",frozenset({"orca.launch.record@run/R","orca.launch.record@host/local"}))
+        launch=OrcaLeadLaunch("R",1,"lead","launch-fixture","fixture-runtime","work-fixture","pane-fixture","session-fixture")
+        OrcaLaunchRegistry(Store(db_path)).register(host,launch)
+        plan={"run":"R","generation":1,"lead":"lead","launchId":"launch-fixture","hostId":"local",
+              "runtimeId":"fixture-runtime","projectId":"project","workspaceId":"work-fixture","agent":"codex"}
+        with closing(sqlite3.connect(db_path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.request("OrcaLeadCheckOwner",plan),{"ok":True,"result":True})
+            self.assertEqual(self.request("OrcaLeadResolve",lookup),{"ok":True,"result":launch.focus_binding()})
+            self.assertEqual(self.request("OrcaLeadResolve",{"runtimeId":"another-runtime"}),
+                             {"ok":True,"result":None})
+        self.command[self.command.index("--subject")+1]="other-owner"
+        self.assertEqual(self.request("OrcaLeadResolve",lookup),{"ok":False,"error":"SCOPE_DENIED"})

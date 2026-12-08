@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from scripts.check_orca_status import status_receipt
+from scripts.check_orca_status import correlate_ready_local_runtime, status_receipt
 
 
 class OrcaStatusTests(unittest.TestCase):
@@ -47,3 +47,38 @@ class OrcaStatusTests(unittest.TestCase):
         self.assertEqual(receipt["workerProfileCorrelation"], "NOT_RUN")
         self.assertEqual(receipt["workerLaunch"], "NOT_RUN")
         self.assertNotIn("private-runtime", json.dumps(receipt))
+
+class OrcaStatusCorrelationTests(unittest.TestCase):
+    @staticmethod
+    def receipt(identity="private-runtime"):
+        return {"id":"local-status","ok":True,"_meta":{"runtimeId":identity},
+                "result":{"target":{"kind":"local"},"app":{"running":True,"pid":1234},
+                          "graph":{"state":"ready"},"runtime":{"runtimeId":identity,"reachable":True,
+                          "state":"ready","connectionState":"connected","appVersion":"1.4.290"}}}
+
+    def compare(self, after, *, expected_pid=1234, expected_version="1.4.290", exit_code=0):
+        pack = lambda obj, code: (json.dumps(obj).encode(), code)
+        return correlate_ready_local_runtime(pack(self.receipt(),0),pack(after,exit_code),
+                                             expected_version=expected_version,expected_pid=expected_pid)
+
+    def test_exact_local_live_reads_match_without_printing_native_identity(self):
+        self.assertEqual(self.compare(self.receipt()),"MATCHED_READS")
+        self.assertEqual(self.compare(self.receipt("new-runtime")),"RUNTIME_CHANGED")
+        self.assertEqual(self.compare(self.receipt(),expected_pid=True),"INVALID_EXPECTATION")
+        self.assertEqual(self.compare(self.receipt(),expected_pid=5678),"UNCONFIRMED")
+        self.assertEqual(self.compare(self.receipt(),expected_version="1.4.291"),"UNCONFIRMED")
+
+    def test_stale_incomplete_or_other_target_does_not_verify_runtime(self):
+        for section, field, value in (
+                ("target","kind","remote"),("runtime","state","graph_not_ready"),
+                ("runtime","connectionState","disconnected"),("runtime","reachable",False),
+                ("app","pid",1234.0),("app","running",False),("graph","state","reloading")):
+            reply=self.receipt()
+            reply["result"][section][field]=value
+            with self.subTest(section=section, field=field):
+                self.assertEqual(self.compare(reply),"UNCONFIRMED")
+        for field,value in (("_meta",{"runtimeId":"neighbor"}),("id","remote-status")):
+            reply=self.receipt()
+            reply[field]=value
+            self.assertEqual(self.compare(reply),"UNCONFIRMED")
+        self.assertEqual(self.compare(self.receipt(),exit_code=1),"UNCONFIRMED")

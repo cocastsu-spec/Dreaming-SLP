@@ -630,3 +630,47 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"CHECKPOINT_CHECKSUM"):
             self.checkpoints.rehearse(self.actor,"candidate",destination=target)
         self.assertEqual(list(parent.iterdir()),[])
+
+    def test_restore_keeps_contribution_data_but_not_activation_or_pending_candidate(self):
+        from dreaming_slp.plugins import Plugins
+
+        manager = Principal("fixture-owner", frozenset(f"plugin.{verb}@plugin/fixture"
+                            for verb in ("manage", "attest", "read", "invoke")))
+        runtime = Plugins(self.store)
+        manifest = {"id":"fixture","version":"1.0.0","api":1,"depends":[],
+                    "owns":["fixture"],"grants":["fixture.read"],"commands":[],"schema":1}
+        digest, candidate = "a" * 64, "b" * 64
+        runtime.prepare(manager,manifest,digest)
+        runtime.activate(manager,"fixture",digest,epoch=0,proven_digest=digest,granted=["fixture.read"])
+        runtime.authorize(manager,"fixture","fixture.read",epoch=1,mutates=True)
+        runtime.prepare(manager,{**manifest,"version":"2.0.0","schema":2},candidate)
+        self.checkpoints.capture(self.actor,"plugin-active")
+        runtime.disable(manager,"fixture",epoch=1)
+        # The live registry advanced beyond the captured binding before restore.
+        runtime.disable(manager,"fixture",epoch=2)
+        original = self.store.path.read_bytes()
+        dest = self.root / "bản phục hồi.sqlite"
+        rehearsal = self.checkpoints.rehearse(self.actor,"plugin-active",destination=dest)
+        self.assertFalse(dest.exists())
+        report = self.checkpoints.restore(self.actor,"plugin-active",destination=dest)
+        self.assertEqual(rehearsal.get("contributionsNeedingReview"),1)
+        self.assertEqual(report.get("contributionsNeedingReview"),1)
+        self.assertEqual(self.store.path.read_bytes(),original)
+
+        recovered_store = Store(dest)
+        recovered = Plugins(recovered_store)
+        self.assertEqual(recovered.status(manager,"fixture"),
+                         {"epoch":4,"registered":True,"active":None,"candidate":None})
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            recovered.authorize(manager,"fixture","fixture.read",epoch=1)
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            recovered.authorize(manager,"fixture","fixture.read",epoch=3)
+        with self.assertRaisesRegex(Rejected,"^GRANT_REQUIRED$"):
+            recovered.authorize(manager,"fixture","fixture.read",epoch=4)
+        with recovered_store.read_snapshot() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT digest FROM plugin_artifact")},{digest,candidate})
+            self.assertEqual(tuple(db.execute("SELECT previous,dirty FROM plugin_routes").fetchone()),(digest,1))
+        recovered.prepare(manager,manifest,digest)
+        recovered.activate(manager,"fixture",digest,epoch=4,proven_digest=digest,granted=["fixture.read"])
+        self.assertEqual(recovered.authorize(manager,"fixture","fixture.read",epoch=5),digest)
+        self.assertIsNone(runtime.status(manager,"fixture")["active"])

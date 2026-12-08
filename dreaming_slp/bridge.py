@@ -31,6 +31,7 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "Bo
 
 
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
+ORCA_FOCUS_READS = frozenset({"OrcaLeadResolve", "OrcaLeadCheckOwner"})
 ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
 BOT_MEMORY_READS = frozenset({"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare"})
 PROFILE_OPERATIONS = {"ReadRoleProfiles":"role_profile.read","SaveRoleProfile":"role_profile.write"}
@@ -47,7 +48,7 @@ def _orca_launch(store, principal, run, operation, body):
         store._authorize(principal, "orca.launch.focus", stream)
         if set(body) != {"runtimeId"}:
             raise Rejected("VALIDATION")
-        row = OrcaLaunchRegistry(store).resolve(principal, run, body["runtimeId"])
+        row = OrcaLaunchRegistry(store, initialize=False).resolve(principal, run, body["runtimeId"])
         return row.focus_binding() if row else None
 
     if operation == "OrcaLeadCheckOwner":
@@ -66,7 +67,7 @@ def _orca_launch(store, principal, run, operation, body):
     if set(body) != set(fields) | extras | {"hostId"}:
         raise Rejected("VALIDATION")
 
-    registry = OrcaLaunchRegistry(store)
+    registry = OrcaLaunchRegistry(store, initialize=operation not in ORCA_FOCUS_READS)
     args = [body[name] for name in fields]
     if operation == "OrcaLeadRegister":
         return registry.register(principal, OrcaLeadLaunch(*args), require_ack=True)
@@ -460,7 +461,7 @@ def main():
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = request.get("operation") if isinstance(request,dict) else None
-        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | WORKTREE_READS | BOT_MEMORY_READS | {
+        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
             "BotHistory","BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -478,6 +479,7 @@ def main():
             if not existing_read:
                 raise
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
+                      "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_FOCUS_READS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate"} else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory"} else

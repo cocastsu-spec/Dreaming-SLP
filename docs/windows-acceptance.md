@@ -653,3 +653,11 @@ For M10-T03 use a disposable Bot and select its exact ID in the trusted worker's
 For M11-T02 assign a disposable Task with a required skill, then let its trusted dispatcher check an unsupported runtime or a missing pin. In **Xem lịch sử lần làm**, the Task should show the last skill-check reason while the exact launch remains pending. Check separately that the provider did not start a turn. Correct the pin/runtime and dispatch again: the old blocker must disappear when the effect is claimed, and only a separate readback may report the skill digest as loaded. Stop and restore must not make an old blocker appear current. The portable tests exercise the dispatcher and worker bridge but do not launch an installed provider.
 
 The optional local native preflight reports `transport.windowsNamedPipe` separately on Windows. It uses a fresh authenticated temporary pipe for a one-byte echo with a five-second deadline. This does not contact a running Orca instance or prove that the isolated desktop profile has managed provider accounts. Verify that profile independently before launching provider tests.
+
+A restored checkpoint retains contribution manifests and the last recorded
+data version, but does not restore active routes, pending promotion, or
+invocation grants. Rehearsal reports how many contributions need review
+without publishing a database. After a real restore, independently verify
+the contribution's artifact and retained data before preparing and granting
+a new activation. A fresh grant belongs to the restored registry, not the
+source profile. This local check does not start or certify a native worker.

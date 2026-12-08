@@ -16,6 +16,10 @@ def _match(value, rule):
     return value
 
 
+def _reserved(name):
+    return name.split(".", 1)[0] in {"kernel", "system"}
+
+
 def _manifest(value):
     fields = {"id", "version", "api", "depends", "owns", "grants", "commands", "schema"}
     if not isinstance(value, dict) or set(value) != fields or type(value["api"]) is not int or value["api"] != 1:
@@ -30,7 +34,7 @@ def _manifest(value):
         if len({_match(v, _NAME) for v in value[key]}) != len(value[key]):
             raise Rejected("VALIDATION")
     # Kernel and platform namespace bindings are reserved to the host—not declared by third-party manifests.
-    if any(v == "kernel" or v.startswith("kernel.") or v == "system" or v.startswith("system.") for v in value["owns"] + value["commands"]):
+    if any(_reserved(v) for key in ("owns", "commands", "grants") for v in value[key]):
         raise Rejected("RESERVED_NAMESPACE")
     return value
 
@@ -132,16 +136,23 @@ class Plugins:
             if not set(manifest["grants"]) <= set(granted):
                 raise Rejected("GRANT_REQUIRED")
             self._verify_dependencies(db, plugin, manifest)
-            if route["active"]:
-                old = self._version(db, plugin, route["active"])
-                if old["schema"] != manifest["schema"] and migrated_from != route["active"]:
-                    raise Rejected("MIGRATION_NOT_VERIFIED")
+            # Disabling fences invocation, not the version of retained data.
             prior = route["active"] or route["previous"]
-            self._install(db, plugin, manifest, digest, previous=prior, epoch=epoch + 1)
+            if prior and prior != digest:
+                old = self._version(db, plugin, prior)
+                returning = not route["active"] or digest == route["previous"]
+                if (old["schema"] != manifest["schema"] or (returning and route["dirty"])) and migrated_from != prior:
+                    raise Rejected("MIGRATION_NOT_VERIFIED")
+            same_artifact = prior == digest
+            previous = (route["previous"] if route["active"] else None) if same_artifact else prior
+            self._install(db, plugin, manifest, digest, previous=previous, epoch=epoch + 1,
+                          dirty=bool(same_artifact and route["dirty"]))
             return {"active": digest, "epoch": epoch + 1}
 
     @staticmethod
-    def _install(db, plugin, manifest, digest, *, previous, epoch):
+    def _install(db, plugin, manifest, digest, *, previous, epoch, dirty=False):
+        # Recheck saved manifests prepared by an older runtime before publishing.
+        _manifest(manifest)
         db.execute("DELETE FROM plugin_namespace WHERE plugin=?", (plugin,))
         for ns in manifest["owns"] + ["command." + c for c in manifest["commands"]]:
             for current in db.execute("SELECT namespace FROM plugin_namespace"):
@@ -151,8 +162,8 @@ class Plugins:
             db.execute("INSERT INTO plugin_namespace VALUES(?,?)", (ns, plugin))
         db.execute("DELETE FROM plugin_permissions WHERE plugin=?", (plugin,))
         db.executemany("INSERT INTO plugin_permissions VALUES(?,?)", [(plugin, cap) for cap in manifest["grants"]])
-        db.execute("UPDATE plugin_routes SET active=?,previous=?,epoch=?,candidate=NULL,dirty=0 WHERE plugin=?",
-                   (digest, previous, epoch, plugin))
+        db.execute("UPDATE plugin_routes SET active=?,previous=?,epoch=?,candidate=NULL,dirty=? WHERE plugin=?",
+                   (digest, previous, epoch, int(dirty), plugin))
 
     def disable(self, actor, plugin, *, epoch):
         self._authorize(actor, "manage", plugin)
@@ -167,6 +178,8 @@ class Plugins:
     def authorize(self, actor, plugin, cap, *, epoch, mutates=False):
         self._authorize(actor, "invoke", plugin)
         _match(cap, _NAME)
+        if _reserved(cap):
+            raise Rejected("RESERVED_NAMESPACE")
         with self.store.transaction() as db:
             route = self._route(db, plugin)
             if route["epoch"] != epoch:
@@ -197,6 +210,22 @@ class Plugins:
                 raise Rejected("GRANT_REQUIRED")
             self._install(db, plugin, previous, route["previous"], previous=route["active"], epoch=epoch + 1)
             return {"active": route["previous"], "epoch": epoch + 1}
+
+    def fence_restored(self, actor, active):
+        self.store._authorize(actor, "checkpoint.restore", "system")
+        live = {}
+        if active.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_routes'").fetchone():
+            live = dict(active.execute("SELECT plugin,epoch FROM plugin_routes").fetchall())
+        with self.store.transaction() as db:
+            review = db.execute(
+                "SELECT count(*) FROM plugin_routes WHERE active IS NOT NULL OR candidate IS NOT NULL"
+            ).fetchone()[0]
+            db.execute("DELETE FROM plugin_permissions")
+            for plugin, epoch in db.execute("SELECT plugin,epoch FROM plugin_routes").fetchall():
+                db.execute("UPDATE plugin_routes SET previous=coalesce(active,previous),"
+                           "active=NULL,candidate=NULL,epoch=? WHERE plugin=?",
+                           (max(epoch, live.get(plugin, epoch)) + 1, plugin))
+            return review
 
     def status(self, actor, plugin):
         self._authorize(actor, "read", plugin)

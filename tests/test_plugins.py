@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from dreaming_slp.plugins import Plugins
 from dreaming_slp.store import Principal, Rejected, Store
@@ -75,3 +76,39 @@ class PluginTests(unittest.TestCase):
         self.plugins.disable(self.manager, "runbox", epoch=1)
         with self.assertRaisesRegex(Rejected, "DEPENDENCY_UNAVAILABLE"):
             self.plugins.authorize(self.manager, "other", "other.read", epoch=1)
+
+    def test_disable_retains_user_artifact_and_blocks_host_namespace_declarations(self):
+        self.start_artifact(self.manifest("browser"))
+        artifact = self.path.parent / "résumé fixture.txt"
+        content = "Owner artifact ấ".encode("utf-8")
+        artifact.write_bytes(content)
+        self.assertEqual(self.plugins.disable(self.manager, "browser", epoch=1),
+                         {"epoch": 2, "dataRetained": True})
+        self.plugins = Plugins(Store(self.path))
+        self.assertEqual(artifact.read_bytes(), content)
+        with self.assertRaisesRegex(Rejected, "GRANT_REQUIRED"):
+            self.plugins.authorize(self.manager, "browser", "browser.read", epoch=2)
+
+        for prefix in ("kernel", "system"):
+            for field in ("owns", "commands", "grants"):
+                with self.subTest(prefix=prefix, field=field):
+                    manifest = self.manifest("browser", version="1.1.0")
+                    manifest[field].append(prefix + ".reserved")
+                    with self.assertRaisesRegex(Rejected, "RESERVED_NAMESPACE"):
+                        self.plugins.prepare(self.manager, manifest, "b" * 64)
+        self.assertEqual(self.plugins.status(self.manager, "browser"),
+                         {"epoch": 2, "registered": True, "active": None, "candidate": None})
+        self.assertEqual(artifact.read_bytes(), content)
+
+
+    def test_host_namespace_is_fenced_before_publication_and_invocation(self):
+        legacy = self.manifest("browser")
+        legacy["grants"].append("kernel.reserved")
+        db = Mock()
+        with self.assertRaisesRegex(Rejected, "RESERVED_NAMESPACE"):
+            Plugins._install(db, "browser", legacy, "a" * 64, previous=None, epoch=1)
+        self.assertEqual(db.mock_calls, [])
+        self.start_artifact(self.manifest("browser"))
+        with self.assertRaisesRegex(Rejected, "RESERVED_NAMESPACE"):
+            self.plugins.authorize(self.manager, "browser", "kernel.reserved", epoch=1)
+        self.assertEqual(self.plugins.authorize(self.manager, "browser", "browser.read", epoch=1), "a" * 64)

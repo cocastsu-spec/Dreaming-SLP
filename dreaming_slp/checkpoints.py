@@ -21,6 +21,7 @@ from .mcp import ToolFabric
 from .migration import Migrations
 from .memory import Memory
 from .native_registry import NativeRegistry
+from .plugins import Plugins
 from .remote import Remote
 from .skills import SkillRegistry
 from .store import Rejected, Store, canonical
@@ -257,6 +258,7 @@ class Checkpoints:
             skills = SkillRegistry(staged_store)
             automation = Automation(staged_store)
             bots = Bots(staged_store)
+            plugins = Plugins(staged_store)
             ToolFabric(staged_store).fence_restored_authority(actor)
             uncertain = Effects(staged_store).quarantine_restored(actor)
             native_targets = NativeRegistry(staged_store).fence_restored_targets(actor)
@@ -274,6 +276,7 @@ class Checkpoints:
                 skills.apply_recovery_authority(actor,active)
                 triggers = automation.fence_restored_triggers(actor,active,now=int(time.time()))
                 paused_bots = bots.fence_restored_bots(actor,active)
+                paused_contributions = plugins.fence_restored(actor,active)
                 _seal_for_publication(staged)
                 # Publish in an isolated owner-controlled directory. The hard
                 # link prevents replacing a peer publisher's database file.
@@ -292,4 +295,5 @@ class Checkpoints:
                 "localSubscriptionsPaused":triggers["local_event"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
                 "botsPaused":paused_bots, "connectorsNeedingAuthorization":connectors_paused,
+                "contributionsNeedingReview":paused_contributions,
                 **provider_fences, **remote_fences, **browser_fences}

@@ -68,8 +68,10 @@ class OrcaLaunchIntent:
 
 
 class OrcaLaunchRegistry:
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store = store
+        if not initialize:
+            return
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS orca_lead_launches (
                 launch_id TEXT PRIMARY KEY, run TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -232,7 +234,7 @@ class OrcaLaunchRegistry:
         if not isinstance(intent, OrcaLaunchIntent):
             raise Rejected("ORCA_LAUNCH_INVALID")
         self.store._authorize(actor,"orca.launch.focus","run/"+intent.run)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             _, state = self._current(db,intent.run)
             if actor.subject != state.get("createdBy"):
                 raise Rejected("SCOPE_DENIED")
@@ -242,11 +244,12 @@ class OrcaLaunchRegistry:
     def resolve(self, actor, run, runtime_id):
         run, runtime_id = _check_id(run), _check_id(runtime_id)
         self.store._authorize(actor,"orca.launch.focus","run/"+run)
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             generation, state = self._current(db,run)
             if actor.subject != state.get("createdBy"):
                 raise Rejected("SCOPE_DENIED")
-            if state.get("stopped") or state.get("completed"):
+            if (state.get("stopped") or state.get("completed") or
+                    not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orca_lead_launches'").fetchone()):
                 return None
             row = db.execute("""SELECT * FROM orca_lead_launches WHERE run=? AND generation=? AND lead=?
                                 AND runtime_id=? AND instance=? AND active=1""",

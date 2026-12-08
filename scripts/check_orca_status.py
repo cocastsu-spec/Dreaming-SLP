@@ -1,6 +1,7 @@
 """Sanitize one read-only Orca local status observation; never runs Orca."""
 import argparse
 import json
+import re
 import sys
 
 from dreaming_slp.native_probe import _reject_constant, _unique_fields
@@ -50,6 +51,44 @@ def status_receipt(raw, exit_code):
                 if runtime.get("state") in ("not_running", "stale_bootstrap", "starting"):
                     result["reportedState"] = runtime["state"]
     return result
+
+
+def correlate_ready_local_runtime(before, after, *, expected_version, expected_pid):
+    """Compare two private CLI reads around a read-only check; never grant authority.
+
+    The caller must independently verify the exact test CLI, local target,
+    profile and Desktop process. This checker cannot authenticate either read.
+    """
+    if (type(expected_pid) is not int or not 1 <= expected_pid <= 2**31-1
+            or not isinstance(expected_version, str)
+            or re.fullmatch(r"[0-9]{1,5}(?:[.][0-9]{1,5}){2}", expected_version) is None):
+        return "INVALID_EXPECTATION"
+
+    def identity(observation):
+        if not isinstance(observation, tuple) or len(observation) != 2:
+            return None
+        raw, code = observation
+        if status_receipt(raw, code)["classification"] != "RUNTIME_REACHABLE":
+            return None
+        envelope = json.loads(raw, object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
+        body = envelope["result"]
+        runtime, app, graph, meta = body["runtime"], body.get("app"), body.get("graph"), envelope.get("_meta")
+        rid = runtime["runtimeId"]
+        if (envelope.get("id") != "local-status"
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}", rid) is None
+                or rid in {"none", "unknown"} or not isinstance(meta, dict) or meta.get("runtimeId") != rid
+                or runtime.get("appVersion") != expected_version or runtime.get("state") != "ready"
+                or runtime.get("connectionState") != "connected"
+                or not isinstance(graph, dict) or graph.get("state") != "ready"
+                or not isinstance(app, dict) or app.get("running") is not True
+                or type(app.get("pid")) is not int or app["pid"] != expected_pid):
+            return None
+        return rid
+
+    first, last = identity(before), identity(after)
+    if first is None or last is None:
+        return "UNCONFIRMED"
+    return "MATCHED_READS" if first == last else "RUNTIME_CHANGED"
 
 
 def main():
