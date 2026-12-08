@@ -27,4 +27,27 @@ Each linked run is for the checkpoint above. Artifacts are GitHub Actions ZIPs a
 
 The prior [`8eed6fa` checkpoint](https://github.com/cocastsu-spec/Dreaming-SLP/commit/8eed6fa1ec3bc4ab53b829ef54130e9806b0b3a6) passed the portable suite but failed the real Orca replay on both operating systems: an already-pending Stop returned a non-JSON proof value. The [correction](https://github.com/cocastsu-spec/Dreaming-SLP/commit/adc86aa64151081f9e5c987d496c7c3b2b688b40) omits proof until it exists. The new regression distinguishes pending from verified stop without promoting a provider cancellation.
 
+## Windows 11 ARM64 installation smoke
+
+In a separate [Windows 11 ARM64 workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48146817218) at [`1780b37`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/1780b3776e21b57779fb07c07e9f30c37af64c54), the pinned official Orca setup ran in a disposable Windows 11 workstation VM. The smoke test checked the installer and both installed executable digests, opened Orca under a clean test profile, and rendered the live **development** plugin panel. It did not unpack the setup and substitute that copy for the installed app. The matching [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48146817412) passed 681 Python + 119 Node checks, with no skips.
+
+The ARM64 result is installation and rendering evidence only. It is not a Windows x64 workstation result, a production plugin installation, physical input, or a native provider turn. No acceptance ID is marked passed by this smoke test.
+
+| Run | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Windows 11 ARM64 official installer and live panel | `16209915353` | `1760791cdee495a68f90d55c0a15966475cfe3a7d7da85ed738c1c162db3ccd7` |
+| Matching portable staging comparison | `16210330296` | `8e9fe387acd3f6f78ec3520ab38eeca99a3ec0acfd3758655ca35dcae76b9905` |
+
+## Task form on the installed ARM64 app
+
+At [`6dbb121`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/6dbb121327afb1244dc247f1575634dd9b7f57ee), the [installed-app task-form job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48154737993) reopened the sole fixture Run and used scripted controls in the live panel to submit a request. An independent database read confirmed one request for the assigned Lead, including its Vietnamese text and literal file reference. The same inbox read as the wrong role was denied. The test does not open the referenced file, exercise a person's physical input or jump to the Lead's window. It covers part of M02-T01 only.
+
+The separate panel-only job passed on the same commit; [portable checks](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48154738206) passed 687 Python + 119 Node checks (806 total), with no skips. The plugin still ran in development mode; a real provider was not started.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: scripted Task form and Lead readback | `16212915922` | `773517322ca2625f2a098e8dbd029a2b43c0e4cde5f2190328ee98554db94cf4` |
+| Installed ARM64: live panel only | `16211459399` | `199fc4923b584008dd54a098d367d56cc6641b153542179c3c9e034e092b6eab` |
+| Matching portable staging comparison | `16213395504` | `0c4cee4741aae8a262c5b91d2a4b313c1d21fa8f3724f40ec86beaafec514fd9` |
+
 The [acceptance ledger](acceptance.md) tracks all **89 installed-product criteria** separately. To take the next installed evidence, use an approved clean Windows desktop with an interactive Orca profile, verify the exact staged candidate and plugin registration, and record each user-level case against its acceptance ID. Use an approved test provider identity only for the cases that explicitly need one. Do not publish credentials, raw logs, screenshots from private profiles, or unredacted fixture data. See the [Windows staging and acceptance guide](windows-acceptance.md).
