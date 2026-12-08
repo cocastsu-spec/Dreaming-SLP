@@ -162,6 +162,34 @@ $statusCode = $LASTEXITCODE
 
 [`runtime_access_denied`](https://github.com/stablyai/orca/pull/22341) means that caller was denied access, not that the visible app stopped. Older builds may return a less specific unreachable result. Neither result licenses restarting Orca, changing elevation, or weakening security. If the runtime is reachable, read back the exact disposable worktree separately with the same caller and explicit local selector before running the native GUI journey. The sanitized receipt does not contain paths, process or runtime IDs, and marks GUI, worktree readback, worker-to-profile correlation and worker launch separately as `NOT_RUN`.
 
+### Correlate the loaded worker with its disposable store
+
+After the exact candidate passes the postload inventory check, use a new
+disposable Run with generation and sequence both 1 and a unique test
+objective. Read `OwnerSnapshot` directly through the local bridge as the
+authorized owner with `{"stopPreflight":true}`. Then call the exact local
+development plugin through the pinned Orca binary:
+
+```powershell
+$Request = @{ run = $Run; storeInstance = $DirectBefore.result.storeInstance } | ConvertTo-Json -Compress
+& $Orca plugin dev request local.slp-control dreaming.snapshot --panel slp-control --data $Request --environment local --json
+```
+
+Take a second independent bridge snapshot with no writes in between, and
+bracket the worker read with fresh local Orca status observations. Reuse
+the postload packet with those bracket observations in `before` and `after`.
+Add the captured CLI envelope as `workerResponse`, both bridge envelopes as
+`directBefore` and `directAfter`, and the actual CLI request as
+`workerRequest`: `{pluginKey, name, panel, data}`, with `data` the parsed
+request object. Pass this private packet to
+`scripts.check_orca_candidate_inventory` with the existing fingerprint/PID
+options, `--phase worker` and `--expected-run $Run`. The exact snapshot,
+database instance, runtime/PID and request must agree. The checker redacts
+the packet and does not authenticate where it came from. This is a
+development-worker diagnostic, not proof that the installed production
+plugin, GUI, provider, or launch authority works.
+[Orca 1.4.290 plugin CLI reference](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-plugin-authoring/references/cli.md#plugin-cli-commands)
+
 ### Check the Human form and Lead readback on one disposable Run
 
 This checks part of `M02-T01`, not the Lead window jump. Start with an empty disposable Run, no Peers or provider session, and retain a private raw snapshot. On an isolated Orca desktop hosting the exact candidate, use the loaded plugin key (not a directory and not `--scenario`). Minimize or hide the window before using actions. [Orca 1.4.290 panel action reference](https://github.com/stablyai/orca/blob/v1.4.290/skill-guides/orca-plugin-authoring/references/workflow.md#L36-L71)

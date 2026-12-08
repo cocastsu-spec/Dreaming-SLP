@@ -4,6 +4,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal, Store
 from scripts.check_orca_candidate_inventory import check
 from scripts.stage_orca import stage
 from scripts.verify_worker_install import _snapshot
@@ -40,9 +42,9 @@ class CandidateInventoryTests(unittest.TestCase):
         self.before={"before":status(),"after":status(),"inventory":observed({"plugins":[]}),
                      "inspect":self.inspect}
 
-    def verdict(self, packet, phase="before", digest=None):
+    def verdict(self, packet, phase="before", digest=None, run=None):
         answer=check(self.stage,expected_stage=digest or self.digest,expected_orca_content=self.vendor,
-                     expected_pid=1234,expected_version="1.4.290",phase=phase,packet=packet)
+                     expected_pid=1234,expected_version="1.4.290",phase=phase,packet=packet,expected_run=run)
         self.assertEqual(set(answer),{"classification","nativeGui","nativeProvider"})
         self.assertEqual(answer["nativeGui"],"NOT_RUN")
         self.assertEqual(answer["nativeProvider"],"NOT_RUN")
@@ -75,3 +77,37 @@ class CandidateInventoryTests(unittest.TestCase):
         installed={**self.row,"isDev":False}
         self.assertEqual(self.verdict({**packet,"inventory":observed({"plugins":[installed]})},
                                       "after"),"LOAD_MISMATCH")
+
+
+    def test_worker_read_must_match_exact_disposable_database_and_request(self):
+        run="2b16de45-c15c-464a-8183-724f0076fab6"
+        stream="run/"+run
+        store=Store(self.stage.parent/"fixture.sqlite")
+        owner=Principal("human",frozenset({"CreateRun@"+stream,"read@"+stream}))
+        Kernel(store).command(owner,run,"CreateRun",{"version":0,"generation":1,"key":"create",
+           "payload":{"objective":"private disposable marker","lead":"lead-"+run,"supervisor":"fixture"}})
+        direct=store.snapshot(owner,stream,owner_only=True,include_instance=True)
+        request={"pluginKey":self.key,"name":"dreaming.snapshot","panel":"slp-control",
+                 "data":{"run":run,"storeInstance":direct["storeInstance"]}}
+        response=observed({"pluginKey":self.key,"name":request["name"],"result":direct})
+        packet={**self.before,"inventory":observed({"plugins":[self.row]}),
+                "preloadInventory":self.before["inventory"],
+                "load":observed({"pluginKey":self.key,"path":str(self.stage),"plugin":self.row}),
+                "workerRequest":request,"workerResponse":response,
+                "directBefore":observed(direct),"directAfter":observed(direct)}
+        self.assertEqual(self.verdict(packet,"worker",run=run),"MATCHED_WORKER_READS")
+        self.assertEqual(self.verdict(packet,"worker"),"INVALID_EXPECTATION")
+        self.assertEqual(self.verdict({**packet,"after":status(runtime="another")},"worker",run=run),
+                         "RUNTIME_UNCONFIRMED")
+        self.assertEqual(self.verdict({**packet,"workerRequest":{**request,"panel":"wrong"}},"worker",run=run),
+                         "WORKER_REQUEST_MISMATCH")
+        self.assertEqual(self.verdict({**packet,"workerRequest":{**request,"data":{"run":run}}},"worker",run=run),
+                         "WORKER_REQUEST_MISMATCH")
+        for wrong in ({**direct,"storeInstance":"f"*32},{**direct,"sequence":True},
+                      {**direct,"state":{**direct["state"],"objective":"neighbor"}}):
+            for field in ("workerResponse","directAfter"):
+                bad=observed({**response["result"],"result":wrong}) if field=="workerResponse" else observed(wrong)
+                self.assertEqual(self.verdict({**packet,field:bad},"worker",run=run),"WORKER_SNAPSHOT_MISMATCH")
+        newer={**direct,"sequence":2}
+        self.assertEqual(self.verdict({**packet,"directBefore":observed(newer)},"worker",run=run),
+                         "DISPOSABLE_RUN_UNCONFIRMED")
