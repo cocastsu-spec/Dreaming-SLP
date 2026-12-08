@@ -8,6 +8,7 @@ on:
       - scripts/probe_orca_windows_runtime.py
       - scripts/probe_orca_windows_worker.py
       - scripts/probe_orca_desktop_panel.py
+      - scripts/check_source_archive.py
 permissions:
   contents: read
 jobs:
@@ -36,8 +37,28 @@ jobs:
           $setup = Join-Path $inputDirectory 'orca-windows-setup-arm64.exe'
           curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $setup 'https://github.com/stablyai/orca/releases/download/v1.4.290/orca-windows-setup-arm64.exe'
           if ($LASTEXITCODE -ne 0) { throw 'Pinned setup download failed.' }
-          python -B -E -s -X utf8 -m scripts.probe_orca_win11_install $setup > orca-win11-arm-install-receipt.json
-          exit $LASTEXITCODE
+          # The worker checks a canonical stage: a Windows checkout can have CRLF,
+          # so run only after verifying the archive and its extracted Git blobs.
+          $repo = (Get-Location).Path
+          $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+          $sourceZip = Join-Path $inputDirectory 'candidate.zip'
+          $source = Join-Path $inputDirectory 'candidate'
+          $validator = Join-Path $repo 'scripts/check_source_archive.py'
+          & $git -c core.autocrlf=false -c core.eol=lf --no-replace-objects -C $repo archive --format=zip --output $sourceZip $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate source archive failed.' }
+          python -I -B $validator --source $sourceZip --candidate $env:GITHUB_SHA --git $git --checkout $repo | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate source archive did not match Git blobs.' }
+          Expand-Archive -LiteralPath $sourceZip -DestinationPath $source
+          python -I -B $validator --extracted $source --candidate $env:GITHUB_SHA --git $git --checkout $repo | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted candidate did not match Git blobs.' }
+          Push-Location -LiteralPath $source
+          try {
+            python -B -E -s -X utf8 -m scripts.probe_orca_win11_install $setup > (Join-Path $repo 'orca-win11-arm-install-receipt.json')
+            $code = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
