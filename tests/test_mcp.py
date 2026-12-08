@@ -3,6 +3,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from threading import Barrier
 from pathlib import Path
 
 from dreaming_slp.kernel import Kernel
@@ -277,8 +279,9 @@ for line in sys.stdin:
     elif method == "tools/call":
         assert message["params"]["name"] == "read"
         with Path(logfile).open("a", encoding="utf8") as f:
-            f.write(marker + "\n")
-        if behavior == "exit":
+            suffix = ":" + message["params"]["arguments"]["value"] if behavior == "exit-key" else ""
+            f.write(marker + suffix + "\n")
+        if behavior in ("exit", "exit-key"):
             sys.exit(0)
         if behavior == "sleep":
             time.sleep(4)
@@ -340,6 +343,61 @@ for line in sys.stdin:
             retry = self.fabric.dispatch_local(self.peer, self.worker, self.scope, held["callId"], self.args, replacement)
             self.assertEqual(retry["status"], "uncertain")
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["C"])
+
+    def test_two_recovery_workers_use_readback_without_repeating_an_unacked_write(self):
+        key = "biên-lai-fixture"
+        args = {"value": key}
+        log, original = self.connect("C", behavior="exit-key", write=True)
+        with original:
+            ref, = self.fabric.register(self.lead,self.scope,"C",original.catalog(),version="1")
+            self.grant(ref)
+            held = self.enqueue(ref,args)
+            ack = self.fabric.dispatch_local(self.peer,self.worker,self.scope,held["callId"],args,original)
+            self.assertEqual(ack["status"],"uncertain")
+
+        other_scope = "run/neighbor"
+        owner = Principal("owner",frozenset({"CreateRun@" + other_scope}))
+        Kernel(Store(self.path)).command(owner,"neighbor","CreateRun",{
+            "key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"Independent MCP fixture"},
+        })
+        neighbor_lead = Principal("lead",frozenset({"mcp.manage@" + other_scope}))
+        neighbor_peer = Principal("peer",frozenset({"mcp.invoke@" + other_scope}))
+        neighbor_worker = Principal("worker",frozenset({"mcp.worker@" + other_scope}))
+        _, independent = self.connect("N")
+        with independent:
+            neighbor_ref, = self.fabric.register(neighbor_lead,other_scope,"N",independent.catalog(),version="1")
+            self.fabric.grant(neighbor_lead,other_scope,neighbor_peer.subject,neighbor_ref,invoke=True)
+            neighbor = self.fabric.enqueue(neighbor_peer,other_scope,neighbor_ref,self.call_key,args)
+            self.assertEqual(self.fabric.dispatch_local(neighbor_peer,neighbor_worker,other_scope,
+                             neighbor["callId"],args,independent)["status"],"completed")
+        self.stop_run()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            start = Barrier(2,timeout=10)
+
+            def recover(index):
+                fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+                worker = self.principal("recovery-" + str(index),"worker")
+                _, replacement = self.connect("C",write=True)
+                with replacement:
+                    start.wait()
+                    fabric.dispatch_local(self.peer,worker,self.scope,held["callId"],args,replacement)
+                    # Oracle is a fresh read of the committed target record, not an MCP ACK.
+                    matches = [line for line in log.read_text(encoding="utf-8").splitlines() if line == "C:" + key]
+                    self.assertEqual(len(matches),1)
+                    proof = sha256(matches[0].encode("utf-8")).hexdigest()
+                    try:
+                        return fabric.reconcile(worker,self.scope,held["callId"],applied=True,effect_receipt=proof)["status"]
+                    except Rejected as exc:
+                        self.assertEqual(str(exc),"INVALID_TRANSITION")
+                        self.assertEqual(fabric.status(self.peer,self.scope,held["callId"])["effectReceipt"],proof)
+                        return "already_reconciled"
+
+            self.assertCountEqual(pool.map(recover,(1,2)),["reconciled_applied","already_reconciled"])
+        reopened = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+        self.assertEqual(reopened.status(self.peer,self.scope,held["callId"])["status"],"reconciled_applied")
+        self.assertEqual(reopened.status(neighbor_peer,other_scope,neighbor["callId"])["status"],"completed")
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(),["C:" + key])
 
     def test_real_stdio_malformed_response_cannot_confirm_or_repeat_a_write(self):
         for behavior, name in (("duplicate","Dup"),("nonfinite","Num"),("ambiguous","Both")):

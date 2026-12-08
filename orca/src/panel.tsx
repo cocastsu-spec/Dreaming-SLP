@@ -462,7 +462,7 @@ export default function Panel() {
         })}>{filters[value]}</Button>)}</Row>
       {!visibleActivity.length ? <Text>Không có Peer trong bộ lọc này.</Text> : null}
     </Stack> : null}
-    {visibleActivity.map(row => <Stack key={row.runId + ":" + row.id} gap="sm">
+    {visibleActivity.map(row => <Stack key={row.storeInstance + ":" + row.runId + ":" + row.id} gap="sm">
       <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
       {peerStopInput(row, overview) && read(stopPeerDraft) === row ? <Stack gap="sm">
         <Text>Dừng riêng Peer {row.peer} của Task {row.taskId} trong Run {row.runId}, lần giao {row.attempt}?</Text>

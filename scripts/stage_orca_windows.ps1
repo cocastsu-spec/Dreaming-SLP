@@ -132,7 +132,7 @@ function Confirm-Manifest([string]$Root) {
         runboxRepository = @{title='Local Runbox repository'; maxLength=4096}
         codexProbeExecutable = @{title='Codex executable for local diagnostics'; maxLength=4096}
         codexProbeVersion = @{title='Exact Codex version for local diagnostics'; maxLength=96}
-        codexProbeSha256 = @{title='Optional Codex executable SHA-256 for local diagnostics'; maxLength=64}
+        codexProbeSha256 = @{title='Required Codex executable SHA-256 for local diagnostics'; maxLength=64}
     }
     if ($settings.Count -ne $expectedSettings.Count) { throw 'Unexpected runtime setting count.' }
     for ($i = 0; $i -lt $settings.Count; $i++) {

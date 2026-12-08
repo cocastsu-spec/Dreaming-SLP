@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from dreaming_slp.dispatch import Dispatcher, NativeConfiguredProfile, NativeLaunch, NativePeerStop, NativeStop, NativeTargetStop
+from dreaming_slp.evaluation import TraceBuffer
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.bridge import dispatch
@@ -75,6 +78,64 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(runtime.telemetry.query(viewer,"R",attempt=2,operation=reply["effectId"]),[])
         self.assertEqual(runtime.telemetry.metrics(viewer,"R")["stopLatency"],
                          dict(unit="ms",observations=1,known=0,unknown=1,p50=None,p95=None))
+
+    def test_exporter_outage_does_not_block_exact_peer_stop_with_twenty_assignments(self):
+        buffer = TraceBuffer(capacity=8)
+        dispatcher = Dispatcher(self.store, telemetry=buffer)
+        viewer = Principal("trace-reader", frozenset({"trace.read@run/R","trace.export@run/R"}))
+        operator = Principal("operator", frozenset({"trace.health@telemetry"}))
+        for index in range(19):
+            task = f"task-{index}"
+            version = 3 + index * 2
+            self.send("lead","AddTask",version,taskId=task,criteria=["fixture"],
+                      contract={"goal":"run","scope":"local","output":"receipt"})
+            self.send("lead","Assign",version+1,taskId=task,peer=f"peer-{index}",reviewer="review",
+                      worktree=f"box-{index}")
+
+        entered, release = Event(), Event()
+
+        def offline_sink(_):
+            entered.set()
+            if not release.wait(15):
+                raise TimeoutError("fixture did not release exporter")
+            raise OSError("fixture exporter offline")
+
+        def do_operational_work():
+            def launch(req):
+                return NativeLaunch(req["effectId"],req["peer"],req["worktree"],"codex",
+                                    "fixture-" + req["peer"],True)
+            for _ in range(20):
+                self.assertEqual(dispatcher.launch_once(self.host,"R",launch)["status"],"applied")
+            head = self.store.snapshot(self.host,"run/R")
+            self.send("lead","StopPeer",head["sequence"],taskId="job",peer="peer",attempt=1)
+
+            def stop(req):
+                self.assertEqual((req["peer"],req["worktree"],req["attempt"]),("peer","box",1))
+                return NativePeerStop(req["effectId"],req["peer"],req["worktree"],
+                                      req["attempt"],req["binding"],True)
+
+            return dispatcher.stop_peer_once(self.host,"R",stop)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            exporter = pool.submit(buffer.export,viewer,"R",candidate="a"*40,sink=offline_sink)
+            try:
+                self.assertTrue(entered.wait(5))
+                receipt = pool.submit(do_operational_work).result(timeout=8)
+                self.assertFalse(exporter.done())
+                self.assertEqual(receipt["status"],"applied")
+                state = Store(self.path).snapshot(self.host,"run/R")["state"]
+                self.assertFalse(state["stopped"])
+                self.assertEqual(state["tasks"]["job"]["status"],"STOPPED")
+                self.assertEqual(sum(task["status"]=="IN_PROGRESS" for task in state["tasks"].values()),19)
+                self.assertEqual(buffer.health(operator),{"size":8,"capacity":8,"dropped":13})
+                trace, = buffer.query(viewer,"R",task="job",attempt=1,generation=1,operation=receipt["effectId"])
+                self.assertEqual((trace["kind"],trace["outcome"],trace["latency_ms"]),("stop","confirmed",None))
+            finally:
+                release.set()
+            with self.assertRaisesRegex(OSError,"^fixture exporter offline$"):
+                exporter.result(timeout=5)
+        restarted = Dispatcher(Store(self.path),telemetry=buffer)
+        self.assertEqual(restarted.stop_peer_once(self.host,"R",lambda _:self.fail("replayed Stop"))["status"],"idle")
 
     def test_unverified_peer_stop_telemetry_does_not_count_as_confirmed(self):
         runtime = LocalRuntime(self.path)

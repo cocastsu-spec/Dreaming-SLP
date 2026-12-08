@@ -1284,15 +1284,16 @@ async function profileCodexProbe(orca) {
       orca.settings.get('codexProbeExecutable'), orca.settings.get('codexProbeVersion'),
       orca.settings.get('codexProbeSha256'),
     ]);
-    if (sha !== undefined && sha !== null && sha !== '' && (typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha)))
-      return {};
+    // Do not run an executable chosen in the profile before the operator
+    // independently pins its bytes; the version itself comes from execution.
+    if (typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha)) return {};
     if (!localPath(codex) || typeof expected !== 'string' || !SERVER_VERSION.test(expected) ||
         basename(codex) !== (process.platform==='win32'?'codex.exe':'codex')) return {};
     const binary=await realpath(codex);
     if (relative(codex,binary) || !(await lstat(binary)).isFile()) return {};
     // These fields are used only by the isolated probe/model catalog. They
     // are not dispatch authority or evidence of a provider account.
-    return {codex:binary,expectedCodexVersion:expected,...(sha ? {expectedCodexSha:sha} : {})};
+    return {codex:binary,expectedCodexVersion:expected,expectedCodexSha:sha};
   } catch { return {}; }
 }
 

@@ -31,6 +31,26 @@ test('a gap demands a fresh snapshot and an old update cannot revive a stopped p
   assert.equal(snapshot(late, 6, [observation]), late);
 });
 
+test('twenty peers keep pulses off until a snapshot covers the highest observed gap', () => {
+  const peers=Array.from({length:20}, (_,i) => ({...observation,id:'p'+i,
+    execution:['RUNNING','WAITING','IDLE','RECOVERING','STOPPED','COMPLETED'][i%6]}));
+  const initial=snapshot(start('run-A'),5,peers);
+  assert.equal(activityRows(initial,102).filter(row=>row.pulse).length,4);
+  const gap=delta(initial,8,peers[0]);
+  assert.equal(delta(gap,99,peers[0],'other'),gap);
+  const later=delta(gap,10,peers[4]);
+  assert.equal(later.cursor,5);
+  assert.equal(snapshot(later,9,peers),later);
+  assert.equal(activityRows(later,102).some(row=>row.pulse),false);
+  const joined=snapshot(later,10,peers.map(row=>({...row,observedAt:110})));
+  assert.equal(joined.gap,false);
+  assert.equal(activityRows(joined,111).filter(row=>row.pulse).length,4);
+  assert.equal(activityRows(joined,111,{reducedMotion:true}).some(row=>row.pulse),false);
+  const stale=snapshot(joined,11,peers.map((row,i)=>i===4 ? {...row,execution:'RUNNING'} : row));
+  assert.equal(stale,joined);
+  assert.equal(activityRows(joined,50000).some(row=>row.pulse),false);
+});
+
 test('a kernel task in progress is not provider heartbeat evidence', () => {
   const projected = fromKernelSnapshot({stream: 'run/run-A', sequence: 5, generation: 1, state: {
     tasks: {A: {peer: 'peer-A', status: 'IN_PROGRESS'}}
@@ -233,17 +253,20 @@ test('File Changes can page past thirty without keeping files from a prior Run, 
   assert.equal(fileChangesPage({...scope, committed:[], pending:[]}, scope, 0).pages,1);
 });
 
-test('Peer display filter never returns rows from another Run or generation', () => {
-  const selection = {runId:'run-A',generation:2,storeInstance:OWN_STORE,status:'OPEN',taskRows:[
+test('Peer display filter requires the exact Run, generation, store and Kernel snapshot', () => {
+  const selection = {runId:'run-A',generation:2,sequence:9,storeInstance:OWN_STORE,status:'OPEN',taskRows:[
     {taskId:'A',peer:'pA',status:'IN_PROGRESS',attempt:2},
     {taskId:'B',peer:'pB',status:'ACCEPTED',attempt:1},
   ]};
-  const active = {id:'pA',runId:'run-A',generation:2,storeInstance:OWN_STORE,taskId:'A',peer:'pA',attempt:2,
+  const active = {id:'pA',runId:'run-A',generation:2,kernelSequence:9,storeInstance:OWN_STORE,taskId:'A',peer:'pA',attempt:2,
     execution:'RUNNING',connectivity:'CONNECTED'};
   const stopped = {...active,id:'pB',taskId:'B',peer:'pB',attempt:1,execution:'ACCEPTED',
     connectivity:'DISCONNECTED'};
   const rows = Object.freeze([Object.freeze(active),Object.freeze(stopped),
-    {...active,id:'foreign',runId:'run-B'}, {...active,id:'old-generation',generation:1}]);
+    {...active,id:'foreign',runId:'run-B'}, {...active,id:'old-generation',generation:1},
+    {...active,id:'old-store',storeInstance:'2'.repeat(32)},
+    {...active,id:'old-projection',kernelSequence:8},
+    {...active,id:'no-identity',storeInstance:null}]);
   assert.deepEqual(filterActivityRows(rows,selection,'all').map(row => row.id),['pA','pB']);
   assert.deepEqual(filterActivityRows(rows,selection,'stoppable'),[active]);
   assert.deepEqual(filterActivityRows(rows,selection,'attention'),[stopped]);

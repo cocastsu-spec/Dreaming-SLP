@@ -187,10 +187,24 @@ test('native activation uses only the configured Python and the active profile, 
   await activate(host);
   assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
   deactivate();
-  if (process.env.TEST_CODEX && process.env.TEST_CODEX_VERSION) {
+  // A correctly named local file is not a runnable diagnostic configuration
+  // without the explicit host pin, even when its version setting looks valid.
+  codexProbeExecutable=join(root,process.platform==='win32'?'codex.exe':'codex');
+  await writeFile(codexProbeExecutable,'diagnostic fixture, not executable');
+  for (const badPin of ['', 'bad-pin']) {
+    codexProbeSha256=badPin;
+    await activate(host);
+    assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
+    deactivate();
+  }
+  if (process.env.TEST_CODEX && process.env.TEST_CODEX_VERSION && process.env.TEST_CODEX_SHA) {
     codexProbeExecutable=process.env.TEST_CODEX;
     codexProbeVersion=process.env.TEST_CODEX_VERSION;
-    codexProbeSha256=process.env.TEST_CODEX_SHA ?? '';
+    codexProbeSha256='';
+    await activate(host);
+    assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
+    deactivate();
+    codexProbeSha256=process.env.TEST_CODEX_SHA;
     await activate(host);
     const result=await call('codexModelOptions');
     assert.equal(result.status,'OBSERVED');
@@ -204,18 +218,16 @@ test('native activation uses only the configured Python and the active profile, 
     assert.equal(mismatch.status,'UNCONFIRMED');
     assert.deepEqual(mismatch.models,[]);
     deactivate();
-    if (process.env.TEST_CODEX_SHA) {
-      codexProbeVersion=process.env.TEST_CODEX_VERSION;
-      codexProbeSha256='0'.repeat(64);
-      await activate(host);
-      const blocked=await call('codexModelOptions');
-      assert.equal(blocked.status,'UNCONFIRMED');
-      assert.deepEqual(blocked.models,[]);
-      const diag=await call('providerDiagnostics');
-      assert.equal(diag.profiles[0].executablePin,'mismatch');
-      assert.equal(diag.profiles[0].capabilities.transport.state,'degraded');
-      deactivate();
-    }
+    codexProbeVersion=process.env.TEST_CODEX_VERSION;
+    codexProbeSha256='0'.repeat(64);
+    await activate(host);
+    const blocked=await call('codexModelOptions');
+    assert.equal(blocked.status,'UNCONFIRMED');
+    assert.deepEqual(blocked.models,[]);
+    const diag=await call('providerDiagnostics');
+    assert.equal(diag.profiles[0].executablePin,'mismatch');
+    assert.equal(diag.profiles[0].capabilities.transport.state,'degraded');
+    deactivate();
   }
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;

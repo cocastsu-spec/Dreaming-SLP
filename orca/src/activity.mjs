@@ -9,18 +9,24 @@ function verifiedInstance(id) { return typeof id === 'string' && /^[a-f0-9]{32}$
 function validSequence(x) { return Number.isSafeInteger(x) && x >= 0; }
 
 export function start(runId) {
-  return {runId, cursor: 0, live: false, gap: false, agents: new Map()};
+  return {runId, cursor: 0, live: false, gap: false, gapThrough: 0, agents: new Map()};
+}
+
+function regresses(current, incoming) {
+  return current && (incoming.generation < current.generation ||
+    (incoming.generation === current.generation && current.execution === 'STOPPED' && incoming.execution !== 'STOPPED'));
 }
 
 export function useSnapshot(state, snapshot) {
   if (snapshot.runId !== state.runId || !validSequence(snapshot.sequence) ||
-      snapshot.sequence < state.cursor || !Array.isArray(snapshot.agents)) return state;
+      snapshot.sequence < Math.max(state.cursor, state.gapThrough) || !Array.isArray(snapshot.agents)) return state;
   const agents = new Map();
   for (const agent of snapshot.agents) {
-    if (typeof agent?.id !== 'string' || !validSequence(agent.generation) || agents.has(agent.id)) return state;
+    if (typeof agent?.id !== 'string' || !validSequence(agent.generation) || agents.has(agent.id) ||
+        regresses(state.agents.get(agent.id), agent)) return state;
     agents.set(agent.id, Object.freeze({...agent}));
   }
-  return {...state, cursor: snapshot.sequence, agents, live: true, gap: false};
+  return {...state, cursor: snapshot.sequence, agents, live: true, gap: false, gapThrough: 0};
 }
 
 export function disconnect(state) {
@@ -29,12 +35,12 @@ export function disconnect(state) {
 
 export function applyObservation(state, event) {
   if (event?.runId !== state.runId || !validSequence(event.sequence) || event.sequence <= state.cursor) return state;
-  if (!state.live || state.gap || event.sequence !== state.cursor + 1) return {...state, gap: true, live: false};
+  const needsSnapshot = () => ({...state, gap: true, live: false, gapThrough: Math.max(state.gapThrough,event.sequence)});
+  if (!state.live || state.gap || event.sequence !== state.cursor + 1) return needsSnapshot();
   const agent = event.agent;
-  if (typeof agent?.id !== 'string' || !validSequence(agent.generation)) return {...state, gap: true, live: false};
+  if (typeof agent?.id !== 'string' || !validSequence(agent.generation)) return needsSnapshot();
   const current = state.agents.get(agent.id);
-  if (current && (agent.generation < current.generation ||
-      (agent.generation === current.generation && current.execution === 'STOPPED' && agent.execution !== 'STOPPED'))) {
+  if (regresses(current, agent)) {
     return {...state, cursor: event.sequence};
   }
   const agents = new Map(state.agents);
@@ -49,7 +55,7 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
     const fresh = age !== null && age >= 0 && age <= maxAge;
     const connected = state.live && !state.gap && agent.connected === true && fresh;
     const execution = VALID.has(agent.execution) ? agent.execution : 'UNKNOWN';
-    return {id: agent.id, runId: state.runId, storeInstance: verifiedInstance(state.storeInstance), generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
+    return {id: agent.id, runId: state.runId, kernelSequence: state.kernelSequence ?? null, storeInstance: verifiedInstance(state.storeInstance), generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
             connectivity: connected ? 'CONNECTED' : seenAt === null ? 'UNVERIFIED' : 'DISCONNECTED',
             attention: typeof agent.attention === 'string' ? agent.attention : null,
             lastSeen: seenAt, pulse: connected && execution === 'RUNNING' && !reducedMotion};
@@ -83,8 +89,9 @@ export function peerStopInput(row, selection) {
 }
 
 export function filterActivityRows(rows, selection, mode) {
-  if (!selection) return [];
-  return rows.filter(row => row.runId === selection.runId && row.generation === selection.generation &&
+  if (!selection || !verifiedInstance(selection.storeInstance) || !validSequence(selection.sequence)) return [];
+  return rows.filter(row => row.runId === selection.runId && row.storeInstance === selection.storeInstance &&
+    row.generation === selection.generation && row.kernelSequence === selection.sequence &&
     (mode === 'stoppable' ? peerStopInput(row, selection) !== null :
       mode === 'attention' ? !!row.attention || row.connectivity !== 'CONNECTED' ||
         ['WAITING','REVISION_REQUIRED','STOPPING','RECOVERING'].includes(row.execution) : true));
@@ -99,7 +106,7 @@ export function fromKernelSnapshot(snapshot) {
              observedAt: null, generation: snapshot.generation,
              attention: execution === 'UNKNOWN' ? 'Chưa có tín hiệu runtime đã xác minh' : null}];
   });
-  return useSnapshot({...start(runId),storeInstance:verifiedInstance(snapshot.storeInstance)}, {runId, sequence: snapshot.sequence, agents: projected});
+  return useSnapshot({...start(runId),storeInstance:verifiedInstance(snapshot.storeInstance),kernelSequence:snapshot.sequence}, {runId, sequence: snapshot.sequence, agents: projected});
 }
 
 function orderTaskGraph(rows) {
