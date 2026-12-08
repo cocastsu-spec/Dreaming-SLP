@@ -79,6 +79,47 @@ class InstalledTaskProbeTests(unittest.TestCase):
                         self.assertEqual(result,"FOLDER_TASK_REOPEN_RUN_CHANGED")
                         submit.assert_not_called()
 
+    def test_two_runs_require_an_unchanged_neighbor_before_and_after_submission(self):
+        other = "2207462b-8461-44e3-9a98-073b6157c852"
+        snapshot = {"storeInstance":"a" * 32,"sequence":1}
+        handoff = {"run":RUN,"baseline":snapshot,"neighbor":other,"neighbor_baseline":snapshot}
+        changed = {**snapshot,"sequence":2}
+        for before, after, outcome in (
+            (snapshot, snapshot, probe.PASS),
+            (changed, snapshot, "FOLDER_TASK_NEIGHBOR_CHANGED_BEFORE_SUBMIT"),
+            (snapshot, changed, "FOLDER_TASK_NEIGHBOR_CHANGED_AFTER_SUBMIT"),
+        ):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as root:
+                temp = Path(root).resolve()
+                profile = temp / "primary" / "profile"
+                profile.mkdir(parents=True)
+                with patch.object(probe,"runs_at",return_value=[RUN,other]) as runs, \
+                     patch.object(probe,"selection_readback",return_value="RUN_PREFERENCE_MATCHED") as storage, \
+                     patch.object(probe,"_owner_snapshot",side_effect=[snapshot,before,after]), \
+                     patch.object(probe,"inspect_task_form",return_value=probe.PASS) as submit:
+                    result = probe.inspect_reopened_task("cli",{"ORCA_USER_DATA_PATH":str(profile)},temp,
+                                                         candidate="a"*40,prepare=lambda:True,handoff=handoff)
+                self.assertEqual(result,outcome)
+                self.assertEqual(runs.call_args.kwargs["cap"],3)
+                self.assertEqual(storage.call_args.kwargs["neighbor"],other)
+                if before != snapshot:
+                    submit.assert_not_called()
+                else:
+                    self.assertEqual(submit.call_args.kwargs["existing_run"],RUN)
+
+    def test_two_run_storage_binds_saved_run_to_exact_index_order(self):
+        other = "2207462b-8461-44e3-9a98-073b6157c852"
+        instance = "a" * 32
+        with TemporaryDirectory() as root:
+            profile = Path(root).resolve()
+            storage = profile / "plugins-data" / probe.KEY / "storage.json"
+            storage.parent.mkdir(parents=True)
+            payload = {"portable.last-open-run.v1":{"run":RUN,"storeInstance":instance}}
+            for order, verdict in (([other,RUN],"RUN_PREFERENCE_MATCHED"),
+                                   ([RUN,other],"RUN_NOT_INDEXED"),([other,RUN,other],"RUN_NOT_INDEXED")):
+                storage.write_text(json.dumps({**payload,"portable.runs.v1":order}),encoding="utf-8")
+                self.assertEqual(probe.selection_readback(profile,RUN,instance,neighbor=other),verdict)
+
     def test_uses_only_normal_restart_and_real_panel_actions(self):
         for is_dev in (False, True):
             with self.subTest(is_dev=is_dev), TemporaryDirectory() as root:
