@@ -6,6 +6,7 @@ on:
       - .github/workflows/orca-linux-runtime.yml
       - scripts/probe_orca_linux_runtime.py
       - scripts/probe_orca_dev_worker.py
+      - scripts/probe_orca_desktop_panel.py
       - scripts/probe_orca_run_snapshot.py
 permissions:
   contents: read
@@ -76,6 +77,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --run-snapshot --task-inbox "$scratch/orca.deb" \
             > orca-run-snapshot-receipt.json
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --desktop-panel "$scratch/orca.deb" \
+            > orca-linux-desktop-panel-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -83,4 +87,5 @@ jobs:
           path: |
             orca-dev-worker-receipt.json
             orca-run-snapshot-receipt.json
+            orca-linux-desktop-panel-receipt.json
           if-no-files-found: ignore

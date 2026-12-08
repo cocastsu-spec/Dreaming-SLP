@@ -61,10 +61,10 @@ def local_status(cli, env):
     return "RUNTIME_REACHABLE",(identity,app["pid"])
 
 
-def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configured=False):
+def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configured=False, desktop=None):
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
-    if configured:
+    if configured or desktop is not None:
         # The pinned packaged CLI uses ORCA_USER_DATA_PATH to choose its
         # Electron profile; the Node host's ORCA_USER_DATA is a different input.
         for name, variables in (("primary",env),("negative",sibling)):
@@ -72,13 +72,17 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
             profile.mkdir(mode=0o700)
             variables["ORCA_USER_DATA_PATH"] = str(profile)
     if display is not None:
-        env.update(display,ORCA_SERVE_RUNTIME="electron")
-        sibling.update(display,ORCA_SERVE_RUNTIME="electron")
+        env.update(display)
+        sibling.update(display)
+        if desktop is None:
+            env["ORCA_SERVE_RUNTIME"] = sibling["ORCA_SERVE_RUNTIME"] = "electron"
     if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
         return "PROFILE_BASELINE_UNCONFIRMED"
+    command = ([desktop,"--user-data-dir="+env["ORCA_USER_DATA_PATH"]] if desktop is not None else
+               [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"])
     with (temp/"private-start.log").open("wb") as log:
         server = subprocess.Popen(
-            [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"],
+            command,
             env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
         )
         try:
@@ -86,6 +90,8 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
             while time.monotonic() < cutoff and server.poll() is None:
                 state, identity = local_status(cli,env)
                 if state == "RUNTIME_REACHABLE":
+                    if desktop is not None and identity[1] != server.pid:
+                        return "DESKTOP_RUNTIME_PID_MISMATCH"
                     if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
                         return "OTHER_PROFILE_NOT_ISOLATED"
                     if local_status(cli,env) != (state,identity):
@@ -124,7 +130,7 @@ def _display():
     return {"DISPLAY":name,"XAUTHORITY":authority}
 
 
-def probe(package, *, worker=None, electron=False, configured=False):
+def probe(package, *, worker=None, electron=False, configured=False, desktop=False):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return "UNSUPPORTED_HOST"
     try:
@@ -144,6 +150,7 @@ def probe(package, *, worker=None, electron=False, configured=False):
                     return "LOCAL_LISTENER_DENIED"
                 raise
             display = None
+            app = None
             if electron:
                 display = _display()
                 if display is None:
@@ -151,6 +158,8 @@ def probe(package, *, worker=None, electron=False, configured=False):
                 if digest(INSTALL/"orca-ide") != ELECTRON_SHA:
                     return "ELECTRON_DIGEST_MISMATCH"
                 cli = INSTALL/"resources/bin/orca-ide"
+                if desktop:
+                    app = INSTALL/"orca-ide"
             else:
                 payload = temp/"payload"
                 subprocess.run(["/usr/bin/dpkg-deb","-x",package,payload],stdout=subprocess.DEVNULL,
@@ -158,7 +167,7 @@ def probe(package, *, worker=None, electron=False, configured=False):
                 cli = payload/"opt/Orca/resources/bin/orca-ide"
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
-            return inspect_runtime(cli,temp,Path(node).parent,worker,display,configured=configured)
+            return inspect_runtime(cli,temp,Path(node).parent,worker,display,configured=configured,desktop=app)
     except (OSError,ValueError,subprocess.SubprocessError):
         return "LOCAL_PROBE_FAILED"
 
@@ -170,29 +179,37 @@ def main():
     parser.add_argument("--electron",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
+    parser.add_argument("--desktop-panel",action="store_true")
     option = parser.parse_args()
+    if option.desktop_panel and not (option.electron and not option.worker and not option.run_snapshot):
+        parser.error("--desktop-panel requires --electron and runs its own worker probe")
     if option.task_inbox and not option.run_snapshot:
         parser.error("--task-inbox requires --run-snapshot")
     if option.run_snapshot and not (option.worker and option.electron):
         parser.error("--run-snapshot requires --worker and --electron")
-    if option.worker:
+    if option.desktop_panel:
+        from .probe_orca_desktop_panel import inspect_desktop_panel
+        worker = inspect_desktop_panel
+    elif option.worker:
         from .probe_orca_dev_worker import inspect_worker
         worker = partial(inspect_worker,configured=option.run_snapshot,task_inbox=option.task_inbox)
     else:
         worker = None
     verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
-                    configured=option.run_snapshot)
+                    configured=option.run_snapshot,desktop=option.desktop_panel)
+    panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED"
     inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
     snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
-    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read
-    print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
-                      "runtimeMode":"ELECTRON_SERVER" if option.electron else "NODE_SERVER",
+    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read
+    print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
+                      "runtimeMode":"DESKTOP" if option.desktop_panel else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
                       "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
                       "provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
-                            "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED"} else 2
+                            "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",
+                            "LINUX_DESKTOP_PANEL_OBSERVED"} else 2
 
 
 if __name__ == "__main__":
