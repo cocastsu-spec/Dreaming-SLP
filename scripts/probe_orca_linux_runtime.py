@@ -58,7 +58,7 @@ def local_status(cli, env):
     return "RUNTIME_REACHABLE",(identity,app["pid"])
 
 
-def inspect_runtime(cli, temp, node_dir):
+def inspect_runtime(cli, temp, node_dir, worker=None):
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
     if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
@@ -77,6 +77,9 @@ def inspect_runtime(cli, temp, node_dir):
                         return "OTHER_PROFILE_NOT_ISOLATED"
                     if local_status(cli,env) != (state,identity):
                         return "RUNTIME_CHANGED"
+                    if worker is not None:
+                        outcome = worker(cli,env,temp)
+                        return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
                     return "LOCAL_HEADLESS_RUNTIME_OBSERVED"
                 time.sleep(1)
             with (temp/"private-start.log").open("rb") as output:
@@ -99,7 +102,7 @@ def inspect_runtime(cli, temp, node_dir):
                     continue
 
 
-def probe(package):
+def probe(package, *, worker=None):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return "UNSUPPORTED_HOST"
     try:
@@ -124,7 +127,7 @@ def probe(package):
             cli = payload/"opt/Orca/resources/bin/orca-ide"
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
-            return inspect_runtime(cli,temp,Path(node).parent)
+            return inspect_runtime(cli,temp,Path(node).parent,worker)
     except (OSError,ValueError,subprocess.SubprocessError):
         return "LOCAL_PROBE_FAILED"
 
@@ -132,11 +135,17 @@ def probe(package):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package",type=Path)
+    parser.add_argument("--worker",action="store_true")
     option = parser.parse_args()
-    verdict = probe(option.package.resolve())
+    if option.worker:
+        from .probe_orca_dev_worker import inspect_worker
+    else:
+        inspect_worker = None
+    verdict = probe(option.package.resolve(),worker=inspect_worker)
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
-                      "pluginWorker":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if verdict == "LOCAL_HEADLESS_RUNTIME_OBSERVED" else 2
+                      "pluginWorker":"DECLARATIONS_ONLY" if verdict == "LOCAL_DEV_WORKER_OBSERVED" else "NOT_RUN",
+                      "runSnapshot":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
+    return 0 if verdict in ("LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED") else 2
 
 
 if __name__ == "__main__":

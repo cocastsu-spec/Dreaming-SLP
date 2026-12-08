@@ -1,0 +1,114 @@
+"""Read one allowlisted handler from an exact dev plugin in an isolated Orca profile."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from .stage_orca import stage
+from .verify_worker_install import StageVerificationError, _snapshot
+
+KEY = "local.slp-control"
+CAPABILITIES = {"workspace:read","storage:own","settings:own"}
+STAGE_SHA = "2b56749043497aaad0b8210cdddc1bb7bdab4692882ce2353095241268723f15"
+CONTENT_SHA = "4dcaa98eba6ed6df94b900cd41942594a8896d304e62bfdcb931321a6d225bcc"
+GENERATED_TYPES_CONTENT_SHA = "04e1f93ceb04d09b02b73e1d4c75697e13ffac8a95297473e6f925fa060c224c"
+METHOD = "dreaming.orcaHostReadiness"
+
+
+def _rpc(cli, env, *args, local=True):
+    argv = [cli,*args,*(("--environment","local") if local else ()),"--json"]
+    reply = subprocess.run(argv,env=env,stdin=subprocess.DEVNULL,
+                           capture_output=True,check=False,timeout=45)
+    if not 0 < len(reply.stdout) <= 128*1024:
+        raise ValueError("Orca response is missing or too large")
+    data = json.loads(reply.stdout)
+    if not isinstance(data,dict):
+        raise ValueError("Orca response is not an envelope")
+    return reply.returncode,data
+
+
+def _ok(reply):
+    code,envelope = reply
+    result = envelope.get("result")
+    return result if code == 0 and envelope.get("ok") is True and isinstance(result,dict) else {}
+
+
+def _approved_asset(info, directory, *, generated_types=False):
+    plugin = info.get("plugin") or {}
+    grants = plugin.get("grants") or {}
+    capabilities = [cap.get("kind") for cap in grants.get("capabilities",[])]
+    hashes = {CONTENT_SHA,GENERATED_TYPES_CONTENT_SHA} if generated_types else {CONTENT_SHA}
+    return (info.get("valid") is True and info.get("path") == str(directory) and
+            info.get("contentHash") in hashes and plugin.get("pluginKey") == KEY and
+            plugin.get("version") == "0.1.0" and plugin.get("needsApproval") is True and
+            grants.get("execution") == "trusted-worker" and len(capabilities) == len(CAPABILITIES) and
+            set(capabilities) == CAPABILITIES)
+
+
+def _fingerprint(reply):
+    code,body = reply
+    fault = body.get("error") or {}
+    data = fault.get("data") or {}
+    value = data.get("approvalFingerprint")
+    # This is a typed approval value for one preverified local asset, not a
+    # command. Never run the CLI's text or re-run with different permissions.
+    if (code == 3 and body.get("ok") is False and fault.get("code") == "approval_required" and
+            isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{15,159}",value)):
+        return value
+    return None
+
+
+def _readback(result):
+    observed = result.get("result") or {}
+    methods = observed.get("methods") or {}
+    return (result.get("pluginKey") == KEY and result.get("name") == METHOD and
+            observed.get("scope") == "DECLARATIONS_ONLY" and
+            observed.get("desktop") == "NOT_VERIFIED" and
+            observed.get("runtimeIdentity") == "NOT_VERIFIED" and
+            observed.get("leadLaunch") == "NOT_WIRED" and observed.get("leadFocus") == "NOT_WIRED" and
+            set(methods) == {"workspaceList","agentList","agentLaunch","terminalFocus","workspaceContext"} and
+            all(value in {"EXPOSED","NOT_EXPOSED","UNKNOWN"} for value in methods.values()))
+
+
+def inspect_worker(cli, env, temp):
+    try:
+        data, directory = temp/"bridge-data",temp/"staged-plugin"
+        data.mkdir(mode=0o700)
+        stage(directory,data,Path(sys.executable))
+        if _snapshot(directory)[1] != STAGE_SHA:
+            return "PLUGIN_STAGE_MISMATCH"
+        def inspect(*, generated_types=False):
+            observed = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
+            return _approved_asset(observed,directory,generated_types=generated_types)
+        if not inspect():
+            return "PLUGIN_CONTENT_MISMATCH"
+        inventory = _ok(_rpc(cli,env,"plugin","list"))
+        if inventory.get("plugins") != []:
+            return "PROFILE_NOT_EMPTY"
+        code,system = _rpc(cli,env,"plugin","system","on")
+        if code or system.get("ok") is not True:
+            return "PLUGIN_HOST_UNAVAILABLE"
+        load = ("plugin","dev","load",str(directory))
+        fingerprint = _fingerprint(_rpc(cli,env,*load))
+        if not fingerprint or not inspect():
+            return "EXPECTED_APPROVAL_NOT_OBSERVED"
+        loaded = _ok(_rpc(cli,env,*load,"--approve",fingerprint))
+        if (loaded.get("pluginKey") != KEY or loaded.get("path") != str(directory) or
+                loaded.get("approval") != "approve-flag"):
+            return "PLUGIN_LOAD_UNCONFIRMED"
+        # Official dev load may generate ignored typings; their independently
+        # pinned bytes are the only admitted difference before worker I/O.
+        if not inspect(generated_types=True):
+            return "PLUGIN_CONTENT_CHANGED"
+        request = ("plugin","dev","request",KEY,METHOD,"--panel","slp-control","--timeout-ms","8000")
+        if not _readback(_ok(_rpc(cli,env,*request,"--data","{}"))):
+            return "WORKER_READBACK_NOT_OBSERVED"
+        code,denied = _rpc(cli,env,*request,"--data",'{"unexpected":true}')
+        error = denied.get("error") or {}
+        if (code == 0 or denied.get("ok") is not False or error.get("code") != "plugin_request_failed" or
+                (error.get("data") or {}).get("requestCode") != "VALIDATION"):
+            return "WORKER_DENIAL_NOT_OBSERVED"
+        return "LOCAL_DEV_WORKER_OBSERVED" if inspect(generated_types=True) else "PLUGIN_CONTENT_CHANGED"
+    except (OSError,TypeError,AttributeError,ValueError,subprocess.SubprocessError,StageVerificationError):
+        return "WORKER_PROBE_FAILED"

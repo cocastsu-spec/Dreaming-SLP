@@ -5,12 +5,13 @@ on:
     paths:
       - .github/workflows/orca-linux-runtime.yml
       - scripts/probe_orca_linux_runtime.py
+      - scripts/probe_orca_dev_worker.py
 permissions:
   contents: read
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,9 +33,12 @@ jobs:
             --output "$scratch/orca.deb" \
             https://github.com/stablyai/orca/releases/download/v1.4.290/orca-ide_1.4.290_amd64.deb
           python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime "$scratch/orca.deb" > orca-headless-receipt.json
+          python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker "$scratch/orca.deb" > orca-dev-worker-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-orca-headless-runtime
-          path: orca-headless-receipt.json
+          path: |
+            orca-headless-receipt.json
+            orca-dev-worker-receipt.json
           if-no-files-found: ignore
