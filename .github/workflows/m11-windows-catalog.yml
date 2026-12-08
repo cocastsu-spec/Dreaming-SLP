@@ -1,0 +1,85 @@
+name: Pinned Windows Codex skill catalog
+on:
+  push:
+    branches: [dots/cross-platform]
+    paths:
+      - .github/workflows/m11-windows-catalog.yml
+permissions:
+  contents: read
+jobs:
+  catalog:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the official binary and observe an empty-profile catalog
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $version = '0.173.0'
+          $zipPin = 'ed468a3dd2e32167bfe9b15908bd7d1ca1644ea6ba75dea033cd0aafc535b664'
+          $exePin = 'ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7'
+          $archiveName = 'codex-x86_64-pc-windows-msvc.exe.zip'
+          $phase = 'runner'
+          try {
+            if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'Wrong runner architecture.' }
+            $scratch = Join-Path $env:RUNNER_TEMP ('dslp-codex-' + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $scratch | Out-Null
+            $zip = Join-Path $scratch $archiveName
+            $exe = Join-Path $scratch 'codex.exe'
+            $uri = "https://github.com/openai/codex/releases/download/rust-v$version/$archiveName"
+            $phase = 'download'
+            Invoke-WebRequest -Uri $uri -MaximumRedirection 5 -TimeoutSec 240 -OutFile $zip
+            $phase = 'archive-pin'
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $zipPin) { throw 'Archive digest mismatch.' }
+            $phase = 'entry'
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+            try {
+              $entries = @($archive.Entries | Where-Object { $_.Name -cin @('codex.exe','codex-x86_64-pc-windows-msvc.exe') })
+              if ($entries.Count -ne 1 -or $entries[0].Length -le 0 -or $entries[0].Length -gt 512MB) { throw 'Unexpected executable entry.' }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $exe, $false)
+            } finally {
+              $archive.Dispose()
+            }
+            $phase = 'executable-pin'
+            $exe = & python -I -X utf8 -c "from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))" $exe
+            if ($LASTEXITCODE -ne 0 -or $exe -isnot [string] -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $exePin) {
+              throw 'Executable digest mismatch.'
+            }
+            $phase = 'wrong-digest-control'
+            $raw = & python -B -m scripts.probe_codex_skill_catalog $exe --expected-version $version --expected-sha ('0' * 64)
+            $code = $LASTEXITCODE
+            if ($code -ne 1 -or (($raw -join "`n") | ConvertFrom-Json).discovery -cne 'executable_mismatch') { throw 'Digest control failed.' }
+            $phase = 'wrong-version-control'
+            $raw = & python -B -m scripts.probe_codex_skill_catalog $exe --expected-version '0.0.0' --expected-sha $exePin
+            $code = $LASTEXITCODE
+            if ($code -ne 1 -or (($raw -join "`n") | ConvertFrom-Json).discovery -cne 'version_unconfirmed') { throw 'Version control failed.' }
+            $phase = 'catalog'
+            $raw = & python -B -m scripts.probe_codex_skill_catalog $exe --expected-version $version --expected-sha $exePin
+            $code = $LASTEXITCODE
+            $catalog = ($raw -join "`n") | ConvertFrom-Json
+            if ($code -ne 0 -or $catalog.classification -cne 'NATIVE_DISCOVERY_ONLY' -or $catalog.discovery -cne 'verified' -or
+                $catalog.expectedVersion -cne $version -or $catalog.providerAuth -cne 'NOT_TESTED' -or
+                $catalog.threadStart -cne 'NOT_RUN' -or $catalog.nativeTurn -cne 'NOT_RUN' -or
+                $catalog.installedAcceptance -cne 'NOT_RUN') { throw 'Catalog not verified.' }
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_X64'; archiveSha256 = $zipPin; executableSha256 = $exePin;
+              wrongDigest = 'REJECTED'; wrongVersion = 'REJECTED'; observedScopes = 2; catalog = $catalog } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'm11-native-catalog.json') -Encoding utf8
+          } catch {
+            throw "Pinned Windows catalog check failed at: $phase"
+          } finally {
+            if ($scratch -and (Test-Path -LiteralPath $scratch)) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+          }
+      - name: Store the sanitized native discovery receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: m11-windows-native-discovery
+          path: ${{ runner.temp }}/m11-native-catalog.json
+          if-no-files-found: error
+          retention-days: 7

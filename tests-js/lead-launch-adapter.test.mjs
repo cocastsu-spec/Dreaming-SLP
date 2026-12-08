@@ -197,3 +197,21 @@ test('panel can offer an already-bound Lead only through trusted local host auth
   assert.equal(orca.calls.filter(([method])=>method==='terminal.focus').length,1);
   assert.equal(orca.calls.filter(([method])=>method==='agent.launch').length,1);
 });
+
+test('reopened controller binds focus to the project in the durable vendor ACK',async t=>{
+  const file=await journalFixture(t);
+  const lookup=()=>({run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan});
+  const started=host();
+  assert.deepEqual(await createLocalLeadController(started,file.cfg,lookup).launch('R'),result('PANE_BINDING_RECORDED'));
+  assert.equal(file.run(file.owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId,requireAck:true}).projectId,plan.projectId);
+
+  let projectId='other-project';
+  const reopened=host({workspaces:()=>[{...workspace,projectId}]});
+  const focus=await createLocalLeadController(reopened,file.cfg,lookup).prepareFocus('R');
+  assert.equal(typeof focus,'function');
+  assert.deepEqual(await focus(),{status:'UNAVAILABLE',exactPaneReadback:'NOT_AVAILABLE'});
+  assert.deepEqual(reopened.calls,[['workspace.list',{}]]);
+  projectId=plan.projectId;
+  assert.deepEqual(await focus(),{status:'WORKSPACE_CONFIRMED',exactPaneReadback:'NOT_AVAILABLE'});
+  assert.equal(reopened.calls.filter(([method])=>method==='terminal.focus').length,1);
+});

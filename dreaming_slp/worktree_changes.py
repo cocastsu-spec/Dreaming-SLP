@@ -30,15 +30,23 @@ def _read_assignment(store, viewer, stream, task_id):
         return (row["generation"],row["version"],task["attempt"],ref,store.instance(db))
 
 
-def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False, expected_instance=None):
+def task_changes(store, viewer, run_id, task_id, runbox, *, selection, retention=False):
     """The authenticated adapter chooses runbox; identifiers never select an arbitrary path."""
     stream = "run/" + identifier(run_id)
     task_id = identifier(task_id)
     store._authorize(viewer, "WorktreeRetention" if retention else "WorktreeChanges", stream)
+    if (not isinstance(selection,dict) or set(selection) != {"generation","sequence","attempt","storeInstance"}
+            or not isinstance(selection["storeInstance"],str)
+            or not re.fullmatch(r"[a-f0-9]{32}",selection["storeInstance"])
+            or any(type(selection[key]) is not int or not 1 <= selection[key] <= 2**53-1
+                   for key in ("generation","sequence","attempt"))):
+        raise Rejected("VALIDATION")
     before = _read_assignment(store, viewer, stream, task_id)
     generation,sequence,attempt,ref,instance = before
-    if expected_instance is not None and expected_instance != instance:
+    if selection["storeInstance"] != instance:
         raise Rejected("STORE_INSTANCE_CHANGED")
+    if (generation,sequence,attempt) != (selection["generation"],selection["sequence"],selection["attempt"]):
+        raise Rejected("STALE_WORKTREE_READ")
     try:
         result = runbox.retention(ref) if retention else runbox.changes(ref)
     except RunboxError as error:
@@ -49,7 +57,8 @@ def task_changes(store, viewer, run_id, task_id, runbox, *, retention=False, exp
     # this advisory read; don't show even filenames from a superseded assignment.
     if _read_assignment(store,viewer,stream,task_id) != before:
         raise Rejected("STALE_WORKTREE_READ")
-    return {**result, "run":run_id,"taskId":task_id,"generation":generation,
+    fields = ("status","reason") if retention else ("committed","pending")
+    return {**{key: result[key] for key in fields}, "run":run_id,"taskId":task_id,"generation":generation,
             "sequence":sequence,"attempt":attempt,"storeInstance":instance}
 
 

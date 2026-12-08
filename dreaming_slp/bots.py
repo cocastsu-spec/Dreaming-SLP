@@ -137,12 +137,13 @@ class Bots:
         return {"activeRunCount":rows[0]["total"] if rows else 0,
                 "activeRuns":[{"run":row["run"],"phase":row["phase"]} for row in rows]}
 
-    def set_enabled(self, actor, bot, enabled, *, expected_epoch):
+    def set_enabled(self, actor, bot, enabled, *, expected_epoch, expected_instance=None):
         bot = identifier(bot)
         _require(actor, "manage", bot)
         if type(enabled) is not bool or type(expected_epoch) is not int:
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
+            self._check_instance(self.store,db,expected_instance)
             current = self._profile(db, bot)
             if current["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
@@ -153,7 +154,7 @@ class Bots:
             counts, _ = self._run_totals(db, bot)
             return {"botId": bot, "epoch": epoch, "state": "SLEEPING" if enabled else "PAUSED", **counts}
 
-    def set_budget(self, actor, bot, budget, *, expected_epoch):
+    def set_budget(self, actor, bot, budget, *, expected_epoch, expected_instance=None):
         """Only an explicitly authorized owner may change the lifetime Run limit."""
         bot = identifier(bot)
         _require(actor,"budget",bot)
@@ -161,6 +162,7 @@ class Bots:
                 not 1 <= expected_epoch < 2**63):
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
+            self._check_instance(self.store,db,expected_instance)
             current = self._profile(db,bot)
             if current["owner"]!=actor.subject:
                 raise Rejected("SCOPE_DENIED")

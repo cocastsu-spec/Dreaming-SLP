@@ -3,7 +3,7 @@ import test from 'node:test';
 import {focusLeadPane} from '../orca/worker/lead-focus.mjs';
 
 const lead = {run:'run-b',generation:1,lead:'Lead B',launchId:'launch-b',hostId:'local',runtimeId:'local-runtime-a',
-  workspaceId:'workspace-b',terminalId:'terminal-b',sessionId:'session-b'};
+  projectId:'project-b',workspaceId:'workspace-b',terminalId:'terminal-b',sessionId:'session-b'};
 function fixture(answers) {
   const calls = [];
   return {calls, api:{major:1,minor:10}, host:{has:name => Object.hasOwn(answers,name),
@@ -12,7 +12,7 @@ function fixture(answers) {
       return await answers[name]();
     }}};
 }
-const workspace = {id:'workspace-b',hostId:'local',kind:'worktree'};
+const workspace = {id:'workspace-b',hostId:'local',kind:'worktree',projectId:'project-b'};
 const normal = {
   'workspace.list': () => ({truncated:false,workspaces:[workspace]}),
   'agents.list': () => ({agents:[
@@ -71,6 +71,7 @@ test('Lead focus denies ambiguous or remote workspace and duplicate pane session
     {truncated:false,workspaces:[workspace,{...workspace,hostId:'remote'}]},
     {truncated:false,workspaces:[{...workspace,hostId:'remote'}]},
     {truncated:false,workspaces:[{...workspace,kind:'folder'}]},
+    {truncated:false,workspaces:[{...workspace,projectId:'neighbor-project'}]},
   ]) {
     const host = fixture({...normal,'workspace.list':() => answer});
     assert.deepEqual(await focusLeadPane(host,lead,() => lead),readback('UNAVAILABLE'));

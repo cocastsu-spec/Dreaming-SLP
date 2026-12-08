@@ -663,3 +663,50 @@ without publishing a database. After a real restore, independently verify
 the contribution's artifact and retained data before preparing and granting
 a new activation. A fresh grant belongs to the restored registry, not the
 source profile. This local check does not start or certify a native worker.
+
+### Check the local plugin key before an isolated Desktop load
+
+With Orca 1.4.290, development folders can override installed plugins using the
+same local key. Do not run `plugin dev load` against a usual user profile
+to test Dreaming-SLP. In particular, `local.slp-control` by itself is not a
+package or candidate identity. See the pinned [Orca load behavior](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-authoring.md#2-load-it-while-you-work).
+
+1. Keep the approved candidate commit, a separately verified stage SHA-256 and
+   the pinned Orca CLI and Desktop executable SHA-256 values. With the
+   pinned CLI, privately capture `plugin inspect <absolute-candidate-folder>
+   --json` and retain its Orca `contentHash` independently of the runtime
+   inventory. It is a different digest from the stage receipt SHA-256.
+2. Use only the independently identified disposable profile and exact Desktop
+   PID. Keep the explicit `--environment local` selector and the same
+   profile environment for all runtime commands. Privately capture `status
+   --environment local --json`, then `plugin list --environment local --json`,
+   then local status again. Any existing `local.slp-control` is a stop
+   condition, including disabled or development copies. Leave that profile
+   unchanged instead of replacing, disabling, or unloading a plugin.
+3. Run `python -B -m scripts.check_orca_candidate_inventory --phase before
+   --stage <candidate-folder> --expected-stage <stage-sha>
+   --expected-orca-content <orca-content-sha> --expected-pid <pid>
+   --expected-version 1.4.290`. Send a private JSON packet on stdin with
+   `before` and `after` status envelopes, `inventory` list envelope, and
+   `inspect` envelope. Use only successful separately captured observations.
+   Proceed only if the checker reports `MATCHED_PRELOAD_READS` and the
+   already authorized test profile/PID is still the same.
+4. After an approved load, keep the exact successful disk-path-bound load
+   envelope. Repeat the inventory/status checks, preserving continuity
+   with the same PID and profile. For `--phase after`, include `load` and the
+   original `preloadInventory`, and use the original pre-load status and the
+   post-load status as the outer reads. A changed digest or ambiguous load
+   stays unverified; never fall back to a key-only screenshot.
+
+The checks are read-only comparisons of separately captured evidence. They
+cannot authenticate a copied JSON receipt, prove the profile or window is
+the one you intended, or certify that any panel or provider ran. Do not
+publish private packets, paths, approval material, or plugin inventories.
+
+### Verify the Lead project before focusing its pane
+
+Before exercising the Lead pane control, verify the trusted host readback is
+bound to the project in the same durable local Orca launch acknowledgment.
+An inventory item with a matching workspace ID but a different project is
+not the assigned Lead. A pane record without the original acknowledgment is
+not actionable. The panel still receives no workspace, project or terminal ID.

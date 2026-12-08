@@ -6,7 +6,7 @@ const goal = atom('')
 const pendingCreate = atom<{run: string, objective: string,recovery:'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
 const botGoal = atom('')
 const botBudget = atom('1')
-const budgetDraft = atom<{bot: string, epoch: number, raw: string} | null>(null)
+const budgetDraft = atom<{bot: string, epoch: number, storeInstance: string, raw: string} | null>(null)
 const pendingBot = atom<{bot: string, objective: string, budget: number, recovery: 'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, storeInstance:string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
@@ -634,7 +634,7 @@ export default function Panel() {
       set(memoryDate, '')
       const view = await plugin.request('dreaming.botHistory', {bot})
       if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
-      if (read(selectedBot)?.botId !== bot) {
+      if (read(selectedBot)?.botId !== bot || read(selectedBot)?.storeInstance !== view.storeInstance) {
         set(schedulePreview, null)
         set(budgetDraft, null)
       }
@@ -898,7 +898,8 @@ function renderRunOverview() {
         try {
           const result = await loadFileChanges({
             active,
-            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId,storeInstance:view.storeInstance}),
+            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId,
+              sequence:view.sequence,generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}),
             confirm: async () => {
               const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
               const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
@@ -1010,7 +1011,7 @@ function renderRetention(scope: RetentionScope, selection: ReturnType<typeof sum
       const {run, taskId} = scope
       const observation = await loadWorktreeRetention({
         active,
-        observe: () => plugin.request('dreaming.worktreeRetention',{run,taskId,storeInstance:scope.storeInstance}),
+        observe: () => plugin.request('dreaming.worktreeRetention',scope),
         confirm: async () => {
           const latest = summarizeRun(await plugin.request('dreaming.snapshot',{run}),run,read(lastRunReceipt))
           const task = latest.taskRows.find(row => row.taskId === taskId)
@@ -1179,32 +1180,46 @@ function renderBot() {
   const bot = read(selectedBot)
   if (!bot) return null
   const draft = read(budgetDraft)
-  const edit = draft?.bot === bot.botId && draft.epoch === bot.epoch ? draft : null
+  const edit = draft?.bot === bot.botId && draft.epoch === bot.epoch && draft.storeInstance === bot.storeInstance ? draft : null
+  const scope = {bot:bot.botId,epoch:bot.epoch,storeInstance:bot.storeInstance}
+  const clearReplacedSelection = () => {
+    if (read(selectedBot) !== bot) return
+    set(selectedBot,null)
+    set(budgetDraft,null)
+    set(schedulePreview,null)
+    clearMemory()
+    set(status,'Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.')
+  }
   const nextBudget = edit && /^(?:0|[1-9]\d{0,3}|10000)$/.test(edit.raw) ? Number(edit.raw) : null
   return <Stack gap="sm">
     <Text>{bot.botId}: {bot.enabled ? 'Được bật' : 'Đã pause'}</Text>
     <Text>Ngân sách Run: đã dùng {bot.consumed}/{bot.budget} · Còn {bot.remaining}</Text>
     <Input label="Giới hạn Run mới (0–10000)" value={edit?.raw ?? String(bot.budget)} onChange={raw => {
-      if (!read(busy)) set(budgetDraft, {bot:bot.botId,epoch:bot.epoch,raw})
+      if (!read(busy)) set(budgetDraft, {...scope,raw})
     }} />
     {nextBudget !== null && nextBudget < bot.consumed
       ? <Text>Giới hạn mới không hoàn lượt đã dùng. Bot sẽ không mở Run mới.</Text> : null}
     <Button disabled={read(busy) || nextBudget === null || nextBudget === bot.budget}
       onPress={() => void act(async () => {
-        if (nextBudget === null) return
+        if (nextBudget === null || !bot.storeInstance || read(selectedBot) !== bot) return
         try {
-          const receipt = await plugin.request('dreaming.botSetBudget',{bot:bot.botId,epoch:bot.epoch,budget:nextBudget})
-          if (receipt.botId !== bot.botId || receipt.budget !== nextBudget || receipt.epoch !== bot.epoch+1)
+          const receipt = await plugin.request('dreaming.botSetBudget',{...scope,budget:nextBudget})
+          if (receipt.botId !== bot.botId || receipt.storeInstance !== bot.storeInstance || receipt.budget !== nextBudget || receipt.epoch !== bot.epoch+1)
             throw new Error('UNVERIFIED_BOT')
           const view = await plugin.request('dreaming.botHistory',{bot:bot.botId})
+          if (read(selectedBot) !== bot) return
+          if (view.storeInstance !== bot.storeInstance) return clearReplacedSelection()
           if (view.botId !== bot.botId || view.epoch !== receipt.epoch || view.budget !== nextBudget)
             throw new Error('UNVERIFIED_BOT')
           set(selectedBot,view)
           set(budgetDraft,null)
           set(status,'Đã lưu giới hạn Run. Không dừng các Run đã mở.')
         } catch (err) {
+          if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
           if (!(err instanceof Error) || !err.message.includes('STALE_GENERATION')) throw err
           const current = await plugin.request('dreaming.botHistory',{bot:bot.botId})
+          if (read(selectedBot) !== bot) return
+          if (current.storeInstance !== bot.storeInstance) return clearReplacedSelection()
           if (current.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
           set(selectedBot,current)
           set(budgetDraft,null)
@@ -1267,14 +1282,23 @@ function renderBot() {
           'Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.')
       })}>{schedule.status === 'PAUSED' ? 'Bật lịch ' + schedule.triggerId : 'Tạm dừng lịch ' + schedule.triggerId}</Button>
     </Stack>)}
-    <Button disabled={read(busy)} onPress={() => void act(async () => {
+    <Button disabled={read(busy) || !bot.storeInstance} onPress={() => void act(async () => {
+      if (read(selectedBot) !== bot) return
       const enabled = !bot.enabled
-      const reply = await plugin.request('dreaming.botPause', {bot: bot.botId, enabled, epoch: bot.epoch})
-      if (reply.botId !== bot.botId || reply.state !== (enabled ? 'SLEEPING' : 'PAUSED')) throw new Error('UNVERIFIED_BOT')
-      const view = await plugin.request('dreaming.botHistory', {bot: bot.botId})
-      if (view.botId !== bot.botId || view.enabled !== enabled || view.epoch !== reply.epoch) throw new Error('UNVERIFIED_BOT')
-      set(selectedBot, view)
-      set(status, enabled ? 'Đã bật lại Bot.' : 'Đã Pause Bot. Thao tác này không dừng các Run đã mở.')
+      try {
+        const reply = await plugin.request('dreaming.botPause', {...scope,enabled})
+        if (reply.botId !== bot.botId || reply.storeInstance !== bot.storeInstance ||
+            reply.state !== (enabled ? 'SLEEPING' : 'PAUSED')) throw new Error('UNVERIFIED_BOT')
+        const view = await plugin.request('dreaming.botHistory', {bot: bot.botId})
+        if (read(selectedBot) !== bot) return
+        if (view.storeInstance !== bot.storeInstance) return clearReplacedSelection()
+        if (view.botId !== bot.botId || view.enabled !== enabled || view.epoch !== reply.epoch) throw new Error('UNVERIFIED_BOT')
+        set(selectedBot, view)
+        set(status, enabled ? 'Đã bật lại Bot.' : 'Đã Pause Bot. Thao tác này không dừng các Run đã mở.')
+      } catch (err) {
+        if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
+        throw err
+      }
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
     {renderBotMemory(bot.botId)}
     {renderScheduleDraft(bot.botId)}

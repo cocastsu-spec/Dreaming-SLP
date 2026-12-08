@@ -349,10 +349,13 @@ with socket.socket() as listener:
                     contract={"goal":"fixture","scope":"local","output":"changes"})
             command(run,f"lead-{label}","Assign",2,taskId="same-task",peer=f"peer-{label}",
                     reviewer=f"review-{label}",worktree=label)
+        with store.read_snapshot() as db:
+            instance=store.instance(db)
         def request(run, subject="alice", **body):
             viewer = Principal(subject,frozenset({f"WorktreeChanges@run/{run}"}))
             return dispatch(store,viewer,{"schemaVersion":1,"stream":f"run/{run}",
-                                          "operation":"WorktreeChanges","body":{"taskId":"same-task",**body}},
+                                          "operation":"WorktreeChanges","body":{"taskId":"same-task","sequence":3,
+                                          "attempt":1,"generation":1,"storeInstance":instance,**body}},
                             runbox_host=self.box)
         with patch.object(self.box,"changes", wraps=self.box.changes) as observe:
             with self.assertRaisesRegex(Rejected,"SCOPE_DENIED"):
@@ -361,11 +364,14 @@ with socket.socket() as listener:
                 request("A",worktreeRef="right")
             with self.assertRaisesRegex(Rejected,"STORE_INSTANCE_CHANGED"):
                 request("A",storeInstance="0"*32)
+            for outdated in ({"sequence":2},{"attempt":2},{"generation":2}):
+                with self.assertRaisesRegex(Rejected,"STALE_WORKTREE_READ"):
+                    request("A",**outdated)
             observe.assert_not_called()
             result = request("A")
             observe.assert_called_once_with("left")
-        self.assertEqual((result["run"],result["taskId"],result["worktreeRef"],result["attempt"]),
-                         ("A","same-task","left",1))
+        self.assertEqual((result["run"],result["taskId"],result["attempt"]),("A","same-task",1))
+        self.assertEqual(set(result),{"run","taskId","sequence","attempt","generation","storeInstance","pending","committed"})
         self.assertEqual([row["path"] for row in result["pending"]],["left-private"])
         self.assertNotIn(str(self.repo.parent),repr(result))
         self.assertEqual([r["path"] for r in request("B","lead-right")["pending"]],["right-private"])

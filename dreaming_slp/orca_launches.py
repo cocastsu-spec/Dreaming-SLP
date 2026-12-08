@@ -241,7 +241,7 @@ class OrcaLaunchRegistry:
             self._require_current(db,intent)
             return True
 
-    def resolve(self, actor, run, runtime_id):
+    def resolve(self, actor, run, runtime_id, *, require_ack=False):
         run, runtime_id = _check_id(run), _check_id(runtime_id)
         self.store._authorize(actor,"orca.launch.focus","run/"+run)
         with self.store.read_snapshot() as db:
@@ -254,4 +254,20 @@ class OrcaLaunchRegistry:
             row = db.execute("""SELECT * FROM orca_lead_launches WHERE run=? AND generation=? AND lead=?
                                 AND runtime_id=? AND instance=? AND active=1""",
                              (run,generation,state.get("lead"),runtime_id,self.store.instance(db))).fetchone()
-            return self._record(row) if row else None
+            if row is None:
+                return None
+            record = self._record(row)
+            if not require_ack:
+                return record
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orca_lead_launch_intents'").fetchone():
+                return None
+            ack = db.execute("""SELECT payload FROM orca_lead_launch_intents WHERE launch_id=?
+                                AND instance=? AND runtime_id=? AND terminal_id=? AND released=0""",
+                             (record.launch_id,self.store.instance(db),runtime_id,record.terminal_id)).fetchone()
+            if not ack:
+                return None
+            plan = OrcaLaunchIntent(**json.loads(ack["payload"]))
+            if (plan.run,plan.generation,plan.lead,plan.workspace_id) != (
+                    record.run,record.generation,record.lead,record.workspace_id):
+                return None
+            return {**record.focus_binding(),"projectId":plan.project_id}

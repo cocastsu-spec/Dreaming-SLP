@@ -732,14 +732,17 @@ class Automation:
                                            not re.fullmatch(r"[a-f0-9]{64}", expected_plan)):
             raise Rejected("VALIDATION")
         rule = canonical(vars(schedule))
-        with self.store.transaction() as db:
+        saving = expected_plan is not None
+        with (self.store.transaction() if saving else self.store.read_snapshot()) as db:
             profile = Bots._profile(db, bot)
             if profile["owner"] != actor.subject:
                 raise Rejected("SCOPE_DENIED")
             plan, ticks = self._schedule_plan(actor, bot, profile["epoch"], trigger_id, schedule, now, self.store.instance(db))
             if expected_plan is not None and not hmac.compare_digest(expected_plan, plan):
                 raise Rejected("SCHEDULE_PREVIEW_CHANGED")
-            exists = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone()
+            has_triggers = saving or db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_triggers'").fetchone()
+            exists = db.execute("SELECT * FROM automation_triggers WHERE id=?", (trigger_id,)).fetchone() if has_triggers else None
             if exists is not None:
                 if (exists["kind"],exists["owner"],exists["target_bot"],exists["rule"]) != (
                     "schedule",actor.subject,bot,rule

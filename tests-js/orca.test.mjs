@@ -211,11 +211,28 @@ automation.save_webhook(actor("human","secret-hook"),"secret-hook",bot,"event","
   await assert.rejects(call('botScheduleSetEnabled',{...pause,enabled:true}),/STALE_GENERATION/);
   assert.equal((await call('botScheduleSetEnabled',{...pause,enabled:true,generation:2})).generation,3);
   assert.equal((await call('botHistory',{bot:bot.botId})).schedules[0].status,'SCHEDULED');
-  const pausedBot = await call('botPause', {bot: bot.botId, enabled: false, epoch: 1});
+  const viewForEdit = await call('botHistory',{bot:bot.botId});
+  const actionScope={bot:bot.botId,epoch:viewForEdit.epoch,storeInstance:viewForEdit.storeInstance};
+  const replaced=execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Store, Principal
+store = Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+store.rotate_restored_instance(Principal('owner',frozenset({'checkpoint.restore@system'})))
+with store.read_snapshot() as db:
+    print(Store.instance(db))
+`,data],{encoding:'utf8'}).trim();
+  assert.notEqual(replaced,actionScope.storeInstance);
+  await assert.rejects(call('botPause',{...actionScope,enabled:false}),/STORE_INSTANCE_CHANGED/);
+  await assert.rejects(call('botSetBudget',{...actionScope,budget:0}),/STORE_INSTANCE_CHANGED/);
+  const replacement = await call('botHistory',{bot:bot.botId});
+  assert.deepEqual([replacement.storeInstance,replacement.epoch,replacement.budget,replacement.enabled],
+    [replaced,viewForEdit.epoch,viewForEdit.budget,true]);
+  const pausedBot = await call('botPause', {...actionScope, storeInstance:replaced, enabled:false});
   assert.equal(pausedBot.state, 'PAUSED');
   assert.equal(pausedBot.openRunCount, 0);
   assert.equal((await call('botHistory', {bot: bot.botId})).enabled, false);
-  const editBudget={bot:bot.botId,epoch:pausedBot.epoch,budget:0};
+  const editBudget={bot:bot.botId,epoch:pausedBot.epoch,storeInstance:replaced,budget:0};
   await assert.rejects(call('botSetBudget',{...editBudget,bot:'foreign'}),/SCOPE_DENIED/);
   await assert.rejects(call('botSetBudget',editBudget,{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
   await assert.rejects(call('botSetBudget',{...editBudget,budget:'0'}),/VALIDATION/);
@@ -446,7 +463,8 @@ test('Bot creation survives lost acknowledgement and index write failure without
   await assert.rejects(call('botCreate',{...draft,budget:3}),/BOT_INTENT_PENDING/);
   assert.equal((await call('botCreate',draft)).botId,bot);
   const reopened=boot();
-  await reopened('botPause',{bot,enabled:false,epoch:1});
+  const opened=await reopened('botHistory',{bot});
+  await reopened('botPause',{bot,enabled:false,epoch:1,storeInstance:opened.storeInstance});
   assert.equal((await reopened('botCreate',draft)).botId,bot);
   const history=await reopened('botHistory',{bot});
   assert.equal(history.enabled,false);
@@ -774,12 +792,17 @@ for run,owner,ref in [('left','human','first'),('right','different-owner','secon
   await assert.rejects(preflight({...initialScope,storeInstance:'a'.repeat(32)}),/STORE_INSTANCE_CHANGED/);
   await assert.rejects(preflight({...initialScope,repo}),/SCOPE_DENIED/);
   assert.deepEqual((await readdir(root)).sort(),['first','second','third']);
-  const good={run:'left',taskId:'same',storeInstance:initial.storeInstance};
+  const good={run:'left',taskId:'same',storeInstance:initial.storeInstance,
+    sequence:initial.sequence,generation:initial.generation,attempt:1};
   await assert.rejects(wire({})(good),/WORKTREE_HOST_UNCONFIGURED/);
   const row=await read(good);
   assert.equal(row.run,'left');
   assert.equal(row.taskId,'same');
-  assert.deepEqual(row.pending,[{path:'first-private',index:'?',workingTree:'?'}]);
+  assert.deepEqual(row,{...good,committed:[],pending:[{path:'first-private',index:'?',workingTree:'?'}]});
+  for (const outdated of [{sequence:2},{generation:2},{attempt:2}]) {
+    await assert.rejects(read({...good,...outdated}),/STALE_WORKTREE_READ/);
+    await assert.rejects(read({...good,...outdated},context,'worktreeRetention'),/STALE_WORKTREE_READ/);
+  }
   assert.ok(!JSON.stringify(row).includes('private body'));
   const retained = await read(good,context,'worktreeRetention');
   assert.deepEqual(retained,{...good,sequence:3,generation:1,attempt:1,

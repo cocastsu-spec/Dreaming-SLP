@@ -46,10 +46,13 @@ def _orca_launch(store, principal, run, operation, body):
     stream = "run/" + run
     if operation == "OrcaLeadResolve":
         store._authorize(principal, "orca.launch.focus", stream)
-        if set(body) != {"runtimeId"}:
+        if set(body) not in ({"runtimeId"},{"runtimeId","requireAck"}) or (
+                "requireAck" in body and body["requireAck"] is not True):
             raise Rejected("VALIDATION")
-        row = OrcaLaunchRegistry(store, initialize=False).resolve(principal, run, body["runtimeId"])
-        return row.focus_binding() if row else None
+        require_ack = body.get("requireAck",False)
+        row = OrcaLaunchRegistry(store, initialize=False).resolve(
+            principal, run, body["runtimeId"], require_ack=require_ack)
+        return row if require_ack or row is None else row.focus_binding()
 
     if operation == "OrcaLeadCheckOwner":
         store._authorize(principal, "orca.launch.focus", stream)
@@ -200,11 +203,15 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                     result = memory.fetch(memory_actor,record_id=body["recordId"],confirm_delete=True,
                                           correction_source=memory_correction_source,**options)
                 return {**result,"storeInstance":instance} if scoped else result
-        bots = Bots(store)
-        if action == "BotSetBudget" and set(body) == {"epoch","budget"}:
-            return bots.set_budget(principal, bot_id, body["budget"], expected_epoch=body["epoch"])
-        if action == "BotPause" and set(body) == {"epoch", "enabled"}:
-            return bots.set_enabled(principal, bot_id, body["enabled"], expected_epoch=body["epoch"])
+        if action in {"BotSetBudget","BotPause"}:
+            field = "budget" if action == "BotSetBudget" else "enabled"
+            if set(body) != {field,"epoch","storeInstance"}:
+                raise Rejected("VALIDATION")
+            instance = _bot_view_instance(body)
+            bots = Bots(store,expected_instance=instance)
+            update = bots.set_budget if action == "BotSetBudget" else bots.set_enabled
+            result = update(principal,bot_id,body[field],expected_epoch=body["epoch"],expected_instance=instance)
+            return {**result,"storeInstance":instance}
         if action == "BotScheduleSetEnabled":
             instance = body.get("storeInstance")
             if (set(body)!={"triggerId","enabled","generation","storeInstance"} or
@@ -218,7 +225,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             saving = action == "BotScheduleSave"
             if set(body) == fields | ({"plan"} if saving else set()) and (not saving or isinstance(body["plan"],str)):
                 rule = Daily(body["timezone"],body["hour"],body["minute"],body["missed"])
-                return Automation(store).plan_bot_schedule(principal,bot_id,body["triggerId"],rule,
+                return Automation(store,initialize=saving).plan_bot_schedule(principal,bot_id,body["triggerId"],rule,
                     now=int(time.time()),expected_plan=body.get("plan"))
         raise Rejected("VALIDATION")
     if not stream.startswith("run/"):
@@ -299,16 +306,15 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             raise Rejected("STALE_RUNBOX_PREFLIGHT")
         return {**result,"run":run_id,**{field:after[field] for field in fields}}
     if action in WORKTREE_READS:
-        if (set(body) not in ({"taskId"},{"taskId","storeInstance"}) or
-                ("storeInstance" in body and (not isinstance(body["storeInstance"],str) or
-                 not re.fullmatch(r"[a-f0-9]{32}",body["storeInstance"])))):
+        if "taskId" not in body:
             raise Rejected("VALIDATION")
         store._authorize(principal,action,stream)
         if runbox_host is None:
             raise Rejected("WORKTREE_HOST_UNCONFIGURED")
         from .worktree_changes import task_changes
+        selection = {key:value for key,value in body.items() if key!="taskId"}
         return task_changes(store,principal,run_id,body["taskId"],runbox_host,retention=action=="WorktreeRetention",
-                            expected_instance=body.get("storeInstance"))
+                            selection=selection)
     if action == "McpPeerTools":
         if set(body) != {"taskId","storeInstance"}:
             raise Rejected("VALIDATION")
@@ -493,7 +499,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = operation
         existing_read = git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
-            "BotHistory","BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
+            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -512,7 +518,7 @@ def main():
             reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_FOCUS_READS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
-                      "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate"} else
+                      "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory"} else

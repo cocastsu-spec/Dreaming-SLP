@@ -305,6 +305,39 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^TOMBSTONED$"):
             memory.ingest(actor,**item)
 
+    def test_schedule_preview_does_not_initialize_tables_or_take_a_writer_lock(self):
+        from contextlib import closing
+        from time import gmtime
+
+        data = Path(self.command[self.command.index("--data")+1])
+        db_path = data/"dreaming-slp.sqlite"
+        self.command.extend(["--grant","bot.manage@bot/B"])
+        schedule = {"triggerId":"daily","timezone":"UTC","hour":(gmtime().tm_hour+2)%24,"minute":0,"missed":"skip"}
+        def query(operation,body):
+            return self.request(operation,body,stream="bot/B")
+
+        absent = query("BotSchedulePreview",schedule)
+        self.assertEqual(absent,{"ok":False,"error":"BOT_STORE_UNAVAILABLE"})
+        self.assertFalse(db_path.exists())
+
+        instance = query("BotStoreContext",{})["result"]["storeInstance"]
+        self.assertTrue(query("BotCreate",{"objective":"fixture","budget":1,"storeInstance":instance})["ok"])
+        with closing(sqlite3.connect(db_path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            list_tables = lambda: writer.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'automation_%'").fetchall()
+            self.assertEqual(list_tables(),[])
+            plan = query("BotSchedulePreview",schedule)["result"]
+            self.assertEqual(plan["status"],"PREVIEW")
+            self.assertEqual(len(plan["ticks"]),3)
+            self.assertEqual(list_tables(),[])
+
+        minute_now = query("BotSchedulePreview",schedule)["result"]["plan"]
+        self.assertTrue(query("BotScheduleSave",{**schedule,"plan":minute_now})["ok"])
+        with closing(sqlite3.connect(db_path)) as check:
+            self.assertEqual(check.execute("SELECT COUNT(*) FROM automation_triggers").fetchone()[0],1)
+            self.assertEqual(check.execute("SELECT COUNT(*) FROM automation_occurrences").fetchone()[0],0)
+
     def test_orca_owner_focus_read_does_not_initialize_store_or_reserve_writer(self):
         from contextlib import closing
         from dreaming_slp.orca_launches import OrcaLaunchRegistry, OrcaLeadLaunch
@@ -333,6 +366,10 @@ class BridgeTests(unittest.TestCase):
             writer.execute("BEGIN IMMEDIATE")
             self.assertEqual(self.request("OrcaLeadCheckOwner",plan),{"ok":True,"result":True})
             self.assertEqual(self.request("OrcaLeadResolve",lookup),{"ok":True,"result":launch.focus_binding()})
+            self.assertEqual(self.request("OrcaLeadResolve",{**lookup,"requireAck":True}),
+                             {"ok":True,"result":None})
+            self.assertEqual(self.request("OrcaLeadResolve",{**lookup,"requireAck":False}),
+                             {"ok":False,"error":"VALIDATION"})
             self.assertEqual(self.request("OrcaLeadResolve",{"runtimeId":"another-runtime"}),
                              {"ok":True,"result":None})
         self.command[self.command.index("--subject")+1]="other-owner"

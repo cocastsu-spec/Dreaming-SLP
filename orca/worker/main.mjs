@@ -230,8 +230,8 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
         if (!scope) return null;
         const current=async()=>{
           if (!await currentSelection() || !await sameScope(scope)) return null;
-          const binding = await call(scope,'OrcaLeadResolve',{runtimeId:scope.runtimeId},false);
-          return await currentSelection() ? binding : null;
+          const binding = await call(scope,'OrcaLeadResolve',{runtimeId:scope.runtimeId,requireAck:true},false);
+          return await sameScope(scope) && await currentSelection() ? binding : null;
         };
         const binding=await current();
         return binding?.run===run && binding.runtimeId===scope.runtimeId && binding.hostId==='local' ?
@@ -887,26 +887,28 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     }),
     orca.panels.handle('dreaming.worktreeChanges', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,taskId' ||
-          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,run,sequence,storeInstance,taskId' ||
+          !validStoreInstance(input.storeInstance) ||
+          !['attempt','generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.run,'WorktreeChanges',{taskId:input.taskId,storeInstance:input.storeInstance},ctx.signal);
+      const {run,...body} = input;
+      const result = await bridge(cfg,run,'WorktreeChanges',body,ctx.signal);
       checkContext(ctx);
-      if (result?.run !== input.run || result.taskId !== input.taskId ||
-          result.storeInstance !== input.storeInstance || !Number.isSafeInteger(result.sequence) ||
-          !Number.isSafeInteger(result.generation) || result.generation < 1 ||
-          !Number.isSafeInteger(result.attempt) || result.attempt < 1 ||
+      if (!result || Object.keys(input).some(key=>input[key]!==result[key]) ||
+          Object.keys(result).sort().join() !== 'attempt,committed,generation,pending,run,sequence,storeInstance,taskId' ||
           !Array.isArray(result.pending) || !Array.isArray(result.committed)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
     orca.panels.handle('dreaming.worktreeRetention', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'run,storeInstance,taskId' ||
-          typeof input.storeInstance !== 'string' || !/^[a-f0-9]{32}$/.test(input.storeInstance) ||
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,run,sequence,storeInstance,taskId' ||
+          !validStoreInstance(input.storeInstance) ||
+          !['attempt','generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
           typeof input.taskId !== 'string' || !ID.test(input.taskId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const result = await bridge(cfg,input.run,'WorktreeRetention',{taskId:input.taskId,storeInstance:input.storeInstance},ctx.signal);
+      const {run,...body} = input;
+      const result = await bridge(cfg,run,'WorktreeRetention',body,ctx.signal);
       checkContext(ctx);
       const reasons = new Map([
         ['retained',new Set(['worktree_operation_active_or_uncertain','worktree_head_changed',
@@ -915,10 +917,8 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
         ['unverified',new Set(['reconciliation_required'])],
         ['released',new Set(['data_preserved_by_policy'])],
       ]);
-      if (result?.run !== input.run || result.taskId !== input.taskId ||
-          result.storeInstance !== input.storeInstance ||
+      if (!result || Object.keys(input).some(key=>input[key]!==result[key]) ||
           Object.keys(result).sort().join() !== 'attempt,generation,reason,run,sequence,status,storeInstance,taskId' ||
-          ![result.generation,result.sequence,result.attempt].every(value=>Number.isSafeInteger(value) && value>0) ||
           !reasons.get(result.status)?.has(result.reason)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
@@ -1180,17 +1180,22 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     })),
     orca.panels.handle('dreaming.botPause', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch' || !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.bot, 'BotPause', {epoch: input.epoch, enabled: input.enabled}, ctx.signal);
+      if (!input || Object.keys(input).sort().join() !== 'bot,enabled,epoch,storeInstance' ||
+          !validStoreInstance(input.storeInstance) || typeof input.enabled !== 'boolean' ||
+          !Number.isSafeInteger(input.epoch) || input.epoch < 1 ||
+          !(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
+      const {bot,...body} = input;
+      return bridge(cfg, bot, 'BotPause', body, ctx.signal);
     })),
     orca.panels.handle('dreaming.botSetBudget', (input, ctx) => serialize(async () => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'bot,budget,epoch' ||
-          !validBotBudget(input.budget) || !Number.isSafeInteger(input.epoch) || input.epoch < 1) {
+      if (!input || Object.keys(input).sort().join() !== 'bot,budget,epoch,storeInstance' ||
+          !validStoreInstance(input.storeInstance) || !validBotBudget(input.budget) || !Number.isSafeInteger(input.epoch) || input.epoch < 1) {
         throw new Error('VALIDATION');
       }
       if (!(await list(BOTS_KEY)).includes(input.bot)) throw new Error('SCOPE_DENIED');
-      return bridge(cfg, input.bot, 'BotSetBudget', {epoch:input.epoch,budget:input.budget}, ctx.signal);
+      const {bot,...body} = input;
+      return bridge(cfg, bot, 'BotSetBudget', body, ctx.signal);
     })),
     orca.panels.handle('dreaming.botScheduleSetEnabled', (input, ctx) => serialize(async () => {
       checkContext(ctx);

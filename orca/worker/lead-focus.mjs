@@ -1,5 +1,5 @@
 /** Optional local Orca Lead pane focus. Requires a trusted owner-bound launch registry. */
-const KEYS = ['run','generation','lead','launchId','hostId','runtimeId','workspaceId','terminalId','sessionId'];
+const KEYS = ['run','generation','lead','launchId','hostId','runtimeId','projectId','workspaceId','terminalId','sessionId'];
 const OPAQUE = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 const available = status => ({status, exactPaneReadback: 'NOT_AVAILABLE'});
 
@@ -22,7 +22,8 @@ export async function focusLeadPane(orca, binding, resolveCurrent) {
     const reply = await orca.host.call('workspace.list',{});
     if (reply?.truncated !== false || !Array.isArray(reply.workspaces) || reply.workspaces.length > 4096) return false;
     const matching = reply.workspaces.filter(row => row?.id === exact.workspaceId);
-    return matching.length === 1 && matching[0].hostId === 'local' && matching[0].kind === 'worktree';
+    return matching.length === 1 && matching[0].hostId === 'local' &&
+      matching[0].kind === 'worktree' && matching[0].projectId === exact.projectId;
   };
   const samePane = async () => {
     const list = await orca.host.call('agents.list',{workspaceId:exact.workspaceId});

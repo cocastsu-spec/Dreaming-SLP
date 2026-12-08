@@ -240,12 +240,15 @@ class BotTests(unittest.TestCase):
         op=Principal(self.owner.subject,self.owner.grants | {"bot.budget@bot/A"})
         foreign=Principal("other",op.grants)
         first=self.wake()
-        request={"schemaVersion":1,"operation":"BotSetBudget","stream":"bot/A","body":{"epoch":1,"budget":0}}
+        with self.store.read_snapshot() as db:
+            instance = self.store.instance(db)
+        request={"schemaVersion":1,"operation":"BotSetBudget","stream":"bot/A",
+                 "body":{"epoch":1,"budget":0,"storeInstance":instance}}
         for actor in (self.owner,foreign):
             with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
                 dispatch(self.store,actor,request)
         self.assertEqual(dispatch(self.store,op,request),
-                         {"botId":"A","epoch":2,"budget":0,"consumed":1,"remaining":0})
+                         {"botId":"A","epoch":2,"budget":0,"consumed":1,"remaining":0,"storeInstance":instance})
         with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
             self.wake("next")
         with self.assertRaisesRegex(Rejected,"^BUDGET_EXHAUSTED$"):
