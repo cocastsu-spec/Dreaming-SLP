@@ -64,4 +64,15 @@ The same workflow passed the Task form check separately with the **development**
 
 The next [normally installed Task trial at `3bc14d0`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48165751663) installed Orca and created its sole fixture Run from the panel. Orca rejected the first Task form action and readback found no Task request. The probe does not repeat the submission. Orca restores panel state after scripted captures, so a [follow-up](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48168976580) explicitly refreshed the panel in the same capture. Refresh completed but the Task input was still rejected and no request was written. The next probe selects the exact Run by its existing control key after refreshing, rather than assuming refresh selected it. The [explicit selector attempt at `d6b469b`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48171826516) was rejected before the form was filled; the store remained unchanged. No Task was delivered. Diagnosis of the installed panel selection remains open.
 
+## Normal folder plugin on installed Windows Server 2025 x64
+
+At [`b867862`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/b867862fe082f0578ed1f0aeaea3f524b44d2744), the [Server x64 job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48174560451) ran the pinned official x64 Orca installer on a disposable Windows Server 2025 VM. It verified the installed executable identities, installed the exact Dreaming-SLP folder, and rendered the live panel. Missing and stale plugin approvals were denied. This is **Windows Server x64**, not a Windows 11 x64 workstation. It did not exercise Task submission, provider operation, or physical input. The same workflow still rejected Run selection in the separate ARM64 normal-plugin Task test; no request was written.
+
+The matching [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48174560455) passed 693 Python + 119 Node checks (812 total), no skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Windows Server x64 installer and live normal plugin panel | `16224640682` | `d09dd9156f3400d9c8ff17928ee4193095248aa3215f6eb89a549c6cb7275071` |
+| Matching portable staging comparison | `16223849298` | `7ff687900b1af07173cb24caf066bb5416768799f2dc5573ed2d3192119fbd9c` |
+
 The [acceptance ledger](acceptance.md) tracks all **89 installed-product criteria** separately. To take the next installed evidence, use an approved clean Windows desktop with an interactive Orca profile, verify the exact staged candidate and plugin registration, and record each user-level case against its acceptance ID. Use an approved test provider identity only for the cases that explicitly need one. Do not publish credentials, raw logs, screenshots from private profiles, or unredacted fixture data. See the [Windows staging and acceptance guide](windows-acceptance.md).
