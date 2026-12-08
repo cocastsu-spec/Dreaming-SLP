@@ -14,6 +14,12 @@ jobs:
             stage: default
           - os: windows-latest
             stage: unicode
+          # These independent exports rerun fixture slices; they do not use
+          # either staged package or the direct Linux suite's working state.
+          - os: ubuntu-latest
+            stage: export
+          - os: windows-latest
+            stage: export
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,12 +48,12 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r requirements/windows-ci.txt
       # Two Windows runners stage the exact archive under different paths.
       # Each stage runs both complete suites; direct checkout suites are Linux-only.
-      - if: runner.os == 'Linux'
+      - if: matrix.stage == 'none'
         run: python -m unittest discover -s tests -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - if: runner.os == 'Linux'
+      - if: matrix.stage == 'none'
         run: python -m scripts.run_node_suite
       - name: Verify Windows staging from clean source
         if: matrix.stage == 'default'
@@ -77,7 +83,7 @@ jobs:
             throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }
       - name: Store sanitized Windows failure receipt
-        if: runner.os == 'Windows' && failure()
+        if: runner.os == 'Windows' && matrix.stage != 'export' && failure()
         uses: actions/upload-artifact@v4
         with:
           name: slp-windows-staging-failure-${{ matrix.stage }}
@@ -87,7 +93,7 @@ jobs:
           retention-days: 7
 
       - name: Store exact Windows stage receipt
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.stage != 'export'
         uses: actions/upload-artifact@v4
         with:
           name: slp-windows-stage-${{ matrix.stage }}
@@ -145,7 +151,7 @@ jobs:
           exit 0
 
       - name: Export sanitized fixture observations
-        if: matrix.stage != 'unicode'
+        if: matrix.stage == 'export'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +159,7 @@ jobs:
             python -m scripts.export_acceptance --fixtures-stdin > "$RUNNER_TEMP/slp-fixtures.json"
 
       - name: Store fixture export
-        if: matrix.stage != 'unicode'
+        if: matrix.stage == 'export'
         uses: actions/upload-artifact@v4
         with:
           name: slp-fixtures-${{ runner.os }}

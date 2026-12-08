@@ -1,3 +1,4 @@
+import errno
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -69,3 +70,18 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                 with self.assertRaises(probe.OwnedProcessNotStopped):
                     probe.inspect_runtime("verified-cli",root,{"SystemRoot":str(system)},group_flag=512)
                 self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
+
+
+    def test_profile_cleanup_retries_only_owned_temporary_on_transient_errors(self):
+        temp=Mock()
+        temp.cleanup.side_effect=[PermissionError(errno.EACCES,"fixture"),None]
+        with patch.object(probe.time,"sleep") as wait:
+            self.assertTrue(probe._cleanup(temp))
+        self.assertEqual(temp.cleanup.call_count,2)
+        wait.assert_called_once_with(0.25)
+        temp=Mock()
+        temp.cleanup.side_effect=OSError(errno.EIO,"fixture")
+        with patch.object(probe.time,"sleep") as wait:
+            self.assertFalse(probe._cleanup(temp))
+        temp.cleanup.assert_called_once_with()
+        wait.assert_not_called()

@@ -1,5 +1,6 @@
 """Observe a pinned, extracted Windows Orca runtime in a disposable CI profile."""
 import argparse
+import errno
 from functools import partial
 import json
 import os
@@ -86,6 +87,22 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
                     raise OwnedProcessNotStopped() from None
 
 
+def _cleanup(temporary):
+    # Windows may hold a test-profile file briefly after the owned tree stops.
+    # Retry only the TemporaryDirectory object created by this probe.
+    for delay in (0,0.25,0.5,1,2,4):
+        if delay:
+            time.sleep(delay)
+        try:
+            temporary.cleanup()
+            return True
+        except OSError as exc:
+            if (getattr(exc,"winerror",None) not in {5,32,33,145} and
+                    exc.errno not in {errno.EACCES,errno.EBUSY,errno.ENOTEMPTY,errno.EPERM}):
+                return False
+    return False
+
+
 def probe(root, *, worker=None):
     if platform.system() != "Windows" or platform.machine().upper() not in {"AMD64","X86_64"}:
         return "UNSUPPORTED_HOST"
@@ -94,25 +111,27 @@ def probe(root, *, worker=None):
         if (cli.resolve(strict=True) != cli or desktop.resolve(strict=True) != desktop or
                 digest(cli) != CLI_SHA or digest(desktop) != DESKTOP_SHA):
             return "WINDOWS_BINARY_DIGEST_MISMATCH"
-        verdict = None
-        try:
-            with TemporaryDirectory(prefix="slp-win-orca-") as folder:
-                verdict = inspect_runtime(cli,Path(folder).resolve(),os.environ,
-                                          group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
-        except OSError:
-            if verdict is None:
-                return "WINDOWS_PROFILE_OR_LAUNCH_IO_FAILED"
-            if verdict == "WINDOWS_DEV_WORKER_OBSERVED":
-                return "WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED"
-            if verdict == "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":
-                return "WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED"
-            return "WINDOWS_TEST_PROFILE_CLEANUP_BLOCKED"
-        return verdict
-    except OwnedProcessNotStopped:
-        return "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
-    except (OSError,ValueError,subprocess.SubprocessError):
+        temporary = TemporaryDirectory(prefix="slp-win-orca-")
+    except (OSError,ValueError):
         return "WINDOWS_LOCAL_PROBE_FAILED"
-
+    try:
+        verdict = inspect_runtime(cli,Path(temporary.name).resolve(),os.environ,
+                                  group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
+    except OwnedProcessNotStopped:
+        verdict = "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
+    except OSError:
+        verdict = "WINDOWS_PROFILE_OR_LAUNCH_IO_FAILED"
+    except (ValueError,subprocess.SubprocessError):
+        verdict = "WINDOWS_LOCAL_PROBE_FAILED"
+    finally:
+        cleaned = _cleanup(temporary)
+    if not cleaned:
+        return {
+            "WINDOWS_PORTABLE_RUNTIME_OBSERVED":"WINDOWS_RUNTIME_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_DEV_WORKER_OBSERVED":"WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED",
+        }.get(verdict,verdict)
+    return verdict
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
