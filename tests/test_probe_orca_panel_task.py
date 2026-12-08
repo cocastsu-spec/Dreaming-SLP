@@ -14,7 +14,7 @@ class LiveTaskProbeTests(unittest.TestCase):
     def test_exact_capture_is_compared_to_durable_request_and_wrong_role(self):
         for shot_ok, role_denied, verdict in (
             (True, True, probe.PASS),
-            (False, True, "LIVE_TASK_SHOT_UNCONFIRMED"),
+            (False, True, "LIVE_TASK_SHOT_CLI_NONZERO_REQUEST_OBSERVED"),
             (True, False, "LIVE_TASK_LEAD_SCOPE_UNCONFIRMED"),
         ):
             with self.subTest(shot_ok=shot_ok, role_denied=role_denied), TemporaryDirectory() as folder:
@@ -43,7 +43,19 @@ class LiveTaskProbeTests(unittest.TestCase):
                         {"ok":False,"error":"SCOPE_DENIED"} if role_denied else {"ok":True}]) as inbox:
                     self.assertEqual(probe.inspect_task_form(route, root, root, {"ORCA_USER_DATA_PATH":str(profile)},
                         candidate=readback["candidate"],prepare_window=lambda:True,capture=shoot),verdict)
-                    self.assertEqual(snap.call_count,2 if shot_ok else 1)
+                    self.assertEqual(snap.call_count,2)
                     self.assertEqual(inbox.call_count,2 if shot_ok else 0)
                 self.assertEqual(route.call_count,4)
                 self.assertEqual(shoot.call_count,1)
+
+    def test_diagnostics_record_only_bounded_reasons_and_action_numbers(self):
+        out = Path("/fixture/out.png")
+        error = {"ok":False,"error":{"data":{"reason":"window_shown"},"message":"private filepath"}}
+        self.assertEqual(probe.shot_issue((1,error),out,7),"WINDOW_SHOWN")
+        reply = {"ok":True,"result":{"actions":[{"ok":True},{"ok":False,"error":"private run"}]}}
+        self.assertEqual(probe.shot_issue((1,reply),out,7),"ACTION_2_REJECTED")
+        reply["result"]["actions"] = [{"ok":True}]*3
+        self.assertEqual(probe.shot_issue((1,reply),out,7),"ACTION_RECEIPTS_INCOMPLETE")
+        self.assertEqual(probe.request_observation(packet()["before"],packet()["before"]),"REQUEST_ABSENT")
+        unrelated = {**packet()["after"],"storeInstance":"a"*32}
+        self.assertEqual(probe.request_observation(packet()["before"],unrelated),"REQUEST_UNKNOWN")

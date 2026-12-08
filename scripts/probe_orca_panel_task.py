@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import subprocess
 
-from .check_panel_task_proof import check, task_actions, UUID, SHA
+from .check_panel_task_proof import ProofError, check, task_actions, UUID, SHA
 from .probe_orca_desktop_panel import _panel_result
 from .probe_orca_dev_worker import KEY, _ok, _rpc
 from .probe_orca_run_snapshot import _bridge_read, _owner_snapshot, _result
@@ -22,6 +22,57 @@ def capture_live(cli, env, out, actions):
     return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out),
                 "--act", json.dumps(actions, ensure_ascii=True))
 
+
+def shot_issue(reply, image, action_count):
+    """Return only closed-set reasons and a bounded action number, never CLI text."""
+    code, envelope = reply
+    error = envelope.get("error")
+    if isinstance(error, dict):
+        data = error.get("data")
+        reason = data.get("reason") if isinstance(data, dict) else None
+        if reason in ("window_shown", "act_unsupported"):
+            return reason.upper()
+        if error.get("code") in ("invalid_params", "validation", "invalid_argument"):
+            return "CLI_ARGUMENTS_REJECTED"
+    info = envelope.get("result")
+    if not isinstance(info, dict):
+        return "CLI_REJECTED" if code else "RESULT_MISSING"
+    actions = info.get("actions")
+    if isinstance(actions, list) and len(actions) <= action_count:
+        for index, action in enumerate(actions, 1):
+            if not isinstance(action, dict) or action.get("ok") is not True or action.get("error"):
+                return f"ACTION_{index}_REJECTED"
+        if len(actions) != action_count:
+            return "ACTION_RECEIPTS_INCOMPLETE"
+    if info.get("settled") is not True:
+        return "UNSETTLED"
+    if info.get("pendingRequests") != 0:
+        return "REQUESTS_PENDING"
+    if info.get("errors") != []:
+        return "PANEL_ERRORS"
+    if code or envelope.get("ok") is not True:
+        return "CLI_NONZERO"
+    if "scenario" in info or info.get("replay", False) is not False:
+        return "NOT_LIVE"
+    if info.get("restored") is not True:
+        return "PANEL_STATE_NOT_RESTORED"
+    if not isinstance(actions, list) or len(actions) != action_count:
+        return "ACTION_RECEIPTS_MISSING"
+    if info.get("path") != str(image):
+        return "OUTPUT_PATH_MISMATCH"
+    return None if _panel_result(reply, image) else "PNG_OR_DIMENSIONS_UNCONFIRMED"
+
+
+def request_observation(before, after):
+    """A read-only observation, not proof that UI acts succeeded."""
+    if after == before:
+        return "REQUEST_ABSENT"
+    if (after.get("stream") == before.get("stream") and after.get("storeInstance") == before.get("storeInstance")
+            and after.get("generation") == before.get("generation") and after.get("sequence") == before["sequence"] + 1
+            and isinstance(after.get("state"), dict) and isinstance(after["state"].get("taskRequests"), dict)
+            and len(after["state"]["taskRequests"]) == 1):
+        return "REQUEST_OBSERVED"
+    return "REQUEST_UNKNOWN"
 
 def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, capture, python=None):
     if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
@@ -49,11 +100,19 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         if prepare_window() is not True:
             return "LIVE_TASK_WINDOW_NOT_MINIMIZED"
         image = temp / "private-task-panel.png"
-        reply = capture(image, deepcopy(acts))
-        # A failed capture may still have submitted. Record an uncertain outcome
-        # without reissuing actions or trying a direct worker mutation.
-        if not _panel_result(reply, image):
-            return "LIVE_TASK_SHOT_UNCONFIRMED"
+        try:
+            reply = capture(image, deepcopy(acts))
+            issue = shot_issue(reply, image, len(acts))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            issue = "CLI_RESULT_UNAVAILABLE"
+        # Read back once on failure: a failed capture may have submitted.
+        # Never repeat actions or try a direct worker mutation.
+        if issue:
+            try:
+                observed = request_observation(before,_owner_snapshot(directory,data,env,run,python=python))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+                observed = "REQUEST_UNKNOWN"
+            return "LIVE_TASK_SHOT_" + issue + "_" + observed
         stage = "READBACK"
         after = _owner_snapshot(directory, data, env, run, python=python)
         requests = after["state"]["taskRequests"]
@@ -70,5 +129,10 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         proof = check({"candidate": candidate, "run": run, "shot": _ok(reply), "before": before,
                        "after": after, "lead": lead["result"], "expected": expected, "submittedActions": acts})
         return PASS if proof["status"] == "CONSISTENT" else "LIVE_TASK_READBACK_UNCONFIRMED"
+    except ProofError as exc:
+        reason = str(exc)
+        if reason in {"STORE_MISMATCH","UNEXPECTED_STATE_CHANGE","REQUEST_MISMATCH","LEAD_MISMATCH"}:
+            return "LIVE_TASK_" + reason
+        return "LIVE_TASK_PROOF_UNCONFIRMED"
     except (OSError, TypeError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
         return "LIVE_TASK_" + stage + "_FAILED"
