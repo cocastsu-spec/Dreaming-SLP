@@ -763,7 +763,14 @@ claim=Effects(Store(Path(sys.argv[1])/'dreaming-slp.sqlite')).claim(
     Principal('adapter',frozenset({'dispatch@'+stream})),stream,kinds=('launch',))
 assert claim and claim.payload['taskId']=='unknown'
 `,data,first],{timeout:10000});
+  const beforeClaimStop=await human('snapshot',{run:first});
+  const claimedTarget={run:first,taskId:'unknown',peer:'peer2',attempt:1,
+    generation:beforeClaimStop.generation,storeInstance:beforeClaimStop.storeInstance};
+  assert.deepEqual(await human('stopPeer',claimedTarget),
+    {status:'STOPPING',taskId:'unknown',peer:'peer2',attempt:1});
+  assert.deepEqual(await human('stopPeer',claimedTarget),{status:'STOPPING'});
   const wholeRun = await human('snapshot',{run:first});
+  assert.equal(wholeRun.sequence,beforeClaimStop.sequence+1);
   assert.equal((await human('stop',{run:first,generation:wholeRun.generation,sequence:wholeRun.sequence,
     storeInstance:wholeRun.storeInstance})).status,'STOPPING');
   assert.equal(inspect('supervisor-'+first,first).result.stopStatus,'STOPPING');

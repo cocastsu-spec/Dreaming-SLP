@@ -27,6 +27,7 @@ def _assign(kernel,run,task,peer,key,version):
 
 def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,claimed=False):
     data=temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
+    phase="SETUP"
     try:
         runs=[]
         for _ in range(2):
@@ -42,6 +43,7 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,cla
         _assign(kernel,left,NEIGHBOR,"sibling-peer","sibling-box",3)
         _assign(kernel,right,TASK,"right-peer","other-box",1)
         if claimed:
+            phase="CLAIM"
             dispatcher=Principal("fixture-dispatcher",frozenset({"dispatch@run/"+left}))
             effects=Effects(store)
             claim=effects.claim(dispatcher,"run/"+left,kinds=("launch",))
@@ -49,6 +51,7 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,cla
                 return "PEER_STOP_SYNTHETIC_CLAIM_UNCONFIRMED"
         def snapshot(run):
             return _owner_snapshot(directory,data,env,run,python=python)
+        phase="PREFLIGHT"
         before,other=snapshot(left),snapshot(right)
         selected={"run":left,"taskId":TASK,"peer":"left-peer","attempt":1,
                   "generation":before["generation"],"storeInstance":before["storeInstance"]}
@@ -57,9 +60,11 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,cla
                 return "PEER_STOP_STALE_NOT_DENIED"
         if snapshot(left)!=before or snapshot(right)!=other:
             return "PEER_STOP_DENIAL_CHANGED_STATE"
+        phase="REQUEST"
         result={"status":"STOPPING"} if claimed else {"status":"STOPPED","proof":"UNSENT_LAUNCH"}
         if _result(call(ACTION,selected),ACTION)!={**result,"taskId":TASK,"peer":"left-peer","attempt":1}:
             return "PEER_STOP_CLAIM_NOT_UNCERTAIN" if claimed else "PEER_STOP_UNSENT_PROOF_UNCONFIRMED"
+        phase="READBACK"
         after=snapshot(left)
         state={**before["state"],"tasks":{**before["state"]["tasks"]}}
         target=state["tasks"][TASK]
@@ -70,8 +75,10 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,cla
             state["tasks"][TASK]["stopProof"]=state["tasks"][TASK].pop("proof")
         if after!={**before,"state":state,"sequence":before["sequence"]+1} or snapshot(right)!=other:
             return "PEER_STOP_CROSSED_SCOPE"
+        phase="REPLAY"
         if _result(call(ACTION,selected),ACTION)!=result or snapshot(left)!=after or snapshot(right)!=other:
             return "PEER_STOP_REPLAY_CHANGED_STATE"
+        phase="RECONCILIATION"
         if claimed:
             try:
                 effects.confirm(dispatcher,claim,"applied")
@@ -92,4 +99,4 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,cla
             return "PEER_STOP_EFFECT_CROSSED_SCOPE"
         return CLAIMED_PASS if claimed else PASS
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,subprocess.SubprocessError):
-        return "PEER_STOP_PROBE_FAILED"
+        return "PEER_STOP_"+phase+"_FAILED"

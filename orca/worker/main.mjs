@@ -1291,7 +1291,11 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const task = Object.hasOwn(tasks, input.taskId) ? tasks[input.taskId] : null;
       if (snapshot.stream !== 'run/' + input.run || snapshot.generation !== input.generation ||
           !task || task.peer !== input.peer || task.attempt !== input.attempt) throw new Error('STALE_PEER_TARGET');
-      if (['STOPPING','STOPPED'].includes(task.status)) return {status:task.status,proof:task.stopProof};
+      if (task.status === 'STOPPING') return {status:'STOPPING'};
+      if (task.status === 'STOPPED') {
+        // Orca's panel transport accepts JSON values only; undefined is not a proof.
+        return task.stopProof === undefined ? {status:'STOPPED'} : {status:'STOPPED',proof:task.stopProof};
+      }
       const payload = {taskId:input.taskId,peer:input.peer,attempt:input.attempt};
       return (await bridge(cfg,input.run,'OwnerStopPeer',{storeInstance:snapshot.storeInstance,key:'peer-stop-'+input.generation+'-'+input.taskId+'-'+input.attempt,
         version:snapshot.sequence,generation:snapshot.generation,payload},ctx.signal)).data;
