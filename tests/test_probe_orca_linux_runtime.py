@@ -81,3 +81,23 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 self.assertNotIn("--no-sandbox",argv)
                 self.assertEqual(start.call_args.kwargs["env"]["ORCA_SERVE_RUNTIME"],"electron")
                 self.assertNotIn("PRIVATE",start.call_args.kwargs["env"])
+
+
+    def test_configured_electron_uses_the_exact_packaged_cli_profile_switch(self):
+        absent=("RUNTIME_UNREACHABLE",None)
+        same=("RUNTIME_REACHABLE",("local",9))
+        with TemporaryDirectory() as folder:
+            temp=Path(folder).resolve()
+            worker=Mock(return_value="LOCAL_TEST_RUN_SNAPSHOT_OBSERVED")
+            with patch.object(probe,"local_status",side_effect=[absent,same,absent,same,same]) as read, \
+                 patch.object(probe.subprocess,"Popen") as start, \
+                 patch.object(probe.os,"killpg",create=True), \
+                 patch.object(probe.signal,"SIGKILL",9,create=True):
+                start.return_value=Mock(pid=123,poll=Mock(return_value=None))
+                self.assertEqual(probe.inspect_runtime("fixture",temp,"/fixture/node",worker,
+                    {"DISPLAY":":99","XAUTHORITY":"fixture"},configured=True),"LOCAL_TEST_RUN_SNAPSHOT_OBSERVED")
+            launched = start.call_args.kwargs["env"]
+            self.assertEqual(launched["ORCA_USER_DATA_PATH"],str(temp/"primary"/"profile"))
+            self.assertNotIn("ORCA_USER_DATA",launched)
+            self.assertEqual(worker.call_args.args[1]["ORCA_USER_DATA_PATH"],launched["ORCA_USER_DATA_PATH"])
+            self.assertEqual(read.call_args_list[2].args[1]["ORCA_USER_DATA_PATH"],str(temp/"negative"/"profile"))

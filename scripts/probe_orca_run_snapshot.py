@@ -74,7 +74,7 @@ def _owner_snapshot(directory,data,env,run):
 def inspect_run(call,directory,temp,env):
     try:
         profile = temp/"primary"/"profile"
-        if env.get("ORCA_USER_DATA") != str(profile) or profile.resolve(strict=True) != profile:
+        if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
             return "RUN_PROFILE_UNCONFIRMED"
         run = _result(call("dreaming.create",{"objective":OBJECTIVE}),"dreaming.create")
         if not isinstance(run,str) or not _RUN.fullmatch(run):

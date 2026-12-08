@@ -65,10 +65,12 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
     if configured:
+        # The pinned packaged CLI uses ORCA_USER_DATA_PATH to choose its
+        # Electron profile; the Node host's ORCA_USER_DATA is a different input.
         for name, variables in (("primary",env),("negative",sibling)):
             profile = temp/name/"profile"
             profile.mkdir(mode=0o700)
-            variables["ORCA_USER_DATA"] = str(profile)
+            variables["ORCA_USER_DATA_PATH"] = str(profile)
     if display is not None:
         env.update(display,ORCA_SERVE_RUNTIME="electron")
         sibling.update(display,ORCA_SERVE_RUNTIME="electron")

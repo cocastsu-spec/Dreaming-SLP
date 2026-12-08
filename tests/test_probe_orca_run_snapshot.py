@@ -56,7 +56,7 @@ class OrcaRunProbeTests(unittest.TestCase):
                 result={"dreaming.create":run,"dreaming.ackCreate":True,"dreaming.snapshot":snapshot}[name]
                 return 0,{"ok":True,"result":{"pluginKey":"local.slp-control","name":name,"result":result}}
             env={key:os.environ[key] for key in ("SystemRoot","WINDIR","PATH","TEMP","TMP") if key in os.environ}
-            env["ORCA_USER_DATA"]=str(profile)
+            env["ORCA_USER_DATA_PATH"]=str(profile)
             with patch.object(probe,"PYTHON",sys.executable):
                 self.assertEqual(probe.inspect_run(call,directory,temp,env),"LOCAL_TEST_RUN_SNAPSHOT_OBSERVED")
                 snapshot["sequence"]=True
