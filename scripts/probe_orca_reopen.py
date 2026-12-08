@@ -22,7 +22,7 @@ def restart_worker(cli,env):
             plugin.get("isDev") is True and plugin.get("hasWorker") is True)
 
 
-def inspect_reopen(call,directory,temp,env,_repository=None,*,restart,python=None):
+def inspect_reopen(call,directory,temp,env,_repository=None,*,restart,python=None,local_schedule=False):
     phase="SETUP"
     data=temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
     try:
@@ -96,6 +96,11 @@ def inspect_reopen(call,directory,temp,env,_repository=None,*,restart,python=Non
                 not scoped_goal(observed,"WAITING_LEAD_REQUESTS",1) or
                 own(a)!={**first,"storeInstance":fresh["storeInstance"]} or own(b)!=observed):
             return "REOPEN_RESELECTION_DIVERGED"
+        if local_schedule:
+            from .probe_orca_schedule import PASS as SCHEDULE_PASS, inspect_schedule
+            outcome=inspect_schedule(call,directory,data,env,python=python)
+            if outcome!=SCHEDULE_PASS:
+                return outcome
         return PASS
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,subprocess.SubprocessError):
         return "REOPEN_"+phase+"_FAILED"

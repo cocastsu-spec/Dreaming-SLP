@@ -210,7 +210,7 @@ def main():
         from .probe_orca_reopen import inspect_reopen, restart_worker
         def worker(cli,env,temp):
             return inspect_worker(cli,env,temp,configured=True,
-                                  observer=partial(inspect_reopen,restart=partial(restart_worker,cli,env)))
+                                  observer=partial(inspect_reopen,local_schedule=True,restart=partial(restart_worker,cli,env)))
     elif stop_probe:
         from .probe_orca_dev_worker import inspect_worker
         from .probe_orca_peer_stop import inspect_peer_stop
@@ -242,6 +242,7 @@ def main():
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
+                      "scheduleWake":"SAVED_TRIGGER_SINGLE_LOCAL_BOT_WAKE" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",

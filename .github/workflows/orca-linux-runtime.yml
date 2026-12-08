@@ -10,6 +10,7 @@ on:
       - scripts/probe_orca_worktree_changes.py
       - scripts/probe_orca_peer_stop.py
       - scripts/probe_orca_reopen.py
+      - scripts/probe_orca_schedule.py
       - scripts/probe_orca_run_snapshot.py
 permissions:
   contents: read

@@ -96,7 +96,7 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, f
             options["observer"] = partial(inspect_peer_stop,python=python,**({"claimed":True} if claimed else {}))
         if reopen_run:
             from .probe_orca_reopen import PASS as REOPEN_PASS, inspect_reopen, restart_worker
-            options["observer"] = partial(inspect_reopen,restart=partial(restart_worker,cli,env),python=python)
+            options["observer"] = partial(inspect_reopen,local_schedule=True,restart=partial(restart_worker,cli,env),python=python)
         outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
         if reopen_run and outcome == REOPEN_PASS:
             return "WINDOWS_TEST_REOPEN_RUN_OBSERVED"

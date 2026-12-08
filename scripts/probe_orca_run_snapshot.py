@@ -61,10 +61,10 @@ def worker_denied(reply,name,reason):
             fault.get("message") == f"{_KEY} answered {name} with action_failed: {reason}")
 
 
-def _bridge_read(directory,data,env,run,subject,grant,operation,payload,*, python=None):
-    body = {"schemaVersion":1,"stream":"run/"+run,"operation":operation,"body":payload}
+def _bridge_read(directory,data,env,run,subject,grant,operation,payload,*, python=None, stream_kind="run"):
+    body = {"schemaVersion":1,"stream":stream_kind+"/"+run,"operation":operation,"body":payload}
     result = subprocess.run([str(PYTHON if python is None else python),"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
-                             "--data",str(data),"--subject",subject,"--grant",grant+"@run/"+run],
+                             "--data",str(data),"--subject",subject,"--grant",grant+"@"+stream_kind+"/"+run],
                             cwd=directory/"runtime",env=env,input=(_json(body)+"\n").encode("utf-8"),
                             capture_output=True,timeout=10,check=False)
     if result.returncode or not 0 < len(result.stdout) <= 128*1024:

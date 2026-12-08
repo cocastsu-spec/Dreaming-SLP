@@ -12,6 +12,7 @@ on:
       - scripts/probe_orca_worktree_changes.py
       - scripts/probe_orca_peer_stop.py
       - scripts/probe_orca_reopen.py
+      - scripts/probe_orca_schedule.py
       - scripts/check_source_archive.py
 permissions:
   contents: read
