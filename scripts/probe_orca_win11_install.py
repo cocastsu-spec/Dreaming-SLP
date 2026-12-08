@@ -20,6 +20,7 @@ CLI_SHA = "a86c55affb8e390f3a5434c0d9fa40b06e4df1087757cc63cdf77284f413a26e"
 DESKTOP_SHA = "116cb7b9b16d19a575f28921e4495c45e8a29d8899e0e291f9f63bf80922e57a"
 PASS = "WINDOWS_11_ARM64_INSTALLED_APP_PANEL_OBSERVED"
 TASK_PASS = "WINDOWS_11_ARM64_INSTALLED_APP_TASK_HANDOFF_OBSERVED"
+FOLDER_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
 CI = {
     "CI": "true", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
     "RUNNER_OS": "Windows", "RUNNER_ARCH": "ARM64", "GITHUB_REPOSITORY": "cocastsu-spec/Dreaming-SLP",
@@ -75,7 +76,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate):
     return inspect_desktop_panel(cli,env,temp,worker_probe=worker,worker_success=TASK_FORM_PASS,success=TASK_PASS)
 
 
-def probe(setup, runner_temp, env, *, task_form=False):
+def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False):
     setup_root = runner_temp / "orca-install-input"
     if (runner_temp.resolve(strict=True) != runner_temp or setup_root.resolve(strict=True) != setup_root
             or setup != setup_root / "orca-windows-setup-arm64.exe" or setup.resolve(strict=True) != setup
@@ -108,9 +109,13 @@ def probe(setup, runner_temp, env, *, task_form=False):
                          worker_success="WINDOWS_DEV_WORKER_OBSERVED", success=PASS)
         if task_form:
             worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"))
+        if folder_plugin:
+            from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
+            worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
+                             worker_success=FOLDER_WORKER_PASS,success=FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
                                   worker=worker, desktop=desktop, bind_desktop_pid=task_form)
-        if outcome in (PASS,TASK_PASS) and not _cleanup(temporary):
+        if outcome in (PASS,TASK_PASS,FOLDER_PASS) and not _cleanup(temporary):
             return "WINDOWS_11_ARM64_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -125,18 +130,21 @@ def probe(setup, runner_temp, env, *, task_form=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("setup", type=Path)
-    parser.add_argument("--task-form", action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--task-form", action="store_true")
+    mode.add_argument("--folder-plugin", action="store_true")
     args = parser.parse_args()
     installed = False
     try:
         if sys.platform != "win32" or not admitted_host(os.environ, sys.getwindowsversion(), *machine_pair()):
             outcome = "WINDOWS_11_ARM64_RUNNER_UNCONFIRMED"
         else:
-            outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form)
+            outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
+                                       folder_plugin=args.folder_plugin)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = "WINDOWS_11_ARM64_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
-    success = outcome == (TASK_PASS if args.task_form else PASS)
+    success = outcome == (TASK_PASS if args.task_form else FOLDER_PASS if args.folder_plugin else PASS)
     print(json.dumps({
         "classification": outcome, "architecture": "ARM64",
         "candidate": candidate if installed and re.fullmatch(r"[a-f0-9]{40}", candidate) else None,
@@ -145,7 +153,8 @@ def main():
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome == TASK_PASS else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
-        "pluginMode": "DEV_PLUGIN" if success else "NOT_VERIFIED",
+        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome == FOLDER_PASS else "NOT_RUN",
         "provider": "NOT_RUN", "installedX64": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2
