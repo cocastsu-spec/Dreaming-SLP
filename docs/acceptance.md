@@ -1,6 +1,6 @@
 # Acceptance ledger
 
-Release: NOT READY. Linux domain tests are not Windows/Orca installation evidence.
+Release: NOT READY. Linux domain tests and portable Orca CI are not installed Windows acceptance. See the [verified Orca CI checkpoint](orca-ci-evidence.md) for exact commits, checks and limits.
 
 | ID | Product status | Candidate evidence |
 |---|---|---|
