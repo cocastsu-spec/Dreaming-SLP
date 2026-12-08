@@ -33,9 +33,12 @@ def profile_env(root, parent):
     return env
 
 
-def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_pid=False):
+def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_pid=False,
+                    reopen_worker=None, reopen_after=None):
     if bind_desktop_pid and (desktop is None or worker is None):
         raise ValueError("An owned desktop and worker are required")
+    if reopen_worker is not None and (not bind_desktop_pid or not reopen_after):
+        raise ValueError("Reopen requires a pinned desktop and first-phase result")
     env = profile_env(temp/"primary",parent)
     sibling = profile_env(temp/"negative",parent)
     system = Path(env.get("SystemRoot",""))
@@ -53,48 +56,63 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
         sibling.pop("ORCA_SERVE_RUNTIME",None)
     command = ([desktop,"--user-data-dir="+env["ORCA_USER_DATA_PATH"]] if desktop is not None else
                [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"])
-    with (temp/"private-start.log").open("wb") as log:
-        server = subprocess.Popen(
-            command,
-            env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=group_flag,
-        )
-        try:
-            cutoff = time.monotonic()+45
-            while time.monotonic() < cutoff and server.poll() is None:
-                try:
-                    state,identity = local_status(cli,env)
-                except subprocess.TimeoutExpired:
-                    return "WINDOWS_PRIMARY_STATUS_TIMEOUT"
-                if state == "RUNTIME_REACHABLE":
-                    if desktop is not None and (identity is None or identity[1] != server.pid):
-                        return "WINDOWS_DESKTOP_PID_UNCONFIRMED"
+    phase_pid = []
+    def owned_session(phase_worker, log_name, old_pid=None):
+        with (temp/log_name).open("wb") as log:
+            server = subprocess.Popen(
+                command,
+                env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=group_flag,
+            )
+            try:
+                if old_pid is not None and old_pid == server.pid:
+                    return "WINDOWS_REOPEN_PID_REUSED"
+                cutoff = time.monotonic()+45
+                while time.monotonic() < cutoff and server.poll() is None:
                     try:
-                        if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
-                            return "OTHER_PROFILE_NOT_ISOLATED"
-                        if local_status(cli,env) != (state,identity):
-                            return "RUNTIME_CHANGED"
+                        state,identity = local_status(cli,env)
                     except subprocess.TimeoutExpired:
-                        return "WINDOWS_PROFILE_READBACK_TIMEOUT"
-                    if worker is not None:
-                        outcome = (worker(cli,env,temp,desktop_pid=server.pid) if bind_desktop_pid
-                                   else worker(cli,env,temp))
+                        return "WINDOWS_PRIMARY_STATUS_TIMEOUT"
+                    if state == "RUNTIME_REACHABLE":
+                        if desktop is not None and (identity is None or identity[1] != server.pid):
+                            return "WINDOWS_DESKTOP_PID_UNCONFIRMED"
                         try:
-                            return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
+                            if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
+                                return "OTHER_PROFILE_NOT_ISOLATED"
+                            if local_status(cli,env) != (state,identity):
+                                return "RUNTIME_CHANGED"
                         except subprocess.TimeoutExpired:
-                            return "WINDOWS_POST_WORKER_STATUS_TIMEOUT"
-                    return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"
-                time.sleep(1)
-            return "WINDOWS_RUNTIME_START_NOT_OBSERVED"
-        finally:
-            if server.poll() is None:
-                # Exact owned Popen process only; never find targets by name.
-                try:
-                    subprocess.run([taskkill,"/PID",str(server.pid),"/T","/F"],env=env,
-                                   stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL,timeout=8,check=False)
-                    server.wait(timeout=8)
-                except (OSError,subprocess.TimeoutExpired):
-                    raise OwnedProcessNotStopped() from None
+                            return "WINDOWS_PROFILE_READBACK_TIMEOUT"
+                        if phase_worker is not None:
+                            phase_pid.append(server.pid)
+                            outcome = (phase_worker(cli,env,temp,desktop_pid=server.pid) if bind_desktop_pid
+                                       else phase_worker(cli,env,temp))
+                            try:
+                                return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
+                            except subprocess.TimeoutExpired:
+                                return "WINDOWS_POST_WORKER_STATUS_TIMEOUT"
+                        return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"
+                    time.sleep(1)
+                return "WINDOWS_RUNTIME_START_NOT_OBSERVED"
+            finally:
+                if server.poll() is None:
+                    # Exact owned Popen process only; never find targets by name.
+                    try:
+                        subprocess.run([taskkill,"/PID",str(server.pid),"/T","/F"],env=env,
+                                       stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL,timeout=8,check=False)
+                        server.wait(timeout=8)
+                    except (OSError,subprocess.TimeoutExpired):
+                        raise OwnedProcessNotStopped() from None
+
+    first = owned_session(worker, "private-start.log")
+    if reopen_worker is None or first != reopen_after:
+        return first
+    try:
+        if len(phase_pid) != 1 or local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
+            return "WINDOWS_REOPEN_NOT_ISOLATED"
+    except subprocess.TimeoutExpired:
+        return "WINDOWS_REOPEN_BASELINE_TIMEOUT"
+    return owned_session(reopen_worker, "private-reopen.log", old_pid=phase_pid[0])
 
 
 def _cleanup(temporary):

@@ -18,6 +18,7 @@ from .probe_orca_panel_task import PASS, capture_live, inspect_task_form, shot_i
 from .probe_orca_run_snapshot import _owner_snapshot
 
 OBJECTIVE = "Synthetic installed plugin Run"
+REOPEN_READY = "CI_NORMAL_PLUGIN_RUN_READY_FOR_DESKTOP_REOPEN"
 
 
 def runs_at(profile):
@@ -64,7 +65,7 @@ def selection_readback(profile, run, instance):
         return "PLUGIN_STORAGE_UNCONFIRMED"
 
 
-def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None):
+def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, handoff=None):
     outcome = inspect_folder_install(cli, env, temp)
     if outcome != INSTALL_PASS:
         return outcome
@@ -119,6 +120,12 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None):
         if baseline["state"].get("objective") != OBJECTIVE:
             return "FOLDER_TASK_OBJECTIVE_UNCONFIRMED"
 
+        if handoff is not None:
+            if selection_readback(profile, run, baseline["storeInstance"]) != "RUN_PREFERENCE_MATCHED":
+                return "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"
+            handoff.update(run=run, baseline=baseline)
+            return REOPEN_READY
+
         phase = "SUBMIT"
         result = inspect_task_form(None, directory, temp, env, candidate=candidate,
                                    prepare_window=prepare, capture=capture, python=python, existing_run=run)
@@ -127,3 +134,26 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None):
         return result
     except (OSError, TypeError, ValueError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         return "FOLDER_TASK_" + phase + "_FAILED"
+
+
+def inspect_reopened_task(cli, env, temp, *, candidate, prepare, handoff, capture=None):
+    """Use the normal panel on the second owned Desktop, with no Run mutation."""
+    try:
+        run = handoff["run"]
+        baseline = handoff["baseline"]
+        profile = temp / "primary" / "profile"
+        if (env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile
+                or runs_at(profile) != [run]
+                or selection_readback(profile, run, baseline["storeInstance"]) != "RUN_PREFERENCE_MATCHED"):
+            return "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"
+        directory = temp / "folder-install-plugin"
+        data = profile / "dreaming-slp-runtime-v1"
+        python = Path(sys.executable).resolve(strict=True)
+        if _owner_snapshot(directory, data, env, run, python=python) != baseline:
+            return "FOLDER_TASK_REOPEN_RUN_CHANGED"
+        capture = partial(capture_live, cli, env) if capture is None else capture
+        return inspect_task_form(None, directory, temp, env, candidate=candidate,
+                                 prepare_window=prepare, capture=capture, python=python,
+                                 existing_run=run, reopened_desktop=True)
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
+        return "FOLDER_TASK_REOPEN_FAILED"

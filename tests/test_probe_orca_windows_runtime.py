@@ -82,6 +82,36 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                 self.assertEqual(read.call_count,5 if pid==321 else 2)
                 self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
 
+    def test_second_owned_desktop_reuses_only_exact_fixture_profile(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        first = ("RUNTIME_REACHABLE", ("first", 321))
+        second = ("RUNTIME_REACHABLE", ("second", 654))
+        for between, expected in ((no, "TASK_PROBE"), (first, "WINDOWS_REOPEN_NOT_ISOLATED")):
+            with self.subTest(between=between), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                system = root / "Windows"
+                helper = system / "System32" / "taskkill.exe"
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                opened = [Mock(pid=pid, poll=Mock(return_value=None)) for pid in (321, 654)]
+                seed, observe = Mock(return_value="SEEDED"), Mock(return_value="TASK_PROBE")
+                states = [no, first, no, first, first, between, second, no, second, second]
+                with patch.object(probe, "local_status", side_effect=states), \
+                     patch.object(probe.subprocess, "Popen", side_effect=opened) as start, \
+                     patch.object(probe.subprocess, "run") as stop:
+                    actual = probe.inspect_runtime("cli", root, {"SystemRoot":str(system)},
+                        group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                        reopen_worker=observe, reopen_after="SEEDED")
+                self.assertEqual(actual, expected)
+                self.assertEqual(seed.call_args.kwargs["desktop_pid"], 321)
+                if between == no:
+                    self.assertEqual(observe.call_args.kwargs["desktop_pid"], 654)
+                    self.assertEqual(start.call_args_list[0].kwargs["env"], start.call_args_list[1].kwargs["env"])
+                    self.assertEqual([x.args[0][2] for x in stop.call_args_list], ["321", "654"])
+                else:
+                    observe.assert_not_called()
+                    start.assert_called_once()
+
     def test_desktop_receipt_is_never_installed_acceptance(self):
         for verdict,rc in (("WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED",0),
                            ("WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",2),

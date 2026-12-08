@@ -56,6 +56,29 @@ class InstalledTaskProbeTests(unittest.TestCase):
             data["portable.runs.v1"] = [RUN, "neighbor"]
             self.assertEqual(inspect(), "RUN_NOT_INDEXED")
 
+    def test_reopen_never_submits_if_durable_run_changed(self):
+        with TemporaryDirectory() as root:
+            temp = Path(root).resolve()
+            profile = temp / "primary" / "profile"
+            profile.mkdir(parents=True)
+            env = {"ORCA_USER_DATA_PATH":str(profile)}
+            old = {"storeInstance":"a" * 32,"sequence":1}
+            handoff = {"run":RUN,"baseline":old}
+            for state in (old, {**old,"sequence":2}):
+                with self.subTest(sequence=state["sequence"]), \
+                     patch.object(probe,"runs_at",return_value=[RUN]), \
+                     patch.object(probe,"selection_readback",return_value="RUN_PREFERENCE_MATCHED"), \
+                     patch.object(probe,"_owner_snapshot",return_value=state), \
+                     patch.object(probe,"inspect_task_form",return_value=probe.PASS) as submit:
+                    result = probe.inspect_reopened_task("cli",env,temp,candidate="a"*40,
+                                                         prepare=lambda:True,handoff=handoff)
+                    if state == old:
+                        self.assertEqual(result,probe.PASS)
+                        self.assertTrue(submit.call_args.kwargs["reopened_desktop"])
+                    else:
+                        self.assertEqual(result,"FOLDER_TASK_REOPEN_RUN_CHANGED")
+                        submit.assert_not_called()
+
     def test_uses_only_normal_restart_and_real_panel_actions(self):
         for is_dev in (False, True):
             with self.subTest(is_dev=is_dev), TemporaryDirectory() as root:

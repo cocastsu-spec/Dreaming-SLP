@@ -72,7 +72,7 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False):
+def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -85,11 +85,15 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False):
                 and local_status(cli, env) == ready)
 
     if folder_task:
-        from .probe_orca_folder_task import inspect_folder_task
+        from .probe_orca_folder_task import REOPEN_READY, inspect_folder_task, inspect_reopened_task
 
-        worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare)
-        return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
-                                     worker_success=TASK_FORM_PASS, success=FOLDER_TASK_PASS)
+        if reopened:
+            outcome = inspect_reopened_task(cli, env, temp, candidate=candidate, prepare=prepare, handoff=handoff)
+            return FOLDER_TASK_PASS if outcome == TASK_FORM_PASS else outcome
+        worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, handoff=handoff)
+        result = REOPEN_READY if handoff is not None else TASK_FORM_PASS
+        return inspect_desktop_panel(cli, env, temp, worker_probe=worker, worker_success=result,
+                                     success=REOPEN_READY if handoff is not None else FOLDER_TASK_PASS)
 
     def observe(call, directory, scratch, isolated, _repository=None, *, python=None):
         return inspect_task_form(call,directory,scratch,isolated,candidate=candidate,prepare_window=prepare,
@@ -136,14 +140,19 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         runtime_root.mkdir()
         worker = partial(inspect_desktop_panel, worker_probe=inspect_windows_worker,
                          worker_success="WINDOWS_DEV_WORKER_OBSERVED", success=PASS)
-        if task_form or folder_task:
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=folder_task)
+        reopen = {}
+        if task_form:
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
+        if folder_task:
+            from .probe_orca_folder_task import REOPEN_READY
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={})
+            reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
         if folder_plugin or server_x64:
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
-                                  worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task)
+                                  worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task, **reopen)
         if outcome in (PASS,TASK_PASS,FOLDER_PASS,FOLDER_TASK_PASS,SERVER_PASS) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
@@ -187,6 +196,7 @@ def main():
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome == FOLDER_TASK_PASS else "NOT_RUN",
         "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_task or args.server_x64 else "DEV_PLUGIN") if success else "NOT_VERIFIED",
         "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome in (FOLDER_PASS, FOLDER_TASK_PASS, SERVER_PASS) else "NOT_RUN",
         "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if outcome == SERVER_PASS else "NOT_RUN",

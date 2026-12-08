@@ -91,7 +91,7 @@ def request_observation(before, after):
         return "REQUEST_OBSERVED"
     return "REQUEST_UNKNOWN"
 
-def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, capture, python=None, existing_run=None):
+def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, capture, python=None, existing_run=None, reopened_desktop=False):
     if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
         return "LIVE_TASK_CANDIDATE_UNCONFIRMED"
     stage = "SETUP"
@@ -132,7 +132,7 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         # Orca restores panel atoms after --act; the installed setup created
         # the Run in an earlier shot. Refresh and select the exact keyed
         # Run in the same shot as entry, independent of its display label.
-        refresh = existing_run is not None
+        refresh = existing_run is not None and not reopened_desktop
         acts = task_actions(run, expected, restored=True, refresh=refresh)
         stage = "SHOT"
         if prepare_window() is not True:
