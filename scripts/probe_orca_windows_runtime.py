@@ -143,6 +143,7 @@ def probe(root, *, worker=None, live_desktop=False):
             "WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED":"WINDOWS_FILE_CHANGES_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED":"WINDOWS_PEER_STOP_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED":"WINDOWS_CLAIMED_PEER_STOP_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_TEST_REOPEN_RUN_OBSERVED":"WINDOWS_REOPEN_RUN_OBSERVED_CLEANUP_BLOCKED",
         }.get(verdict,verdict)
     return verdict
 
@@ -157,8 +158,11 @@ def main():
     stop_mode=parser.add_mutually_exclusive_group()
     stop_mode.add_argument("--peer-stop",action="store_true")
     stop_mode.add_argument("--peer-stop-claimed",action="store_true")
+    parser.add_argument("--reopen-run",action="store_true")
     args = parser.parse_args()
     stop_probe = args.peer_stop or args.peer_stop_claimed
+    if args.reopen_run and (stop_probe or args.worker or args.run_snapshot or args.task_inbox or args.desktop_panel or args.file_changes):
+        parser.error("--reopen-run runs a separate clean profile")
     if stop_probe and (args.worker or args.run_snapshot or args.task_inbox or args.desktop_panel or args.file_changes):
         parser.error("--peer-stop runs a separate clean profile")
     if args.file_changes and (args.worker or args.run_snapshot or args.task_inbox or args.desktop_panel):
@@ -178,6 +182,9 @@ def main():
     elif args.file_changes:
         from .probe_orca_windows_worker import inspect_windows_worker
         worker = partial(inspect_windows_worker,configured=True,file_changes=True)
+    elif args.reopen_run:
+        from .probe_orca_windows_worker import inspect_windows_worker
+        worker = partial(inspect_windows_worker,configured=True,reopen_run=True)
     elif stop_probe:
         from .probe_orca_windows_worker import inspect_windows_worker
         worker = partial(inspect_windows_worker,configured=True,peer_stop=True,**({"claimed":True} if args.peer_stop_claimed else {}))
@@ -194,7 +201,8 @@ def main():
     file_changes = verdict in ("WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED","WINDOWS_FILE_CHANGES_OBSERVED_CLEANUP_BLOCKED")
     peer_stop = verdict in ("WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED","WINDOWS_PEER_STOP_OBSERVED_CLEANUP_BLOCKED")
     claimed_stop = verdict in ("WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED","WINDOWS_CLAIMED_PEER_STOP_OBSERVED_CLEANUP_BLOCKED")
-    observed = rendered or snapshot or file_changes or peer_stop or claimed_stop or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
+    reopened = verdict in ("WINDOWS_TEST_REOPEN_RUN_OBSERVED","WINDOWS_REOPEN_RUN_OBSERVED_CLEANUP_BLOCKED")
+    observed = rendered or snapshot or file_changes or peer_stop or claimed_stop or reopened or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
                       "runtimeMode":"PORTABLE_DESKTOP" if args.desktop_panel else "ELECTRON_SERVER",
                       "nativeGui":"LIVE_PANEL_RENDER_ONLY" if rendered else "NOT_RUN",
@@ -202,11 +210,12 @@ def main():
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox else "NOT_RUN","provider":"NOT_RUN",
                       "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop else "NOT_RUN",
+                      "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
                             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED",
                             "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED","WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED",
-                            "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED","WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED"} else 2
+                            "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED","WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED","WINDOWS_TEST_REOPEN_RUN_OBSERVED"} else 2
 
 
 if __name__ == "__main__":

@@ -60,7 +60,9 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False, peer_stop=False, claimed=False):
+def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False, peer_stop=False, claimed=False, reopen_run=False):
+    if reopen_run and (not configured or task_inbox or file_changes or peer_stop or claimed):
+        return "WINDOWS_REOPEN_PROFILE_NOT_CONFIGURED"
     if file_changes and (not configured or task_inbox):
         return "WINDOWS_FILE_CHANGES_PROFILE_NOT_CONFIGURED"
     if (claimed and not peer_stop) or (peer_stop and (not configured or task_inbox or file_changes)):
@@ -92,7 +94,12 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, f
             options.update(repository=repo,observer=partial(inspect_file_changes,python=python))
         if peer_stop:
             options["observer"] = partial(inspect_peer_stop,python=python,**({"claimed":True} if claimed else {}))
+        if reopen_run:
+            from .probe_orca_reopen import PASS as REOPEN_PASS, inspect_reopen, restart_worker
+            options["observer"] = partial(inspect_reopen,restart=partial(restart_worker,cli,env),python=python)
         outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
+        if reopen_run and outcome == REOPEN_PASS:
+            return "WINDOWS_TEST_REOPEN_RUN_OBSERVED"
         if peer_stop and outcome == (CLAIMED_PASS if claimed else PEER_STOP_PASS):
             return "WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED" if claimed else "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED"
         if file_changes and outcome == FILE_CHANGES_PASS:

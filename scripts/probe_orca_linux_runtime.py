@@ -184,8 +184,12 @@ def main():
     stop_mode=parser.add_mutually_exclusive_group()
     stop_mode.add_argument("--peer-stop",action="store_true")
     stop_mode.add_argument("--peer-stop-claimed",action="store_true")
+    parser.add_argument("--reopen-run",action="store_true")
     option = parser.parse_args()
     stop_probe = option.peer_stop or option.peer_stop_claimed
+    if option.reopen_run and not (option.electron and not option.worker and not option.run_snapshot and
+                                  not option.desktop_panel and not option.file_changes and not stop_probe):
+        parser.error("--reopen-run requires --electron and a dedicated profile")
     if stop_probe and not (option.electron and not option.worker and not option.run_snapshot and
                                   not option.desktop_panel and not option.file_changes):
         parser.error("--peer-stop requires --electron and a dedicated profile")
@@ -201,6 +205,12 @@ def main():
     if option.desktop_panel:
         from .probe_orca_desktop_panel import inspect_desktop_panel
         worker = inspect_desktop_panel
+    elif option.reopen_run:
+        from .probe_orca_dev_worker import inspect_worker
+        from .probe_orca_reopen import inspect_reopen, restart_worker
+        def worker(cli,env,temp):
+            return inspect_worker(cli,env,temp,configured=True,
+                                  observer=partial(inspect_reopen,restart=partial(restart_worker,cli,env)))
     elif stop_probe:
         from .probe_orca_dev_worker import inspect_worker
         from .probe_orca_peer_stop import inspect_peer_stop
@@ -214,14 +224,15 @@ def main():
     else:
         worker = None
     verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
-                    configured=option.run_snapshot or option.file_changes or stop_probe,desktop=option.desktop_panel)
+                    configured=option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,desktop=option.desktop_panel)
     panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED"
     inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
     snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
     file_changes_read = verdict == "LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED"
     peer_stop_read = verdict == "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED"
     claimed_stop_read = verdict == "LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED"
-    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read
+    reopened = verdict == "LOCAL_TEST_REOPEN_RUN_OBSERVED"
+    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read or reopened
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
                       "runtimeMode":"DESKTOP" if option.desktop_panel else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
@@ -229,11 +240,12 @@ def main():
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
                       "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
+                      "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",
                             "LINUX_DESKTOP_PANEL_OBSERVED","LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED",
-                            "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED","LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED"} else 2
+                            "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED","LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED","LOCAL_TEST_REOPEN_RUN_OBSERVED"} else 2
 
 
 if __name__ == "__main__":
