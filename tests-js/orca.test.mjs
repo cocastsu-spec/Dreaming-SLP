@@ -50,6 +50,47 @@ Kernel(Store(Path(path)/'dreaming-slp.sqlite')).command(
   assert.equal(routes.has('dreaming.replaceSupervisor'),false);
 });
 
+test('Run timeline rejects old cursors after the selected store is replaced', async t => {
+  const data=await mkdtemp(join(tmpdir(),'SLP timeline instance-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim();
+  const routes=new Map(), storage=new Map();
+  const cfg={python,data,source:process.cwd()};
+  register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+    storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},cfg);
+  const ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  const call=(name,body)=>routes.get('dreaming.'+name)(body,ctx);
+  await assert.rejects(bridge(cfg,'NoRun','OwnerEvents',{limit:50,after:0,storeInstance:'0'.repeat(32)}),
+    /^Error: RUN_STORE_UNAVAILABLE$/);
+  assert.deepEqual(await readdir(data),[]);
+  const run=await call('create',{objective:'Timeline restore fixture'});
+  assert.equal(await call('ackCreate',{run}),true);
+  const old=await call('snapshot',{run});
+  assert.deepEqual(await call('events',{run,storeInstance:old.storeInstance,after:0}),
+    [{type:'CreateRun',sequence:1,generation:1}]);
+  await assert.rejects(call('events',{run,after:0}),/^Error: SCOPE_DENIED$/);
+  await assert.rejects(bridge(cfg,run,'OwnerEvents',{limit:50,after:0}),/^Error: VALIDATION$/);
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal,Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+run=sys.argv[2]
+store.rotate_restored_instance(Principal('fixture',frozenset({'checkpoint.restore@system'})))
+Kernel(store).command(Principal('human',frozenset({'StopRun@run/'+run})),run,'StopRun',
+    {'version':1,'generation':1,'key':'new-timeline','payload':{}})
+`,data,run],{timeout:15000});
+  await assert.rejects(call('events',{run,storeInstance:old.storeInstance,after:1}),
+    /^Error: STORE_INSTANCE_CHANGED$/);
+  const current=await call('snapshot',{run});
+  assert.notEqual(current.storeInstance,old.storeInstance);
+  assert.deepEqual((await call('events',{run,storeInstance:current.storeInstance,after:1}))
+    .map(({type})=>type),['StopRun']);
+  assert.deepEqual(await call('events',{run,storeInstance:current.storeInstance,after:current.sequence}),[]);
+});
+
 test('Orca worker contract reaches real Python and cannot read foreign runs', async t => {
   const data = await mkdtemp(join(tmpdir(), 'Dreaming SLP-'));
   t.after(() => rm(data, {recursive: true, force: true}));
@@ -136,11 +177,11 @@ cache.record(actor,'human',parse_quota(raw,alias='partial',expected_account_id='
   assert.equal(goal.sequence,selected.sequence);
   assert.deepEqual(selected.state.taskRequests[draft.requestId].paths,[windowsPath]);
   assert.equal(Object.keys(selected.state.tasks).length,0);
-  const log = await call('events',{run,after:0});
+  const log = await call('events',{run,storeInstance:selected.storeInstance,after:0});
   assert.deepEqual(log.map(row=>[row.sequence,row.type]),[[1,'CreateRun'],[2,'RequestTask']]);
   assert.equal(Object.hasOwn(log[1],'data'),false);
-  assert.deepEqual(await call('events',{run,after:2}),[]);
-  await assert.rejects(call('events',{run:'foreign',after:0}),/SCOPE_DENIED/);
+  assert.deepEqual(await call('events',{run,storeInstance:selected.storeInstance,after:2}),[]);
+  await assert.rejects(call('events',{run:'foreign',storeInstance:selected.storeInstance,after:0}),/SCOPE_DENIED/);
   const stop = {run,generation:selected.generation,sequence:selected.sequence,storeInstance:selected.storeInstance};
   await assert.rejects(call('stop',{run}),/SCOPE_DENIED/);
   await assert.rejects(call('stop',{...stop,sequence:stop.sequence-1}),/STALE_RUN_STOP_TARGET/);
@@ -293,7 +334,7 @@ Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
   assert.equal(freshGoal.sequence,initialGoal.sequence);
   assert.equal(freshGoal.storeInstance,explicit.storeInstance);
   assert.deepEqual(await reopened('rememberOpenRun',explicit),explicit);
-  assert.deepEqual((await reopened('events',{run:b,after:0})).map(row=>row.type),['CreateRun']);
+  assert.deepEqual((await reopened('events',{...explicit,after:0})).map(row=>row.type),['CreateRun']);
   storage.set('portable.runs.v1',[a]);
   assert.equal(await boot()('lastOpenRun',{}),null);
 });
@@ -328,7 +369,7 @@ test('a lost creation reply and worker restart reserve and replay the exact Run 
   assert.equal(await restarted('ackCreate',{run:'another-run'}),false);
   assert.equal(await restarted('create',payload),intent.run);
   assert.deepEqual(await restarted('runs',{}),[intent.run]);
-  assert.deepEqual((await restarted('events',{run:intent.run,after:0})).map(event=>event.type),['CreateRun']);
+  assert.deepEqual((await restarted('events',{run:intent.run,storeInstance:(await restarted('snapshot',{run:intent.run})).storeInstance,after:0})).map(event=>event.type),['CreateRun']);
   assert.equal(await restarted('ackCreate',{run:intent.run}),true);
   assert.equal(await restarted('pendingCreate',{}),null);
 });
@@ -382,7 +423,7 @@ test('Run Factory reconciles surviving creation read-only and does not replay in
   await assert.rejects(recovered('create',draft),/RUN_INTENT_STORE_CHANGED/);
   assert.deepEqual(await recovered('reconcileRunCreate',{run}),{run,status:'PRESENT'});
   assert.deepEqual(await recovered('runs',{}),[neighbor,run]);
-  assert.deepEqual((await recovered('events',{run,after:0})).map(event=>event.type),['CreateRun']);
+  assert.deepEqual((await recovered('events',{run,storeInstance:(await recovered('snapshot',{run})).storeInstance,after:0})).map(event=>event.type),['CreateRun']);
   assert.equal(await recovered('pendingCreate',{}),null);
 });
 
@@ -1318,7 +1359,7 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   assert.deepEqual((await query('right')).migrationOutcomes,empty);
   await assert.rejects(query('foreign'),/SCOPE_DENIED/);
   const call = (method,body)=>routes.get('dreaming.'+method)(body,context);
-  for (const [method,body] of [['snapshot',{}],['goalStatus',{generation:1,sequence:4,storeInstance:timelineStore}],['events',{after:0}],
+  for (const [method,body] of [['snapshot',{}],['goalStatus',{generation:1,sequence:4,storeInstance:timelineStore}],['events',{after:0,storeInstance:timelineStore}],
                                ['stop',{}],['stopPeer',{taskId:'same',peer:'peer',attempt:1,generation:1}]]) {
     await assert.rejects(call(method,{...body,run:'foreign'}),/SCOPE_DENIED/);
   }
@@ -1337,7 +1378,7 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   await call('stop',{run:'blocked',generation:beforeStop.generation,sequence:beforeStop.sequence,
     storeInstance:beforeStop.storeInstance});
   assert.equal((await query('blocked')).currentSkillBlock,null);
-  assert.deepEqual((await call('events',{run:'left',after:3})),[
+  assert.deepEqual((await call('events',{run:'left',storeInstance:timelineStore,after:3})),[
     {type:'ConfirmNativeBinding',sequence:4,generation:1},
   ]);
   await assert.rejects(query('left',2),/NOT_FOUND/);
@@ -1378,7 +1419,9 @@ owner=Principal('human',frozenset({'bot.manage@bot/B','bot.manage@bot/C','bot.wa
     'wake@bot/B','manage@trigger/timer','collect@trigger/timer','claim@trigger/timer','dispatch@trigger/timer'}))
 runtime.bots.create(owner,'B','private fixture objective',budget=2)
 runtime.bots.create(owner,'C','separate fixture objective',budget=1)
-runtime.bots.create(Principal('other',frozenset({'bot.manage@bot/D'})),'D','other owner',budget=1)
+foreign=Principal('other',frozenset({'bot.manage@bot/D','bot.wake@bot/D'}))
+runtime.bots.create(foreign,'D','other fixture owner',budget=1)
+runtime.bots.wake(foreign,'D','other fixture event',epoch=1,now=1,expires=20)
 due=runtime.automation.save_schedule(owner,'timer','B',Daily('UTC',8,0),now=1700000000)[0].instant
 print(runtime.tick(owner,'timer',now=due)['receipts'][0]['runId'])
 subscription_owner=Principal('human',owner.grants|{'manage@trigger/listener-private','subscribe@source/producer-private'})
@@ -1406,6 +1449,10 @@ print(runtime.drain_local_events(worker,'listener-private',target,now=due+1)[0][
   for(const privateValue of ['listener-private','producer-private','fixture-event-private'])
     assert.ok(!JSON.stringify(history).includes(privateValue));
   const {storeInstance}=history;
+  // A stale panel index knows D, but this data store gives D a different owner.
+  await assert.rejects(call('botHistory',{bot:'D'}),/SCOPE_DENIED/);
+  await assert.rejects(boot()('botHistory',{bot:'D',before:run,storeInstance}),/SCOPE_DENIED/);
+  assert.deepEqual((await call('botHistory',{bot:'C'})).runs,[]);
   const expected={botId:'B',run,wakeEpoch:1,phase:'OPEN',sequence:1,taskCount:0,
     acceptedTaskCount:0,evidenceRecorded:false};
   assert.deepEqual(await call('botRunOverview',{bot:'B',run,storeInstance}),expected);

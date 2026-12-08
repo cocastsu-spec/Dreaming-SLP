@@ -45,6 +45,9 @@ DOMAIN = {
     "test_evaluation.py": ("M14-T01","M14-T02","M14-T03","M14-T05"),
     "test_telemetry_stop_load.py": ("M14-T04",),
     "test_plugins.py": ("P01","P03","P05"),
+    # Disposable SQLite contribution and actual artifact digests only; not a
+    # native Orca install/worker upgrade or a production data migration.
+    "test_plugin_rollback_journey.py": ("E08",),
     "test_acp.py": ("G01",),
     "test_a2a.py": ("G02",),
     "test_connectors.py": ("G03",),

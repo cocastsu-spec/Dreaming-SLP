@@ -17,6 +17,7 @@ function fixture() {
   let current = true;
   let daemon = 'H';
   const api = new PaseoNative({workspaces:{ref:()=>workspace},agents:{ref:()=>handle},
+    providers:{waitForReady:async()=>({entries:[{provider:'codex',enabled:true,status:'ready',models:[{id:'model'}]}]})},
     getConnectionState:()=>({status:'connected'}),getServerId:()=>daemon},
     {authorize:async()=>current,allowedModes:new Map([['codex/model',new Set(['approved'])]])});
   return {api,binding,handle,snapshot,workspace,sent,created,revoke:()=>{current=false;},rebind:()=>{daemon='other';}};
@@ -284,6 +285,18 @@ test('activity denies stale authorization or swapped native thread after queue r
   }
 });
 
+test('create does not trust a cached allowlist when the daemon model is missing or ambiguous', async () => {
+  const f=fixture();
+  const options={providerModel:'codex/model',approvalMode:'approved',operationId:'intent'};
+  for (const models of [[],[{id:'another-model'}],[{id:'model'},{id:'model'}]]) {
+    f.api.client.providers.waitForReady=async()=>({entries:[{provider:'codex',enabled:true,status:'ready',models}]});
+    await assert.rejects(f.api.create(f.binding,options),/PASEO_MODEL_NOT_CONFIRMED/);
+    await assert.rejects(f.api.probeReadOnlyCodex(f.binding,options),/PASEO_MODEL_NOT_CONFIRMED/);
+  }
+  assert.deepEqual(f.created,[]);
+  assert.deepEqual(f.sent,[]);
+});
+
 test('disposable probe requires exact workspace and listed model before no-prompt creation', async () => {
   const {runProbe}=await import('../scripts/probe_paseo_read_only.mjs');
   const packet={purpose:'disposable-read-only',endpoint:'ws://127.0.0.1:1234/ws',cwd:process.cwd(),
@@ -313,7 +326,16 @@ test('disposable probe requires exact workspace and listed model before no-promp
   assert.deepEqual(f.created,[{idempotencyKey:'attempt',config:{provider:'codex/model',options:{sandbox_mode:'read-only'}}}]);
   assert.equal(f.sent.length,0);
   assert.deepEqual(ops,['connect','closed','connect','closed','connect','closed']);
+  let providerReads=0;
+  f.api.client.providers.waitForReady=async()=>({entries:[{provider:'codex',status:'ready',
+    models:++providerReads===1?[{id:'model'}]:[]}]});
+  assert.equal((await runProbe(packet,{connect})).status,'MODEL_NOT_CONFIRMED');
+  assert.equal(providerReads,2);
+  assert.equal(f.created.length,1);
+  f.api.client.providers.waitForReady=async()=>({entries:[{provider:'codex',status:'ready',models:[{id:'model'}]}]});
   f.snapshot.options.sandbox_mode='unexpected';
+  assert.equal((await runProbe(packet,{connect})).status,'RECORD_OUTCOME_UNCERTAIN');
+  f.workspace.agents.create=async()=>{throw new Error('PASEO_MODEL_NOT_CONFIRMED');};
   assert.equal((await runProbe(packet,{connect})).status,'RECORD_OUTCOME_UNCERTAIN');
 });
 
@@ -446,6 +468,38 @@ test('send failure or daemon change after handoff returns only uncertain, never 
     assert.deepEqual(f.sent,['Fixture prompt']);
     assert.deepEqual(f.created,[]);
   }
+});
+
+test('a stale idle read cannot admit concurrent sends to one Paseo agent', async () => {
+  const f=fixture();
+  const pin={...f.binding,agentId:'P',nativeThread:'native-thread'};
+  let release, entered;
+  const held=new Promise(resolve=>{release=resolve;});
+  const started=new Promise(resolve=>{entered=resolve;});
+  f.handle.send=async prompt=>{f.sent.push(prompt); entered(); await held;};
+  const neighbor={...f.handle,id:'Q',address:{serverId:'H',agentId:'Q'},
+    refresh:async()=>({agent:{...f.snapshot,id:'Q',persistence:{
+      provider:'codex',sessionId:'neighbor-thread',nativeHandle:'neighbor-thread'}}}),
+    send:async prompt=>{f.sent.push(prompt);}};
+  f.api.client.agents.ref=id=>id==='Q'?neighbor:f.handle;
+  const first=f.api.send(pin,'First benign fixture prompt');
+  await started;
+  try {
+    // Fresh fixtures intentionally keep returning idle until receipt.
+    await assert.rejects(f.api.send(pin,'Competing fixture prompt'),/PASEO_SEND_IN_PROGRESS/);
+    const second=await f.api.send({...pin,task:'other',peer:'other',agentId:'Q',nativeThread:'neighbor-thread'},
+      'Independent fixture prompt');
+    assert.equal(second.status,'accepted_by_daemon');
+    assert.deepEqual(f.sent,['First benign fixture prompt','Independent fixture prompt']);
+  } finally {
+    release();
+    await first;
+  }
+  f.snapshot.activeTurn={turnId:'active-turn'};
+  await assert.rejects(f.api.send(pin,'Wait for native idle'),/PASEO_TURN_IN_PROGRESS/);
+  f.snapshot.activeTurn=null;
+  assert.equal((await f.api.send(pin,'Later intended prompt')).status,'accepted_by_daemon');
+  assert.deepEqual(f.sent,['First benign fixture prompt','Independent fixture prompt','Later intended prompt']);
 });
 
 test('optional daemon startup probe retries only read-only local transport', async () => {

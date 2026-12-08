@@ -217,6 +217,30 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"NOT_FOUND"):
             compare(self.owner,current,150)
 
+    def test_delete_confirmation_expires_after_source_permission_changes(self):
+        rid = self.write("project/P", "P", "retained report")["record_id"]
+
+        def open_note():
+            return self.memory.fetch(self.owner, record_id=rid, scopes=["project/P"], confirm_delete=True)
+
+        def delete(token):
+            with self.store.transaction() as db:
+                return self.memory.delete_confirmed(self.owner, record_id=rid, scope="project/P",
+                                                    confirmation=token, connection=db)
+
+        previous = open_note()["delete_confirmation"]
+        self.set_source("P", "project/P", enabled=False)
+        with self.assertRaisesRegex(Rejected, "^NOT_FOUND$"):
+            delete(previous)
+        self.set_source("P", "project/P")
+        with self.assertRaisesRegex(Rejected, "^MEMORY_CONFIRMATION_CHANGED$"):
+            delete(previous)
+        current = open_note()
+        self.assertEqual(current["content"], "retained report")
+        self.assertEqual(delete(current["delete_confirmation"])["status"], "DELETED")
+        with self.assertRaisesRegex(Rejected, "^NOT_FOUND$"):
+            open_note()
+
     def test_correction_has_separate_verified_source_version_and_preserves_history(self):
         rid = self.write("project/P","P","old report",effective_at=100,expires_at=500)["record_id"]
         self.now = 200

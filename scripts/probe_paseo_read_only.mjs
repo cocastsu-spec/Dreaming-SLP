@@ -1,7 +1,7 @@
 // Credential-free diagnostic for an explicitly prepared, disposable local daemon.
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { localPaseo } from '../orca/worker/paseo-native.mjs';
+import { localPaseo, PaseoModelNotConfirmed } from '../orca/worker/paseo-native.mjs';
 
 const key = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(value);
 const fields = ['purpose','endpoint','cwd','serverId','workspaceId','providerModel','operationId'];
@@ -42,8 +42,12 @@ export async function runProbe(input, {connect = localPaseo} = {}) {
         nativeHandle:result.nativeHandle==='observed'?'observed':'unverified',
         nativeSandboxEnforcement:'not_tested'};
     }
-  } catch {
-    diagnostic={...base,status:phase==='RECORD'?'RECORD_OUTCOME_UNCERTAIN':phase+'_BLOCKED'};
+  } catch (error) {
+    if (phase==='RECORD' && error instanceof PaseoModelNotConfirmed) {
+      diagnostic={...base,status:'MODEL_NOT_CONFIRMED',workspace:'verified',modelListed:null};
+    } else {
+      diagnostic={...base,status:phase==='RECORD'?'RECORD_OUTCOME_UNCERTAIN':phase+'_BLOCKED'};
+    }
   }
   if (host) {
     try { await host.close(); } catch { return {...diagnostic,transportCleanup:'unconfirmed'}; }

@@ -316,6 +316,8 @@ class Kernel:
             uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
             from .mcp import mcp_write_summary
             mcp_writes = mcp_write_summary(db,stream)
+            from .migration import leased_move_unsettled
+            unsettled_move = leased_move_unsettled(db,run_id)
         accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
         pending = sum(request["status"]=="PENDING_LEAD" for request in state.get("taskRequests",{}).values())
         proof = state.get("verification") or {}
@@ -336,6 +338,8 @@ class Kernel:
             progress = "NEEDS_EFFECT_RECONCILIATION"
         elif mcp_writes["inFlight"]:
             progress = "WAITING_TOOL_WRITE"
+        elif unsettled_move:
+            progress = "WAITING_ACCOUNT_MOVE"
         elif pending:
             progress = "WAITING_LEAD_REQUESTS"
         elif candidate is None:
@@ -461,7 +465,10 @@ class Kernel:
                     raise Rejected("MIGRATION_DISPATCH_HELD")
             if name == "AcceptTask":
                 self._lead(principal.subject,state)
-                _, task = self._task(state,payload,{"REVIEWING"})
+                tid, task = self._task(state,payload,{"REVIEWING"})
+                from .migration import leased_move_unsettled
+                if leased_move_unsettled(db,run_id,task=tid):
+                    raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
                 if task.get("gitCommit") is not None or "storeInstance" in payload:
                     if _git_accept_context is None:
                         raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
@@ -475,6 +482,9 @@ class Kernel:
                 from .mcp import mcp_write_summary
                 if any(mcp_write_summary(db,stream).values()):
                     raise Rejected("RUN_MCP_WRITE_UNSETTLED")
+                from .migration import leased_move_unsettled
+                if leased_move_unsettled(db,run_id):
+                    raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
             if name == "StopPeer":
                 if _native_remote_stop:
                     if connection is None or settle_unsent_stop:

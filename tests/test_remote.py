@@ -342,6 +342,47 @@ class RemoteTests(unittest.TestCase):
             self.remote.input_permit(self.desktop, "H", other["connection"], lease,
                                      surface="fixtureEditor", step=1, now=101)
 
+    def test_observed_input_expiry_is_terminal_after_restart_and_clock_rollback(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        lease = self.remote.grant_input(self.owner,self.mobile,"H",conn,
+                                        surface="fixtureEditor",now=100,ttl_ms=10)
+        self.remote.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=1,now=105)
+        with self.assertRaisesRegex(Rejected,"^LEASE_INACTIVE$"):
+            self.remote.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=2,now=110)
+        reopened = Remote(Store(self.path))
+        with self.assertRaisesRegex(Rejected,"^LEASE_INACTIVE$"):
+            reopened.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=2,now=106)
+        fresh = reopened.grant_input(self.owner,self.mobile,"H",conn,
+                                     surface="fixtureEditor",now=106,ttl_ms=10)
+        self.assertNotEqual(fresh,lease)
+        self.assertEqual(reopened.input_permit(self.mobile,"H",conn,fresh,surface="fixtureEditor",step=1,
+                                                now=107)["state"],"permitted_not_executed")
+
+    def test_input_clock_goes_back_after_last_authorized_step(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner, "H", "fixtureEditor")
+        lease = self.remote.grant_input(self.owner,self.mobile,"H",conn,
+                                        surface="fixtureEditor",now=100,ttl_ms=10)
+        self.remote.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=1,now=103)
+        for now in (102,104):
+            with self.subTest(now=now), self.assertRaisesRegex(Rejected,"^LEASE_INACTIVE$"):
+                self.remote.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=2,now=now)
+
+    def test_legacy_remote_input_lease_needs_fresh_owner_authorization(self):
+        conn = self.attach()["connection"]
+        self.remote.observe_focus(self.owner,"H","fixtureEditor")
+        lease = self.remote.grant_input(self.owner,self.mobile,"H",conn,
+                                        surface="fixtureEditor",now=100,ttl_ms=10)
+        with self.remote.store.transaction() as db:
+            db.execute("ALTER TABLE remote_lease DROP COLUMN last_observed")
+        reopened = Remote(Store(self.path))
+        with reopened.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT active FROM remote_lease").fetchone()[0],0)
+        with self.assertRaisesRegex(Rejected,"^LEASE_INACTIVE$"):
+            reopened.input_permit(self.mobile,"H",conn,lease,surface="fixtureEditor",step=1,now=101)
+        self.assertEqual(reopened.view_screen(self.mobile,"H",conn)["surface"],"fixtureEditor")
+
     def test_timeout_and_recovered_route_require_new_authorization(self):
         conn = self.attach()["connection"]
         self.remote.observe_focus(self.owner, "H", "fixtureEditor")

@@ -361,8 +361,10 @@ class Memory:
                     "alternative_count":count,"alternatives":alternatives,"content_trust":"untrusted-data"}
 
     def _delete_confirmation(self, db, actor, row):
+        origin = self._source_for(db, actor, row["source_id"])
         return sha256(canonical(["delete",self.store.instance(db),actor.subject,row["scope"],row["record_id"],
-                                  row["digest"],row["source_id"],row["source_revision"]]).encode("utf-8")).hexdigest()
+                                  row["digest"],row["source_id"],row["source_revision"],
+                                  origin["revision"]]).encode("utf-8")).hexdigest()
 
     def delete_confirmed(self, actor, *, record_id, scope, confirmation, connection):
         _checked(confirmation,_HASH)

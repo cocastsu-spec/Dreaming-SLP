@@ -145,13 +145,15 @@ class Store:
             db.execute("INSERT INTO receipts VALUES(?,?,?,?,?,?)", (actor.subject, stream, action, key, fingerprint, body))
             return result
 
-    def events(self, actor, stream, after=0, limit=200, *, owner_only=False):
+    def events(self, actor, stream, after=0, limit=200, *, owner_only=False, expected_instance=None):
         self._authorize(actor, "read", stream)
         if type(after) is not int or after < 0 or type(limit) is not int or not 0 < limit <= 200:
             raise Rejected("VALIDATION")
         with self.read_snapshot() as db:
             if owner_only:
                 self.snapshot(actor, stream, connection=db, owner_only=True)
+            if expected_instance is not None and self.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             rows = db.execute("SELECT event,body FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT ?", (stream, after, limit))
             if owner_only:
                 result = []

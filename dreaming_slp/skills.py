@@ -4,7 +4,7 @@ Packages are maps of resource names to bytes, never extracted from an archive or
 executed here. Active versions are pointers; Run bindings remain immutable.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import re
@@ -140,6 +140,7 @@ class SkillBinding:
     scope: str
     runtime: str
     grant_revision: int
+    store_instance: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -503,7 +504,8 @@ class SkillRegistry:
                            (scope, run, skill, digest, runtime, grant_revision))
                 self._audit(db, scope, skill, "pin", actor, digest,
                             {"run": run, "runtime": runtime, "grantRevision": grant_revision})
-            return SkillBinding(skill, digest, artifacts[digest][0]["entry"], run, scope, runtime, grant_revision)
+            return SkillBinding(skill, digest, artifacts[digest][0]["entry"], run, scope, runtime,
+                                grant_revision, self.store.instance(db))
 
     def dispatch_bindings(self, actor, scope, run, required, *, runtime, connection):
         """Check immutable pins under the dispatch transaction, never auto-install a skill."""
@@ -547,6 +549,8 @@ class SkillRegistry:
             return files[resource]
 
     def _document_binding_graph(self, db, actor, binding):
+        if self.store.instance(db) != binding.store_instance:
+            raise Rejected("STORE_INSTANCE_CHANGED")
         saved = db.execute("SELECT * FROM skill_pins WHERE scope=? AND run=? AND skill=?",
                            (binding.scope, binding.run, binding.skill)).fetchone()
         if saved is None or (saved["digest"], saved["runtime"], saved["revision"]) != (

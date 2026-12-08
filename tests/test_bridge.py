@@ -305,6 +305,27 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^TOMBSTONED$"):
             memory.ingest(actor,**item)
 
+    def test_panel_bot_history_requires_current_store_owner_in_addition_to_read_grant(self):
+        from dreaming_slp.bots import Bots
+        from dreaming_slp.store import Principal, Store
+
+        data = Path(self.command[self.command.index("--data")+1])
+        bots = Bots(Store(data/"dreaming-slp.sqlite"))
+        foreign = Principal("other",frozenset({"bot.manage@bot/B","bot.wake@bot/B"}))
+        bots.create(foreign,"B","foreign fixture objective",budget=2)
+        wake = bots.wake(foreign,"B","foreign fixture event",epoch=1,now=1,expires=20)
+        with bots.store.read_snapshot() as db:
+            instance = bots.store.instance(db)
+
+        self.command.extend(["--grant","bot.read@bot/B"])
+        for body in ({},{"before":wake["runId"],"storeInstance":instance}):
+            self.assertEqual(self.request("BotHistory",body,stream="bot/B"),
+                             {"ok":False,"error":"SCOPE_DENIED"})
+        self.command[self.command.index("--subject")+1]="other"
+        history=self.request("BotHistory",{},stream="bot/B")["result"]
+        self.assertEqual((history["consumed"],history["runCount"]),(1,1))
+        self.assertEqual(history["runs"][0]["run"],wake["runId"])
+
     def test_schedule_preview_does_not_initialize_tables_or_take_a_writer_lock(self):
         from contextlib import closing
         from time import gmtime

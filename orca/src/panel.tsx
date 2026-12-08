@@ -167,6 +167,7 @@ const goalLabels: Record<string,string> = {
   WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
   NEEDS_EFFECT_RECONCILIATION: 'Chờ đối soát thao tác',
   WAITING_TOOL_WRITE: 'Chờ lượt ghi của công cụ',
+  WAITING_ACCOUNT_MOVE: 'Chờ xác minh việc đổi tài khoản',
   NEEDS_VERIFICATION: 'Chờ kiểm thử tích hợp độc lập',
   VERIFICATION_FAILED: 'Kiểm thử tích hợp chưa đạt',
   READY_FOR_LEAD: 'Đã đạt kiểm thử, chờ Lead kết thúc Run',
@@ -1746,20 +1747,29 @@ function renderTaskRequest() {
 
 function renderTimeline() {
   const run = read(selectedRun)
-  if (!run) return null
+  const storeInstance = read(runOverview)?.storeInstance
+  if (!run || !storeInstance) return null
+  const sameSelection = () => read(selectedRun) === run && read(runOverview)?.storeInstance === storeInstance
   const view = read(timeline)
   return <Stack gap="sm">
     <Heading>Hoạt động Run</Heading>
     {view.gap ? <Text>Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo.</Text> : null}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       const current = read(timeline)
-      if (read(selectedRun) !== run || current.runId !== run) return
+      if (!sameSelection() || current.runId !== run) return
       if (current.gap) {
-        await selectRun(run)
+        await selectRun(run, storeInstance)
         return
       }
-      const rows = await plugin.request('dreaming.events', {run, after: current.cursor})
-      set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
+      try {
+        const rows = await plugin.request('dreaming.events', {run, storeInstance, after: current.cursor})
+        if (sameSelection()) set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
+      } catch (err) {
+        if (!sameSelection()) return
+        if (!(err instanceof Error) || err.message !== 'STORE_INSTANCE_CHANGED') throw err
+        dropLiveRun(run,err)
+        set(status,'Kho dữ liệu đã đổi. Chọn lại Run trước khi đọc hoạt động.')
+      }
     })}>{view.gap ? 'Tải lại trạng thái Run' : 'Đọc hoạt động mới'}</Button>
     {view.rows.map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
   </Stack>

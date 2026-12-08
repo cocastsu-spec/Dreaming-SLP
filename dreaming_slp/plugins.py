@@ -132,6 +132,8 @@ class Plugins:
             route = self._route(db, plugin)
             if route["epoch"] != epoch or route["candidate"] != digest:
                 raise Rejected("STALE_GENERATION")
+            if route["active"] and route["active"] != digest and route["previous"] == digest:
+                raise Rejected("ROLLBACK_REQUIRED")
             manifest = self._version(db, plugin, digest)
             if not set(manifest["grants"]) <= set(granted):
                 raise Rejected("GRANT_REQUIRED")
@@ -140,7 +142,7 @@ class Plugins:
             prior = route["active"] or route["previous"]
             if prior and prior != digest:
                 old = self._version(db, plugin, prior)
-                returning = not route["active"] or digest == route["previous"]
+                returning = not route["active"]
                 if (old["schema"] != manifest["schema"] or (returning and route["dirty"])) and migrated_from != prior:
                     raise Rejected("MIGRATION_NOT_VERIFIED")
             same_artifact = prior == digest
@@ -195,13 +197,16 @@ class Plugins:
     def rollback(self, actor, plugin, *, epoch, proven_digest, data_compatible=False):
         self._authorize(actor, "manage", plugin)
         self._authorize(actor, "attest", plugin)
+        if type(epoch) is not int or data_compatible is not False:
+            # A boolean is not evidence about the current data or rollback target.
+            raise Rejected("ROLLBACK_DATA_UNVERIFIED")
         with self.store.transaction() as db:
             route = self._route(db, plugin)
             if route["epoch"] != epoch or route["previous"] != proven_digest or not route["active"] or not route["previous"]:
                 raise Rejected("STALE_GENERATION")
             active = self._version(db, plugin, route["active"])
             previous = self._version(db, plugin, route["previous"])
-            if (route["dirty"] or active["schema"] != previous["schema"]) and not data_compatible:
+            if route["dirty"] or active["schema"] != previous["schema"]:
                 raise Rejected("ROLLBACK_DATA_UNVERIFIED")
             self._verify_dependencies(db, plugin, previous)
             # Rollback cannot silently restore a revoked permission.

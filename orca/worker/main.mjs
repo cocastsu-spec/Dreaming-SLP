@@ -924,9 +924,12 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     }),
     orca.panels.handle('dreaming.events', async (input,ctx) => {
       checkContext(ctx);
-      if (!input || Object.keys(input).sort().join() !== 'after,run' || !Number.isSafeInteger(input.after) ||
+      if (!input || Object.keys(input).sort().join() !== 'after,run,storeInstance' ||
+          !validStoreInstance(input.storeInstance) || !Number.isSafeInteger(input.after) ||
           input.after < 0 || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
-      const rows = await bridge(cfg,input.run,'OwnerEvents',{after:input.after,limit:50},ctx.signal);
+      const {run,...page} = input;
+      const rows = await bridge(cfg,run,'OwnerEvents',{...page,limit:50},ctx.signal);
+      checkContext(ctx);
       if (!Array.isArray(rows)) throw new Error('INVALID_BRIDGE_RESPONSE');
       return rows.map(row=>({type:row.type, sequence:row.sequence, generation:row.generation}));
     }),

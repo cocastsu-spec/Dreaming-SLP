@@ -278,6 +278,36 @@ class SkillTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(list(scratch.glob("slp-document-skill-*")), [])
 
+    def test_skill_stage_rejects_store_change_during_copy_even_if_pin_matches(self):
+        self.activate(self.put())
+        binding = self.pin("r1")
+        scratch = self.store.path.parent
+        original_open = Path.open
+        changed = False
+
+        def open_after_restore(path, mode="r", *args, **kwargs):
+            nonlocal changed
+            if mode == "xb" and not changed:
+                changed = True
+                self.store.rotate_restored_instance(Principal("fixture-restore",frozenset({"checkpoint.restore@system"})))
+            return original_open(path, mode, *args, **kwargs)
+
+        with mock.patch.object(Path,"open",open_after_restore):
+            with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+                with self.registry.stage_document_skill(self.runner,binding,scratch=scratch):
+                    self.fail("old store's staging copy reached the reader")
+        self.assertTrue(changed)
+        self.assertEqual(list(scratch.glob("slp-document-skill-*")),[])
+        reopened = SkillRegistry(Store(self.store.path))
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            with reopened.stage_document_skill(self.runner,binding,scratch=scratch):
+                self.fail("the old binding was reused after reopening")
+        fresh = self.pin("r1")
+        self.assertEqual(fresh.digest,binding.digest)
+        with reopened.stage_document_skill(self.runner,fresh,scratch=scratch) as stage:
+            self.assertEqual(stage.entry.read_bytes(),self.files["docs/SKILL.md"])
+        self.assertFalse(stage.root.exists())
+
     def test_document_paths_reject_windows_prefix_case_and_short_alias(self):
         for name in ("DOCS/other.txt","docs/CONIN$.txt","docs/AUX .txt","docs/FOLDER~1/data.txt"):
             with self.subTest(name=name),self.assertRaisesRegex(Rejected,"INVALID_SKILL_PATH"):

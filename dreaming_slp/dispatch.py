@@ -87,6 +87,14 @@ class Dispatcher:
                 # Telemetry failure cannot change durable receipts or trigger replay.
                 pass
 
+    @staticmethod
+    def _matching_assignment(state, payload):
+        task = state.get("tasks",{}).get(payload.get("taskId"))
+        if (state.get("stopped") or state.get("completed") or not task or task.get("status")!="ASSIGNED" or
+            any(task.get(key)!=payload.get(key) for key in ("peer","worktree","attempt"))):
+            return None
+        return task
+
     def _intent(self, db, claim):
         row = db.execute("SELECT state,claim FROM effects WHERE id=? AND stream=? AND generation=?",
                          (claim.effect_id,claim.stream,claim.generation)).fetchone()
@@ -96,9 +104,8 @@ class Dispatcher:
             aggregate["generation"]!=claim.generation):
             raise Rejected("DISPATCH_FENCED")
         state = json.loads(aggregate["state"])
-        task = state.get("tasks",{}).get(claim.payload.get("taskId"))
-        if (state.get("stopped") or not task or task.get("status")!="ASSIGNED" or
-            any(task.get(k)!=claim.payload.get(k) for k in ("peer","worktree","attempt"))):
+        task = self._matching_assignment(state,claim.payload)
+        if task is None:
             raise Rejected("DISPATCH_FENCED")
         if leased_move_holds_dispatch(db,claim.stream.removeprefix("run/"),claim.payload.get("taskId"),task["peer"]):
             raise Rejected("MIGRATION_DISPATCH_HELD")
@@ -122,18 +129,22 @@ class Dispatcher:
                 raise Rejected("SKILL_HOST_UNCONFIGURED")
             return self.skills.dispatch_bindings(host,skill_scope,run,required,runtime=skill_runtime,connection=db)
 
-        tasks = None
+        run_state = None
         blocked_reason = None
         move_held = False
         profile_held = False
         claim_instance = None
         assessments = []
+        superseded = object()
         def eligible(db,payload):
-            nonlocal tasks, blocked_reason, move_held, profile_held
-            if tasks is None:
-                state = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
-                tasks = json.loads(state["state"]).get("tasks",{})
-            task = tasks.get(payload.get("taskId"),{})
+            nonlocal run_state, blocked_reason, move_held, profile_held
+            if run_state is None:
+                row = db.execute("SELECT state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+                run_state = json.loads(row["state"])
+            task = self._matching_assignment(run_state,payload)
+            if task is None:
+                assessments.append(superseded)
+                return False
             if leased_move_holds_dispatch(db,run,payload.get("taskId"),task.get("peer")):
                 move_held = True
                 assessments.append(None)
@@ -160,7 +171,13 @@ class Dispatcher:
             instance = self.store.instance(db)
             claim_instance = instance
             for effect,reason in zip(effects,assessments,strict=True):
-                if reason is None:
+                if reason is superseded:
+                    # Still under the claim writer lock, and only an unsent
+                    # intent is retired. Existing claimed/uncertain work is
+                    # never inferred to be unsent by this scan.
+                    db.execute("""UPDATE effects SET state='fenced'
+                                  WHERE id=? AND state='pending' AND claim IS NULL""",(effect,))
+                if reason is None or reason is superseded:
                     db.execute("DELETE FROM skill_dispatch_blocks WHERE effect=?",(effect,))
                 else:
                     record_dispatch_block(db,effect,instance,reason)

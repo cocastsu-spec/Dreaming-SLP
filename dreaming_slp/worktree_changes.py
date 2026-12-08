@@ -130,6 +130,9 @@ def preview_git_review_head(store, lead, run_id, task_id, runbox, *, selection, 
                     or task["digest"]!=reviewed_digest or task.get("gitCommit") is None
                     or not (task.get("review") or {}).get("passed")):
                 raise Rejected("GIT_REVIEW_NOT_CURRENT")
+            from .migration import leased_move_unsettled
+            if leased_move_unsettled(db,run_id,task=task_id):
+                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
             ref = task.get("worktree")
             owner = db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree=?",(ref,)).fetchone()
             if owner is None or (owner["stream"],owner["task"]) != (stream,task_id):

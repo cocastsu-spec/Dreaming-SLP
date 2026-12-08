@@ -90,6 +90,9 @@ class Remote:
                 db.execute(sql)
             if "run_scope" not in {row["name"] for row in db.execute("PRAGMA table_info(remote_pair)")}:
                 db.execute("ALTER TABLE remote_pair ADD COLUMN run_scope TEXT")
+            if "last_observed" not in {row["name"] for row in db.execute("PRAGMA table_info(remote_lease)")}:
+                db.execute("ALTER TABLE remote_lease ADD COLUMN last_observed INTEGER")
+                db.execute("UPDATE remote_lease SET active=0 WHERE active<>0")
 
     def fence_restored(self, actor):
         """Do not carry live remote authority or route observations into a restored store."""
@@ -470,10 +473,11 @@ class Remote:
             if not row:
                 raise Rejected("FOCUS_MISMATCH")
             key = uuid4().hex
-            db.execute("INSERT INTO remote_lease VALUES(?,?,?,?,?,?,?,0,1) ON CONFLICT(host) DO UPDATE SET "
+            db.execute("INSERT INTO remote_lease(host,id,device,connection,surface,focus_seq,expires,step,active,last_observed) "
+                       "VALUES(?,?,?,?,?,?,?,0,1,?) ON CONFLICT(host) DO UPDATE SET "
                        "id=excluded.id,device=excluded.device,connection=excluded.connection,surface=excluded.surface,"
-                       "focus_seq=excluded.focus_seq,expires=excluded.expires,step=0,active=1",
-                       (host, key, controller.subject, conn["id"], surface, row["seq"], expires))
+                       "focus_seq=excluded.focus_seq,expires=excluded.expires,step=0,active=1,last_observed=excluded.last_observed",
+                       (host, key, controller.subject, conn["id"], surface, row["seq"], expires, now))
             return key
 
     def take_over(self, owner, host):
@@ -496,12 +500,18 @@ class Remote:
                 raise Rejected("STALE_TARGET")
             row = db.execute("SELECT * FROM remote_lease WHERE host=? AND id=? AND device=? AND connection=?",
                              (host, _id(lease), actor.subject, connection)).fetchone()
-            if not row or not row["active"] or now >= row["expires"]:
+            if not row or not row["active"]:
                 raise Rejected("LEASE_INACTIVE")
-            focus = db.execute("SELECT * FROM remote_focus WHERE host=?", (host,)).fetchone()
-            if not focus or (focus["surface"], focus["seq"]) != (surface, row["focus_seq"]) or row["surface"] != surface:
-                raise Rejected("FOCUS_MISMATCH")
-            if step != row["step"] + 1:
-                raise Rejected("STEP_OUT_OF_ORDER")
-            db.execute("UPDATE remote_lease SET step=? WHERE host=?", (step, host))
-            return {"lease": lease, "step": step, "focusSeq": row["focus_seq"], "state": "permitted_not_executed"}
+            if row["last_observed"] is None or not row["last_observed"] <= now < row["expires"]:
+                # Commit this fence before reporting denial. An expired lease,
+                # an unknown legacy clock, or a reversed clock must not resume.
+                db.execute("UPDATE remote_lease SET active=0 WHERE host=?", (host,))
+            else:
+                focus = db.execute("SELECT * FROM remote_focus WHERE host=?", (host,)).fetchone()
+                if not focus or (focus["surface"], focus["seq"]) != (surface, row["focus_seq"]) or row["surface"] != surface:
+                    raise Rejected("FOCUS_MISMATCH")
+                if step != row["step"] + 1:
+                    raise Rejected("STEP_OUT_OF_ORDER")
+                db.execute("UPDATE remote_lease SET step=?,last_observed=? WHERE host=?", (step, now, host))
+                return {"lease": lease, "step": step, "focusSeq": row["focus_seq"], "state": "permitted_not_executed"}
+        raise Rejected("LEASE_INACTIVE")

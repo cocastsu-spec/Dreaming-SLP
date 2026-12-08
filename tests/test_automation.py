@@ -482,7 +482,8 @@ class AutomationTests(unittest.TestCase):
         self.assertIn(local,[row["run"] for row in dispatch(reopened,owner,request)["runs"]])
         self.assertEqual(summaries["other"]["activeRuns"],[{"run":other,"phase":"OPEN"}])
         read_only_neighbor = Principal("neighbor",frozenset({"bot.read@bot/B"}))
-        self.assertEqual(dispatch(reopened,read_only_neighbor,request)["schedules"],[])
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            dispatch(reopened,read_only_neighbor,request)
 
     def test_signed_webhook_expiry_fences_queued_and_already_claimed_deliveries(self):
         self.automation.save_webhook(self.owner, "hook", "B", "fixture", "vault:test", now=self.base)

@@ -42,6 +42,17 @@ def leased_move_holds_account(db, provider, account):
         (account,provider)).fetchone() is not None
 
 
+def leased_move_unsettled(db, run, *, task=None):
+    """Closing a Task/Run must not strand an unconfirmed native account move."""
+    if "lease_id" not in {column["name"] for column in db.execute("PRAGMA table_info(provider_moves)")}:
+        return False
+    sql = """SELECT 1 FROM provider_moves WHERE run=? AND lease_id IS NOT NULL
+             AND state IN ('pending','fenced')"""
+    if task is None:
+        return db.execute(sql + " LIMIT 1",(run,)).fetchone() is not None
+    return db.execute(sql + " AND task=? LIMIT 1",(run,task)).fetchone() is not None
+
+
 def leased_move_holds_dispatch(db, run, task, peer):
     """Block only native work for the exact assignment; Stop is never held."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_moves'").fetchone():

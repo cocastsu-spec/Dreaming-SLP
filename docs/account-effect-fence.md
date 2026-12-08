@@ -22,3 +22,12 @@ no server, actor, effect ID, arguments or tool result is shown. Even when
 independent verification passed, CompleteRun cannot close the Run while
 such a write remains unsettled. The completion check shares its SQLite
 transaction with Run state, and a closed Run cannot claim queued sends.
+
+A Task can still receive a handback and a Reviewer verdict during a native
+move. Its Lead cannot finalize acceptance while an account move backed by a
+lease is pending or fenced. This preserves the Task's review state so the
+trusted adapter can still reconcile the move. Run completion also checks
+that no such move is unsettled, including after reopening older data with
+an already accepted Task. Goal status can say it is waiting for the account
+move without exposing the account, lease, or migration identifiers. Neither
+gate changes Stop behavior or claims native continuity from a logical move.

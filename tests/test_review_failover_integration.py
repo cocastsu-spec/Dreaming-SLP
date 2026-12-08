@@ -21,8 +21,8 @@ class ReviewFailoverIntegration(unittest.TestCase):
         self.migration = Migrations(self.store)
         self.subjects = {
             "human": {"CreateRun", "StopRun", "read"},
-            "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask"},
-            "peer": {"Handback"}, "reviewer": {"Review"},
+            "lead": {"AddTask", "Assign", "RequestRevision", "AcceptTask", "CompleteRun"},
+            "peer": {"Handback"}, "reviewer": {"Review", "VerifyRun"},
             "adapter": {"ConfirmNativeBinding", "migration.manage", "migration.attest", "account.lease"},
         }
         self.seq = 0
@@ -80,6 +80,53 @@ class ReviewFailoverIntegration(unittest.TestCase):
         for value in (move["migrationId"],self.native.account,self.native.thread,"target"):
             self.assertNotIn(value,repr(second))
 
+    def test_review_cannot_close_until_leased_native_move_settles(self):
+        adapter = self.actor("adapter")
+        observed = replace(self.native, account="target", generation=2)
+        ticket = self.migration.leases.acquire(adapter, replace(observed, generation=1), now=10, expires=40)
+        move = self.migration.begin(adapter, self.native, target_account="target", session_epoch=2,
+                                    operation_key="native-move", reservation=ticket, now=11)
+        self.send("peer", "Handback", taskId="task", attempt=1, digest="1"*64, evidence=["candidate"])
+        self.send("reviewer", "Review", taskId="task", attempt=1, digest="1"*64, checks={"exact":True})
+        with self.assertRaisesRegex(Rejected, "^MIGRATION_RECONCILIATION_REQUIRED$"):
+            self.send("lead", "AcceptTask", taskId="task", attempt=1, digest="1"*64)
+        reopened = Store(self.store.path)
+        state = Kernel(reopened).goal_progress(self.actor("human"), "R")
+        self.assertEqual(state["status"], "WAITING_ACCOUNT_MOVE")
+        self.assertEqual((state["sequence"],state["acceptedTaskCount"]), (self.seq,0))
+        self.assertNotIn(move["migrationId"], repr(state))
+        self.assertEqual(Migrations(reopened).commit(adapter, move["migrationId"], observed,
+                         marker_equal=True, native_readback=True, now=12),
+                         {"state":"completed","verdict":"native_verified"})
+        self.assertEqual(self.send("lead", "AcceptTask", taskId="task", attempt=1, digest="1"*64)["data"]["status"],
+                         "ACCEPTED")
+        self.assertEqual(Kernel(reopened).goal_progress(self.actor("human"),"R")["status"], "NEEDS_VERIFICATION")
+
+    def test_older_accepted_task_cannot_hide_a_fenced_leased_move(self):
+        adapter = self.actor("adapter")
+        observed = replace(self.native, account="target", generation=2)
+        ticket = self.migration.leases.acquire(adapter, replace(observed, generation=1), now=10, expires=40)
+        move = self.migration.begin(adapter, self.native, target_account="target", session_epoch=2,
+                                    operation_key="older-move", reservation=ticket, now=11)
+        self.migration.commit(adapter, move["migrationId"], observed, marker_equal=True,
+                              native_readback=True, now=12)
+        self.send("peer", "Handback", taskId="task", attempt=1, digest="1"*64, evidence=["candidate"])
+        self.send("reviewer", "Review", taskId="task", attempt=1, digest="1"*64, checks={"exact":True})
+        self.send("lead", "AcceptTask", taskId="task", attempt=1, digest="1"*64)
+        candidate = self.kernel._accepted_digest(self.store.snapshot(self.actor("human"),"run/R")["state"])
+        self.send("reviewer", "VerifyRun", candidate=candidate, checks={"integration":True}, evidence=["fixture"])
+        self.assertEqual(self.kernel.goal_progress(self.actor("human"),"R")["status"], "READY_FOR_LEAD")
+        # Model a durable row written by an older runtime that could accept
+        # the Task first and then fence the migration's late callback.
+        with self.store.transaction() as db:
+            db.execute("UPDATE provider_moves SET state='fenced',verdict=NULL,observed=NULL WHERE id=?",
+                       (move["migrationId"],))
+        with self.assertRaisesRegex(Rejected, "^MIGRATION_RECONCILIATION_REQUIRED$"):
+            self.send("lead", "CompleteRun", candidate=candidate)
+        view = Kernel(Store(self.store.path)).goal_progress(self.actor("human"),"R")
+        self.assertEqual((view["status"],view["acceptedTaskCount"]), ("WAITING_ACCOUNT_MOVE",1))
+        self.assertEqual(view["sequence"],self.seq)
+
     def test_old_attempt_callback_cannot_be_installed_in_rework(self):
         adapter = self.actor("adapter")
         move = self.migration.begin(adapter,self.native,target_account="target",session_epoch=2,operation_key="one")
@@ -93,6 +140,88 @@ class ReviewFailoverIntegration(unittest.TestCase):
             db.execute("UPDATE provider_moves SET attempt=NULL WHERE id=?", (move["migrationId"],))
         self.assertEqual(self.attempt_history(1)["migrationOutcomes"]["legacyUnattributed"],1)
         self.assertEqual(self.attempt_history(2)["migrationOutcomes"]["fenced"],0)
+
+
+    def test_stop_before_reset_blocks_late_reservation_after_restart(self):
+        writer = Principal("observer", frozenset({"quota.write@quota/human"}))
+        scoped = self.actor("adapter")
+        actor = Principal(scoped.subject, scoped.grants | {"quota.plan@quota/human"})
+        target = CockpitCandidate("target", "fixture-target", frozenset({"model"}), 0, True)
+        cache = QuotaCache(self.store)
+
+        def observe(cache, when, remaining, reset):
+            raw = json.dumps({"platform": "codex", "accountId": target.account_id, "quota": {
+                "status": "available", "updatedAt": when, "data": {
+                    "hourly": {"remainingPercent": remaining, "resetAt": reset},
+                    "weekly": {"remainingPercent": 50}}}}).encode()
+            cache.record(writer, "human", parse_quota(raw, alias=target.alias,
+                         expected_account_id=target.account_id), now=when, started_ns=when)
+
+        def reserve(cache, now, generation=1):
+            return cache.reserve_selection(actor, "human", self.native, (target,), expected_attempt=1,
+                                           expected_run_generation=generation, model="model",
+                                           now=now, expires=now+20)
+
+        observe(cache, 100, 0, 110)
+        decision, ticket = reserve(cache, 110)
+        self.assertIsNone(ticket)
+        self.assertEqual(dict(decision.reasons)["target"], "REFRESH_REQUIRED")
+        self.send("human", "StopRun")
+        reopened = Store(self.store.path)
+        cache = QuotaCache(reopened)
+        observe(cache, 111, 50, 130)
+        with self.assertRaisesRegex(Rejected, "^STALE_GENERATION$"):
+            reserve(cache, 111)
+        snapshot = reopened.snapshot(self.actor("human"), "run/R")
+        with self.assertRaisesRegex(Rejected, "^STOPPED$"):
+            reserve(cache, 111, generation=snapshot["generation"])
+        with reopened.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM provider_leases").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM provider_moves").fetchone()[0], 0)
+
+    def _stop_after_reservation(self, *, move_started):
+        actor = self.actor("adapter")
+        reserved = replace(self.native, account="target")
+        ticket = self.migration.leases.acquire(actor, reserved, now=100, expires=110)
+        move = self.migration.begin(actor, self.native, target_account="target", session_epoch=2,
+               operation_key="pending", reservation=ticket, now=101) if move_started else None
+        self.send("human", "StopRun")
+        reopened = Store(self.store.path)
+        migration = Migrations(reopened)
+
+        if move:
+            observed = replace(reserved, generation=2)
+            self.assertEqual(migration.commit(actor, move["migrationId"], observed,
+                             marker_equal=True, native_readback=True, now=102),
+                             {"state": "fenced", "verdict": None})
+            with self.assertRaisesRegex(Rejected, "^STOPPED$"):
+                migration.reconcile_unchanged(actor, "R", move["migrationId"],
+                    lambda *_: self.fail("ordinary post-Stop reconciliation must not call native"))
+        else:
+            with self.assertRaisesRegex(Rejected, "^STOPPED$"):
+                migration.begin(actor, self.native, target_account="target", session_epoch=2,
+                                operation_key="late", reservation=ticket, now=102)
+        self.assertTrue(migration.leases.release(actor, reserved, ticket))
+
+        other = Principal("other", frozenset({"CreateRun@run/Second", "account.lease@run/Second"}))
+        Kernel(reopened).command(other, "Second", "CreateRun", {
+            "version": 0, "generation": 1, "key": "create",
+            "payload": {"lead": "lead", "supervisor": "supervisor", "objective": "capacity fixture"}})
+        def next_lease(account):
+            return migration.leases.acquire(other, replace(reserved, run="Second", account=account),
+                                            now=111, expires=130)
+        if move:
+            with self.assertRaisesRegex(Rejected, "^LEASE_UNAVAILABLE$"):
+                next_lease("target")
+        else:
+            self.assertEqual(next_lease("target").expires, 130)
+        self.assertEqual(next_lease("independent").expires, 130)
+
+    def test_stop_after_reservation_allows_releasing_unstarted_target(self):
+        self._stop_after_reservation(move_started=False)
+
+    def test_stop_during_move_holds_uncertain_target_after_late_callback(self):
+        self._stop_after_reservation(move_started=True)
 
 
     def test_verified_reset_reserves_failback_using_run_generation_not_native_epoch(self):

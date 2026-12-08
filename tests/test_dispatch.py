@@ -41,6 +41,28 @@ class DispatcherTests(unittest.TestCase):
         task=self.store.snapshot(self.host,"run/R")["state"]["tasks"]["job"]
         self.assertEqual((task["status"],task["binding"]["thread"]),("IN_PROGRESS","thread"))
 
+    def test_restart_skips_superseded_unsent_launch_and_serves_next_task(self):
+        # An old host bound the first Task without consuming its outbox row.
+        self.send("adapter","ConfirmNativeBinding",3,taskId="job",peer="peer",worktree="box",
+                  provider="codex",thread="existing",attempt=1)
+        self.send("lead","AddTask",4,taskId="next",criteria=["fixture"],
+                  contract={"goal":"next","scope":"local","output":"receipt"})
+        next_assignment = self.send("lead","Assign",5,taskId="next",peer="other",reviewer="review",worktree="box2")
+        observed = []
+        def launch(request):
+            observed.append(request["taskId"])
+            return self.launch(request)
+        restarted = Dispatcher(Store(self.path))
+        result = restarted.launch_once(self.host,"R",launch)
+        self.assertEqual((result["status"],result["effectId"]),("applied",next_assignment["effectId"]))
+        self.assertEqual(observed,["next"])
+        with self.store.read_snapshot() as db:
+            first = db.execute("SELECT state,claim FROM effects WHERE id=?",(self.assignment["effectId"],)).fetchone()
+            self.assertEqual(tuple(first),("fenced",None))
+        self.assertEqual(restarted.launch_once(self.host,"R",launch),{"status":"idle"})
+        head = self.store.snapshot(self.host,"run/R")["state"]
+        self.assertEqual(head["tasks"]["job"]["binding"]["thread"],"existing")
+
     def test_local_runtime_correlates_exact_dispatch_effect_and_tolerates_trace_failure(self):
         runtime = LocalRuntime(self.path)
         viewer = Principal("viewer",frozenset({"trace.read@run/R"}))

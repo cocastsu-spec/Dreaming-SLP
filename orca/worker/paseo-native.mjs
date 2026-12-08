@@ -82,7 +82,13 @@ function configuredCodexMatch(binding, snapshot) {
   return info.model === choice.model && info.thinkingOptionId === choice.effort ? 'matches' : 'mismatch';
 }
 
+export class PaseoModelNotConfirmed extends Error {
+  constructor() { super('PASEO_MODEL_NOT_CONFIRMED'); }
+}
+
 export class PaseoNative {
+  #sending = new Set();
+
   constructor(client, {authorize, allowedModes}) {
     if (!client?.workspaces || !client?.agents || typeof authorize !== 'function' ||
         !(allowedModes instanceof Map)) throw new Error('PASEO_NOT_CONFIGURED');
@@ -128,13 +134,17 @@ export class PaseoNative {
   }
 
   async inspectProvider(binding, providerModel) {
-    await this.check(binding,'inspect-provider');
+    return this.#discoverProvider(binding,providerModel,'inspect-provider');
+  }
+
+  async #discoverProvider(binding, providerModel, action) {
+    await this.check(binding,action);
     if (typeof providerModel !== 'string' || !MODEL.test(providerModel) ||
         typeof this.client.providers?.waitForReady !== 'function') {
       throw new Error('PASEO_PROFILE_NOT_APPROVED');
     }
     await this.workspace(binding);
-    await this.check(binding,'inspect-provider');
+    await this.check(binding,action);
     this.checkHost(binding);
     const separator=providerModel.indexOf('/');
     const provider=providerModel.slice(0,separator), model=providerModel.slice(separator+1);
@@ -144,19 +154,23 @@ export class PaseoNative {
     } catch {
       throw new Error('PASEO_PROVIDER_DISCOVERY_UNAVAILABLE');
     }
-    await this.check(binding,'inspect-provider');
+    await this.check(binding,action);
     this.checkHost(binding);
     // Discovery and workspace reads are separate daemon requests.
     // Confirm the workspace again before attributing this result to the Run.
     await this.workspace(binding);
-    await this.check(binding,'inspect-provider');
+    await this.check(binding,action);
     this.checkHost(binding);
     const matches = Array.isArray(snapshot?.entries) ? snapshot.entries.filter(row=>row?.provider===provider) : [];
     const row = matches.length===1 ? matches[0] : null;
     const status = row?.enabled === false ? 'disabled'
       : ['ready','loading','error','unavailable'].includes(row?.status) ? row.status : 'unknown';
-    return {discovery:status, modelListed:status==='ready' && Array.isArray(row.models)
-      ? row.models.some(item=>item?.id===model) : null,providerAuth:'not_tested',nativeTurn:'not_tested'};
+    let modelListed = null;
+    if (status==='ready' && Array.isArray(row.models) && row.models.length <= 1000) {
+      const exact = row.models.filter(item=>item?.id===model).length;
+      modelListed = exact <= 1 ? exact===1 : null;
+    }
+    return {discovery:status,modelListed,providerAuth:'not_tested',nativeTurn:'not_tested'};
   }
 
   /** Host-authorized test only: no prompt, mode override, or raw handle leaves this call. */
@@ -166,6 +180,8 @@ export class PaseoNative {
         !MODEL.test(providerModel) || !oid(operationId) || binding.agentId !== undefined) {
       throw new Error('PASEO_PROFILE_NOT_APPROVED');
     }
+    const discovery = await this.#discoverProvider(binding,providerModel,'probe-read-only-codex');
+    if (discovery.discovery !== 'ready' || discovery.modelListed !== true) throw new PaseoModelNotConfirmed();
     const workspace=await this.workspace(binding);
     await this.check(binding,'probe-read-only-codex');
     this.checkHost(binding);
@@ -192,6 +208,8 @@ export class PaseoNative {
     const allowed = this.allowedModes.get(providerModel);
     if (!MODEL.test(providerModel) || !allowed?.has(approvalMode) || !oid(operationId) ||
         (thinking !== undefined && !oid(thinking))) throw new Error('PASEO_PROFILE_NOT_APPROVED');
+    const discovery = await this.#discoverProvider(binding,providerModel,'create');
+    if (discovery.discovery !== 'ready' || discovery.modelListed !== true) throw new PaseoModelNotConfirmed();
     const workspace = await this.workspace(binding);
     await this.check(binding,'create');
     this.checkHost(binding);
@@ -304,28 +322,38 @@ export class PaseoNative {
     // A retained agent may still echo its old directory after the daemon
     // workspace record is replaced. Resolve the current workspace first.
     await this.check(binding,'send');
-    await this.workspace(binding);
-    const {handle,snapshot,status}=await this.freshAgent(binding,'send');
-    if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
-        snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
-    if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
-    if (Object.hasOwn(binding,'configuredProfile') && configuredCodexMatch(binding,snapshot) !== 'matches')
-      throw new Error('PASEO_CONFIGURATION_UNVERIFIED');
-    if (snapshot.status === 'closed') throw new Error('PASEO_NATIVE_THREAD_CLOSED');
-    if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
-    // A retained session ID alone does not establish a live, ready thread.
-    // Do not ask the SDK to implicitly resume/restart an unknown or closed agent.
-    if (snapshot.status !== 'idle' || snapshot.activeTurn !== null) throw new Error('PASEO_THREAD_READINESS_UNVERIFIED');
+    if (!oid(binding.agentId)) throw new Error('PASEO_VALIDATION');
+    // The SDK may still report idle while another Send is entering the
+    // daemon. Host persistence must still deduplicate across restarts.
+    const key = binding.serverId + '/' + binding.agentId;
+    if (this.#sending.has(key)) throw new Error('PASEO_SEND_IN_PROGRESS');
+    this.#sending.add(key);
     try {
-      await handle.send(prompt);
-      await this.check(binding,'send');
-      this.checkHost(binding);
-    } catch {
-      // The adapter was entered. Failure or lost attribution is not proof
-      // that nothing started; keep the caller from inferring safe replay.
-      throw new Error('PASEO_SEND_OUTCOME_UNCERTAIN');
+      await this.workspace(binding);
+      const {handle,snapshot,status}=await this.freshAgent(binding,'send');
+      if (!this.allowedModes.get(binding.providerModel)?.has(binding.approvalMode) ||
+          snapshot.currentModeId!==binding.approvalMode) throw new Error('PASEO_MODE_UNVERIFIED');
+      if (status!=='same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+      if (Object.hasOwn(binding,'configuredProfile') && configuredCodexMatch(binding,snapshot) !== 'matches')
+        throw new Error('PASEO_CONFIGURATION_UNVERIFIED');
+      if (snapshot.status === 'closed') throw new Error('PASEO_NATIVE_THREAD_CLOSED');
+      if (snapshot.activeTurn || snapshot.status === 'running') throw new Error('PASEO_TURN_IN_PROGRESS');
+      // A retained session ID alone does not establish a live, ready thread.
+      // Do not ask the SDK to implicitly resume/restart an unknown or closed agent.
+      if (snapshot.status !== 'idle' || snapshot.activeTurn !== null) throw new Error('PASEO_THREAD_READINESS_UNVERIFIED');
+      try {
+        await handle.send(prompt);
+        await this.check(binding,'send');
+        this.checkHost(binding);
+      } catch {
+        // The adapter was entered. Failure or lost attribution is not proof
+        // that nothing started; keep the caller from inferring safe replay.
+        throw new Error('PASEO_SEND_OUTCOME_UNCERTAIN');
+      }
+      return {status:'accepted_by_daemon',nativeThreadVerified:false};
+    } finally {
+      this.#sending.delete(key);
     }
-    return {status:'accepted_by_daemon',nativeThreadVerified:false};
   }
 }
 

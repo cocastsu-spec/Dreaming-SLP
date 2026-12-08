@@ -139,6 +139,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             before = identifier(body["before"]) if body else None
             instance = _bot_view_instance(body) if body else None
             with store.read_snapshot() as db:
+                profile = db.execute("SELECT owner FROM bot_profiles WHERE id=?",(bot_id,)).fetchone()
+                if not profile or profile["owner"] != principal.subject:
+                    raise Rejected("SCOPE_DENIED")
                 history = Bots(store,initialize=False).history(principal,bot_id,panel_summary=True,before=before,
                                                                expected_instance=instance,connection=db)
                 schedules = Automation(store,initialize=False).bot_schedules(
@@ -382,8 +385,15 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 any(type(body[key]) is not int or not 1 <= body[key] <= 2**53-1 for key in ("generation","sequence"))):
             raise Rejected("VALIDATION")
         return Kernel(store).goal_progress(principal,run_id,selection=body)
-    if action in {"Events","OwnerEvents"} and set(body) <= {"after", "limit"}:
-        return store.events(principal, stream, owner_only=action=="OwnerEvents", **body)
+    if action == "Events" and set(body) <= {"after", "limit"}:
+        return store.events(principal, stream, **body)
+    if action == "OwnerEvents":
+        expected = body.get("storeInstance")
+        if (set(body) != {"after","limit","storeInstance"} or
+                not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{32}",expected)):
+            raise Rejected("VALIDATION")
+        return store.events(principal,stream,body["after"],body["limit"],owner_only=True,
+                            expected_instance=expected)
     if action in {"OwnerStopRun","OwnerStopPeer"}:
         operation = action.removeprefix("Owner")
         store._authorize(principal,operation,stream)
@@ -499,7 +509,7 @@ def main():
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = operation
         existing_read = git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
-            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
+            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -521,7 +531,7 @@ def main():
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else
-                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory"} else
+                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None

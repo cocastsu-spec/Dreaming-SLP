@@ -54,8 +54,9 @@ class PluginTests(unittest.TestCase):
         self.plugins.authorize(self.manager, "browser", "browser.read", epoch=2, mutates=True)
         with self.assertRaisesRegex(Rejected, "ROLLBACK_DATA_UNVERIFIED"):
             self.plugins.rollback(self.manager, "browser", epoch=2, proven_digest="a" * 64)
-        self.assertEqual(self.plugins.rollback(self.manager, "browser", epoch=2, proven_digest="a" * 64,
-                                               data_compatible=True)["active"], "a" * 64)
+        with self.assertRaisesRegex(Rejected, "ROLLBACK_DATA_UNVERIFIED"):
+            self.plugins.rollback(self.manager, "browser", epoch=2, proven_digest="a" * 64,data_compatible=True)
+        self.assertEqual(self.plugins.status(self.manager,"browser")["active"],"b"*64)
 
     def test_cycles_and_namespace_collisions(self):
         self.plugins.prepare(self.manager, self.manifest("browser", depends=["runbox"]), "a" * 64)

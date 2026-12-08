@@ -198,3 +198,10 @@ policy file outside source control and exported fixtures. The panel only accepts
 a model name, never a path or account ID. It shows the eligible alias and reason
 per candidate using cached observations and existing holds. A preview never
 refreshes login or quota, reserves an account, or applies a migration.
+
+The E08 portable registry rehearsal rejects a failed migration, verifies a
+clean same-schema rollback, and retains both fixture user records when a
+later rollback with new writes is blocked. The previous artifact cannot be
+reactivated through ordinary promotion to bypass that check. There is no
+legacy boolean override for data compatibility. This is not an installed
+Orca upgrade or verified legacy data migration.
