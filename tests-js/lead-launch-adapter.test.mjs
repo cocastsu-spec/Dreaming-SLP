@@ -258,3 +258,34 @@ test('a vendor ACK arriving after replacement cannot bind or cause a second Lead
   assert.equal(orca.calls.filter(([k])=>k==='agent.launch').length,1);
   assert.equal(orca.calls.filter(([k])=>k==='agents.list').length,0);
 });
+
+test('trusted panel Lead launch consumes only its exact single-use offer and cannot pick an agent',async t=>{
+  const file=await journalFixture(t,'human');
+  const orca=host();
+  let authority={run:'R',hostId:'local',owner:'human',hostSubject:'host',
+    runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan};
+  const routes=new Map();
+  orca.panels={handle:(key,callback)=>routes.set(key,callback)};
+  orca.storage={get:key=>key==='portable.runs.v1' ? ['R'] : null};
+  const context={panel:{surface:'panel',contributionId:'slp-control'}};
+  const call=(name,input)=>routes.get('dreaming.'+name)(input,context);
+  register(orca,file.cfg);
+  const scope={run:'R',storeInstance:file.storeInstance,generation:1,sequence:1};
+  assert.deepEqual(await call('prepareLeadLaunch',scope),result('HOST_UNCONFIGURED'));
+  register(orca,file.cfg,{readLeadAuthority:run=>run==='R' ? authority : null});
+  const prepared=await call('prepareLeadLaunch',scope);
+  assert.equal(prepared.status,'READY');
+  assert.equal(orca.calls.length,0);
+  await assert.rejects(call('launchLead',{...scope,token:prepared.token,agent:'foreign'}),/SCOPE_DENIED/);
+  assert.deepEqual(await call('launchLead',{...scope,token:prepared.token,sequence:2}),result('OFFER_UNAVAILABLE'));
+  authority={...authority,plan:{...plan,launchId:'another-intent'}};
+  assert.deepEqual(await call('launchLead',{...scope,token:prepared.token}),result('UNAVAILABLE'));
+  assert.ok(orca.calls.every(([method])=>method!=='agent.launch'));
+  authority={...authority,plan};
+  const next=await call('prepareLeadLaunch',scope);
+  assert.equal(next.status,'READY');
+  assert.deepEqual(await call('launchLead',{...scope,token:next.token}),result('PANE_BINDING_RECORDED'));
+  assert.deepEqual(await call('launchLead',{...scope,token:next.token}),result('OFFER_UNAVAILABLE'));
+  assert.deepEqual(orca.calls.filter(([method])=>method==='agent.launch'),
+    [['agent.launch',{workspaceId:plan.workspaceId,agent:plan.agent}]]);
+});

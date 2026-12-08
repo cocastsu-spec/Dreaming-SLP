@@ -169,15 +169,16 @@ observed instance. No old submission is retried automatically. An unresolved
 private submission journal from the previous database remains blocked rather
 than being cleared by refresh.
 
-The Command Center can check or focus an already-bound local Lead when a trusted
+The Command Center can explicitly launch or focus a local Lead when a trusted
 in-process host supplies `register(orca, cfg, {readLeadAuthority})`. Its
 authority must include the independently observed `storeInstance` for
 the selected Run. The local controller carries that exact identity into
 each journal/readback transaction; a restored profile cannot inherit
-the old pending launch. The panel
-cannot supply host or pane identity or start an agent. An offer only lasts one
-minute, is used once, and rechecks the same live Run and native binding before
-focus. It confirms only the workspace, not which pane has keyboard focus.
+the old pending launch. The panel cannot supply host, agent, workspace or pane
+identity. An explicit launch click consumes a one-minute, single-use offer tied
+to the same Run sequence and the exact trusted no-prompt plan. A focus offer
+rechecks the live Run and native binding; it confirms only the workspace,
+not which pane has keyboard focus.
 Normal packaged activation has no authenticated authority callback and reports
 that fact. The host/SQLite fixture is not installed Orca evidence.
 

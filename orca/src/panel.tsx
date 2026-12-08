@@ -54,6 +54,7 @@ const activityFilter = atom<ActivityFilter>('all')
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 type LeadFocusOffer = {view: ReturnType<typeof summarizeRun>, token: string}
 const leadFocusOffer = atom<LeadFocusOffer | null>(null)
+const leadLaunchOffer = atom<LeadFocusOffer | null>(null)
 const leadFocusLabels: Record<string,string> = {
   HOST_UNCONFIGURED:'Chưa cấu hình nguồn xác minh cửa sổ Lead của host.',
   HOST_INCOMPATIBLE:'Host chưa cung cấp đủ thao tác kiểm tra và mở cửa sổ Lead.',
@@ -64,6 +65,18 @@ const leadFocusLabels: Record<string,string> = {
   UNAVAILABLE:'Cửa sổ Lead không còn khớp. Không chuyển sang cửa sổ khác.',
   NOT_FOCUSED:'Orca không mở được cửa sổ Lead đã chọn.',
   UNVERIFIED:'Chưa xác nhận được kết quả mở cửa sổ Lead.',
+}
+const leadLaunchLabels: Record<string,string> = {
+  HOST_UNCONFIGURED:'Chưa cấu hình nguồn xác minh khởi chạy Lead trên host.',
+  HOST_INCOMPATIBLE:'Host chưa cấp thao tác khởi chạy Lead.',
+  LEAD_UNVERIFIED:'Chưa xác minh được cấu hình Lead của Run này.',
+  SELECTION_CHANGED:'Run đã đổi. Kiểm tra lại trước khi khởi chạy Lead.',
+  OFFER_UNAVAILABLE:'Lượt xác nhận đã hết hiệu lực. Kiểm tra lại trước khi bấm.',
+  PANE_BINDING_RECORDED:'Đã ghi nhận cửa sổ Lead của Run. Chưa gửi Task.',
+  CLAIMED_NOT_SENT:'Run đã đổi trước khi gửi lệnh. Chưa khởi chạy Lead.',
+  SEND_UNCERTAIN:'Chưa rõ Orca đã nhận lệnh chưa. Không tự gửi lại.',
+  ACK_RECORDED_UNVERIFIED:'Orca đã phản hồi nhưng chưa xác minh được cửa sổ Lead.',
+  UNAVAILABLE:'Không còn xác minh được lượt khởi chạy Lead.',
 }
 const runOverview = atom<ReturnType<typeof summarizeRun> | null>(null)
 const stopRunDraft = atom<ReturnType<typeof summarizeRun> | null>(null)
@@ -707,6 +720,31 @@ function renderQuotaPolicy() {
   </Stack>
 }
 
+function renderLeadLaunch(view: ReturnType<typeof summarizeRun>) {
+  if (view.status !== 'OPEN' || !view.storeInstance) return null
+  const scope = {run:view.runId,generation:view.generation,sequence:view.sequence,storeInstance:view.storeInstance}
+  const active = () => read(runOverview) === view && read(selectedRun) === view.runId
+  const offer = read(leadLaunchOffer)
+  return <Row gap="sm">
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      if (!active()) return
+      set(leadLaunchOffer,null)
+      const reply = await plugin.request('dreaming.prepareLeadLaunch',scope)
+      if (!active()) return
+      if (reply?.status === 'READY' && typeof reply.token === 'string' && /^[a-f0-9-]{36}$/.test(reply.token)) {
+        set(leadLaunchOffer,{view,token:reply.token})
+        set(status,'Đã xác minh cấu hình Lead. Chưa khởi chạy.')
+      } else set(status,leadLaunchLabels[reply?.status] ?? leadLaunchLabels.UNAVAILABLE)
+    })}>Kiểm tra khởi chạy Lead</Button>
+    {offer?.view === view ? <Button disabled={read(busy)} onPress={() => void act(async () => {
+      if (!active() || read(leadLaunchOffer) !== offer) return
+      set(leadLaunchOffer,null)
+      const reply = await plugin.request('dreaming.launchLead',{...scope,token:offer.token})
+      if (active()) set(status,leadLaunchLabels[reply?.status] ?? leadLaunchLabels.UNAVAILABLE)
+    })}>Khởi chạy Lead</Button> : null}
+  </Row>
+}
+
 function renderLeadFocus(view: ReturnType<typeof summarizeRun>) {
   if (view.status !== 'OPEN' || !view.storeInstance) return null
   const scope = {run:view.runId,generation:view.generation,storeInstance:view.storeInstance}
@@ -830,6 +868,7 @@ function renderRunOverview() {
     <Text>Lead: {view.lead} · Supervisor: {view.supervisor}</Text>
     <Text>Phân vai đã ghi nhận. Chưa xác minh phiên provider.</Text>
     {renderSupervisorHistory(view)}
+    {renderLeadLaunch(view)}
     {renderLeadFocus(view)}
     {renderRunboxPreflight(view)}
     <Heading>Đồ thị Task</Heading>

@@ -62,10 +62,10 @@ adapter, not a provider-thread alias or panel registration API. A record is
 bound to an exact Run generation, Lead, local runtime instance, workspace,
 terminal and Orca session. Only the Run owner can resolve the current record;
 retired identities cannot be reused within that runtime, and a restored
-database cannot reactivate an old record. No trusted production source for
-these launch receipts is wired yet, so neither this registry nor the helper
-is exposed as a Jump button. Orca workspace readback after a future focus
-request still cannot establish exact keyboard focus.
+database cannot reactivate an old record. The default packaged worker has no trusted
+production source for these receipts. A configured host can offer a focus
+button only after exact pane binding. Workspace readback does not establish
+which pane has keyboard focus.
 
 The companion `readLeadLaunch` helper accepts only a terminal ID obtained
 from the exact persisted `agent.launch` acknowledgement. It verifies the
@@ -87,9 +87,11 @@ trusted host planner and local journal. It sends only an explicit local
 workspace ID and Orca agent name. It does not send a prompt, run on a timer,
 grant capabilities, or reuse an acknowledgement from another runtime. With
 an existing acknowledged terminal it can corroborate that exact pane after
-restart without calling the launch API again. It is not registered as a panel
-route; the production worker has not been bound to a trusted Orca runtime
-identity or capability grant.
+restart without calling the launch API again. An explicitly configured trusted
+host can expose a two-step panel action: verify the planned Lead for the selected
+Run, then confirm a single-use offer with the same store and sequence. The
+panel never supplies native identities. The normal packaged worker still has
+no trusted runtime authority or launch grant, so it cannot launch by default.
 
 A cached Cockpit alias is bound to one verified account in a local store
 instance. The cache persists a store-specific pseudonym, not the account

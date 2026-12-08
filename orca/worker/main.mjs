@@ -206,26 +206,48 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
       return response.result;
     });
   }
+  function matchingPlan(scope, current) {
+    return current?.plan?.runtimeId === scope.runtimeId &&
+      current.plan.hostId === 'local' && current.plan.run === scope.run ? current.plan : null;
+  }
+  async function currentPlan(scope, currentSelection) {
+    if (!await currentSelection()) return null;
+    const plan = matchingPlan(scope,await sameScope(scope));
+    return plan && await call(scope,'OrcaLeadCheckOwner',plan,false) === true &&
+      await currentSelection() ? plan : null;
+  }
+  async function launchScope(scope, planned, currentSelection) {
+    if (!planned || !await currentSelection()) return {...unavailable};
+    return launchLeadOnce(orca,planned,{
+      resolvePlan:()=>currentPlan(scope,currentSelection),
+      journal:{
+        begin:body=>call(scope,'OrcaLeadBegin',body,true),
+        readAck:body=>call(scope,'OrcaLeadReadAck',body,true),
+        acknowledge:(body,terminalId)=>call(scope,'OrcaLeadAcknowledge',{...body,terminalId},true),
+        register:body=>call(scope,'OrcaLeadRegister',body,true),
+      },
+    });
+  }
   return Object.freeze({
     async launch(run) {
       try {
         const scope=await readScope(run);
-        if (!scope) return {...unavailable};
-        const matchingPlan = current => current?.plan?.runtimeId === scope.runtimeId &&
-          current.plan.hostId === 'local' && current.plan.run === run ? current.plan : null;
-        return await launchLeadOnce(orca,matchingPlan(scope),{
-          resolvePlan:async ()=>{
-            const plan=matchingPlan(await sameScope(scope));
-            return plan && await call(scope,'OrcaLeadCheckOwner',plan,false)===true ? plan : null;
-          },
-          journal:{
-            begin:body=>call(scope,'OrcaLeadBegin',body,true),
-            readAck:body=>call(scope,'OrcaLeadReadAck',body,true),
-            acknowledge:(body,terminalId)=>call(scope,'OrcaLeadAcknowledge',{...body,terminalId},true),
-            register:body=>call(scope,'OrcaLeadRegister',body,true),
-          },
-        });
+        return scope ? await launchScope(scope,matchingPlan(scope,scope),()=>true) : {...unavailable};
       } catch { return {...unavailable}; }
+    },
+    async prepareLaunch(run, currentSelection) {
+      try {
+        if (typeof currentSelection!=='function') return null;
+        const scope=await readScope(run);
+        if (!scope) return null;
+        const current=await currentPlan(scope,currentSelection);
+        if (!current) return null;
+        const planned=Object.freeze({...current});
+        return async () => {
+          try { return await launchScope(scope,planned,currentSelection); }
+          catch { return {...unavailable}; }
+        };
+      } catch { return null; }
     },
     async prepareFocus(run, currentSelection = () => true) {
       try {
@@ -391,6 +413,7 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       return value?.owner === 'human' ? value : null;
     }) : null;
   const focusOffers = new Map();
+  const launchOffers = new Map();
   const focusKey = /^[a-f0-9-]{36}$/;
 
   let queue = Promise.resolve();
@@ -436,6 +459,7 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     const snapshot = await ownerStoreSnapshot(scope.run,{stopPreflight:true},ctx.signal);
     checkContext(ctx);
     return snapshot.storeInstance === scope.storeInstance && snapshot.generation === scope.generation &&
+      (scope.sequence === undefined || snapshot.sequence === scope.sequence) &&
       !snapshot.state.stopped && !snapshot.state.completed;
   }
   async function taskContext(run, signal, expectedInstance = undefined) {
@@ -743,6 +767,42 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
         throw new Error('SCOPE_DENIED');
       return ownerStoreSnapshot(input.run,keys==='run' ? {stopPreflight:true} : {storeInstance:input.storeInstance},ctx.signal);
     }),
+    orca.panels.handle('dreaming.prepareLeadLaunch', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance' ||
+          !Number.isSafeInteger(input.sequence) || input.sequence < 1 || !(await list()).includes(input.run))
+        throw new Error('SCOPE_DENIED');
+      const scope = Object.freeze({...input});
+      launchOffers.delete(scope.run);
+      if (!await currentLeadSelection(scope,ctx)) return {status:'SELECTION_CHANGED'};
+      if (!leadController) return {status:'HOST_UNCONFIGURED'};
+      const readiness = orcaHostReadiness(orca);
+      if (!['workspaceList','agentList','agentLaunch'].every(key=>readiness.methods[key]==='EXPOSED'))
+        return {status:'HOST_INCOMPATIBLE'};
+      let actionContext = ctx;
+      const offer = await leadController.prepareLaunch(scope.run,()=>currentLeadSelection(scope,actionContext));
+      if (!offer) return {status:'LEAD_UNVERIFIED'};
+      if (!await currentLeadSelection(scope,ctx)) return {status:'SELECTION_CHANGED'};
+      if (launchOffers.size >= 32) launchOffers.delete(launchOffers.keys().next().value);
+      const token = randomUUID();
+      launchOffers.set(scope.run,{scope,token,deadline:performance.now()+60000,
+        use: clickContext => { actionContext=clickContext; return offer(); }});
+      return {status:'READY', token};
+    })),
+    orca.panels.handle('dreaming.launchLead', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,sequence,storeInstance,token' ||
+          !Number.isSafeInteger(input.sequence) || input.sequence < 1 || typeof input.token !== 'string' ||
+          !focusKey.test(input.token) || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const offer = launchOffers.get(input.run);
+      if (!offer || offer.token !== input.token ||
+          !['generation','sequence','storeInstance'].every(key=>offer.scope[key]===input[key]))
+        return {status:'OFFER_UNAVAILABLE'};
+      launchOffers.delete(input.run);
+      if (offer.deadline <= performance.now() || !await currentLeadSelection(offer.scope,ctx))
+        return {status:'OFFER_UNAVAILABLE'};
+      return offer.use(ctx);
+    })),
     orca.panels.handle('dreaming.leadFocusStatus', (input,ctx) => serialize(async () => {
       checkContext(ctx);
       if (!validFocusSelection(input) || Object.keys(input).sort().join() !== 'generation,run,storeInstance' ||
