@@ -18,6 +18,30 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertFalse(proof.admitted_host(proof.CI, SimpleNamespace(major=10, product_type=3, build=26100), 0, 0xAA64))
         self.assertFalse(proof.admitted_host(proof.CI, SimpleNamespace(major=10, product_type=1, build=19044), 0, 0xAA64))
 
+    def test_server_guard_requires_native_server_2025_and_disposable_host(self):
+        server = SimpleNamespace(major=10, product_type=3, build=26100)
+        env = {**proof.CI, "RUNNER_ARCH":"X64"}
+        self.assertTrue(proof.admitted_server(env, server, 0, 0x8664))
+        self.assertFalse(proof.admitted_server(env, server, 0x8664, 0xAA64))
+        self.assertFalse(proof.admitted_server(env, SimpleNamespace(major=10, product_type=1, build=26100),
+                                                0, 0x8664))
+        self.assertFalse(proof.admitted_server(env, SimpleNamespace(major=10, product_type=3, build=20348),
+                                                0, 0x8664))
+        for key in env:
+            self.assertFalse(proof.admitted_server({**env,key:"other"}, server, 0, 0x8664), key)
+
+    def test_server_rejects_wrong_architecture_setup_before_launch(self):
+        with TemporaryDirectory() as folder, patch.object(proof.subprocess, "run") as launch:
+            temp = Path(folder).resolve()
+            setup = temp / "orca-install-input" / "orca-windows-setup-arm64.exe"
+            setup.parent.mkdir()
+            setup.write_bytes(b"not an x64 fixture")
+            self.assertEqual(proof.probe(setup, temp, {}, server_x64=True),
+                             ("WINDOWS_SERVER_2025_X64_SETUP_MISMATCH", False))
+            with self.assertRaises(ValueError):
+                proof.probe(setup, temp, {}, server_x64=True, task_form=True)
+            launch.assert_not_called()
+
     def test_task_actions_require_the_owned_desktop_and_live_task_receipt(self):
         with patch.object(proof, "inspect_desktop_panel") as panel, \
                 patch.object(proof, "local_status", return_value=("RUNTIME_REACHABLE", ("fixture", 25))) as status:

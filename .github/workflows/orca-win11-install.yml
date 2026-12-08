@@ -1,4 +1,4 @@
-name: Pinned Windows 11 ARM64 Orca install
+name: Pinned Orca install on Windows 11 ARM64 and Server x64
 on:
   push:
     branches: [dots/cross-platform]
@@ -17,13 +17,13 @@ on:
 permissions:
   contents: read
 jobs:
-  installed-arm64:
+  installed-orca:
     if: github.repository == 'cocastsu-spec/Dreaming-SLP' && !github.event.repository.private
-    runs-on: windows-11-arm
+    runs-on: ${{ matrix.check == 'server-x64' && 'windows-2025' || 'windows-11-arm' }}
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-task]
+        check: [panel, task-form, folder-plugin, folder-task, server-x64]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +32,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          architecture: arm64
+          architecture: ${{ matrix.check == 'server-x64' && 'x64' || 'arm64' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          architecture: arm64
+          architecture: ${{ matrix.check == 'server-x64' && 'x64' || 'arm64' }}
       - name: Test official setup and an isolated live panel
         env:
           FIXTURE_CHECK: ${{ matrix.check }}
@@ -45,8 +45,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $inputDirectory = Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'orca-install-input'
           New-Item -ItemType Directory -Path $inputDirectory | Out-Null
-          $setup = Join-Path $inputDirectory 'orca-windows-setup-arm64.exe'
-          curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $setup 'https://github.com/stablyai/orca/releases/download/v1.4.290/orca-windows-setup-arm64.exe'
+          $asset = if ($env:FIXTURE_CHECK -ceq 'server-x64') { 'orca-windows-setup.exe' } else { 'orca-windows-setup-arm64.exe' }
+          $setup = Join-Path $inputDirectory $asset
+          curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $setup "https://github.com/stablyai/orca/releases/download/v1.4.290/$asset"
           if ($LASTEXITCODE -ne 0) { throw 'Pinned setup download failed.' }
           # The worker checks a canonical stage: a Windows checkout can have CRLF,
           # so run only after verifying the archive and its extracted Git blobs.
@@ -68,8 +69,9 @@ jobs:
             if ($env:FIXTURE_CHECK -ceq 'task-form') { $mode = @('--task-form') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-plugin') { $mode = @('--folder-plugin') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-task') { $mode = @('--folder-task') }
+            elseif ($env:FIXTURE_CHECK -ceq 'server-x64') { $mode = @('--server-x64') }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
-            python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-win11-arm-install-receipt.json')
+            python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-installed-receipt.json')
             $code = $LASTEXITCODE
           } finally {
             Pop-Location
@@ -78,6 +80,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: orca-win11-arm-install-${{ matrix.check }}
-          path: orca-win11-arm-install-receipt.json
+          name: ${{ matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
+          path: orca-installed-receipt.json
           if-no-files-found: ignore
