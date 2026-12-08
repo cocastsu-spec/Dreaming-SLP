@@ -59,7 +59,7 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp,*, configured=False):
+def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False):
     try:
         directory,data = temp/"worker-reference",temp/"worker-reference-data"
         data.mkdir()
@@ -74,8 +74,13 @@ def inspect_windows_worker(cli,env,temp,*, configured=False):
             return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"
         options = ({"configured":True,"configured_python":python,"configured_stage":configured_stage}
                    if configured else {})
+        if task_inbox:
+            if not configured:
+                return "WINDOWS_TASK_PROFILE_NOT_CONFIGURED"
+            options["task_inbox"] = True
         outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
         return {"LOCAL_DEV_WORKER_OBSERVED":"WINDOWS_DEV_WORKER_OBSERVED",
-                "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED"}.get(outcome,outcome)
+                "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED",
+                "LOCAL_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TEST_TASK_INBOX_OBSERVED"}.get(outcome,outcome)
     except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError,StageVerificationError):
         return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"

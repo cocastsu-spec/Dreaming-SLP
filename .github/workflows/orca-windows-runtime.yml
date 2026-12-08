@@ -14,7 +14,7 @@ permissions:
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,8 +74,8 @@ jobs:
               $phase = 'WORKER_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker $payload > (Join-Path $repo 'orca-windows-worker-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'worker probe' }
-              $phase = 'RUN_SNAPSHOT_PROBE'
-              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --run-snapshot $payload > (Join-Path $repo 'orca-windows-run-snapshot-receipt.json')
+              $phase = 'TASK_INBOX_PROBE'
+              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --run-snapshot --task-inbox $payload > (Join-Path $repo 'orca-windows-run-snapshot-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'run snapshot probe' }
             } finally {
               Pop-Location

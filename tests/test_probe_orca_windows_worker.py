@@ -77,3 +77,23 @@ class WindowsOrcaWorkerReferenceTests(unittest.TestCase):
             self.assertEqual(worker.call_args.kwargs,{"reference":observed,"expected_bundles":{},
                                                      "configured":True,"configured_python":python,
                                                      "configured_stage":configured_stage})
+
+
+    def test_windows_task_mode_is_explicitly_scoped_to_configured_probe(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            cli=root/"resources"/"bin"/"orca.exe"
+            observed=("4"*64,"5"*64)
+            with patch.object(probe,"_reference",return_value=observed), \
+                 patch.object(probe,"_stock_reference",return_value={}), \
+                 patch.object(probe,"inspect_worker",return_value="LOCAL_TEST_TASK_INBOX_OBSERVED") as worker:
+                self.assertEqual(probe.inspect_windows_worker(cli,{},root,configured=True,task_inbox=True),
+                                 "WINDOWS_TEST_TASK_INBOX_OBSERVED")
+            self.assertTrue(worker.call_args.kwargs["task_inbox"])
+            with TemporaryDirectory() as second, \
+                 patch.object(probe,"_reference",return_value=observed), \
+                 patch.object(probe,"_stock_reference",return_value={}), \
+                 patch.object(probe,"inspect_worker") as worker:
+                self.assertEqual(probe.inspect_windows_worker(cli,{},Path(second).resolve(),task_inbox=True),
+                                 "WINDOWS_TASK_PROFILE_NOT_CONFIGURED")
+                worker.assert_not_called()

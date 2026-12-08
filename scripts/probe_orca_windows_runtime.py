@@ -130,6 +130,7 @@ def probe(root, *, worker=None):
             "WINDOWS_PORTABLE_RUNTIME_OBSERVED":"WINDOWS_RUNTIME_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_DEV_WORKER_OBSERVED":"WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED",
         }.get(verdict,verdict)
     return verdict
 
@@ -138,22 +139,28 @@ def main():
     parser.add_argument("payload",type=Path)
     parser.add_argument("--worker",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
+    parser.add_argument("--task-inbox",action="store_true")
     args = parser.parse_args()
+    if args.task_inbox and not args.run_snapshot:
+        parser.error("--task-inbox requires --run-snapshot")
     if args.run_snapshot and not args.worker:
         parser.error("--run-snapshot requires --worker")
     if args.worker:
         from .probe_orca_windows_worker import inspect_windows_worker
-        worker = partial(inspect_windows_worker,configured=args.run_snapshot)
+        worker = partial(inspect_windows_worker,configured=args.run_snapshot,task_inbox=args.task_inbox)
     else:
         worker = None
     verdict=probe(args.payload.resolve(),worker=worker)
-    snapshot = verdict in ("WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED")
+    inbox = verdict in ("WINDOWS_TEST_TASK_INBOX_OBSERVED","WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED")
+    snapshot = inbox or verdict.startswith("TASK_") or verdict in (
+        "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED")
     observed = snapshot or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
-                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN","provider":"NOT_RUN",
+                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN",
+                      "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox else "NOT_RUN","provider":"NOT_RUN",
                       "windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
-                            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED"} else 2
+                            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED"} else 2
 
 
 if __name__ == "__main__":
