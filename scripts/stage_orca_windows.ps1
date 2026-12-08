@@ -383,9 +383,34 @@ try {
     Push-Location -LiteralPath $candidateSource
     try {
         $phase = 'pythonSuite'
-        $unit = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_python_suite')
+        $suiteReceipt = Join-Path $temporary 'python-suite.json'
+        $unit = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_python_suite',
+                                        '--output', $suiteReceipt)
         $receipt.pythonExitCode = $unit.Code
-        $pythonResult = $unit.Text | ConvertFrom-Json
+        $receipt.pythonSuiteResult = 'NO_RECEIPT'
+        if (-not (Test-Path -LiteralPath $suiteReceipt -PathType Leaf)) { throw 'No Python suite receipt.' }
+        $entry = Get-Item -LiteralPath $suiteReceipt
+        if ($entry.Length -gt 4096 -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw 'Invalid Python suite receipt.'
+        }
+        $receipt.pythonSuiteResult = 'INVALID_RECEIPT'
+        $pythonResult = Get-Content -LiteralPath $suiteReceipt -Raw | ConvertFrom-Json
+        if ($pythonResult.status -cnotin @('PASS','FAIL','RUNNING','ABORTED')) {
+            throw 'Unrecognized Python suite result.'
+        }
+        $receipt.pythonSuiteResult = $pythonResult.status
+        if ($pythonResult.status -cin @('RUNNING','ABORTED')) {
+            if ($pythonResult.lastStarted -cmatch '^test_[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+\.test_[a-zA-Z0-9_]+$' -and
+                $pythonResult.lastStarted.Length -le 160) {
+                $receipt.pythonLastStarted = $pythonResult.lastStarted
+            }
+            if ($pythonResult.status -ceq 'ABORTED' -and
+                $pythonResult.reason -cin @('OS_ERROR','VALUE_ERROR','TYPE_ERROR','RUNTIME_ERROR','IMPORT_ERROR',
+                                            'SYSTEM_ERROR','INTERRUPTED','OTHER')) {
+                $receipt.pythonAbortReason = $pythonResult.reason
+            }
+            throw 'Python suite aborted before a final receipt.'
+        }
         $receipt.pythonTests = $pythonResult.tests
         $receipt.pythonTestsSkipped = $pythonResult.skipped
         if ($unit.Code -ne 0 -or $pythonResult.status -cne 'PASS' -or
