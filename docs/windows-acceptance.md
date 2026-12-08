@@ -288,9 +288,10 @@ fixture checks readiness fencing only, not the native workspace switch.
 ### Codex skill discovery preflight
 
 With the trusted, pinned Codex CLI, run
-`python -m scripts.probe_codex_skill_catalog "<absolute path to codex.exe>"`
+`python -m scripts.probe_codex_skill_catalog "<absolute executable>" --expected-version "<version>" --expected-sha "<SHA-256>"`
 from the candidate source root (the Linux command takes the absolute Linux
-executable path). The probe needs no signed-in account. It stages two reviewed
+executable path). Use independently verified executable bytes and version. The
+probe requires an empty profile and does not sign in or refresh. It stages two reviewed
 versions of a synthetic document skill in separate disposable repository roots
 and checks exact path, enabled repo scope, and package digest against the
 readback from the pinned App Server. The same name in the neighboring root is

@@ -4,14 +4,16 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
-from dreaming_slp.native_probe import _AGENT, ProbeError, Rpc
+from dreaming_slp.native_probe import (
+    _AGENT, _VERSION, _binary_still_selected, _pinned_binary, ProbeError, Rpc,
+)
 from dreaming_slp.skills import SkillRegistry, package_digest
 from dreaming_slp.store import Principal, Rejected, Store
 
-_PIN = "0.172.0-alpha.2"
 _SKILL = "dslp-document-fixture"
 _SCOPE = "catalog-fixture"
 _RESOURCES = ("docs/SKILL.md", "docs/sample.txt")
@@ -88,44 +90,60 @@ def _discover(rpc, fixture):
     return digest
 
 
-def _observe(rpc, isolated_home, fixtures):
+def _observe(rpc, isolated_home, fixtures, expected_version):
     greeting = rpc.request("initialize", {"clientInfo": {"name": "dreaming_slp_probe", "version": "0.1.0"}})
     result = greeting.get("result")
     agent = result.get("userAgent") if isinstance(result, dict) else None
     match = _AGENT.match(agent) if isinstance(agent, str) and len(agent) <= 1024 else None
-    if not match or match[1] != _PIN:
+    if not match or match[1] != expected_version:
         raise ProbeError("version_unconfirmed")
     if result.get("codexHome") != str(isolated_home):
         raise ProbeError("profile_unconfirmed")
     rpc.notify("initialized")
+    account = rpc.request("account/read", {"refreshToken":False}).get("result")
+    if (not isinstance(account,dict) or "account" not in account or account["account"] is not None
+            or account.get("userId") is not None or account.get("requiresOpenaiAuth") is not True):
+        raise ProbeError("account_unconfirmed")
     seen = [_discover(rpc, fixture) for fixture in fixtures]
     if len(seen) != 2 or seen[0] == seen[1]:
         raise ProbeError("neighbor_control_unconfirmed")
 
 
-def probe(executable):
+def probe(executable, *, expected_version, expected_sha):
+    if (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)
+            or not isinstance(expected_sha,str) or not re.fullmatch(r"[a-f0-9]{64}",expected_sha)):
+        raise ProbeError("invalid_pin")
     executable = Path(executable)
     if not executable.is_absolute() or not executable.is_file():
-        raise ValueError("Pass the absolute path of a trusted Codex executable.")
+        raise ProbeError("executable_unavailable")
+    pin, signature = _pinned_binary(executable,expected_sha)
+    if pin != "matched":
+        raise ProbeError("executable_" + pin)
     with tempfile.TemporaryDirectory(prefix="dreaming-slp-skill-catalog-") as temporary:
         root = Path(temporary).resolve()
         for name in ("home", "codex", "runtime", "tmp"):
             (root / name).mkdir(mode=0o700)
         registry = SkillRegistry(Store(root / "fixture.sqlite"))
         fixtures = [_prepare(registry, root, label, i) for i, label in enumerate(("primary", "neighbor"))]
-        config = "".join(f"[projects.{json.dumps(str(fixture[0]), ensure_ascii=False)}]\n"
-                         "trust_level = 'trusted'\n" for fixture in fixtures)
+        config = 'cli_auth_credentials_store = "file"\n' + "".join(
+            f"[projects.{json.dumps(str(fixture[0]), ensure_ascii=False)}]\n"
+            "trust_level = 'trusted'\n" for fixture in fixtures)
         isolated_home = root / "codex"
         (isolated_home / "config.toml").write_text(config, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "WINDIR", "SYSTEMROOT", "LANG"}}
         env.update(HOME=str(root / "home"), USERPROFILE=str(root / "home"), CODEX_HOME=str(isolated_home),
-                   XDG_RUNTIME_DIR=str(root / "runtime"), TMPDIR=str(root / "tmp"),
-                   TMP=str(root / "tmp"), TEMP=str(root / "tmp"))
+                   XDG_CONFIG_HOME=str(root / "home"), XDG_DATA_HOME=str(root / "home"),
+                   XDG_CACHE_HOME=str(root / "tmp"), XDG_RUNTIME_DIR=str(root / "runtime"), TMPDIR=str(root / "tmp"),
+                   TMP=str(root / "tmp"), TEMP=str(root / "tmp"), OPENAI_BASE_URL="http://127.0.0.1:0/v1")
+        if not _binary_still_selected(executable,signature):
+            raise ProbeError("executable_unverifiable")
         with subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
                               cwd=fixtures[0][0], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             try:
-                _observe(Rpc(process, 5), isolated_home, fixtures)
+                _observe(Rpc(process, 5), isolated_home, fixtures, expected_version)
+                if not _binary_still_selected(executable,signature):
+                    raise ProbeError("executable_unverifiable")
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -139,16 +157,19 @@ def probe(executable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codex", help="Absolute path of the trusted, pinned Codex executable")
+    parser.add_argument("--expected-version",required=True)
+    parser.add_argument("--expected-sha",required=True)
     args = parser.parse_args()
     try:
-        probe(args.codex)
+        probe(args.codex,expected_version=args.expected_version,expected_sha=args.expected_sha)
         status = "verified"
     except ProbeError as err:
         status = str(err)
     except (OSError, subprocess.SubprocessError, Rejected, ValueError):
         status = "unavailable"
-    print(json.dumps({"classification": "NATIVE_DISCOVERY_ONLY", "expectedVersion": _PIN,
-                      "discovery": status, "threadStart": "NOT_RUN", "nativeTurn": "NOT_RUN",
+    print(json.dumps({"classification": "NATIVE_DISCOVERY_ONLY",
+                      "expectedVersion": args.expected_version if re.fullmatch(_VERSION,args.expected_version) else None,
+                      "discovery": status, "providerAuth": "NOT_TESTED", "threadStart": "NOT_RUN", "nativeTurn": "NOT_RUN",
                       "installedAcceptance": "NOT_RUN"}, sort_keys=True))
     return int(status != "verified")
 
