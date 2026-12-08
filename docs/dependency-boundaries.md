@@ -75,6 +75,17 @@ a replacement after a lost acknowledgement, or accept path-shaped legacy
 workspace IDs. An authenticated, stable Orca runtime identity and the
 durable launch acknowledgement are still prerequisites for production wiring.
 
+The trusted host can independently map a registered Runbox checkout into
+Orca with `resolveLocalLeadWorkspace`. It requires canonical existing local
+repository and worktree paths; only complete Orca project/workspace inventories
+and exact unambiguous paths and IDs match. This returns opaque IDs only and
+does not register, open or launch anything. The caller must independently
+verify the Runbox registration, current Run selection and Orca runtime, and
+recheck them before using the mapping. An injected host can supply
+`runbox: {repo, worktree}` in its Lead authority so each control read checks
+this mapping against its trusted plan. Removing or changing either path
+invalidates a prepared control. The default plugin supplies no authority.
+
 The in-process launch journal reserves one send decision before I/O. If the
 process dies before a terminal ID is committed, reopening the journal reports
 an unknown send; it does not issue a second permission to send or scan for

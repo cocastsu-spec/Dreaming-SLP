@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { focusLeadPane } from './lead-focus.mjs';
 import { launchLeadOnce } from './lead-launch-adapter.mjs';
+import { resolveLocalLeadWorkspace } from './lead-workspace.mjs';
 import { validTaskText } from '../src/task-draft.mjs';
 
 const ID = /^[a-z0-9_-]{1,80}$/i;
@@ -186,12 +187,20 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
     const got = await readAuthority(run);
     if (got?.run !== run || got.hostId !== 'local' || !validId(got.owner) ||
         !validId(got.hostSubject) || !validRuntime(got.runtimeId) || !validStoreInstance(got.storeInstance)) return null;
+    const plan = got.plan && {...got.plan};
+    let repo = null, worktree = null;
+    if (Object.hasOwn(got,'runbox')) {
+      // This comes only from the host's existing Runbox registration.
+      ({repo,worktree} = got.runbox ?? {});
+      const observed = await resolveLocalLeadWorkspace(orca,{repo,worktree});
+      if (!observed || observed.projectId!==plan?.projectId || observed.workspaceId!==plan?.workspaceId) return null;
+    }
     return {run,owner:got.owner,hostSubject:got.hostSubject,runtimeId:got.runtimeId,
-      storeInstance:got.storeInstance,plan:got.plan};
+      storeInstance:got.storeInstance,plan,repo,worktree};
   }
   async function sameScope(scope) {
     const current = await readScope(scope.run);
-    return current && ['owner','hostSubject','runtimeId','storeInstance'].every(key=>current[key]===scope[key]) ? current : null;
+    return current && ['owner','hostSubject','runtimeId','storeInstance','repo','worktree'].every(key=>current[key]===scope[key]) ? current : null;
   }
   function call(scope,operation,body,record) {
     const stream='run/'+scope.run;

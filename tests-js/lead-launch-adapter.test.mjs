@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -310,4 +310,36 @@ test('losing the current launch plan during final ACK read cannot register the p
   assert.equal(file.resolve(),null);
   assert.equal(readAck(plan).terminalId,agent.terminalId);
   assert.ok(orca.calls.every(([op])=>op!=='agent.launch'));
+});
+
+
+test('trusted Runbox paths must match the same Orca IDs before launch',async t=>{
+  const file=await journalFixture(t);
+  const root=await realpath(file.cfg.data);
+  const repo=join(root,'repo');
+  const worktree=join(root,'Run được chọn');
+  const neighbor=join(root,'Run lân cận');
+  await Promise.all([repo,worktree,neighbor].map(path=>mkdir(path)));
+  let path=worktree;
+  const orca=host({workspaces:()=>[{...workspace,path}]});
+  const call=orca.host.call;
+  orca.host.call=(method,args)=>method==='project.list'
+    ? {projects:[{id:plan.projectId,hostId:'local',path:repo,kind:'git'}],truncated:false}
+    : call(method,args);
+  let auth={owner:'owner',hostSubject:'host',hostId:'local',run:'R',runtimeId:plan.runtimeId,
+    storeInstance:file.storeInstance,plan,runbox:{repo,worktree}};
+  const controller=createLocalLeadController(orca,file.cfg,()=>auth);
+  const first=await controller.prepareLaunch('R',()=>true);
+  assert.equal(typeof first,'function');
+  path=neighbor;
+  assert.deepEqual(await first(),result('UNAVAILABLE'));
+  path=worktree;
+  const second=await controller.prepareLaunch('R',()=>true);
+  assert.equal(typeof second,'function');
+  delete auth.runbox;
+  assert.deepEqual(await second(),result('UNAVAILABLE'));
+  assert.ok(orca.calls.every(([op])=>op!=='agent.launch'));
+  auth={...auth,runbox:{repo,worktree}};
+  assert.deepEqual(await controller.launch('R'),result('PANE_BINDING_RECORDED'));
+  assert.equal(orca.calls.filter(([op])=>op==='agent.launch').length,1);
 });
