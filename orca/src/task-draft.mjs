@@ -46,19 +46,33 @@ function pathValues(draft) {
   return [draft.path, ...draft.extraPaths.map(row => row.value)];
 }
 
+// Count the same Unicode code points as the Kernel and reject lone UTF-16 surrogates.
+function taskTextWithin(value, max) {
+  return typeof value === 'string' && !/[\ud800-\udfff]/u.test(value) && Array.from(value).length <= max;
+}
+
+function hasTaskText(value) {
+  // JavaScript trim misses these whitespace characters recognized by Python strip.
+  return /[^\s\x1c-\x1f\x85]/u.test(value);
+}
+
+export function validTaskText(value, max) {
+  return taskTextWithin(value,max) && hasTaskText(value);
+}
+
 export function draftReady(draft) {
   const fields = [draft.goal,draft.scope,draft.output];
   const paths = pathValues(draft);
   const criteria = criteriaValues(draft);
-  if (!fields.every(value=>value.trim() && value.length<=4096) ||
-      !criteria.every(value=>value.trim() && Array.from(value).length<=512) ||
+  if (!fields.every(value=>validTaskText(value,4096)) ||
+      !criteria.every(value=>validTaskText(value,512)) ||
       new Set(criteria).size!==criteria.length ||
-      !paths.every(path=>path.length<=1024 && !/[\x00-\x1f]/.test(path))) return false;
+      !paths.every(path=>taskTextWithin(path,1024) && !/[\x00-\x1f]/.test(path))) return false;
   // Leave room for the Run ID, request key, and bridge envelope so a draft
   // that cannot be transported is never frozen for an identical retry.
   let bytes = 0;
   for (const char of JSON.stringify({goal:draft.goal,scope:draft.scope,output:draft.output,
-    criteria,paths:paths.filter(path => path.trim())})) {
+    criteria,paths:paths.filter(hasTaskText)})) {
     const code = char.codePointAt(0);
     bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
     if (bytes > 60 * 1024) return false;
@@ -71,7 +85,7 @@ export function freezeDraft(drafts, run, requestId, targetRun = run) {
   if (draft.pending) return drafts;
   if (!draftReady(draft) || !/^[a-f0-9-]{36}$/.test(requestId)) throw new Error('INVALID_DRAFT');
   const pending=Object.freeze({run:targetRun,requestId,goal:draft.goal,scope:draft.scope,output:draft.output,
-    criteria:Object.freeze(criteriaValues(draft)),paths:Object.freeze(pathValues(draft).filter(path => path.trim()))});
+    criteria:Object.freeze(criteriaValues(draft)),paths:Object.freeze(pathValues(draft).filter(hasTaskText))});
   return new Map(drafts).set(run,{...draft,pending});
 }
 

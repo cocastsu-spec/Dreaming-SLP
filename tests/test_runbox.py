@@ -421,6 +421,34 @@ with socket.socket() as listener:
         expect("unverified","reconciliation_required")
         self.assertTrue(work.is_dir())
 
+    def test_retention_does_not_report_clean_if_head_moves_during_status(self):
+        work = self.box.allocate("head-race",self.commit)
+        other = self.box.allocate("unchanged",self.commit)
+        self.assertEqual(self.box.retention("head-race")["status"],"present")
+        original = runbox._change_fields
+
+        def advance_head(path, *args):
+            result = original(path,*args)
+            if path == work and args[0] == "status":
+                subprocess.check_call(["git","-C",str(work),"-c","user.name=fixture",
+                    "-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","new head"])
+            return result
+
+        with patch("dreaming_slp.runbox._change_fields",side_effect=advance_head):
+            report = self.box.retention("head-race")
+        self.assertEqual(report,{"status":"retained","reason":"worktree_head_changed"})
+        self.assertEqual(self.box.retention("unchanged")["status"],"present")
+        self.assertTrue(work.is_dir() and other.is_dir())
+        self.assertFalse((work.parent/"release.pending").exists())
+
+    def test_retention_discards_result_when_checkout_identity_changes_during_read(self):
+        work, neighbor = (self.box.allocate(key,self.commit) for key in ("left","right"))
+        roots = self.box._worktree_roots(work)
+        with patch.object(self.box,"_worktree_roots",side_effect=[roots,(neighbor,roots[1])]):
+            self.assertEqual(self.box.retention("left"),
+                             {"status":"unverified","reason":"reconciliation_required"})
+        self.assertEqual(self.box.retention("right")["status"],"present")
+
     def test_tier_fails_closed_and_clean_release_retains_data(self):
         with self.assertRaisesRegex(RunboxError, "UNSUPPORTED"):
             self.box.allocate("unsupported", self.commit, tier="sandbox")

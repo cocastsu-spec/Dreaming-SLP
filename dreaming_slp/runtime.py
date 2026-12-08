@@ -51,7 +51,7 @@ class LocalRuntime:
     async def supervisor_overview(self, principal, run, options):
         """Read the assigned Supervisor's view; query a configured adapter only for an exact Task."""
         if (self._supervisor_native_host is None or not isinstance(options,dict) or
-                set(options) != {"taskId"}):
+                set(options) - {"storeInstance"} != {"taskId"}):
             return self.kernel.supervisor_overview(principal,run,options)
         host_actor, observers = self._supervisor_native_host
         async def observe(target):
@@ -60,7 +60,8 @@ class LocalRuntime:
                 return None
             return await asyncio.wait_for(callback(target),timeout=8)
         return await self.native_registry.supervisor_activity_async(
-            principal,host_actor,run,options["taskId"],observe)
+            principal,host_actor,run,options["taskId"],observe,
+            store_scope={key:options[key] for key in options if key != "taskId"})
 
     def tick(self, actor, trigger_id, *, now, limit=20, expected_target=None):
         """Collect and drain a bounded number of local occurrences, without provider inference."""

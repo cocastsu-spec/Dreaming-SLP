@@ -601,7 +601,7 @@ As a File Changes negative control on a disposable worktree only, hide a changed
 
 For M07-T02, enqueue one harmless local fixture tool call and hold it before claim. In the Task view read the selected Peer’s stored MCP permissions, choose **Thu hồi quyền** for the exact server/tool, and confirm the affected Peer and Run. Verify the stored revision increases once, the same-named tool on another server is unchanged, and the queued call never reaches the fixture. A previously dispatched call needs independent cancellation or reconciliation; do not count revocation as cancellation. The portable stdio fixture proves denial before claim, not native Orca input or outbound transport.
 
-An unresolved Task submission can be unlocked for editing by abandoning its exact pending request. Verify the abandoned request cannot arrive later from a stale worker and the edited submission receives a new ID. If the Lead already received the request, cancellation is rejected and the UI reads the submitted state instead. This is not a withdrawal of an already submitted Task.
+An unresolved Task submission can be unlocked for editing by abandoning its exact pending request. Exercise cancellation both before and after the worker reserves the request. Verify the abandoned request cannot arrive later from a stale worker and the edited submission receives a new ID. A different reserved request must not be removed. If the Lead already received the request, cancellation is rejected and the UI reads the submitted state instead. This is not a withdrawal of an already submitted Task.
 
 ### Separate Orca API availability from execution
 
@@ -638,15 +638,27 @@ prerequisite from a different Run, and an edit after assignment. Each rejected
 operation must leave the graph and dispatch queue unchanged. This command
 does not allow a Human panel to act as Lead.
 
+### Store-bound Lead approval
+
+When the assigned Lead reads the inbox for a verified Run selection, pass the
+same `storeInstance` on list pages and details. Copy it into the
+`ApproveTaskRequest` payload alongside `requestId` and `taskId`, and use
+the generation and sequence from the matching read. A restored database can
+preserve IDs and sequence numbers; the previous store's approval must fail
+with `STORE_INSTANCE_CHANGED`, even on retry. Read the new selection and
+review the current request before approving again.
+
 ### Supervisor Task overview pages
 
 The trusted assigned Supervisor can request up to 80 Task summaries per
 page (40 by default). Pass the exact `nextCursor` back to
 `SupervisorOverview`; do not build one from the newest selected Run.
 After a change, restore, or switch to another Run, discard stale pages
-and read the first page again. Exact single-Task diagnostics still take
-`taskId` only; the list does not read native provider transcripts or infer
-connectivity.
+and read the first page again. If the host already holds a verified store
+selection, include that `storeInstance` on every page and exact `taskId`
+read. A replaced store returns `STORE_INSTANCE_CHANGED` before the host
+reads provider activity, or discards the result if replacement occurs
+during the read. The list does not read native transcripts or infer connectivity.
 
 ### Separate Paseo recovery activity from SLP-owned dispatch
 

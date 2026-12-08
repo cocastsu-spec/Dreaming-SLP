@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { focusLeadPane } from './lead-focus.mjs';
 import { launchLeadOnce } from './lead-launch-adapter.mjs';
+import { validTaskText } from '../src/task-draft.mjs';
 
 const ID = /^[a-z0-9_-]{1,80}$/i;
 const SERVER_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?$/;
@@ -445,12 +446,11 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
     if (!input || Object.keys(input).sort().join() !== 'criteria,goal,output,paths,requestId,run,scope' ||
         typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
         typeof input.run !== 'string' || !ID.test(input.run)) throw new Error('SCOPE_DENIED');
-    const text = (value, max) => typeof value === 'string' && value.trim() && Array.from(value).length <= max;
-    if (![input.goal,input.scope,input.output].every(value => text(value,4096)) ||
+    if (![input.goal,input.scope,input.output].every(value => validTaskText(value,4096)) ||
         !Array.isArray(input.criteria) || input.criteria.length < 1 || input.criteria.length > 100 ||
-        !input.criteria.every(value=>text(value,512)) || new Set(input.criteria).size!==input.criteria.length ||
+        !input.criteria.every(value=>validTaskText(value,512)) || new Set(input.criteria).size!==input.criteria.length ||
         !Array.isArray(input.paths) || input.paths.length > 16 ||
-        !input.paths.every(path => text(path,1024) && !/[\x00-\x1f]/.test(path))) throw new Error('INVALID_DRAFT');
+        !input.paths.every(path => validTaskText(path,1024) && !/[\x00-\x1f]/.test(path))) throw new Error('INVALID_DRAFT');
     const task = {requestId:input.requestId,goal:input.goal,scope:input.scope,output:input.output,
       criteria:[...input.criteria],paths:[...input.paths]};
     if (Buffer.byteLength(JSON.stringify(task)) > 61 * 1024) throw new Error('TOO_LARGE');
@@ -1005,18 +1005,9 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
           typeof input.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.requestId) ||
           !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const current = await taskContext(input.run,ctx.signal,input.storeInstance);
-      const local = await taskIntent(input.run,current.storeInstance);
+      await taskIntent(input.run,current.storeInstance);
       const request = {storeInstance:current.storeInstance,requestId:input.requestId};
-      let receipt;
-      try { receipt = await bridge(cfg,input.run,'CancelTaskSubmission',request,ctx.signal); }
-      catch (err) {
-        if (err?.message !== 'TASK_SUBMISSION_UNAVAILABLE' || local?.requestId !== input.requestId) throw err;
-        // An older private-journal draft can only be discarded through the
-        // same registered reservation fence. This path never sends a Task.
-        const {run,...payload} = local;
-        await bridge(cfg,run,'ReserveTaskSubmission',{storeInstance:request.storeInstance,payload},ctx.signal);
-        receipt = await bridge(cfg,run,'CancelTaskSubmission',request,ctx.signal);
-      }
+      const receipt = await bridge(cfg,input.run,'CancelTaskSubmission',request,ctx.signal);
       if (receipt?.status !== 'CANCELLED' || receipt.requestId !== input.requestId)
         throw new Error('UNVERIFIED_TASK_CANCELLATION');
       if ((await taskIntent(input.run,current.storeInstance))?.requestId === input.requestId)

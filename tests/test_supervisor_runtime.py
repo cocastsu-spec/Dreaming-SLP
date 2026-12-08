@@ -108,3 +108,34 @@ class SupervisorRuntimeTests(unittest.IsolatedAsyncioTestCase):
         view = await self.runtime.supervisor_overview(self.actor,"A",{"taskId":"T"})
         self.assertEqual((view["generation"],view["stopStatus"]),(2,"STOPPING"))
         self.assertEqual(view["nativeActivity"],{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
+
+    async def test_store_bound_view_rejects_replacement_before_and_after_provider_read(self):
+        with self.runtime.store.read_snapshot() as db:
+            instance=self.runtime.store.instance(db)
+        options={"taskId":"T","storeInstance":instance}
+        calls=[]
+        async def observe(target):
+            calls.append(target)
+            return NativeActivity(target,"running","reported_active")
+        self.observers[("local","paseo")]=observe
+        page=await self.runtime.supervisor_overview(self.actor,"A",{"storeInstance":instance})
+        self.assertEqual(page["storeInstance"],instance)
+        self.assertFalse(calls)
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            await self.runtime.supervisor_overview(self.actor,"A",{**options,"storeInstance":"0"*32})
+        with self.assertRaisesRegex(Rejected,"^VALIDATION$"):
+            await self.runtime.supervisor_overview(self.actor,"A",{**options,"storeInstance":None})
+        self.assertFalse(calls)
+        view=await self.runtime.supervisor_overview(self.actor,"A",options)
+        self.assertEqual((view["storeInstance"],view["nativeActivity"]["status"]),(instance,"running"))
+        self.assertEqual(calls,[self.targets["A"]])
+
+        async def restore(target):
+            calls.append(target)
+            self.runtime.store.rotate_restored_instance(
+                Principal("restorer",frozenset({"checkpoint.restore@system"})))
+            return NativeActivity(target,"idle","reported_none")
+        self.observers[("local","paseo")]=restore
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            await self.runtime.supervisor_overview(self.actor,"A",options)
+        self.assertEqual(calls,[self.targets["A"],self.targets["A"]])

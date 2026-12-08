@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from dreaming_slp.store import Store
+
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
@@ -156,6 +158,9 @@ class BridgeTests(unittest.TestCase):
             overview = self.request("SupervisorOverview",{})
             self.assertEqual((overview["result"]["sequence"],overview["result"]["tasks"]),(1,[]))
             self.assertEqual(overview["result"]["providerTranscript"],"NOT_CONNECTED")
+            instance=Store.instance(db)
+            self.assertEqual(self.request("SupervisorOverview",{"storeInstance":instance})["result"]["storeInstance"],instance)
+            self.assertEqual(self.request("SupervisorOverview",{"storeInstance":"0"*32})["error"],"STORE_INSTANCE_CHANGED")
             self.assertEqual(self.request("LeadRequests",{})["error"],"SCOPE_DENIED")
             db.rollback()
         db.close()

@@ -134,11 +134,11 @@ class NativeRegistry:
                 raise Rejected("NATIVE_THREAD_AMBIGUOUS")
             return target
 
-    def _supervisor_pin(self, principal, host_actor, run, task):
+    def _supervisor_pin(self, principal, host_actor, run, task, store_scope):
         from .kernel import Kernel
 
         with self.store.read_snapshot() as db:
-            overview = Kernel(self.store).supervisor_overview(principal, run, {"taskId":task},connection=db)
+            overview = Kernel(self.store).supervisor_overview(principal, run, {**store_scope,"taskId":task},connection=db)
             # A role can be replaced and reappointed while I/O is pending.
             # The Run sequence also fences that round trip, even with the same target.
             instance = (self.store.instance(db),overview["sequence"])
@@ -162,28 +162,30 @@ class NativeRegistry:
                     "source":"TRUSTED_HOST_OBSERVATION", "stopProof":"NOT_TESTED"}
         return {**overview, "nativeActivity":activity}
 
-    def supervisor_activity(self, principal, host_actor, run, task, observe):
+    def supervisor_activity(self, principal, host_actor, run, task, observe, *, store_scope=None):
         """Read live activity for one current assignment through a trusted host callback."""
-        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task)
+        scope = dict(store_scope or {})
+        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task, scope)
         if target is None:
             return self._supervisor_result(overview,(instance,None),(instance,None),None)
         try:
             observed = observe(target)
         except Exception:
             observed = None
-        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task)
+        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task, scope)
         return self._supervisor_result(latest,(instance,target),(current_instance,current),observed)
 
-    async def supervisor_activity_async(self, principal, host_actor, run, task, observe):
+    async def supervisor_activity_async(self, principal, host_actor, run, task, observe, *, store_scope=None):
         """Await trusted provider I/O outside SQLite, then recheck a coherent snapshot."""
-        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task)
+        scope = dict(store_scope or {})
+        overview, instance, target = self._supervisor_pin(principal, host_actor, run, task, scope)
         if target is None:
             return self._supervisor_result(overview,(instance,None),(instance,None),None)
         try:
             observed = await observe(target)
         except Exception:
             observed = None
-        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task)
+        latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task, scope)
         return self._supervisor_result(latest,(instance,target),(current_instance,current),observed)
 
     def revision_target(self, actor, db, *, run, task_id, task, generation):

@@ -110,3 +110,46 @@ class LeadInboxTest(unittest.TestCase):
                 self.inbox(self.lead,invalid)
         with self.assertRaisesRegex(Rejected,"^STALE_INBOX$"):
             self.inbox(self.lead,{"cursor":{**cursor,"after":"missing"}})
+
+    def test_bound_inbox_pages_refuse_a_replaced_store_before_returning_contents(self):
+        before=self.store.snapshot(self.human,"run/R",include_instance=True)
+        old=before["storeInstance"]
+        body={"limit":1,"storeInstance":old}
+        first=self.inbox(self.lead,body)
+        self.assertEqual(first["storeInstance"],old)
+        self.assertNotIn("storeInstance",self.inbox(self.lead,{}))
+        self.assertEqual(self.inbox(self.lead,{"storeInstance":old,"cursor":first["nextCursor"]})["requests"],
+                         [{"requestId":"B","goalPreview":"second"}])
+        self.store.rotate_restored_instance(Principal("restorer",frozenset({"checkpoint.restore@system"})))
+        after=self.store.snapshot(self.human,"run/R",include_instance=True)
+        self.assertEqual((after["sequence"],after["generation"]),(before["sequence"],before["generation"]))
+        for selection in (body,{"storeInstance":old,"cursor":first["nextCursor"]}):
+            with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+                self.inbox(self.lead,selection)
+        with self.assertRaisesRegex(Rejected,"^STALE_INBOX$"):
+            self.inbox(self.lead,{"storeInstance":after["storeInstance"],"cursor":first["nextCursor"]})
+        self.assertEqual(self.inbox(self.lead,{**body,"storeInstance":after["storeInstance"]})["requests"],
+                         first["requests"])
+
+    def test_bound_approval_rejects_old_store_before_transition_or_receipt_replay(self):
+        restorer=Principal("restorer",frozenset({"checkpoint.restore@system"}))
+        old=self.store.snapshot(self.human,"run/R",include_instance=True)
+        body={"key":"receipt","version":old["sequence"],"generation":old["generation"],
+              "payload":{"requestId":"A","taskId":"TA","storeInstance":old["storeInstance"]}}
+        def approve(body):
+            return dispatch(self.store,self.lead,{"schemaVersion":1,"stream":"run/R",
+                "operation":"ApproveTaskRequest","body":body})
+        self.store.rotate_restored_instance(restorer)
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            approve(body)
+        current=self.store.snapshot(self.human,"run/R",include_instance=True)
+        self.assertEqual(current["sequence"],old["sequence"])
+        self.assertEqual(current["state"]["tasks"],{})
+        fresh={**body,"payload":{**body["payload"],"storeInstance":current["storeInstance"]}}
+        result=approve(fresh)
+        self.assertEqual(result["data"]["status"],"READY")
+        self.assertEqual(approve(fresh),result)
+        self.store.rotate_restored_instance(restorer)
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            approve(fresh)
+        self.assertEqual(list(self.store.snapshot(self.human,"run/R")["state"]["tasks"]),["TA"])

@@ -522,3 +522,20 @@ test('goal status drops replies after selection moves and rejects a new store or
   assert.equal(await loadGoalStatus({active:()=>active,observe:async()=>assert.fail('stale view should not read'),
     confirm:async()=>assert.fail('stale view should not read')}),null);
 });
+
+test('Task draft counts Unicode code points and never freezes invalid text', async () => {
+  const {draftFor,draftReady,editDraft,freezeDraft} = await import('../orca/src/task-draft.mjs');
+  const goal = '🧪'.repeat(4096);
+  const path = '🧪'.repeat(1024);
+  let drafts = new Map();
+  for (const [key,value] of Object.entries({goal,scope:'local',output:'receipt',criterion:'Đúng',path})) {
+    drafts = editDraft(drafts,'A',key,value);
+  }
+  assert.equal(draftReady(draftFor(drafts,'A')),true);
+  for (const [field,invalid] of [['goal',goal+'x'],['path',path+'x'],['scope','\u0085\u001c'],
+    ['criterion','\u0085'],['goal','abc\ud800'],['path','file\udfff']]) {
+    assert.equal(draftReady(draftFor(editDraft(drafts,'A',field,invalid),'A')),false,field);
+  }
+  drafts = editDraft(drafts,'A','path','\u0085');
+  assert.deepEqual(draftFor(freezeDraft(drafts,'A','12345678-1234-1234-1234-123456789abc'),'A').pending.paths,[]);
+});

@@ -58,11 +58,11 @@ class Kernel:
         detail = "requestId" in options
         if detail and set(options) not in ({"requestId"},{"requestId","storeInstance"}):
             raise Rejected("VALIDATION")
-        bound = detail and "storeInstance" in options
+        bound = "storeInstance" in options
         expected_instance = options.get("storeInstance")
         if bound and (not isinstance(expected_instance,str) or not re.fullmatch(r"[a-f0-9]{32}",expected_instance)):
             raise Rejected("VALIDATION")
-        if not detail and not set(options) <= {"cursor", "limit"}:
+        if not detail and not set(options) <= {"cursor", "limit", "storeInstance"}:
             raise Rejected("VALIDATION")
         with self.store.read_snapshot() as db:
             self._require_role_read_schema(db)
@@ -73,12 +73,12 @@ class Kernel:
             self._lead(principal.subject, state)
             requests = state.get("taskRequests", {})
             base = {"run":run_id,"sequence":row["version"],"generation":row["generation"]}
+            if bound:
+                instance = self.store.instance(db)
+                if instance != expected_instance:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
+                base["storeInstance"] = instance
             if detail:
-                if bound:
-                    instance = self.store.instance(db)
-                    if instance != expected_instance:
-                        raise Rejected("STORE_INSTANCE_CHANGED")
-                    base["storeInstance"] = instance
                 request_id = identifier(options["requestId"])
                 item = requests.get(request_id)
                 if item is None:
@@ -108,10 +108,14 @@ class Kernel:
         """Project Kernel task status without attaching to the provider or exposing its transcript."""
         stream = "run/" + identifier(run_id)
         self.store._authorize(principal,"SupervisorOverview",stream)
-        if not isinstance(options,dict) or not set(options)<={"taskId","cursor","limit"}:
+        if not isinstance(options,dict) or not set(options)<={"taskId","cursor","limit","storeInstance"}:
+            raise Rejected("VALIDATION")
+        bound = "storeInstance" in options
+        expected_instance = options.get("storeInstance")
+        if bound and (not isinstance(expected_instance,str) or not re.fullmatch(r"[a-f0-9]{32}",expected_instance)):
             raise Rejected("VALIDATION")
         selected = identifier(options["taskId"]) if "taskId" in options else None
-        if selected is not None and set(options) != {"taskId"}:
+        if selected is not None and set(options) - {"storeInstance"} != {"taskId"}:
             raise Rejected("VALIDATION")
         limit = options.get("limit",40)
         if type(limit) is not int or not 1 <= limit <= 80:
@@ -131,6 +135,9 @@ class Kernel:
             state=json.loads(row["state"])
             if principal.subject!=state["supervisor"]:
                 raise Rejected("SCOPE_DENIED")
+            instance = self.store.instance(db) if bound else None
+            if bound and instance != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             tasks=state.get("tasks",{})
             if selected is not None and selected not in tasks:
                 raise Rejected("NOT_FOUND")
@@ -153,6 +160,7 @@ class Kernel:
             })
             return {"run":run_id,"sequence":row["version"],"generation":row["generation"],
                     "lead":state["lead"],"tasks":rows,"taskCount":len(tasks),**detail,
+                    **({"storeInstance":instance} if bound else {}),
                     "nextCursor":{"after":keys[limit-1],"revision":stamp} if len(keys)>limit else None,
                     "completed":state["completed"],
                     "stopStatus":None if stop is None else stop["status"],
@@ -433,7 +441,8 @@ class Kernel:
         if not isinstance(request, dict) or set(request) != {"version", "generation", "key", "payload"} or not isinstance(request["payload"], dict):
             raise Rejected("VALIDATION")
 
-        if name == "ReplaceSupervisor":
+        if name == "ReplaceSupervisor" or (name == "ApproveTaskRequest" and "storeInstance" in request["payload"]):
+            # Check the selected store before reading any idempotency receipt.
             self.store._authorize(principal,name,stream)
             instance = request["payload"].get("storeInstance")
             if not isinstance(instance,str) or not re.fullmatch(r"[a-f0-9]{32}",instance):
@@ -649,12 +658,15 @@ class Kernel:
                 return receipt
             pending = db.execute("SELECT generation,payload FROM task_submission_intents WHERE stream=?",
                                  (stream,)).fetchone()
-            if not pending or pending["generation"] != row["generation"] or json.loads(pending["payload"])["requestId"] != request_id:
+            if pending and (pending["generation"] != row["generation"] or
+                            json.loads(pending["payload"])["requestId"] != request_id):
                 raise Rejected("TASK_SUBMISSION_UNAVAILABLE")
             if db.execute("SELECT count(*) FROM task_submission_cancellations WHERE stream=?",(stream,)).fetchone()[0] >= 500:
                 raise Rejected("CAPACITY")
+            # Even without a reservation, another worker may still receive this ID.
             db.execute("INSERT INTO task_submission_cancellations VALUES(?,?)",(stream,request_id))
-            db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
+            if pending:
+                db.execute("DELETE FROM task_submission_intents WHERE stream=?",(stream,))
             return receipt
 
     def pending_task_submission(self, principal, run, instance, *, mirrored_request_id=None):

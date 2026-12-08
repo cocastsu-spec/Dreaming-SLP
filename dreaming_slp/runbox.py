@@ -532,7 +532,8 @@ class Runbox:
             raise
         if _change_fields(work, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"):
             return "worktree_files_present"
-        return None
+        # A new commit can leave status clean even though the allocation's HEAD moved.
+        return "worktree_head_changed" if _git(work,"rev-parse","HEAD") != base else None
 
     def retention(self,key):
         """Advisory checkout retention, not removal authority or export verification."""
@@ -551,6 +552,8 @@ class Runbox:
                 return {"status":"released","reason":"data_preserved_by_policy"}
             allocation = self._registered_allocation(location,key)
             reason = self._retention_reason(location/"work",allocation["base"])
+            if self._registered_allocation(location,key) != allocation:
+                return unknown
             if (_optional_lstat(location/"operation.guard") is not None or
                     _optional_lstat(location/"release.pending") is not None or _optional_lstat(receipt) is not None):
                 return unknown

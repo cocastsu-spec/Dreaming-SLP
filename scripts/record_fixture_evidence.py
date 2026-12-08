@@ -62,6 +62,12 @@ RUNBOX_DOMAIN = (
     ("M05-T04", "test_snapshot_replays_uncommitted_files_and_deletions"),
     ("M05-T05", "test_retention_is_read_only_and_distinguishes_dirty_pending_and_released"),
 )
+# Exact portable slices: contribution data/authority after disable and
+# staged resource parity across two runtime pins, not native invocation.
+EXACT_DOMAIN = (
+    ('P04', 'test_plugins.py', 'test_plugins.PluginTests.test_disable_retains_user_artifact_and_blocks_host_namespace_declarations'),
+    ('M11-T05', 'test_skills.py', 'test_skills.SkillTests.test_M11_T05_two_runtime_bindings_have_same_bytes_no_execution'),
+)
 WORKER = {
     "tests-js/orca.test.mjs": ("M02-T01",),
     "tests-js/activity.test.mjs": ("M02-T02","M02-T04","E09"),
@@ -120,6 +126,10 @@ def _runbox_observations():
 def build():
     candidate,_ = _pinned_ledger(CHECKOUT)
     records=_runbox_observations()
+    for row, filename, method in EXACT_DOMAIN:
+        status = _run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,
+                       "-k",method,"-q"],True,expected_count=1)
+        records.append({"id":row,"kind":"DOMAIN","status":status})
     for filename, ids in DOMAIN.items():
         status=_run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,"-q"],True)
         records.extend({"id":case,"kind":"DOMAIN","status":status} for case in ids)

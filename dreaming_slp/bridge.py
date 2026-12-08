@@ -283,12 +283,13 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     if action == "LeadRequests":
         return Kernel(store).lead_requests(principal,run_id,body)
     if action == "SupervisorOverview":
-        if native_activity_host is not None and set(body) == {"taskId"}:
+        if native_activity_host is not None and set(body) - {"storeInstance"} == {"taskId"}:
             # Supplied in-process by the trusted host, never from the stdio request.
             from .native_registry import NativeRegistry
             actor, observe = native_activity_host
             return NativeRegistry(store).supervisor_activity(
-                principal, actor, run_id, body["taskId"], observe)
+                principal, actor, run_id, body["taskId"], observe,
+                store_scope={key:body[key] for key in body if key != "taskId"})
         return Kernel(store).supervisor_overview(principal,run_id,body)
     if action == "OwnerRunboxPreflight":
         from .runbox import inspect_host, RunboxError

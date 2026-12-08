@@ -603,7 +603,10 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   const path=String.raw`D:\Dự án thử\đầu vào.md`;
   const paths = [path, '/tmp/Dự án thử/đầu ra.md'];
   const criteria=['Giữ nguyên đường dẫn','Kiểm tra đầu ra','Không thay đổi dữ liệu gốc'];
-  const payload={run:first,requestId,goal:'Đọc yêu cầu mẫu',scope:'fixture',output:'receipt',criteria,paths};
+  const goal='Đọc yêu cầu mẫu ' + '🧪'.repeat(2049);
+  const payload={run:first,requestId,goal,scope:'fixture',output:'receipt',criteria,paths};
+  await assert.rejects(human('requestTask',{...payload,scope:'\u0085\u001c'}),/INVALID_DRAFT/);
+  await assert.rejects(human('requestTask',{...payload,paths:['opaque\udfff']}),/INVALID_DRAFT/);
   await assert.rejects(human('requestTask',{...payload,criteria:[criteria[0],criteria[0]]}),/INVALID_DRAFT/);
   const submitted=await human('requestTask',payload);
   assert.equal(submitted.status,'PENDING_LEAD');
@@ -611,6 +614,7 @@ test('Human, assigned Lead, and assigned Supervisor hand off a request through t
   assert.equal(inbox('human',first,{}).error,'SCOPE_DENIED');
   assert.equal(inbox('lead-'+second,first,{}).error,'SCOPE_DENIED');
   const exact=inbox('lead-'+first,first,{requestId}).result;
+  assert.equal(exact.request.goal,goal);
   assert.deepEqual(exact.request.paths,paths);
   assert.deepEqual(exact.request.criteria,criteria);
   const approve={key:'promote',version:exact.sequence,generation:exact.generation,
@@ -1201,6 +1205,14 @@ cp.restore(actor,"snapshot",destination=dest/"dreaming-slp.sqlite")
   assert.deepEqual(saved[requestId].paths,payload.paths);
   assert.deepEqual((await call('snapshot',{run:b})).state.taskRequests,{});
   await assert.rejects(call('cancelTaskRequest',{run:a,requestId}),/TASK_ALREADY_SUBMITTED/);
+  // The panel froze this exact id, but the original submission never reached a worker.
+  const unsent = {...payload,run:b,requestId:await call('requestTaskId',{})};
+  assert.equal(await call('pendingTaskRequest',{run:b}),null);
+  assert.deepEqual(await independent('cancelTaskRequest',{run:b,requestId:unsent.requestId}),
+    {requestId:unsent.requestId,status:'CANCELLED'});
+  await assert.rejects(call('requestTask',unsent),/TASK_SUBMISSION_CANCELLED/);
+  assert.deepEqual(await call('pendingTaskRequest',{run:b,requestId:unsent.requestId}),
+    {pending:null,cancelledRequestId:unsent.requestId});
   const draft = {...payload,run:b,requestId:await call('requestTaskId',{})};
   execFileSync(cfg.python,['-B','-c',`
 import json,sys

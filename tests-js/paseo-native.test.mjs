@@ -272,6 +272,27 @@ test('same saved session through host recovery activity does not attest an SLP o
   assert.deepEqual([f.sent.length,f.created.length],[0,0]);
 });
 
+test('activity does not mix an old queue with a newer turn on the same native thread', async () => {
+  for (const update of [{status:'idle',activeTurn:null},{activeTurn:{turnId:'fixture-next-turn'}}]) {
+    const f = fixture();
+    const pin = {...f.binding,agentId:'P',nativeThread:'native-thread'};
+    Object.assign(f.snapshot,{status:'running',activeTurn:{turnId:'fixture-prior-turn'}});
+    f.handle.queue = {list:async()=>{
+      Object.assign(f.snapshot,update);
+      return {held:true,items:[{text:'private old item'}]};
+    }};
+    const observed = await f.api.observeActivity(pin);
+    assert.equal(observed.nativeThread,'same');
+    assert.equal(observed.status,update.status ?? 'running');
+    assert.equal(observed.activeTurn,update.activeTurn===null?'reported_none':'reported_active');
+    assert.equal(observed.queue,null);
+    assert.equal(observed.dispatchAttribution,'unverified');
+    assert.equal(observed.stopProof,'not_tested');
+    assert.doesNotMatch(JSON.stringify(observed),/private old item|fixture-(prior|next)-turn/);
+    assert.equal(f.sent.length,0);
+  }
+});
+
 test('activity denies stale authorization or swapped native thread after queue read', async () => {
   for (const change of ['revoke','rebind','thread']) {
     const f=fixture();

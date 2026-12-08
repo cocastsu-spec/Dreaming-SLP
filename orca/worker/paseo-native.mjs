@@ -274,6 +274,10 @@ export class PaseoNative {
   async observeActivity(binding) {
     const first = await this.freshAgent(binding,'observe-activity');
     if (first.status !== 'same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
+    // Read primitives before awaiting queue I/O; the SDK may update its snapshot in place.
+    const turnIdentity = snapshot => snapshot.activeTurn === null ? null
+      : validNativeId(snapshot.activeTurn?.turnId) ? snapshot.activeTurn.turnId : undefined;
+    const priorStatus = first.snapshot.status, priorTurn = turnIdentity(first.snapshot);
     let queue;
     try {
       if (typeof first.handle.queue?.list === 'function') {
@@ -288,6 +292,9 @@ export class PaseoNative {
     const latest = await this.freshAgent(binding,'observe-activity');
     if (latest.status !== 'same') throw new Error('PASEO_NATIVE_THREAD_MISMATCH');
     const {snapshot} = latest;
+    const turn = turnIdentity(snapshot);
+    // A queue observed for a different operation phase does not describe this view.
+    if (snapshot.status !== priorStatus || turn !== priorTurn) queue = undefined;
     const flag = name => snapshot.capabilities?.[name] === true ? 'reported_supported'
       : snapshot.capabilities?.[name] === false ? 'reported_unsupported' : 'unknown';
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -296,8 +303,7 @@ export class PaseoNative {
     return {
       source:'paseo_daemon', nativeThread:'same',
       status:['idle','running','closed','initializing','error'].includes(snapshot.status) ? snapshot.status : 'unknown',
-      activeTurn:validNativeId(snapshot.activeTurn?.turnId) ? 'reported_active'
-        : snapshot.activeTurn === null ? 'reported_none' : 'unknown',
+      activeTurn:turn === null ? 'reported_none' : turn === undefined ? 'unknown' : 'reported_active',
       pendingPermissions:Array.isArray(snapshot.pendingPermissions) ? snapshot.pendingPermissions.length : null,
       queue:queue ?? null,
       backgroundWork:total !== null && (running === null || running <= total) ? {total,running} : null,

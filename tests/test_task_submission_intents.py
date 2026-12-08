@@ -120,3 +120,24 @@ class TaskSubmissionIntentTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
             reopened.pending_task_submission(self.owner,"R","old-store",mirrored_request_id="a")
         self.assertEqual(self.store.snapshot(self.owner,"run/R")["state"]["taskRequests"],{})
+
+    def test_cancel_before_reservation_fences_only_the_exact_request(self):
+        fresh = Kernel(Store(self.path))
+        key = "not-yet-reserved"
+        cancel = lambda owner, instance: fresh.cancel_task_submission(owner, "R", instance, key)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            cancel(Principal("outsider",self.owner.grants),self.instance)
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            cancel(self.owner,"old-store")
+        expected = {"requestId":key,"status":"CANCELLED"}
+        self.assertEqual(cancel(self.owner,self.instance),expected)
+        self.assertEqual(cancel(self.owner,self.instance),expected)
+        with self.assertRaisesRegex(Rejected,"^TASK_SUBMISSION_CANCELLED$"):
+            self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft(key))
+        with self.assertRaisesRegex(Rejected,"^TASK_SUBMISSION_CANCELLED$"):
+            self.kernel.command(self.owner,"R","RequestTask",{"generation":1,"version":1,"key":key,
+                                "payload":self.draft(key)})
+        self.assertEqual(self.store.snapshot(self.owner,"run/R")["state"]["taskRequests"],{})
+        self.kernel.reserve_task_submission(self.owner,"R",self.instance,self.draft("edited"))
+        self.assertEqual(cancel(self.owner,self.instance),expected)
+        self.assertEqual(self.kernel.pending_task_submission(self.owner,"R",self.instance),self.draft("edited"))

@@ -16,7 +16,7 @@ class FixtureEvidenceTests(TestCase):
                     self.assertNotIn((ident,kind),seen)
                     seen.add((ident,kind))
 
-        for row, _ in fixture.RUNBOX_DOMAIN:
+        for row, *_ in (*fixture.RUNBOX_DOMAIN, *fixture.EXACT_DOMAIN):
             self.assertIn(row,export_acceptance._ACCEPTANCE_IDS)
             self.assertNotIn((row,"DOMAIN"),seen)
             seen.add((row,"DOMAIN"))

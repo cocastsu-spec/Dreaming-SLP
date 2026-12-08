@@ -518,3 +518,9 @@ reading the effect at its target. Reconciliation refuses a receipt observed
 before a database restore, even when the copied call identifier is unchanged.
 A fresh observation in the replacement store may reconcile that write. This
 does not retry the tool, renew grants, or treat an interrupted read as a write.
+
+
+Paseo activity drops an earlier queue count if the same native session changed
+status or active turn while that queue was being read. The latest activity can
+still be shown, but the queue is unverified for that observation. It is not a
+guarantee that the queue and runtime were read atomically.

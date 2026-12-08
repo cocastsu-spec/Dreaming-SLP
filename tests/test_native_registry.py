@@ -112,7 +112,10 @@ class NativeRegistryTests(unittest.TestCase):
             self.assertEqual(self.target,target)
             return NativeActivity(target,"running","reported_active")
 
-        result=self.supervisor_request(observe)
+        with self.store.read_snapshot() as db:
+            instance=self.store.instance(db)
+        result=self.supervisor_request(observe,body={"taskId":"T","storeInstance":instance})
+        self.assertEqual(result["storeInstance"],instance)
         self.assertEqual(result["nativeActivity"], {"status":"running","activeTurn":"reported_active",
             "source":"TRUSTED_HOST_OBSERVATION","stopProof":"NOT_TESTED"})
         for field in ("agent","thread","worktree"):
