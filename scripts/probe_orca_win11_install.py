@@ -1,0 +1,126 @@
+"""Install the exact Orca Windows ARM64 setup only in the dedicated CI VM."""
+import argparse
+import ctypes
+from functools import partial
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .probe_orca_desktop_panel import inspect_desktop_panel
+from .probe_orca_windows_runtime import OwnedProcessNotStopped, _cleanup, digest, inspect_runtime, profile_env
+from .probe_orca_windows_worker import inspect_windows_worker
+
+SETUP_SHA = "263727b65e69852362df45578bc44b3e0179b9170a4eee888acbf3c003a36d02"
+CLI_SHA = "a86c55affb8e390f3a5434c0d9fa40b06e4df1087757cc63cdf77284f413a26e"
+DESKTOP_SHA = "116cb7b9b16d19a575f28921e4495c45e8a29d8899e0e291f9f63bf80922e57a"
+PASS = "WINDOWS_11_ARM64_INSTALLED_APP_PANEL_OBSERVED"
+CI = {
+    "CI": "true", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+    "RUNNER_OS": "Windows", "RUNNER_ARCH": "ARM64", "GITHUB_REPOSITORY": "cocastsu-spec/Dreaming-SLP",
+    "GITHUB_REF": "refs/heads/dots/cross-platform",
+}
+
+
+def admitted_host(env, version, process_machine, native_machine):
+    # Product type 1 is a Windows workstation (never Windows Server).
+    return (all(env.get(key) == expected for key, expected in CI.items())
+            and (version.major, version.product_type) == (10, 1) and version.build >= 22000
+            and (process_machine, native_machine) == (0, 0xAA64))
+
+
+def machine_pair():
+    # IsWow64Process2 reports process emulation separately from native OS.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    call = kernel.IsWow64Process2
+    call.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort), ctypes.POINTER(ctypes.c_ushort))
+    call.restype = ctypes.c_int
+    process, native = ctypes.c_ushort(), ctypes.c_ushort()
+    if not call(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+        raise OSError("Native machine not confirmed")
+    return process.value, native.value
+
+
+def installer_command(setup, destination):
+    if (not setup.is_absolute() or not destination.is_absolute()
+            or any(char in str(path) for path in (setup, destination) for char in ('"', '\r', '\n'))):
+        raise ValueError("Invalid literal installer path")
+    # NSIS requires /D as the final, unquoted argument, even with spaces.
+    return f'"{setup}" /S /D={destination}'
+
+
+def probe(setup, runner_temp, env):
+    setup_root = runner_temp / "orca-install-input"
+    if (runner_temp.resolve(strict=True) != runner_temp or setup_root.resolve(strict=True) != setup_root
+            or setup != setup_root / "orca-windows-setup-arm64.exe" or setup.resolve(strict=True) != setup
+            or not setup.is_file() or digest(setup) != SETUP_SHA):
+        return "WINDOWS_11_ARM64_SETUP_MISMATCH", False
+    temporary = TemporaryDirectory(prefix="slp-orca-install-", dir=runner_temp)
+    installed = False
+    try:
+        root = Path(temporary.name).resolve(strict=True)
+        destination = root / "Orca Install"
+        phase = "INSTALL"
+        install_env = profile_env(root / "installer", env)
+        install_env.pop("ORCA_SERVE_RUNTIME", None)
+        with (root / "private-setup.log").open("wb") as log:
+            process = subprocess.run(installer_command(setup, destination), executable=str(setup), cwd=root,
+                                     env=install_env, stdin=subprocess.DEVNULL, stdout=log,
+                                     stderr=subprocess.STDOUT, timeout=100, check=False)
+        if process.returncode != 0:
+            return "WINDOWS_11_ARM64_INSTALLER_NONZERO", False
+        phase = "READBACK"
+        cli, desktop, uninstaller = destination / "resources" / "bin" / "orca.exe", destination / "Orca.exe", destination / "Uninstall Orca.exe"
+        if (any(not path.is_file() or path.resolve(strict=True) != path for path in (cli, desktop, uninstaller))
+                or digest(cli) != CLI_SHA or digest(desktop) != DESKTOP_SHA):
+            return "WINDOWS_11_ARM64_INSTALLED_IDENTITY_UNCONFIRMED", False
+        installed = True
+        phase = "PANEL"
+        runtime_root = root / "runtime"
+        runtime_root.mkdir()
+        worker = partial(inspect_desktop_panel, worker_probe=inspect_windows_worker,
+                         worker_success="WINDOWS_DEV_WORKER_OBSERVED", success=PASS)
+        outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
+                                  worker=worker, desktop=desktop)
+        if outcome == PASS and not _cleanup(temporary):
+            return "WINDOWS_11_ARM64_OBSERVED_CLEANUP_BLOCKED", installed
+        return outcome, installed
+    except OwnedProcessNotStopped:
+        return "WINDOWS_11_ARM64_OWNED_PROCESS_STOP_UNCONFIRMED", installed
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "WINDOWS_11_ARM64_" + phase + "_FAILED", installed
+    finally:
+        if Path(temporary.name).exists():
+            _cleanup(temporary)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("setup", type=Path)
+    args = parser.parse_args()
+    installed = False
+    try:
+        if sys.platform != "win32" or not admitted_host(os.environ, sys.getwindowsversion(), *machine_pair()):
+            outcome = "WINDOWS_11_ARM64_RUNNER_UNCONFIRMED"
+        else:
+            outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ)
+    except (OSError, ValueError, KeyError, AttributeError):
+        outcome = "WINDOWS_11_ARM64_PREFLIGHT_FAILED"
+    candidate = os.environ.get("GITHUB_SHA", "")
+    print(json.dumps({
+        "classification": outcome, "architecture": "ARM64",
+        "candidate": candidate if installed and re.fullmatch(r"[a-f0-9]{40}", candidate) else None,
+        "orcaVersion": "1.4.290", "cleanOrcaInstall": "CI_INSTALLER_VERIFIED" if installed else "NOT_VERIFIED",
+        "nativeGui": "LIVE_PANEL_RENDER_ONLY" if outcome == PASS else "NOT_VERIFIED",
+        "pluginMode": "DEV_PLUGIN" if outcome == PASS else "NOT_VERIFIED",
+        "provider": "NOT_RUN", "installedX64": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
+    }))
+    return 0 if outcome == PASS else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
