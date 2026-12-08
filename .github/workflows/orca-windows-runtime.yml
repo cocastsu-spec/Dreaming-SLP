@@ -1,0 +1,64 @@
+name: Pinned Windows Orca portable runtime
+on:
+  push:
+    branches: [dots/cross-platform]
+    paths:
+      - .github/workflows/orca-windows-runtime.yml
+      - scripts/probe_orca_windows_runtime.py
+permissions:
+  contents: read
+jobs:
+  portable-orca:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Extract and exercise the exact Windows payload without installing it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $phase = 'HOST'
+          try {
+            if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'host' }
+            $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+            if (-not (Test-Path -LiteralPath $seven -PathType Leaf)) { throw 'extractor' }
+            $root = Join-Path $env:RUNNER_TEMP ('slp-orca-' + [Guid]::NewGuid().ToString('N').Substring(0,10))
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $setup = Join-Path $root 'orca-setup.exe'
+            $phase = 'DOWNLOAD'
+            Invoke-WebRequest -Uri 'https://github.com/stablyai/orca/releases/download/v1.4.290/orca-windows-setup.exe' -MaximumRedirection 4 -TimeoutSec 150 -OutFile $setup
+            $phase = 'SETUP_DIGEST'
+            if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne '3b5ce75890158f4fcccddda3b2f9487f3bd2b621f4107fb98b52354273546b8d') { throw 'digest' }
+            $phase = 'EXTRACT'
+            & $seven x $setup ('-o'+$root) '-y' '$PLUGINSDIR\app-64.7z' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'outer' }
+            $archive = Join-Path $root '$PLUGINSDIR\app-64.7z'
+            if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'inner' }
+            $payload = Join-Path $root 'app'
+            & $seven x $archive ('-o'+$payload) '-y' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'inner extraction' }
+            $phase = 'RUNTIME_PROBE'
+            python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime $payload > orca-windows-portable-receipt.json
+            if ($LASTEXITCODE -ne 0) { throw 'probe' }
+          } catch {
+            if (-not (Test-Path -LiteralPath orca-windows-portable-receipt.json -PathType Leaf)) {
+              @{classification="WINDOWS_CI_$phase";orcaVersion='1.4.290';installedGui='NOT_RUN';pluginWorker='NOT_RUN';provider='NOT_RUN';windowsAcceptance='NOT_RUN'} |
+                ConvertTo-Json -Compress | Set-Content -Encoding utf8 -LiteralPath orca-windows-portable-receipt.json
+            }
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-orca-portable-runtime
+          path: orca-windows-portable-receipt.json
+          if-no-files-found: error
