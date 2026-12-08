@@ -140,6 +140,7 @@ def probe(root, *, worker=None, live_desktop=False):
             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED":"WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED":"WINDOWS_FILE_CHANGES_OBSERVED_CLEANUP_BLOCKED",
         }.get(verdict,verdict)
     return verdict
 
@@ -150,7 +151,10 @@ def main():
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
     parser.add_argument("--desktop-panel",action="store_true")
+    parser.add_argument("--file-changes",action="store_true")
     args = parser.parse_args()
+    if args.file_changes and (args.worker or args.run_snapshot or args.task_inbox or args.desktop_panel):
+        parser.error("--file-changes runs a separate clean profile")
     if args.desktop_panel and (args.worker or args.run_snapshot or args.task_inbox):
         parser.error("--desktop-panel runs a separate clean profile")
     if args.task_inbox and not args.run_snapshot:
@@ -163,6 +167,9 @@ def main():
         worker = partial(inspect_desktop_panel,worker_probe=inspect_windows_worker,
                          worker_success="WINDOWS_DEV_WORKER_OBSERVED",
                          success="WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED")
+    elif args.file_changes:
+        from .probe_orca_windows_worker import inspect_windows_worker
+        worker = partial(inspect_windows_worker,configured=True,file_changes=True)
     elif args.worker:
         from .probe_orca_windows_worker import inspect_windows_worker
         worker = partial(inspect_windows_worker,configured=args.run_snapshot,task_inbox=args.task_inbox)
@@ -173,16 +180,18 @@ def main():
     inbox = verdict in ("WINDOWS_TEST_TASK_INBOX_OBSERVED","WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED")
     snapshot = inbox or verdict.startswith("TASK_") or verdict in (
         "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED")
-    observed = rendered or snapshot or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
+    file_changes = verdict in ("WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED","WINDOWS_FILE_CHANGES_OBSERVED_CLEANUP_BLOCKED")
+    observed = rendered or snapshot or file_changes or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
                       "runtimeMode":"PORTABLE_DESKTOP" if args.desktop_panel else "ELECTRON_SERVER",
                       "nativeGui":"LIVE_PANEL_RENDER_ONLY" if rendered else "NOT_RUN",
                       "installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN",
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox else "NOT_RUN","provider":"NOT_RUN",
+                      "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes else "NOT_RUN",
                       "windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
                             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED",
-                            "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED"} else 2
+                            "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED","WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED"} else 2
 
 
 if __name__ == "__main__":

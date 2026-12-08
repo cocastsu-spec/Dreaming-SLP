@@ -1,4 +1,5 @@
 """Qualify Windows dev worker against an independent pinned-package reference."""
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -59,7 +60,11 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False):
+def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False):
+    if file_changes and (not configured or task_inbox):
+        return "WINDOWS_FILE_CHANGES_PROFILE_NOT_CONFIGURED"
+    if file_changes:
+        from .probe_orca_worktree_changes import PASS, create_repo, inspect_file_changes
     try:
         directory,data = temp/"worker-reference",temp/"worker-reference-data"
         data.mkdir()
@@ -67,7 +72,8 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False):
         if _snapshot(directory)[1] != STAGE_SHA:
             return "WINDOWS_REFERENCE_STAGE_MISMATCH"
         python = Path(sys.executable).resolve(strict=True) if configured else None
-        configured_stage = configure_probe_stage(directory,python) if configured else None
+        repo = create_repo(temp,env) if file_changes else None
+        configured_stage = configure_probe_stage(directory,python,repository=repo) if configured else None
         pins = _reference(cli,env,directory,configured=configured)
         stock = _stock_reference(cli,env)
         if pins is None or stock is None:
@@ -78,7 +84,11 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False):
             if not configured:
                 return "WINDOWS_TASK_PROFILE_NOT_CONFIGURED"
             options["task_inbox"] = True
+        if file_changes:
+            options.update(repository=repo,observer=partial(inspect_file_changes,python=python))
         outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
+        if file_changes and outcome == PASS:
+            return "WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED"
         return {"LOCAL_DEV_WORKER_OBSERVED":"WINDOWS_DEV_WORKER_OBSERVED",
                 "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED",
                 "LOCAL_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TEST_TASK_INBOX_OBSERVED"}.get(outcome,outcome)

@@ -96,6 +96,21 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
             for key in ("provider","installedGui","windowsAcceptance","runSnapshot","taskInbox"):
                 self.assertEqual(dto[key],"NOT_RUN")
 
+    def test_file_changes_receipt_does_not_promote_portable_evidence(self):
+        for verdict,code in (("WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED",0),
+                             ("WINDOWS_FILE_CHANGES_OBSERVED_CLEANUP_BLOCKED",2),
+                             ("FILE_CHANGES_OBSERVATION_FAILED",2)):
+            with self.subTest(verdict=verdict), patch("sys.argv",["fixture","--file-changes","."]), \
+                 patch.object(probe,"probe",return_value=verdict) as check, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(probe.main(),code)
+            self.assertEqual(check.call_args.kwargs["worker"].keywords,{"configured":True,"file_changes":True})
+            self.assertFalse(check.call_args.kwargs["live_desktop"])
+            receipt=json.loads(out.getvalue())
+            self.assertEqual(receipt["fileChanges"],"NOT_RUN" if verdict.startswith("FILE_CHANGES_")
+                             else "DISPOSABLE_CONFIGURED_PROBE")
+            for name in ("provider","nativeGui","installedGui","windowsAcceptance","runSnapshot","taskInbox"):
+                self.assertEqual(receipt[name],"NOT_RUN")
+
     def test_owned_process_timeout_is_reported_without_searching_by_name(self):
         with TemporaryDirectory() as folder:
             root=Path(folder).resolve()

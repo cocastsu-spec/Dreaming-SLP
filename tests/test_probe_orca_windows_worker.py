@@ -97,3 +97,31 @@ class WindowsOrcaWorkerReferenceTests(unittest.TestCase):
                 self.assertEqual(probe.inspect_windows_worker(cli,{},Path(second).resolve(),task_inbox=True),
                                  "WINDOWS_TASK_PROFILE_NOT_CONFIGURED")
                 worker.assert_not_called()
+
+
+    def test_file_changes_uses_only_synthetic_repository_and_exact_python(self):
+        from scripts import probe_orca_worktree_changes as scope
+        with TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            cli=root/"resources"/"bin"/"orca.exe"
+            python=Path(sys.executable).resolve()
+            repo=root/"repo"
+            repo.mkdir()
+            data=root/"fixture-data"
+            data.mkdir()
+            plugin=root/"fixture"
+            stage(plugin,data,python)
+            expected=configure_probe_stage(plugin,python,repository=repo)
+            with patch.object(probe,"_reference",return_value=("4"*64,"5"*64)), \
+                 patch.object(probe,"_stock_reference",return_value={}), \
+                 patch.object(scope,"create_repo",return_value=repo), \
+                 patch.object(probe,"inspect_worker",return_value=scope.PASS) as worker:
+                self.assertEqual(probe.inspect_windows_worker(cli,{},root,file_changes=True),
+                                 "WINDOWS_FILE_CHANGES_PROFILE_NOT_CONFIGURED")
+                worker.assert_not_called()
+                self.assertEqual(probe.inspect_windows_worker(cli,{},root,configured=True,file_changes=True),
+                                 "WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED")
+            options=worker.call_args.kwargs
+            self.assertEqual(options["configured_stage"],expected)
+            self.assertEqual(options["repository"],repo)
+            self.assertEqual(options["observer"].keywords,{"python":python})

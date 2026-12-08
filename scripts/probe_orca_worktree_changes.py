@@ -1,5 +1,6 @@
 """Exercise private File Changes for two synthetic Runs through real Orca IPC."""
 from hashlib import sha256
+import os
 import subprocess
 
 from dreaming_slp.kernel import Kernel
@@ -48,18 +49,19 @@ def _task(kernel, run, worktree):
         kernel.command(actor,run,operation,{"version":version,"generation":1,"key":str(version),"payload":payload})
 
 
-def inspect_file_changes(call, directory, temp, env, repo):
+def inspect_file_changes(call, directory, temp, env, repo, *, python=None):
     data = temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
-    root = data/("runbox-"+sha256(str(repo).encode()).hexdigest())
+    repo_key = str(repo).lower() if os.name=="nt" else str(repo)
+    root = data/("runbox-"+sha256(repo_key.encode("utf-8")).hexdigest())
     try:
         if not root.is_dir() or root.resolve(strict=True) != root:
             return "FILE_CHANGES_RUNBOX_UNCONFIRMED"
     except OSError:
         return "FILE_CHANGES_RUNBOX_UNCONFIRMED"
-    return exercise_file_changes(call,directory,data,root,env,repo)
+    return exercise_file_changes(call,directory,data,root,env,repo,python=python)
 
 
-def exercise_file_changes(call, directory, data, root, env, repo):
+def exercise_file_changes(call, directory, data, root, env, repo, *, python=None):
     phase = "BASE"
     try:
         base = _git(repo,env,"rev-parse","HEAD").decode().strip()
@@ -81,7 +83,7 @@ def exercise_file_changes(call, directory, data, root, env, repo):
             phase = "TASK_SETUP"
             _task(Kernel(Store(data/"dreaming-slp.sqlite",initialize=False)),run,worktree)
             phase = "SNAPSHOT"
-            snap = _owner_snapshot(directory,data,env,run)
+            snap = _owner_snapshot(directory,data,env,run,python=python)
             payloads.append({"run":run,"taskId":TASK,"attempt":1,
                              **{key:snap[key] for key in ("storeInstance","sequence","generation")}})
             paths.append(path)
