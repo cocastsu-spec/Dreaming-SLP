@@ -1,6 +1,7 @@
-"""Observe one unsent launch fenced through the actual Orca Stop Peer route."""
+"""Observe unsent or claimed synthetic launches through the Orca Stop Peer route."""
 import subprocess
 
+from dreaming_slp.effects import Effects
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -10,10 +11,11 @@ ACTION = "dreaming.stopPeer"
 TASK = "fixture-target"
 NEIGHBOR = "fixture-neighbor"
 PASS = "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED"
+CLAIMED_PASS = "LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED"
 
 
 def _assign(kernel,run,task,peer,key,version):
-    contract={"goal":"Local fixture","scope":"Unsent launch only","output":"Receipt"}
+    contract={"goal":"Local fixture","scope":"Synthetic launch only","output":"Receipt"}
     for index,operation,body in (
         (0,"AddTask",{"taskId":task,"contract":contract,"criteria":["Stay isolated"]}),
         (1,"Assign",{"taskId":task,"peer":peer,"reviewer":"reviewer","worktree":key}),
@@ -23,7 +25,7 @@ def _assign(kernel,run,task,peer,key,version):
                                           "generation":1,"payload":body})
 
 
-def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None):
+def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None,claimed=False):
     data=temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
     try:
         runs=[]
@@ -39,6 +41,12 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None):
         _assign(kernel,left,TASK,"left-peer","target-box",1)
         _assign(kernel,left,NEIGHBOR,"sibling-peer","sibling-box",3)
         _assign(kernel,right,TASK,"right-peer","other-box",1)
+        if claimed:
+            dispatcher=Principal("fixture-dispatcher",frozenset({"dispatch@run/"+left}))
+            effects=Effects(store)
+            claim=effects.claim(dispatcher,"run/"+left,kinds=("launch",))
+            if claim is None or claim.payload.get("taskId")!=TASK or claim.payload.get("peer")!="left-peer":
+                return "PEER_STOP_SYNTHETIC_CLAIM_UNCONFIRMED"
         def snapshot(run):
             return _owner_snapshot(directory,data,env,run,python=python)
         before,other=snapshot(left),snapshot(right)
@@ -49,26 +57,39 @@ def inspect_peer_stop(call,directory,temp,env,_repository=None,*,python=None):
                 return "PEER_STOP_STALE_NOT_DENIED"
         if snapshot(left)!=before or snapshot(right)!=other:
             return "PEER_STOP_DENIAL_CHANGED_STATE"
-        result={"status":"STOPPED","proof":"UNSENT_LAUNCH"}
+        result={"status":"STOPPING"} if claimed else {"status":"STOPPED","proof":"UNSENT_LAUNCH"}
         if _result(call(ACTION,selected),ACTION)!={**result,"taskId":TASK,"peer":"left-peer","attempt":1}:
-            return "PEER_STOP_UNSENT_PROOF_UNCONFIRMED"
+            return "PEER_STOP_CLAIM_NOT_UNCERTAIN" if claimed else "PEER_STOP_UNSENT_PROOF_UNCONFIRMED"
         after=snapshot(left)
         state={**before["state"],"tasks":{**before["state"]["tasks"]}}
         target=state["tasks"][TASK]
         if state["stopped"] is not False or target["status"]!="ASSIGNED":
             return "PEER_STOP_FIXTURE_STATE_UNCONFIRMED"
-        state["tasks"][TASK]={**target,"status":"STOPPED","stateBeforeStop":"ASSIGNED","stopProof":"UNSENT_LAUNCH"}
+        state["tasks"][TASK]={**target,"stateBeforeStop":"ASSIGNED",**result}
+        if not claimed:
+            state["tasks"][TASK]["stopProof"]=state["tasks"][TASK].pop("proof")
         if after!={**before,"state":state,"sequence":before["sequence"]+1} or snapshot(right)!=other:
             return "PEER_STOP_CROSSED_SCOPE"
         if _result(call(ACTION,selected),ACTION)!=result or snapshot(left)!=after or snapshot(right)!=other:
             return "PEER_STOP_REPLAY_CHANGED_STATE"
+        if claimed:
+            try:
+                effects.confirm(dispatcher,claim,"applied")
+            except Rejected as error:
+                if str(error)!="NEEDS_RECONCILIATION":
+                    return "PEER_STOP_LATE_ACK_WRONG_DENIAL"
+            else:
+                return "PEER_STOP_LATE_ACK_ACCEPTED"
         with store.read_snapshot() as db:
-            rows=db.execute("SELECT stream,json_extract(body,'$.taskId') AS task,state "
-                            "FROM effects WHERE stream IN (?,?) AND json_extract(body,'$.kind')='launch'",
+            rows=db.execute("SELECT stream,json_extract(body,'$.taskId') AS task,state,json_extract(body,'$.kind') "
+                            "FROM effects WHERE stream IN (?,?) AND json_extract(body,'$.kind') IN ('launch','stop-peer')",
                             ("run/"+left,"run/"+right)).fetchall()
-        if sorted(map(tuple,rows)) != sorted((("run/"+left,TASK,"fenced"),("run/"+left,NEIGHBOR,"pending"),
-                                             ("run/"+right,TASK,"pending"))):
+        expected=[("run/"+left,TASK,"uncertain" if claimed else "fenced","launch"),
+                  ("run/"+left,NEIGHBOR,"pending","launch"),("run/"+right,TASK,"pending","launch")]
+        if claimed:
+            expected.append(("run/"+left,TASK,"pending","stop-peer"))
+        if sorted(map(tuple,rows)) != sorted(expected):
             return "PEER_STOP_EFFECT_CROSSED_SCOPE"
-        return PASS
+        return CLAIMED_PASS if claimed else PASS
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,subprocess.SubprocessError):
         return "PEER_STOP_PROBE_FAILED"

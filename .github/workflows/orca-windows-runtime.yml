@@ -17,7 +17,7 @@ permissions:
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 32
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,6 +89,9 @@ jobs:
               $phase = 'PEER_STOP_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --peer-stop $payload > (Join-Path $repo 'orca-windows-peer-stop-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'peer stop probe' }
+              $phase = 'CLAIMED_STOP_PROBE'
+              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --peer-stop-claimed $payload > (Join-Path $repo 'orca-windows-claimed-stop-receipt.json')
+              if ($LASTEXITCODE -ne 0) { throw 'claimed stop probe' }
             } finally {
               Pop-Location
             }
@@ -110,4 +113,5 @@ jobs:
             orca-windows-desktop-panel-receipt.json
             orca-windows-file-changes-receipt.json
             orca-windows-peer-stop-receipt.json
+            orca-windows-claimed-stop-receipt.json
           if-no-files-found: error

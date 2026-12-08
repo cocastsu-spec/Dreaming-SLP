@@ -45,7 +45,7 @@ jobs:
           if-no-files-found: ignore
   electron-worker:
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,6 +88,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --peer-stop "$scratch/orca.deb" \
             > orca-linux-peer-stop-receipt.json
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --peer-stop-claimed "$scratch/orca.deb" \
+            > orca-linux-claimed-stop-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -98,4 +101,5 @@ jobs:
             orca-linux-desktop-panel-receipt.json
             orca-linux-file-changes-receipt.json
             orca-linux-peer-stop-receipt.json
+            orca-linux-claimed-stop-receipt.json
           if-no-files-found: ignore

@@ -125,6 +125,17 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
             for key in ("providerCancellation","provider","nativeGui","installedGui","windowsAcceptance","fileChanges"):
                 self.assertEqual(receipt[key],"NOT_RUN")
 
+    def test_claimed_peer_stop_receipt_keeps_uncertainty_separate(self):
+        with patch("sys.argv",["fixture","--peer-stop-claimed","."]), \
+             patch.object(probe,"probe",return_value="WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED") as check, \
+             redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(probe.main(),0)
+        self.assertTrue(check.call_args.kwargs["worker"].keywords["claimed"])
+        receipt=json.loads(out.getvalue())
+        self.assertEqual(receipt["peerStop"],"CLAIMED_LAUNCH_UNCERTAIN")
+        self.assertEqual(receipt["providerCancellation"],"NOT_RUN")
+        self.assertEqual(receipt["windowsAcceptance"],"NOT_RUN")
+
     def test_owned_process_timeout_is_reported_without_searching_by_name(self):
         with TemporaryDirectory() as folder:
             root=Path(folder).resolve()

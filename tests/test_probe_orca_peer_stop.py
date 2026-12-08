@@ -23,6 +23,12 @@ def denied(action,reason):
 
 class PeerStopProofTest(unittest.TestCase):
     def test_real_bridge_stops_unsent_launch_only_and_probe_rejects_wrong_proof(self):
+        self._exercise(False)
+
+    def test_claimed_launch_and_late_ack_stay_uncertain(self):
+        self._exercise(True)
+
+    def _exercise(self,claimed):
         for wrong in (False,True):
             with self.subTest(wrong=wrong), TemporaryDirectory() as path:
                 root=Path(path).resolve()
@@ -49,12 +55,13 @@ class PeerStopProofTest(unittest.TestCase):
                     task=snap["state"]["tasks"][body["taskId"]]
                     if (task["peer"],task["attempt"])!=(body["peer"],body["attempt"]):
                         return denied(action,"STALE_PEER_TARGET")
-                    if task["status"]=="STOPPED":
-                        return success(action,{"status":"STOPPED","proof":task["stopProof"]})
+                    if task["status"] in {"STOPPED","STOPPING"}:
+                        return success(action,{"status":task["status"],**({"proof":task["stopProof"]} if "stopProof" in task else {})})
                     response=dispatch(store,actor,{"schemaVersion":1,"stream":stream,"operation":"OwnerStopPeer",
                         "body":{"key":"stop","version":snap["sequence"],"generation":snap["generation"],
                                 "storeInstance":body["storeInstance"],
                                 "payload":{k:body[k] for k in ("taskId","peer","attempt")}}})
                     return success(action,{**response["data"],"proof":"WRONG_PROOF"} if wrong else response["data"])
-                outcome=probe.inspect_peer_stop(call,root/"stage",root,os.environ,python=sys.executable)
-                self.assertEqual(outcome,"PEER_STOP_UNSENT_PROOF_UNCONFIRMED" if wrong else probe.PASS)
+                outcome=probe.inspect_peer_stop(call,root/"stage",root,os.environ,python=sys.executable,claimed=claimed)
+                expected=("PEER_STOP_CLAIM_NOT_UNCERTAIN",probe.CLAIMED_PASS) if claimed else ("PEER_STOP_UNSENT_PROOF_UNCONFIRMED",probe.PASS)
+                self.assertEqual(outcome,expected[0 if wrong else 1])
