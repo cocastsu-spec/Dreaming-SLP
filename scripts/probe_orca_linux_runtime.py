@@ -1,0 +1,143 @@
+"""A pinned, isolated Linux Orca runtime probe. Never loads a plugin or pairs."""
+import argparse
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from .check_orca_status import status_receipt
+
+VERSION = "1.4.290"
+PACKAGE_SHA = "ba2c8d8a12b856e419198d00f5f32eace11e0dfce3073e17f73190ed1ca1f3cf"
+CLI_SHA = "169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240"
+PORT = "6779"
+
+
+def digest(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle,"sha256").hexdigest()
+
+
+def profile_env(root,node_dir):
+    env = {"PATH":f"{node_dir}:/usr/local/bin:/usr/bin:/bin","LANG":"C.UTF-8"}
+    for name, label in (("HOME","home"),("XDG_CONFIG_HOME","config"),("XDG_CACHE_HOME","cache"),
+                        ("XDG_DATA_HOME","data"),("XDG_RUNTIME_DIR","ipc")):
+        directory = root / label
+        directory.mkdir(mode=0o700,parents=True)
+        env[name] = str(directory)
+    return env
+
+
+def local_status(cli, env):
+    reply = subprocess.run([cli,"status","--environment","local","--json"],env=env,
+                           capture_output=True,stdin=subprocess.DEVNULL,timeout=5,check=False)
+    result = status_receipt(reply.stdout,reply.returncode)
+    if result["classification"] != "RUNTIME_REACHABLE":
+        return result["classification"],None
+    envelope = json.loads(reply.stdout)
+    body = envelope["result"]
+    runtime, app, graph = body["runtime"], body.get("app"), body.get("graph")
+    identity, meta = runtime["runtimeId"], envelope.get("_meta")
+    if (envelope.get("id") != "local-status" or runtime.get("appVersion") != VERSION or
+            runtime.get("state") != "ready" or runtime.get("connectionState") != "connected" or
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}",identity) or
+            identity in {"none","unknown"} or not isinstance(meta,dict) or meta.get("runtimeId") != identity or
+            not isinstance(graph,dict) or graph.get("state") != "ready" or
+            not isinstance(app,dict) or app.get("running") is not True or
+            type(app.get("pid")) is not int or app["pid"] < 1):
+        return "RUNTIME_UNCONFIRMED",None
+    return "RUNTIME_REACHABLE",(identity,app["pid"])
+
+
+def inspect_runtime(cli, temp, node_dir):
+    env = profile_env(temp/"primary",node_dir)
+    sibling = profile_env(temp/"negative",node_dir)
+    if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
+        return "PROFILE_BASELINE_UNCONFIRMED"
+    with (temp/"private-start.log").open("wb") as log:
+        server = subprocess.Popen(
+            [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"],
+            env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
+        )
+        try:
+            cutoff = time.monotonic()+35
+            while time.monotonic() < cutoff and server.poll() is None:
+                state, identity = local_status(cli,env)
+                if state == "RUNTIME_REACHABLE":
+                    if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
+                        return "OTHER_PROFILE_NOT_ISOLATED"
+                    if local_status(cli,env) != (state,identity):
+                        return "RUNTIME_CHANGED"
+                    return "LOCAL_HEADLESS_RUNTIME_OBSERVED"
+                time.sleep(1)
+            with (temp/"private-start.log").open("rb") as output:
+                prefix = output.read(16*1024)
+            if re.search(rb"listen (?:EPERM|EACCES)\b",prefix):
+                return "LOCAL_LISTENER_DENIED"
+            if b"EADDRINUSE" in prefix:
+                return "LOCAL_ADDRESS_IN_USE"
+            return "RUNTIME_START_NOT_OBSERVED"
+        finally:
+            # Only processes in this explicitly launched, isolated process group.
+            for command in (signal.SIGTERM,signal.SIGKILL):
+                try:
+                    os.killpg(server.pid,command)
+                    server.wait(timeout=4)
+                    break
+                except ProcessLookupError:
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+
+def probe(package):
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        return "UNSUPPORTED_HOST"
+    try:
+        if digest(package) != PACKAGE_SHA:
+            return "PACKAGE_DIGEST_MISMATCH"
+        node = shutil.which("node")
+        if node is None or not Path(node).is_absolute():
+            return "NODE_NOT_FOUND"
+        with TemporaryDirectory(prefix="slp-orca-") as folder:
+            temp = Path(folder)
+            try:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as check:
+                    check.bind(str(temp/"ipc-sample"))
+                    check.listen(1)
+            except OSError as exc:
+                if exc.errno in (errno.EPERM,errno.EACCES):
+                    return "LOCAL_LISTENER_DENIED"
+                raise
+            payload = temp/"payload"
+            subprocess.run(["/usr/bin/dpkg-deb","-x",package,payload],stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=50,check=True)
+            cli = payload/"opt/Orca/resources/bin/orca-ide"
+            if digest(cli) != CLI_SHA:
+                return "CLI_DIGEST_MISMATCH"
+            return inspect_runtime(cli,temp,Path(node).parent)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return "LOCAL_PROBE_FAILED"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package",type=Path)
+    option = parser.parse_args()
+    verdict = probe(option.package.resolve())
+    print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
+                      "pluginWorker":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
+    return 0 if verdict == "LOCAL_HEADLESS_RUNTIME_OBSERVED" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

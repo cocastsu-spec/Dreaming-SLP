@@ -1,0 +1,40 @@
+name: Pinned Linux Orca headless runtime
+on:
+  push:
+    branches: [dots/cross-platform]
+    paths:
+      - .github/workflows/orca-linux-runtime.yml
+      - scripts/probe_orca_linux_runtime.py
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Observe exact official Orca on an isolated local profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d "$RUNNER_TEMP/slp-orca.XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          curl --fail --silent --show-error --location --max-redirs 4 --max-time 120 \
+            --output "$scratch/orca.deb" \
+            https://github.com/stablyai/orca/releases/download/v1.4.290/orca-ide_1.4.290_amd64.deb
+          python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime "$scratch/orca.deb" > orca-headless-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-orca-headless-runtime
+          path: orca-headless-receipt.json
+          if-no-files-found: ignore
