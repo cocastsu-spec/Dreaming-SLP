@@ -44,12 +44,14 @@ def _ok(reply):
     return result if code == 0 and envelope.get("ok") is True and isinstance(result,dict) else {}
 
 
-def _approved_asset(info, directory, *, generated_types=False, configured=False):
+def _approved_asset(info, directory, *, generated_types=False, configured=False, reference=None):
     plugin = info.get("plugin") or {}
     grants = plugin.get("grants") or {}
     capabilities = [cap.get("kind") for cap in grants.get("capabilities",[])]
     content, types = ((CONFIGURED_CONTENT_SHA,CONFIGURED_TYPES_SHA) if configured
                       else (CONTENT_SHA,GENERATED_TYPES_CONTENT_SHA))
+    if reference is not None:
+        content,types = reference
     hashes = {content,types} if generated_types else {content}
     return (info.get("valid") is True and info.get("path") == str(directory) and
             info.get("contentHash") in hashes and plugin.get("pluginKey") == KEY and
@@ -83,17 +85,17 @@ def _readback(result):
             all(value in {"EXPOSED","NOT_EXPOSED","UNKNOWN"} for value in methods.values()))
 
 
-def _bundled_inventory(rows):
-    if not isinstance(rows,list) or len(rows) > len(_BUNDLED):
+def _bundled_inventory(rows, expected_bundles=_BUNDLED):
+    if not isinstance(rows,list) or len(rows) > len(expected_bundles):
         return False
     seen = set()
     for row in rows:
         if not isinstance(row,dict):
             return False
         key, source = row.get("pluginKey"),row.get("source")
-        if not isinstance(key,str) or key in seen or key not in _BUNDLED or not isinstance(source,dict):
+        if not isinstance(key,str) or key in seen or key not in expected_bundles or not isinstance(source,dict):
             return False
-        execution,expected = _BUNDLED[key]
+        execution,expected = expected_bundles[key]
         if (row.get("version") != "1.0.0" or row.get("bundled") is not True or row.get("isDev") is not False or
                 row.get("hasWorker") is not False or row.get("execution") != execution or
                 row.get("capabilities") != [] or row.get("commands") != [] or row.get("panels") != [] or
@@ -106,7 +108,8 @@ def _bundled_inventory(rows):
     return True
 
 
-def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False):
+def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False,
+                   reference=None, expected_bundles=_BUNDLED):
     try:
         data, directory = temp/"bridge-data",temp/"staged-plugin"
         data.mkdir(mode=0o700)
@@ -117,7 +120,7 @@ def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False):
             return "CONFIGURED_STAGE_MISMATCH"
         def inspect(*, generated_types=False):
             observed = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
-            return _approved_asset(observed,directory,generated_types=generated_types,configured=configured)
+            return _approved_asset(observed,directory,generated_types=generated_types,configured=configured,reference=reference)
         if not inspect():
             return "PLUGIN_CONTENT_MISMATCH"
         inventory_reply = _rpc(cli,env,"plugin","list")
@@ -127,12 +130,12 @@ def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False):
             if error.get("code") == "runtime_unsupported" or error.get("message") == "Plugin service is not available on this runtime":
                 return "PLUGIN_SERVICE_UNAVAILABLE"
             return "PLUGIN_INVENTORY_UNCONFIRMED"
-        if not _bundled_inventory(inventory):
+        if not _bundled_inventory(inventory,expected_bundles):
             return "UNRECOGNIZED_PROFILE_PLUGIN"
         system = _ok(_rpc(cli,env,"plugin","system","on"))
         if system.get("enabled") is not True:
             return "PLUGIN_HOST_UNAVAILABLE"
-        if not _bundled_inventory(system.get("plugins")):
+        if not _bundled_inventory(system.get("plugins"),expected_bundles):
             return "UNRECOGNIZED_PROFILE_PLUGIN"
         load = ("plugin","dev","load",str(directory))
         fingerprint = _fingerprint(_rpc(cli,env,*load))

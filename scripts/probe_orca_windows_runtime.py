@@ -27,7 +27,7 @@ def profile_env(root, parent):
     return env
 
 
-def inspect_runtime(cli,temp,parent,*, group_flag):
+def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
     env = profile_env(temp/"primary",parent)
     sibling = profile_env(temp/"negative",parent)
     system = Path(env.get("SystemRoot",""))
@@ -50,6 +50,9 @@ def inspect_runtime(cli,temp,parent,*, group_flag):
                         return "OTHER_PROFILE_NOT_ISOLATED"
                     if local_status(cli,env) != (state,identity):
                         return "RUNTIME_CHANGED"
+                    if worker is not None:
+                        outcome = worker(cli,env,temp)
+                        return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
                     return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"
                 time.sleep(1)
             return "WINDOWS_RUNTIME_START_NOT_OBSERVED"
@@ -62,7 +65,7 @@ def inspect_runtime(cli,temp,parent,*, group_flag):
                 server.wait(timeout=8)
 
 
-def probe(root):
+def probe(root, *, worker=None):
     if platform.system() != "Windows" or platform.machine().upper() not in {"AMD64","X86_64"}:
         return "UNSUPPORTED_HOST"
     try:
@@ -72,7 +75,7 @@ def probe(root):
             return "WINDOWS_BINARY_DIGEST_MISMATCH"
         with TemporaryDirectory(prefix="slp-win-orca-") as folder:
             return inspect_runtime(cli,Path(folder).resolve(),os.environ,
-                                   group_flag=subprocess.CREATE_NEW_PROCESS_GROUP)
+                                   group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
     except (OSError,ValueError,subprocess.SubprocessError):
         return "WINDOWS_LOCAL_PROBE_FAILED"
 
@@ -80,12 +83,19 @@ def probe(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("payload",type=Path)
+    parser.add_argument("--worker",action="store_true")
     args = parser.parse_args()
-    verdict=probe(args.payload.resolve())
+    if args.worker:
+        from .probe_orca_windows_worker import inspect_windows_worker
+        worker = inspect_windows_worker
+    else:
+        worker = None
+    verdict=probe(args.payload.resolve(),worker=worker)
+    observed = verdict == "WINDOWS_DEV_WORKER_OBSERVED"
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
-                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"NOT_RUN","provider":"NOT_RUN",
+                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","provider":"NOT_RUN",
                       "windowsAcceptance":"NOT_RUN"}))
-    return 0 if verdict == "WINDOWS_PORTABLE_RUNTIME_OBSERVED" else 2
+    return 0 if observed or verdict == "WINDOWS_PORTABLE_RUNTIME_OBSERVED" else 2
 
 
 if __name__ == "__main__":

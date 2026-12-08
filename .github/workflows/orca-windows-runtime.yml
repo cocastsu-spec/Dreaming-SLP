@@ -5,12 +5,14 @@ on:
     paths:
       - .github/workflows/orca-windows-runtime.yml
       - scripts/probe_orca_windows_runtime.py
+      - scripts/probe_orca_windows_worker.py
+      - scripts/probe_orca_dev_worker.py
 permissions:
   contents: read
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +51,9 @@ jobs:
             $phase = 'RUNTIME_PROBE'
             python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime $payload > orca-windows-portable-receipt.json
             if ($LASTEXITCODE -ne 0) { throw 'probe' }
+            $phase = 'WORKER_PROBE'
+            python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker $payload > orca-windows-worker-receipt.json
+            if ($LASTEXITCODE -ne 0) { throw 'worker probe' }
           } catch {
             if (-not (Test-Path -LiteralPath orca-windows-portable-receipt.json -PathType Leaf)) {
               @{classification="WINDOWS_CI_$phase";orcaVersion='1.4.290';installedGui='NOT_RUN';pluginWorker='NOT_RUN';provider='NOT_RUN';windowsAcceptance='NOT_RUN'} |
@@ -60,5 +65,7 @@ jobs:
         if: always()
         with:
           name: windows-orca-portable-runtime
-          path: orca-windows-portable-receipt.json
+          path: |
+            orca-windows-portable-receipt.json
+            orca-windows-worker-receipt.json
           if-no-files-found: error

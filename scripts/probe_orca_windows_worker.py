@@ -1,0 +1,74 @@
+"""Qualify Windows dev worker against an independent pinned-package reference."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from .probe_orca_dev_worker import (_BUNDLED, STAGE_SHA, _approved_asset, _ok, _rpc,
+                                    inspect_worker)
+from .stage_orca import stage
+from .verify_worker_install import StageVerificationError, _snapshot
+
+_SHA = re.compile(r"[a-f0-9]{64}")
+
+
+def _content(info):
+    value = info.get("contentHash")
+    return value if isinstance(value,str) and _SHA.fullmatch(value) else None
+
+
+def _reference(cli,env,directory):
+    before = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
+    content = _content(before)
+    if content is None or not _approved_asset(before,directory,reference=(content,content)):
+        return None
+    if not _ok(_rpc(cli,env,"plugin","types",str(directory),local=False)):
+        return None
+    after = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
+    typed = _content(after)
+    pins = (content,typed)
+    if typed is None or not _approved_asset(after,directory,reference=pins,generated_types=True):
+        return None
+    return pins
+
+
+def _stock_reference(cli,env):
+    # Only known folders from the independently pinned official setup payload.
+    root = cli.parents[1]/"plugins"/"launch"
+    expected = {}
+    for key,(execution,_) in _BUNDLED.items():
+        path = root/key
+        if not path.exists():
+            continue
+        if not path.is_dir() or path.resolve(strict=True) != path:
+            return None
+        manifest = json.loads((path/"orca-plugin.json").read_bytes())
+        if manifest.get("main") is not None:
+            return None
+        info = _ok(_rpc(cli,env,"plugin","inspect",str(path),local=False))
+        verification = info.get("plugin") or {}
+        grants = verification.get("grants") or {}
+        digest = _content(info)
+        if (info.get("valid") is not True or info.get("path") != str(path) or not digest or
+                verification.get("pluginKey") != key or verification.get("version") != "1.0.0" or
+                grants.get("execution") != execution or grants.get("capabilities") != []):
+            return None
+        expected[key] = (execution,digest)
+    return expected
+
+
+def inspect_windows_worker(cli,env,temp):
+    try:
+        directory,data = temp/"worker-reference",temp/"worker-reference-data"
+        data.mkdir()
+        stage(directory,data,Path(sys.executable))
+        if _snapshot(directory)[1] != STAGE_SHA:
+            return "WINDOWS_REFERENCE_STAGE_MISMATCH"
+        pins,stock = _reference(cli,env,directory),_stock_reference(cli,env)
+        if pins is None or stock is None:
+            return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"
+        outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock)
+        return "WINDOWS_DEV_WORKER_OBSERVED" if outcome == "LOCAL_DEV_WORKER_OBSERVED" else outcome
+    except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError,StageVerificationError):
+        return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"
