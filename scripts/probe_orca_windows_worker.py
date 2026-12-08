@@ -60,7 +60,9 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False, peer_stop=False, claimed=False, reopen_run=False):
+def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False, peer_stop=False, claimed=False, reopen_run=False, observer=None):
+    if observer is not None and (not configured or task_inbox or file_changes or peer_stop or reopen_run):
+        return "WINDOWS_OBSERVER_PROFILE_NOT_CONFIGURED"
     if reopen_run and (not configured or task_inbox or file_changes or peer_stop or claimed):
         return "WINDOWS_REOPEN_PROFILE_NOT_CONFIGURED"
     if file_changes and (not configured or task_inbox):
@@ -90,6 +92,8 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, f
             if not configured:
                 return "WINDOWS_TASK_PROFILE_NOT_CONFIGURED"
             options["task_inbox"] = True
+        if observer is not None:
+            options["observer"] = partial(observer,python=python)
         if file_changes:
             options.update(repository=repo,observer=partial(inspect_file_changes,python=python))
         if peer_stop:

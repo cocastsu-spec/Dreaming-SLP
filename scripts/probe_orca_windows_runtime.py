@@ -33,7 +33,9 @@ def profile_env(root, parent):
     return env
 
 
-def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None):
+def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_pid=False):
+    if bind_desktop_pid and (desktop is None or worker is None):
+        raise ValueError("An owned desktop and worker are required")
     env = profile_env(temp/"primary",parent)
     sibling = profile_env(temp/"negative",parent)
     system = Path(env.get("SystemRoot",""))
@@ -74,7 +76,8 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None):
                     except subprocess.TimeoutExpired:
                         return "WINDOWS_PROFILE_READBACK_TIMEOUT"
                     if worker is not None:
-                        outcome = worker(cli,env,temp)
+                        outcome = (worker(cli,env,temp,desktop_pid=server.pid) if bind_desktop_pid
+                                   else worker(cli,env,temp))
                         try:
                             return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
                         except subprocess.TimeoutExpired:

@@ -9,12 +9,19 @@ on:
       - scripts/probe_orca_windows_worker.py
       - scripts/probe_orca_desktop_panel.py
       - scripts/check_source_archive.py
+      - scripts/probe_orca_panel_task.py
+      - scripts/probe_orca_owned_window.py
+      - scripts/check_panel_task_proof.py
 permissions:
   contents: read
 jobs:
   installed-arm64:
     if: github.repository == 'cocastsu-spec/Dreaming-SLP' && !github.event.repository.private
     runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [panel, task-form]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +36,8 @@ jobs:
           node-version: '22'
           architecture: arm64
       - name: Test official setup and an isolated live panel
+        env:
+          FIXTURE_CHECK: ${{ matrix.check }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -53,7 +62,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Extracted candidate did not match Git blobs.' }
           Push-Location -LiteralPath $source
           try {
-            python -B -E -s -X utf8 -m scripts.probe_orca_win11_install $setup > (Join-Path $repo 'orca-win11-arm-install-receipt.json')
+            $mode = @()
+            if ($env:FIXTURE_CHECK -ceq 'task-form') { $mode = @('--task-form') }
+            elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
+            python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-win11-arm-install-receipt.json')
             $code = $LASTEXITCODE
           } finally {
             Pop-Location
@@ -62,6 +74,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: orca-win11-arm-install
+          name: orca-win11-arm-install-${{ matrix.check }}
           path: orca-win11-arm-install-receipt.json
           if-no-files-found: ignore

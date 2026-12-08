@@ -18,6 +18,18 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertFalse(proof.admitted_host(proof.CI, SimpleNamespace(major=10, product_type=3, build=26100), 0, 0xAA64))
         self.assertFalse(proof.admitted_host(proof.CI, SimpleNamespace(major=10, product_type=1, build=19044), 0, 0xAA64))
 
+    def test_task_actions_require_the_owned_desktop_and_live_task_receipt(self):
+        with patch.object(proof, "inspect_desktop_panel") as panel, \
+                patch.object(proof, "local_status", return_value=("RUNTIME_REACHABLE", ("fixture", 25))) as status:
+            self.assertEqual(proof.task_desktop("cli", {}, None, desktop_pid=22, candidate="a"*40),
+                             "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED")
+            panel.assert_not_called()
+            status.return_value = ("RUNTIME_REACHABLE", ("fixture", 22))
+            panel.return_value = proof.TASK_PASS
+            self.assertEqual(proof.task_desktop("cli", {}, None, desktop_pid=22, candidate="a"*40), proof.TASK_PASS)
+            self.assertEqual(panel.call_args.kwargs["worker_success"], "CI_LIVE_PANEL_TASK_HANDOFF_OBSERVED")
+            self.assertTrue(panel.call_args.kwargs["worker_probe"].keywords["configured"])
+
     def test_nsis_destination_is_absolute_last_and_unquoted(self):
         exe = PureWindowsPath(r"C:\Fixture Source\Orca Setup.exe")
         destination = PureWindowsPath(r"C:\Fixture Temp\Orca Install")
