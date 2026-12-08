@@ -434,6 +434,7 @@ def main():
     parser.add_argument("--subject", required=True)
     parser.add_argument("--runbox-repo", type=Path)
     parser.add_argument("--runbox-root", type=Path)
+    parser.add_argument("--git-review-run", help="Enable Git acceptance for one exact Run in a trusted local host")
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--codex-sha")
     parser.add_argument("--codex-version")
@@ -442,10 +443,12 @@ def main():
     parser.add_argument("--grant", action="append", default=[])
     args = parser.parse_args()
     subject = identifier(args.subject)
+    if args.git_review_run is not None:
+        identifier(args.git_review_run)
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus","skill.inspect_task"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus","skill.inspect_task","GitReviewHead"})) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage","memory.write"})) or
                                         (kind == "source" and action == "memory.source.read") or
@@ -466,8 +469,19 @@ def main():
             raise Rejected("TOO_LARGE" if raw else "VALIDATION")
         request = json.loads(raw, parse_constant=bad_constant)
         runbox_host = None
-        if (isinstance(request,dict) and isinstance(request.get("operation"),str) and
-                request["operation"] in WORKTREE_READS):
+        operation = request.get("operation") if isinstance(request,dict) else None
+        git_review = operation == "AcceptGitTask"
+        if git_review:
+            # This is outside request JSON and only trusted launchers set it.
+            # Check before opening the store or touching any checkout.
+            if args.git_review_run is None:
+                raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
+            expected_stream = "run/" + args.git_review_run
+            if request.get("stream") != expected_stream:
+                raise Rejected("SCOPE_DENIED")
+            Store._authorize(actor,"AcceptTask",expected_stream)
+            Store._authorize(actor,"GitReviewHead",expected_stream)
+        if isinstance(operation,str) and (git_review or operation in WORKTREE_READS):
             if args.runbox_repo is not None or args.runbox_root is not None:
                 from .runbox import Runbox, RunboxError
                 try:
@@ -477,8 +491,8 @@ def main():
                     runbox_host = Runbox(*dirs)
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
-        read_operation = request.get("operation") if isinstance(request,dict) else None
-        existing_read = isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
+        read_operation = operation
+        existing_read = git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
             "BotHistory","BotRunOverview","BotCreationState","BotCreate","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -500,6 +514,7 @@ def main():
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
+                      "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else
                       "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","ReplaceSupervisor","OwnerSupervisorHistory"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")

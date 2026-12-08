@@ -23,7 +23,10 @@ DOMAIN = {
     "test_parallel_peer_fixture.py": ("E01",),
     "test_kernel.py": ("M01-T02","M01-T05"),
     "test_store.py": ("M01-T03",),
-    "test_review_failover_integration.py": ("E02","E03","E04","M04-T02"),
+    # Real detached-reviewer Git checkouts and a subprocess using fixture code.
+    # The native thread is synthetic; this remains portable development evidence.
+    "test_git_review_revision.py": ("E02",),
+    "test_review_failover_integration.py": ("E03","E04","M04-T02"),
     # M04 policy projection only: depleted primary, eligible secondary,
     # exclusions/auth reasons. No live identity, migration or native reauth.
     "test_quota_preview.py": ("M04-T01","M04-T06"),

@@ -11,7 +11,8 @@ import subprocess
 from threading import Thread
 
 from .accounts import Observation, select
-from .migration import leased_move_holds_account, leased_move_holds_dispatch, require_current_migration_source
+from .migration import (leased_move_holds_account, leased_move_holds_dispatch,
+                        require_current_migration_source, require_migration_effects_clear)
 from .providers import Binding, Leases
 from .store import Rejected, canonical
 
@@ -320,11 +321,7 @@ class QuotaCache:
                     task.get("binding")!={key:getattr(current,key) for key in ("provider","thread","peer","worktree")}):
                 raise Rejected("BINDING_MISMATCH")
             require_current_migration_source(db,current,expected_run_generation)
-            if db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=? AND
-                    state IN ('claimed','uncertain') AND
-                    (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
-                    (stream,expected_run_generation,current.task)).fetchone():
-                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+            require_migration_effects_clear(db,current,expected_run_generation)
             live = db.execute("SELECT * FROM provider_leases WHERE provider=? AND expires>?",
                               (current.provider,now)).fetchall()
             owned = [row for row in live if row["account"]!=current.account and

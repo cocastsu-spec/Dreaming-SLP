@@ -22,3 +22,20 @@ path, or new Orca permission is enabled by default.
 The Linux fixture uses real Git worktrees and SQLite and verifies Stop, replay,
 stale commits, generic downgrade, and scope denials. It is not live
 provider-session or installed Orca acceptance.
+
+A trusted local launcher can also opt in over stdio. In addition to the
+existing absolute data directory, it must set the exact `--git-review-run`
+and existing `--runbox-repo` / `--runbox-root` pair, and pass the assigned
+Lead's `AcceptTask` and `GitReviewHead` grants for that Run. Request JSON
+cannot select another Run, change the configured roots, or add grants.
+Omitting the opt-in leaves Git acceptance unavailable; it is not enabled by
+the standard Orca worker. A missing data store is not initialized.
+
+After a required revision, a passing Git review must map each prior finding
+ID to an evidence reference submitted with the current handback, using
+`closures` (for example, `{"F1":"blank-input-regression"}`). Only the assigned
+Reviewer records this decision. A reference listed only on a prior attempt, an omitted finding, or an
+unrecognized finding cannot satisfy the rule. Later revision
+requests carry forward all prior findings until a candidate passes with all
+closures. The reference is a reviewer attestation to the test or artifact;
+the Kernel does not treat a string label as proof that a test was run.

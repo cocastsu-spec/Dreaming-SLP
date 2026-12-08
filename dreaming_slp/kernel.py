@@ -314,6 +314,8 @@ class Kernel:
             state = snapshot["state"]
             tasks = state.get("tasks",{})
             uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
+            from .mcp import mcp_write_summary
+            mcp_writes = mcp_write_summary(db,stream)
         accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
         pending = sum(request["status"]=="PENDING_LEAD" for request in state.get("taskRequests",{}).values())
         proof = state.get("verification") or {}
@@ -330,8 +332,10 @@ class Kernel:
             progress = "STOPPED" if (state.get("stopReceipt") or {}).get("status")=="STOPPED" else "STOPPING"
         elif state.get("completed"):
             progress = "COMPLETED"
-        elif uncertain:
+        elif uncertain or mcp_writes["unresolved"]:
             progress = "NEEDS_EFFECT_RECONCILIATION"
+        elif mcp_writes["inFlight"]:
+            progress = "WAITING_TOOL_WRITE"
         elif pending:
             progress = "WAITING_LEAD_REQUESTS"
         elif candidate is None:
@@ -351,7 +355,7 @@ class Kernel:
         return {"run":run_id,"sequence":snapshot["sequence"],"generation":snapshot["generation"],
                 "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
                 "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),
-                "reconciliation":reconciliation,"gates":verdicts,
+                "reconciliation":reconciliation,"mcpWrites":mcp_writes,"gates":verdicts,
                 **({"storeInstance":snapshot["storeInstance"]} if selection is not None else {})}
 
     def accept_git_task(self, principal, run_id, request, *, runbox, store_instance):
@@ -467,6 +471,10 @@ class Kernel:
                             or self.store.instance(db) != _git_accept_context[0]):
                         raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
             result = actions[name](principal.subject, state, payload)
+            if name == "CompleteRun":
+                from .mcp import mcp_write_summary
+                if any(mcp_write_summary(db,stream).values()):
+                    raise Rejected("RUN_MCP_WRITE_UNSETTLED")
             if name == "StopPeer":
                 db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"
                            " WHERE stream=? AND state IN ('pending','claimed') AND json_extract(body,'$.taskId')=?"
@@ -798,6 +806,24 @@ class Kernel:
         task["history"].append({"attempt":task["attempt"],"digest":contents,"evidence":evidence,**pin})
         return state, {"taskId": tid, "attempt": task["attempt"], "digest": contents}, None, False
 
+    @staticmethod
+    def _git_open_findings(task, *, including_current=False):
+        # Each earlier failed review must be accounted for on the final
+        # candidate, even if a subsequent failing review omits that finding.
+        history = task["history"] if including_current else task["history"][:-1]
+        return sorted({finding for row in history for finding in (row.get("review") or {}).get("findings",[])})
+
+    @classmethod
+    def _git_review_closures(cls, task, supplied):
+        needed = cls._git_open_findings(task)
+        if not isinstance(supplied,dict) or set(supplied) != set(needed):
+            raise Rejected("GIT_FINDING_CLOSURE_REQUIRED")
+        available = set(task["evidence"])
+        for ref in supplied.values():
+            if identifier(ref) not in available:
+                raise Rejected("GIT_FINDING_EVIDENCE_MISMATCH")
+        return dict(supplied)
+
     def _review(self, actor, state, p):
         tid, task = self._task(state, p, {"REVIEWING"})
         if actor != task["reviewer"]:
@@ -813,6 +839,13 @@ class Kernel:
         for item in findings:
             identifier(item)
         review = {"passed": passed, "findings": findings, "checks": checks, "actor": actor}
+        if task.get("gitCommit") is not None:
+            if passed:
+                closures = self._git_review_closures(task,p.get("closures",{}))
+                if closures:
+                    review["closures"] = closures
+            elif "closures" in p or len(set(findings)) != len(findings):
+                raise Rejected("VALIDATION")
         task["review"] = review
         task["history"][-1]["review"] = review
         if not passed:
@@ -827,8 +860,10 @@ class Kernel:
         task["attempt"] += 1
         task["status"] = "ASSIGNED"
         disposition = {"taskId": tid, "peer": task["peer"], "worktree": task["worktree"], "attempt": task["attempt"]}
-        return state, disposition, {"kind": "revise", **disposition, "binding": task["binding"],
-                                    "findings": task["review"]["findings"]}, False
+        findings = (self._git_open_findings(task,including_current=True) if task.get("gitCommit") is not None
+                    else task["review"]["findings"])
+        return state, disposition, {"kind":"revise",**disposition,"binding":task["binding"],
+                                    "findings":findings}, False
 
     def _accept(self, actor, state, p):
         self._lead(actor, state)
@@ -837,6 +872,8 @@ class Kernel:
             raise Rejected("REJECT_STALE_REVIEW")
         if not task.get("review") or not task["review"]["passed"]:
             raise Rejected("INSUFFICIENT_EVIDENCE")
+        if task.get("gitCommit") is not None:
+            self._git_review_closures(task,task["review"].get("closures",{}))
         task["status"] = "ACCEPTED"
         return state, {"taskId": tid, "attempt": task["attempt"], "digest": task["digest"], "status": "ACCEPTED"}, None, False
 

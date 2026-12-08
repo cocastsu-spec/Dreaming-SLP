@@ -7,7 +7,7 @@ import unittest
 
 from dreaming_slp.automation import Daily
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.mcp import LocalMcp
+from dreaming_slp.mcp import LocalMcp, Tool
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.skills import package_digest
 from dreaming_slp.store import Principal, Rejected, Store
@@ -171,6 +171,26 @@ class BotEvidenceIntegration(unittest.TestCase):
             with self.assertRaisesRegex(Rejected,"RUN_VERIFICATION_REQUIRED"):
                 issue(lead_id,"CompleteRun",candidate=candidate)
             issue("reviewer","VerifyRun",candidate=candidate,checks={"integration":True},evidence=[pending["callId"]])
+            self.assertEqual(progress()["status"],"READY_FOR_LEAD")
+            change, = runtime.mcp.register(lead,scope,"fixture-private-server",[
+                Tool("fixture-private-method","test",dict(type="object",additionalProperties=False),"write")
+            ],version="1")
+            runtime.mcp.grant(lead,scope,peer.subject,change,invoke=True)
+            open_write = runtime.mcp.enqueue(peer,scope,change,"fixture-private-key",{})["callId"]
+            _, token = runtime.mcp.claim(peer,scope,open_write,{})
+            self.assertEqual(progress()["status"],"WAITING_TOOL_WRITE")
+            self.assertEqual(progress()["mcpWrites"],{"inFlight":1,"unresolved":0})
+            with self.assertRaisesRegex(Rejected,"^RUN_MCP_WRITE_UNSETTLED$"):
+                issue(lead_id,"CompleteRun",candidate=candidate)
+            runtime.mcp.finish(worker,scope,open_write,token,outcome="transport_lost")
+            held = progress()
+            self.assertEqual(held["status"],"NEEDS_EFFECT_RECONCILIATION")
+            self.assertEqual(held["mcpWrites"],{"inFlight":0,"unresolved":1})
+            for private in ("fixture-private-server","fixture-private-method","fixture-private-key",open_write):
+                self.assertNotIn(private,repr(held))
+            with self.assertRaisesRegex(Rejected,"^RUN_MCP_WRITE_UNSETTLED$"):
+                issue(lead_id,"CompleteRun",candidate=candidate)
+            runtime.mcp.reconcile(worker,scope,open_write,applied=False,effect_receipt="fixture-no-write")
             self.assertEqual(progress()["status"],"READY_FOR_LEAD")
             final=issue(lead_id,"CompleteRun",candidate=candidate)
             self.assertEqual(final["data"]["status"],"COMPLETED")

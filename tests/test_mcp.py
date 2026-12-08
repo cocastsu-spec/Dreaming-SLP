@@ -347,6 +347,85 @@ for line in sys.stdin:
             self.assertEqual(retry["status"], "uncertain")
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["C"])
 
+    def test_leased_account_move_and_local_mcp_write_share_a_recovery_fence(self):
+        from dataclasses import replace
+        from dreaming_slp.cockpit import CockpitCandidate, QuotaCache, parse_quota
+        from dreaming_slp.migration import Migrations
+        from dreaming_slp.providers import Binding
+
+        store = self.fabric.store
+        kernel = Kernel(store)
+        for version,(subject,op,payload) in enumerate((
+            ("lead","AddTask",{"taskId":"T","criteria":["fixture"],
+                "contract":{"goal":"local","scope":"fixture","output":"proof"}}),
+            ("lead","Assign",{"taskId":"T","peer":self.peer.subject,"reviewer":"review","worktree":"work"}),
+            ("adapter","ConfirmNativeBinding",{"taskId":"T","peer":self.peer.subject,
+                "worktree":"work","attempt":1,"provider":"codex","thread":"fixture-thread"}),
+        ),1):
+            kernel.command(Principal(subject,frozenset({op+"@run/R"})),"R",op,
+                 {"version":version,"generation":1,"key":op,"payload":payload})
+        current = Binding("R","T",self.peer.subject,"work","codex","fixture-thread","source",1)
+        host = Principal("planner",frozenset({"quota.plan@quota/human","account.lease@run/R",
+                            "migration.manage@run/R","migration.attest@run/R"}))
+        owner = Principal("quota",frozenset({"quota.write@quota/human"}))
+        quota = QuotaCache(store)
+        quote = (b'{"platform":"codex","accountId":"fixture-account","quota":{"status":"available",'
+                 b'"updatedAt":100,"data":{"hourly":{"remainingPercent":50,"resetAt":140},'
+                 b'"weekly":{"remainingPercent":50}}}}')
+        observation = parse_quota(quote,alias="target",expected_account_id="fixture-account")
+        quota.record(owner,"human",observation,now=100,started_ns=100)
+        candidate = CockpitCandidate("target","fixture-account",frozenset({"test-model"}),1,True)
+        def reserve():
+            return quota.reserve_selection(host,"human",current,(candidate,),expected_attempt=1,
+                       expected_run_generation=1,model="test-model",now=105,expires=115)
+        api = Migrations(store)
+        # This initial reservation does not authorize native sends; the
+        # migration must recheck after a tool operation starts.
+        _, reservation = reserve()
+        self.assertIsNotNone(reservation)
+        def begin():
+            return api.begin(host,current,target_account="target",session_epoch=2,operation_key="move",
+                             reservation=reservation,now=106)
+        key = "fixture-record"
+        args = {"value":key}
+        log, first = self.connect("C",behavior="exit-key",write=True)
+        with first:
+            ref, = self.fabric.register(self.lead,self.scope,"C",first.catalog(),version="1")
+            self.grant(ref)
+            active = self.enqueue(ref,args)
+            self.assertEqual(self.fabric.dispatch_local(self.peer,self.worker,self.scope,
+                             active["callId"],args,first)["status"],"uncertain")
+        for blocked in (reserve,begin):
+            with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
+                blocked()
+        records = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(records,["C:"+key])
+        api = Migrations(Store(self.path))
+        self.fabric.reconcile(self.worker,self.scope,active["callId"],applied=True,
+                              effect_receipt=sha256(records[0].encode("utf-8")).hexdigest())
+        self.assertEqual(reserve()[1],reservation)
+        move = begin()
+        self.assertEqual(move["state"],"pending")
+        queued = self.fabric.enqueue(self.peer,self.scope,ref,"after-move",{"value":"next"})
+        held, token = self.fabric.claim(self.peer,self.scope,queued["callId"],{"value":"next"})
+        self.assertEqual((held["status"],held["heldReason"],token),
+                         ("queued","MIGRATION_RECONCILIATION_REQUIRED",None))
+        self.grant(ref,self.other)
+        other = self.fabric.enqueue(self.other,self.scope,ref,"other",args)
+        claim, other_token = self.fabric.claim(self.other,self.scope,other["callId"],args)
+        self.assertEqual(claim["status"],"in_flight")
+        self.fabric.finish(self.worker,self.scope,other["callId"],other_token,outcome="completed",result="fixture")
+        self.assertEqual(api.commit(host,move["migrationId"],replace(current,account="target",generation=2),
+                         marker_equal=True,native_readback=True,now=107),
+                         {"state":"completed","verdict":"native_verified"})
+        _, replacement = self.connect("C",write=True)
+        with replacement:
+            self.assertEqual(self.fabric.dispatch_local(self.peer,self.worker,self.scope,
+                             active["callId"],args,replacement)["status"],"reconciled_applied")
+            self.assertEqual(self.fabric.dispatch_local(self.peer,self.worker,self.scope,
+                             queued["callId"],{"value":"next"},replacement)["status"],"completed")
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(),["C:"+key,"C"])
+
     def test_two_recovery_workers_use_readback_without_repeating_an_unacked_write(self):
         key = "biên-lai-fixture"
         args = {"value": key}

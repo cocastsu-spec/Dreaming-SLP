@@ -21,6 +21,10 @@ class FixtureEvidenceTests(TestCase):
             self.assertNotIn((row,"DOMAIN"),seen)
             seen.add((row,"DOMAIN"))
 
+    def test_e02_uses_independent_git_reviewer_not_failover_fixture(self):
+        self.assertEqual([filename for filename,ids in fixture.DOMAIN.items() if "E02" in ids],
+                         ["test_git_review_revision.py"])
+
     def test_runbox_outcomes_are_recorded_independently(self):
         results = ["PASS","NOT_RUN","FAIL","PASS","BLOCKED"]
         with mock.patch.object(fixture,"_run",side_effect=results) as run:

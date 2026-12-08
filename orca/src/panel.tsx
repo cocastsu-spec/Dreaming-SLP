@@ -76,7 +76,8 @@ const lastRunReceipt = atom<RunReceipt | null>(null)
 const offlineRun = atom<RunReceipt | null>(null)
 type ReconciliationItem = {taskId: string | null, operation: AttemptOperation | 'stop', attempt: number | null}
 type GoalStatus = {run: string, storeInstance: string, sequence: number, generation: number, status: string, taskCount: number,
-  acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[], gates: {id: string, status: string}[]}
+  acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[],
+  mcpWrites?: {inFlight: number, unresolved: number}, gates: {id: string, status: string}[]}
 type BrowserControlView = {run:string; generation:number; sequence:number; storeInstance:string;
   state:'RECORDED' | 'NOT_CONFIGURED'; assignedActor:number; ownerTakeover:number}
 const browserControl = atom<BrowserControlView | null>(null)
@@ -164,7 +165,8 @@ const attemptLabels: Record<string,string> = {Assign:'Giao Task', ConfirmNativeB
 const goalLabels: Record<string,string> = {
   WAITING_TASKS: 'Còn Task chưa được Lead nghiệm thu',
   WAITING_LEAD_REQUESTS: 'Lead còn yêu cầu chưa xử lý',
-  NEEDS_EFFECT_RECONCILIATION: 'Chờ xác minh thao tác với agent',
+  NEEDS_EFFECT_RECONCILIATION: 'Chờ đối soát thao tác',
+  WAITING_TOOL_WRITE: 'Chờ lượt ghi của công cụ',
   NEEDS_VERIFICATION: 'Chờ kiểm thử tích hợp độc lập',
   VERIFICATION_FAILED: 'Kiểm thử tích hợp chưa đạt',
   READY_FOR_LEAD: 'Đã đạt kiểm thử, chờ Lead kết thúc Run',
@@ -1128,6 +1130,9 @@ function renderGoalStatus(run: string) {
       if (!result || !active()) return
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
           !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0 ||
+          (result.mcpWrites !== undefined && (!result.mcpWrites ||
+            !Number.isSafeInteger(result.mcpWrites.inFlight) || result.mcpWrites.inFlight < 0 ||
+            !Number.isSafeInteger(result.mcpWrites.unresolved) || result.mcpWrites.unresolved < 0)) ||
           !Array.isArray(result.reconciliation) || result.reconciliation.length !== Math.min(result.uncertainEffectCount,20) ||
           result.reconciliation.some((row: ReconciliationItem) => !row || (row.operation === 'stop'
             ? row.taskId !== null || row.attempt !== null
@@ -1142,6 +1147,10 @@ function renderGoalStatus(run: string) {
       <Text>Task đã nghiệm thu: {current.acceptedTaskCount}/{current.taskCount} · Yêu cầu chờ Lead: {current.pendingLeadRequests}</Text>
       {current.uncertainEffectCount > 0
         ? <Text>Thao tác chưa xác minh: {current.uncertainEffectCount}. Hệ thống không tự gửi lại.</Text> : null}
+      {current.mcpWrites && current.mcpWrites.inFlight > 0
+        ? <Text>Lượt ghi MCP đang chờ phản hồi: {current.mcpWrites.inFlight}.</Text> : null}
+      {current.mcpWrites && current.mcpWrites.unresolved > 0
+        ? <Text>Lượt ghi MCP cần đối soát: {current.mcpWrites.unresolved}. Hệ thống không tự gửi lại.</Text> : null}
       {current.reconciliation.map(row => <Text key={`${row.taskId ?? ''}:${row.operation}`}>
         {row.operation === 'stop' ? 'Dừng Run' : `Task ${row.taskId}, lần ${row.attempt}: ${attemptOperationLabels[row.operation]}`}
       </Text>)}

@@ -1,7 +1,9 @@
 """Real Git and SQLite, without installed GUI or native provider claims."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -18,7 +20,9 @@ class GitReviewHeadTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name).resolve()
+        self.data = root / "data"
+        self.data.mkdir()
         self.repo = root / "base"
         self.repo.mkdir()
         self.hooks = root / "no-hooks"
@@ -34,7 +38,7 @@ class GitReviewHeadTests(unittest.TestCase):
         self.commit(self.work, "candidate")
         self.commit_id = self.git(self.work, "rev-parse", "HEAD")
         self.reviewed = git_review_digest(self.commit_id)
-        self.store = Store(root / "state.sqlite")
+        self.store = Store(self.data / "dreaming-slp.sqlite")
         self.kernel = Kernel(self.store)
         self.reader = Principal("lead", frozenset({"GitReviewHead@run/R", "read@run/R", "AcceptTask@run/R"}))
         self.issue("human","CreateRun",0,lead="lead",supervisor="sup",objective="fixture")
@@ -153,6 +157,48 @@ class GitReviewHeadTests(unittest.TestCase):
             dispatch(self.store,self.reader,spoof,runbox_host=self.box)
         self.assertEqual(dispatch(self.store,self.reader,message,runbox_host=self.box)["data"]["status"],"ACCEPTED")
 
+    def run_stdio(self, message, *, grants=("AcceptTask@run/R","GitReviewHead@run/R"),
+                  opt_in="R", subject="lead", data=None, pair=True):
+        argv = [sys.executable,"-B","-m","dreaming_slp.bridge","--data",str(data or self.data),
+                "--subject",subject]
+        if opt_in is not None:
+            argv += ["--git-review-run",opt_in]
+        if pair:
+            argv += ["--runbox-repo",str(self.repo),"--runbox-root",str(self.box.root)]
+        for grant in grants:
+            argv += ["--grant",grant]
+        child = subprocess.run(argv,input=(json.dumps(message)+"\n").encode("utf-8"),capture_output=True,
+                               cwd=Path(__file__).resolve().parents[1],timeout=15,check=True)
+        self.assertEqual(child.stderr,b"")
+        return json.loads(child.stdout)
+
+    def test_stdio_opt_in_binds_exact_run_actor_and_existing_store(self):
+        self.pass_review()
+        request = {"schemaVersion":1,"stream":"run/R","operation":"AcceptGitTask",
+                   "body":{**self.acceptance(),"storeInstance":self.selector()["storeInstance"]}}
+        empty = self.data.parent / "empty existing directory"
+        empty.mkdir()
+        for msg,opts,error in (
+            (request,{"opt_in":None},"TRUSTED_GIT_RECHECK_REQUIRED"),
+            (request,{"pair":False},"TRUSTED_GIT_RECHECK_REQUIRED"),
+            ({**request,"stream":"run/B"},
+                {"grants":("AcceptTask@run/B","GitReviewHead@run/B")},"SCOPE_DENIED"),
+            (request,{"grants":("AcceptTask@run/R",)},"SCOPE_DENIED"),
+            (request,{"subject":"human"},"SCOPE_DENIED"),
+            (request,{"data":empty},"GIT_REVIEW_STORE_UNAVAILABLE"),
+            ({**request,"body":{**request["body"],"worktreeRef":"neighbor-box"}},
+                {},"VALIDATION"),
+        ):
+            with self.subTest(opts=opts,error=error):
+                response = self.run_stdio(msg,**opts)
+                self.assertEqual(response,{"ok":False,"error":error})
+        self.assertEqual(list(empty.iterdir()),[])
+        self.assertEqual(self.selector()["sequence"],6)
+        after = self.run_stdio(request)
+        self.assertTrue(after["ok"])
+        self.assertEqual(after["result"]["data"]["status"],"ACCEPTED")
+        self.assertEqual(self.run_stdio(request),after)
+
     def test_stop_after_git_observation_fences_acceptance(self):
         self.pass_review()
         instance = self.selector()["storeInstance"]
@@ -178,6 +224,41 @@ class GitReviewHeadTests(unittest.TestCase):
                    "payload":{"taskId":"T","attempt":2,"digest":"2"*64,"evidence":["fixture"]}}
         with self.assertRaisesRegex(Rejected,"^GIT_HANDBACK_REQUIRED$"):
             self.kernel.command(Principal("peer",frozenset({"Handback@run/R"})),"R","Handback",request)
+
+    def test_final_git_review_accounts_for_all_prior_failed_attempts(self):
+        version = 5
+
+        def run(actor, action, **payload):
+            nonlocal version
+            response = self.kernel.command(Principal(actor,frozenset({action+"@run/R"})),"R",action,
+                    {"version":version,"generation":1,"key":f"seq-{version}","payload":payload})
+            version = response["sequence"]
+            return response
+
+        candidate = self.reviewed
+        for attempt, finding in ((1,"older"),(2,"newer")):
+            run("reviewer","Review",taskId="T",attempt=attempt,digest=candidate,checks={"test":False},
+                findings=[finding])
+            revision = run("lead","RequestRevision",taskId="T",attempt=attempt,digest=candidate)
+            with self.store.read_snapshot() as db:
+                body = json.loads(db.execute("SELECT body FROM effects WHERE id=?",
+                                             (revision["effectId"],)).fetchone()[0])
+            self.assertEqual(body["findings"],["older"] if attempt==1 else ["newer","older"])
+            run("adapter","ConfirmNativeBinding",taskId="T",attempt=attempt+1,peer="peer",
+                worktree="target-box",provider="fixture",thread="fixture-thread")
+            (self.work/"result").write_text(f"attempt {attempt+1}",encoding="utf-8")
+            self.commit(self.work,f"revision {attempt}")
+            commit = self.git(self.work,"rev-parse","HEAD")
+            candidate = git_review_digest(commit)
+            run("peer","Handback",taskId="T",attempt=attempt+1,digest=candidate,
+                gitCommit=commit,evidence=["fix-older","fix-newer"])
+        args = {"taskId":"T","attempt":3,"digest":candidate,"checks":{"test":True}}
+        with self.assertRaisesRegex(Rejected,"^GIT_FINDING_CLOSURE_REQUIRED$"):
+            run("reviewer","Review",**args,closures={"newer":"fix-newer"})
+        good = {"older":"fix-older","newer":"fix-newer"}
+        run("reviewer","Review",**args,closures=good)
+        task = self.store.snapshot(self.reader,"run/R")["state"]["tasks"]["T"]
+        self.assertEqual(task["review"]["closures"],good)
 
     def test_digest_is_defined_for_full_ids_only(self):
         for value in ("HEAD", "main", "e5a1f", "A"*40, "a"*41):

@@ -1261,6 +1261,19 @@ for run in ('left','right','foreign','blocked','uncertain'):
         assert receipt=={'status':'skill_blocked','reason':'SKILL_HOST_UNCONFIGURED'}
         continue
     if run=='uncertain':
+        from dreaming_slp.mcp import Tool, ToolFabric
+        fabric=ToolFabric(store)
+        scope='run/uncertain'
+        controller=Principal('lead',frozenset({'mcp.manage@'+scope}))
+        peer=Principal('peer',frozenset({'mcp.invoke@'+scope}))
+        worker=Principal('worker',frozenset({'mcp.worker@'+scope}))
+        tool,=fabric.register(controller,scope,'fixture-private-server',[
+            Tool('write','fixture',dict(type='object',additionalProperties=False),'write')
+        ],version='1')
+        fabric.grant(controller,scope,peer.subject,tool,invoke=True)
+        call=fabric.enqueue(peer,scope,tool,'fixture-private-key',{})['callId']
+        _,ticket=fabric.claim(peer,scope,call,{})
+        fabric.finish(worker,scope,call,ticket,outcome='transport_lost')
         host=Principal('adapter',frozenset({'dispatch@run/uncertain','ConfirmNativeBinding@run/uncertain'}))
         assert Dispatcher(store).launch_once(host,run,lambda _: None)['status']=='uncertain'
         continue
@@ -1290,8 +1303,11 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   const goal = async run => call('goalStatus',goalScope(run,await call('snapshot',{run})));
   assert.equal((await goal('left')).run,'left');
   assert.deepEqual((await goal('left')).reconciliation,[]);
+  assert.deepEqual((await goal('left')).mcpWrites,{inFlight:0,unresolved:0});
   const waiting = await goal('uncertain');
   assert.equal(waiting.status,'NEEDS_EFFECT_RECONCILIATION');
+  assert.deepEqual(waiting.mcpWrites,{inFlight:0,unresolved:1});
+  assert.ok(!JSON.stringify(waiting).includes('fixture-private-server'));
   assert.deepEqual(waiting.reconciliation,[{taskId:'same',operation:'launch',attempt:1}]);
   assert.ok(!JSON.stringify(waiting).includes('fixture-tree-uncertain'));
   const beforeStop = await call('snapshot',{run:'blocked'});

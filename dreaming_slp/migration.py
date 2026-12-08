@@ -54,6 +54,28 @@ def leased_move_holds_dispatch(db, run, task, peer):
         (run,task,peer)).fetchone() is not None
 
 
+def leased_move_holds_mcp_write(db, run, peer):
+    """MCP records carry Run/actor, not a trustworthy task attribution."""
+    if "lease_id" not in {col["name"] for col in db.execute("PRAGMA table_info(provider_moves)")}:
+        return False
+    return db.execute("""SELECT 1 FROM provider_moves WHERE run=? AND peer=? AND lease_id IS NOT NULL
+        AND (state IN ('pending','fenced') OR (state='completed' AND verdict='logical_only')) LIMIT 1""",
+        (run,peer)).fetchone() is not None
+
+
+def require_migration_effects_clear(db, binding, run_epoch):
+    """A lease cannot advance a Peer past an unresolved side effect."""
+    stream = "run/" + binding.run
+    if db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=?
+            AND state IN ('claimed','uncertain') AND
+            (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
+            (stream,run_epoch,binding.task)).fetchone():
+        raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+    from .mcp import mcp_write_summary
+    if any(mcp_write_summary(db,stream,peer=binding.peer).values()):
+        raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+
+
 def require_current_migration_source(db, current, run_epoch):
     """Compare native session identity independently of the Kernel generation."""
     columns = {column["name"] for column in db.execute("PRAGMA table_info(provider_moves)")}
@@ -263,11 +285,8 @@ class Migrations:
                     lease_binding = replace(current,account=target_account,generation=run_epoch)
                     self.leases.assert_active(actor,lease_binding,reservation,now=now,connection=db)
                 return self._view(existing)
-            if reservation is not None and db.execute("""SELECT 1 FROM effects WHERE stream=? AND generation=?
-                    AND state IN ('claimed','uncertain') AND
-                    (json_extract(body,'$.taskId') IS NULL OR json_extract(body,'$.taskId')=?) LIMIT 1""",
-                    ("run/"+current.run,run_epoch,current.task)).fetchone():
-                raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")
+            if reservation is not None:
+                require_migration_effects_clear(db,current,run_epoch)
             live = db.execute("SELECT 1 FROM provider_moves WHERE run=? AND task=? AND peer=? AND state='pending'",
                               (current.run,current.task,current.peer)).fetchone()
             if live:
@@ -324,6 +343,7 @@ class Migrations:
                 lease_binding = replace(original,account=row["account"],generation=row["run_epoch"])
                 self.leases.assert_active(actor,lease_binding,LeaseReceipt(row["lease_id"],row["lease_expiry"]),
                                           now=now,connection=db)
+                require_migration_effects_clear(db,original,row["run_epoch"])
             if verdict == "unverified":
                 return {"state":"pending","verdict":verdict}
             db.execute("UPDATE provider_moves SET state='completed',verdict=?,observed=? WHERE id=?", (verdict,readback,migration_id))

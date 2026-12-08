@@ -178,6 +178,22 @@ class Tool:
         return {"description": self.description, "input": schema, "effect": self.effect, "resultLimit": self.result_limit}
 
 
+def mcp_write_summary(db, scope, *, peer=None):
+    """Coarse counts from the caller's SQLite snapshot, never call metadata."""
+    result = {"inFlight":0,"unresolved":0}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_calls'").fetchone():
+        return result
+    query = """SELECT status,COUNT(*) FROM mcp_calls WHERE scope=? AND effect='write'
+               AND status IN ('in_flight','uncertain','cancel_pending')"""
+    args = (scope,)
+    if peer is not None:
+        query += " AND actor=?"
+        args += (peer,)
+    for status,count in db.execute(query+" GROUP BY status",args):
+        result["inFlight" if status=="in_flight" else "unresolved"] += count
+    return result
+
+
 class ToolFabric:
     def __init__(self, store, *, now=time.time, retain_large_results=False, initialize=True):
         if type(retain_large_results) is not bool:
@@ -585,6 +601,10 @@ class ToolFabric:
                 db.execute("UPDATE mcp_calls SET status='denied' WHERE id=?", (call_id,))
                 self._audit(db, scope, actor, "dispatch-denied", call_id, row["grant_revision"])
                 return self._receipt(self._call(db, scope, call_id, actor)), None
+            if row["effect"] == "write" and scope.startswith("run/"):
+                from .migration import leased_move_holds_mcp_write
+                if leased_move_holds_mcp_write(db,scope.removeprefix("run/"),actor.subject):
+                    return {**self._receipt(row),"heldReason":"MIGRATION_RECONCILIATION_REQUIRED"}, None
             token = str(uuid4())
             db.execute("UPDATE mcp_calls SET status='in_flight',claim=? WHERE id=?", (token, call_id))
             self._audit(db, scope, actor, "dispatch", call_id, row["grant_revision"])
