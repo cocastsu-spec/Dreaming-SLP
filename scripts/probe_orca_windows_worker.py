@@ -7,6 +7,7 @@ import sys
 
 from .probe_orca_dev_worker import (_BUNDLED, STAGE_SHA, _approved_asset, _ok, _rpc,
                                     inspect_worker)
+from .probe_orca_run_snapshot import configure_probe_stage
 from .stage_orca import stage
 from .verify_worker_install import StageVerificationError, _snapshot
 
@@ -18,17 +19,17 @@ def _content(info):
     return value if isinstance(value,str) and _SHA.fullmatch(value) else None
 
 
-def _reference(cli,env,directory):
+def _reference(cli,env,directory,*, configured=False):
     before = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
     content = _content(before)
-    if content is None or not _approved_asset(before,directory,reference=(content,content)):
+    if content is None or not _approved_asset(before,directory,reference=(content,content),configured=configured):
         return None
     if not _ok(_rpc(cli,env,"plugin","types",str(directory),local=False)):
         return None
     after = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
     typed = _content(after)
     pins = (content,typed)
-    if typed is None or not _approved_asset(after,directory,reference=pins,generated_types=True):
+    if typed is None or not _approved_asset(after,directory,reference=pins,generated_types=True,configured=configured):
         return None
     return pins
 
@@ -58,17 +59,23 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp):
+def inspect_windows_worker(cli,env,temp,*, configured=False):
     try:
         directory,data = temp/"worker-reference",temp/"worker-reference-data"
         data.mkdir()
         stage(directory,data,Path(sys.executable))
         if _snapshot(directory)[1] != STAGE_SHA:
             return "WINDOWS_REFERENCE_STAGE_MISMATCH"
-        pins,stock = _reference(cli,env,directory),_stock_reference(cli,env)
+        python = Path(sys.executable).resolve(strict=True) if configured else None
+        configured_stage = configure_probe_stage(directory,python) if configured else None
+        pins = _reference(cli,env,directory,configured=configured)
+        stock = _stock_reference(cli,env)
         if pins is None or stock is None:
             return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"
-        outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock)
-        return "WINDOWS_DEV_WORKER_OBSERVED" if outcome == "LOCAL_DEV_WORKER_OBSERVED" else outcome
+        options = ({"configured":True,"configured_python":python,"configured_stage":configured_stage}
+                   if configured else {})
+        outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
+        return {"LOCAL_DEV_WORKER_OBSERVED":"WINDOWS_DEV_WORKER_OBSERVED",
+                "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED"}.get(outcome,outcome)
     except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError,StageVerificationError):
         return "WINDOWS_WORKER_REFERENCE_UNCONFIRMED"

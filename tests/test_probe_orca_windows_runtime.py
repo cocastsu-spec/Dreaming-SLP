@@ -51,3 +51,21 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                 self.assertEqual(read.call_args_list[2].args[1]["ORCA_USER_DATA_PATH"],str(root/"negative"/"profile"))
                 self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
                 starter.wait.assert_called_once_with(timeout=8)
+
+
+    def test_owned_process_timeout_is_reported_without_searching_by_name(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            system=root/"Windows"
+            helper=system/"System32"/"taskkill.exe"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            no=("RUNTIME_UNREACHABLE",None)
+            yes=("RUNTIME_REACHABLE",("fixture",42))
+            with patch.object(probe,"local_status",side_effect=[no,yes,no,yes]), \
+                 patch.object(probe.subprocess,"Popen") as start, \
+                 patch.object(probe.subprocess,"run",side_effect=subprocess.TimeoutExpired("taskkill",8)) as cleanup:
+                start.return_value=Mock(pid=321,poll=Mock(return_value=None))
+                with self.assertRaises(probe.OwnedProcessNotStopped):
+                    probe.inspect_runtime("verified-cli",root,{"SystemRoot":str(system)},group_flag=512)
+                self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])

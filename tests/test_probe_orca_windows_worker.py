@@ -1,10 +1,13 @@
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from scripts import probe_orca_windows_worker as probe
+from scripts.probe_orca_run_snapshot import configure_probe_stage
+from scripts.stage_orca import stage
 from scripts.probe_orca_dev_worker import CAPABILITIES, KEY
 
 
@@ -52,3 +55,25 @@ class WindowsOrcaWorkerReferenceTests(unittest.TestCase):
             with patch.object(probe,"_rpc") as rpc:
                 self.assertIsNone(probe._stock_reference(cli,{}))
                 rpc.assert_not_called()
+
+
+    def test_configured_trial_reuses_only_the_exact_independent_python_and_stage_pin(self):
+        with TemporaryDirectory() as folder:
+            temp=Path(folder).resolve()
+            cli=temp/"resources"/"bin"/"orca.exe"
+            data=temp/"other-data"
+            data.mkdir()
+            expected=temp/"other-stage"
+            python=Path(sys.executable).resolve()
+            stage(expected,data,python)
+            configured_stage=configure_probe_stage(expected,python)
+            observed=("4"*64,"5"*64)
+            with patch.object(probe,"_reference",return_value=observed) as read, \
+                 patch.object(probe,"_stock_reference",return_value={}), \
+                 patch.object(probe,"inspect_worker",return_value="LOCAL_TEST_RUN_SNAPSHOT_OBSERVED") as worker:
+                self.assertEqual(probe.inspect_windows_worker(cli,{},temp,configured=True),
+                                 "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED")
+            self.assertTrue(read.call_args.kwargs["configured"])
+            self.assertEqual(worker.call_args.kwargs,{"reference":observed,"expected_bundles":{},
+                                                     "configured":True,"configured_python":python,
+                                                     "configured_stage":configured_stage})

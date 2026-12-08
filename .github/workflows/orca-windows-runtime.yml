@@ -7,12 +7,13 @@ on:
       - scripts/probe_orca_windows_runtime.py
       - scripts/probe_orca_windows_worker.py
       - scripts/probe_orca_dev_worker.py
+      - scripts/probe_orca_run_snapshot.py
 permissions:
   contents: read
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 14
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +55,9 @@ jobs:
             $phase = 'WORKER_PROBE'
             python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker $payload > orca-windows-worker-receipt.json
             if ($LASTEXITCODE -ne 0) { throw 'worker probe' }
+            $phase = 'RUN_SNAPSHOT_PROBE'
+            python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --run-snapshot $payload > orca-windows-run-snapshot-receipt.json
+            if ($LASTEXITCODE -ne 0) { throw 'run snapshot probe' }
           } catch {
             if (-not (Test-Path -LiteralPath orca-windows-portable-receipt.json -PathType Leaf)) {
               @{classification="WINDOWS_CI_$phase";orcaVersion='1.4.290';installedGui='NOT_RUN';pluginWorker='NOT_RUN';provider='NOT_RUN';windowsAcceptance='NOT_RUN'} |
@@ -68,4 +72,5 @@ jobs:
           path: |
             orca-windows-portable-receipt.json
             orca-windows-worker-receipt.json
+            orca-windows-run-snapshot-receipt.json
           if-no-files-found: error

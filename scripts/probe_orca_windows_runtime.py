@@ -1,5 +1,6 @@
 """Observe a pinned, extracted Windows Orca runtime in a disposable CI profile."""
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,10 @@ CLI_SHA = "87218ecde18345310965f073743a8098b60a62f424a083ce1b0745d46a504d0a"
 DESKTOP_SHA = "f932b0e74175447fb8d0e1d47e28296cfecd87f656acf1c11e3cb221e0a1361a"
 PORT = "6779"
 _ENV_KEYS = ("SystemRoot","WINDIR","PATH","COMSPEC","PATHEXT","PROCESSOR_ARCHITECTURE")
+
+
+class OwnedProcessNotStopped(Exception):
+    pass
 
 
 def profile_env(root, parent):
@@ -34,7 +39,11 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
     taskkill = system/"System32"/"taskkill.exe"
     if not system.is_absolute() or not taskkill.is_file():
         return "WINDOWS_PROCESS_CONTROL_UNAVAILABLE"
-    if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
+    try:
+        baseline = local_status(cli,env)
+    except subprocess.TimeoutExpired:
+        return "WINDOWS_BASELINE_STATUS_TIMEOUT"
+    if baseline[0] != "RUNTIME_UNREACHABLE":
         return "PROFILE_BASELINE_UNCONFIRMED"
     with (temp/"private-start.log").open("wb") as log:
         server = subprocess.Popen(
@@ -44,25 +53,37 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
         try:
             cutoff = time.monotonic()+45
             while time.monotonic() < cutoff and server.poll() is None:
-                state,identity = local_status(cli,env)
+                try:
+                    state,identity = local_status(cli,env)
+                except subprocess.TimeoutExpired:
+                    return "WINDOWS_PRIMARY_STATUS_TIMEOUT"
                 if state == "RUNTIME_REACHABLE":
-                    if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
-                        return "OTHER_PROFILE_NOT_ISOLATED"
-                    if local_status(cli,env) != (state,identity):
-                        return "RUNTIME_CHANGED"
+                    try:
+                        if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
+                            return "OTHER_PROFILE_NOT_ISOLATED"
+                        if local_status(cli,env) != (state,identity):
+                            return "RUNTIME_CHANGED"
+                    except subprocess.TimeoutExpired:
+                        return "WINDOWS_PROFILE_READBACK_TIMEOUT"
                     if worker is not None:
                         outcome = worker(cli,env,temp)
-                        return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
+                        try:
+                            return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
+                        except subprocess.TimeoutExpired:
+                            return "WINDOWS_POST_WORKER_STATUS_TIMEOUT"
                     return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"
                 time.sleep(1)
             return "WINDOWS_RUNTIME_START_NOT_OBSERVED"
         finally:
             if server.poll() is None:
                 # Exact owned Popen process only; never find targets by name.
-                subprocess.run([taskkill,"/PID",str(server.pid),"/T","/F"],env=env,
-                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL,timeout=8,check=False)
-                server.wait(timeout=8)
+                try:
+                    subprocess.run([taskkill,"/PID",str(server.pid),"/T","/F"],env=env,
+                                   stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,timeout=8,check=False)
+                    server.wait(timeout=8)
+                except (OSError,subprocess.TimeoutExpired):
+                    raise OwnedProcessNotStopped() from None
 
 
 def probe(root, *, worker=None):
@@ -73,9 +94,22 @@ def probe(root, *, worker=None):
         if (cli.resolve(strict=True) != cli or desktop.resolve(strict=True) != desktop or
                 digest(cli) != CLI_SHA or digest(desktop) != DESKTOP_SHA):
             return "WINDOWS_BINARY_DIGEST_MISMATCH"
-        with TemporaryDirectory(prefix="slp-win-orca-") as folder:
-            return inspect_runtime(cli,Path(folder).resolve(),os.environ,
-                                   group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
+        verdict = None
+        try:
+            with TemporaryDirectory(prefix="slp-win-orca-") as folder:
+                verdict = inspect_runtime(cli,Path(folder).resolve(),os.environ,
+                                          group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
+        except OSError:
+            if verdict is None:
+                return "WINDOWS_PROFILE_OR_LAUNCH_IO_FAILED"
+            if verdict == "WINDOWS_DEV_WORKER_OBSERVED":
+                return "WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED"
+            if verdict == "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":
+                return "WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED"
+            return "WINDOWS_TEST_PROFILE_CLEANUP_BLOCKED"
+        return verdict
+    except OwnedProcessNotStopped:
+        return "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
     except (OSError,ValueError,subprocess.SubprocessError):
         return "WINDOWS_LOCAL_PROBE_FAILED"
 
@@ -84,18 +118,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("payload",type=Path)
     parser.add_argument("--worker",action="store_true")
+    parser.add_argument("--run-snapshot",action="store_true")
     args = parser.parse_args()
+    if args.run_snapshot and not args.worker:
+        parser.error("--run-snapshot requires --worker")
     if args.worker:
         from .probe_orca_windows_worker import inspect_windows_worker
-        worker = inspect_windows_worker
+        worker = partial(inspect_windows_worker,configured=args.run_snapshot)
     else:
         worker = None
     verdict=probe(args.payload.resolve(),worker=worker)
-    observed = verdict == "WINDOWS_DEV_WORKER_OBSERVED"
+    snapshot = verdict in ("WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED")
+    observed = snapshot or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
-                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","provider":"NOT_RUN",
+                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN","provider":"NOT_RUN",
                       "windowsAcceptance":"NOT_RUN"}))
-    return 0 if observed or verdict == "WINDOWS_PORTABLE_RUNTIME_OBSERVED" else 2
+    return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
+                            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED"} else 2
 
 
 if __name__ == "__main__":

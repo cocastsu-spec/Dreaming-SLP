@@ -21,7 +21,7 @@ def _json(value):
     return json.dumps(value,ensure_ascii=True,sort_keys=True,allow_nan=False)
 
 
-def configure_probe_stage(directory):
+def configure_probe_stage(directory, python=None):
     """Change only a declared default in the disposable copy, not production."""
     manifest_file = directory/"orca-plugin.json"
     checksums_file = directory/"package-sha256.json"
@@ -30,7 +30,7 @@ def configure_probe_stage(directory):
     matches = [row for row in settings if row.get("key") == "runtimePython"]
     if len(matches) != 1 or matches[0].get("default") != "" or matches[0].get("type") != "string":
         raise ValueError("Expected an unconfigured runtimePython setting")
-    matches[0]["default"] = str(PYTHON)
+    matches[0]["default"] = str(PYTHON if python is None else python)
     manifest_file.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n")
     checksums = json.loads(checksums_file.read_bytes())
     checksums["orca-plugin.json"] = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
@@ -57,9 +57,9 @@ def worker_denied(reply,name,reason):
             fault.get("message") == f"{_KEY} answered {name} with action_failed: {reason}")
 
 
-def _bridge_read(directory,data,env,run,subject,grant,operation,payload):
+def _bridge_read(directory,data,env,run,subject,grant,operation,payload,*, python=None):
     body = {"schemaVersion":1,"stream":"run/"+run,"operation":operation,"body":payload}
-    result = subprocess.run([str(PYTHON),"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
+    result = subprocess.run([str(PYTHON if python is None else python),"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
                              "--data",str(data),"--subject",subject,"--grant",grant+"@run/"+run],
                             cwd=directory/"runtime",env=env,input=(_json(body)+"\n").encode("utf-8"),
                             capture_output=True,timeout=10,check=False)
@@ -68,14 +68,14 @@ def _bridge_read(directory,data,env,run,subject,grant,operation,payload):
     return json.loads(result.stdout)
 
 
-def _owner_snapshot(directory,data,env,run):
-    envelope = _bridge_read(directory,data,env,run,"human","read","OwnerSnapshot",{"stopPreflight":True})
+def _owner_snapshot(directory,data,env,run,*, python=None):
+    envelope = _bridge_read(directory,data,env,run,"human","read","OwnerSnapshot",{"stopPreflight":True},python=python)
     if envelope.get("ok") is not True or not isinstance(envelope.get("result"),dict):
         raise ValueError("Independent bridge rejected the read")
     return envelope["result"]
 
 
-def inspect_run(call,directory,temp,env,*, task_inbox=False):
+def inspect_run(call,directory,temp,env,*, task_inbox=False, python=None):
     try:
         profile = temp/"primary"/"profile"
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
@@ -88,7 +88,7 @@ def inspect_run(call,directory,temp,env,*, task_inbox=False):
         data = profile/"dreaming-slp-runtime-v1"
         if not data.is_dir() or data.resolve(strict=True) != data:
             return "RUN_STORE_NOT_FOUND"
-        before = _owner_snapshot(directory,data,env,run)
+        before = _owner_snapshot(directory,data,env,run,python=python)
         instance,state = before.get("storeInstance"),before.get("state")
         if (before.get("stream") != "run/"+run or not isinstance(instance,str) or not _INSTANCE.fullmatch(instance)
                 or any(type(before.get(k)) is not int or before[k] != 1 for k in ("generation","sequence"))
@@ -98,7 +98,7 @@ def inspect_run(call,directory,temp,env,*, task_inbox=False):
         params = {"run":run,"storeInstance":instance}
         observed = _result(call("dreaming.snapshot",params),"dreaming.snapshot")
         if (_json(before) != _json(observed) or
-                _json(before) != _json(_owner_snapshot(directory,data,env,run))):
+                _json(before) != _json(_owner_snapshot(directory,data,env,run,python=python))):
             return "RUN_SNAPSHOT_MISMATCH"
         wrong = ("0" if instance[0] != "0" else "1")+instance[1:]
         if not worker_denied(call("dreaming.snapshot",{"run":run,"storeInstance":wrong}),
@@ -108,10 +108,10 @@ def inspect_run(call,directory,temp,env,*, task_inbox=False):
         return "RUN_SNAPSHOT_PROBE_FAILED"
     if not task_inbox:
         return "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED"
-    return _inspect_task_inbox(call,directory,data,env,run,before)
+    return _inspect_task_inbox(call,directory,data,env,run,before,python=python)
 
 
-def _inspect_task_inbox(call,directory,data,env,run,before):
+def _inspect_task_inbox(call,directory,data,env,run,before,*, python=None):
     """Submit one synthetic task, then independently read the assigned Lead inbox."""
     try:
         lead,instance = "lead-"+run,before["storeInstance"]
@@ -127,24 +127,24 @@ def _inspect_task_inbox(call,directory,data,env,run,before):
         ack = {"requestId":request,"status":"PENDING_LEAD","lead":lead}
         if _result(call("dreaming.requestTask",payload),"dreaming.requestTask") != ack:
             return "TASK_SUBMISSION_UNCONFIRMED"
-        after = _owner_snapshot(directory,data,env,run)
+        after = _owner_snapshot(directory,data,env,run,python=python)
         # A deliberate duplicate after acknowledged success is the idempotency
         # test, not an automatic retry of an uncertain submission.
         if (_result(call("dreaming.requestTask",payload),"dreaming.requestTask") != ack or
-                _json(_owner_snapshot(directory,data,env,run)) != _json(after)):
+                _json(_owner_snapshot(directory,data,env,run,python=python)) != _json(after)):
             return "TASK_DUPLICATE_CHANGED_STORE"
         expected = {**draft,"requestedBy":"human","status":"PENDING_LEAD"}
         expected_state = {**before["state"],"taskRequests":{request:expected}}
         if _json(after) != _json({**before,"sequence":before["sequence"]+1,"state":expected_state}):
             return "TASK_STORE_DIVERGED"
         query = {"requestId":request,"storeInstance":instance}
-        inbox = _bridge_read(directory,data,env,run,lead,"LeadRequests","LeadRequests",query)
+        inbox = _bridge_read(directory,data,env,run,lead,"LeadRequests","LeadRequests",query,python=python)
         detail = inbox.get("result") or {}
         if (inbox.get("ok") is not True or detail.get("run") != run or detail.get("storeInstance") != instance or
                 _json(detail.get("request")) != _json({**draft,"requestId":request,"status":"PENDING_LEAD"}) or
                 _json([detail.get("sequence"),detail.get("generation")]) != _json([after["sequence"],after["generation"]])):
             return "TASK_LEAD_INBOX_DIVERGED"
-        denied = _bridge_read(directory,data,env,run,"human","LeadRequests","LeadRequests",query)
+        denied = _bridge_read(directory,data,env,run,"human","LeadRequests","LeadRequests",query,python=python)
         if denied != {"ok":False,"error":"SCOPE_DENIED"}:
             return "TASK_LEAD_SCOPE_NOT_ENFORCED"
         return "LOCAL_TEST_TASK_INBOX_OBSERVED"
