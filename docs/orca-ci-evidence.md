@@ -77,4 +77,16 @@ The matching [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/a
 
 At [`5cf0bf9`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48179730313), ARM64 diagnostics verified the installed plugin's Run index and saved selection, but Orca's scripted test could not find the Run control. No Task was submitted. The next check starts a fresh Desktop process with that same test profile, checks the Run did not change, and drives the reopened form without an in-capture selector. In the same diagnostic run, the separate Server x64 install reached installed-binary verification but timed out waiting for Desktop runtime status. That run does not replace the earlier verified Server panel result.
 
+## Task handoff on the normally installed ARM64 plugin
+
+At [`050bc2b`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/050bc2bb41f7dd873f440889e13e7a71092b0ad3), the [Windows 11 ARM64 job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48182467195) created one Run with the normal folder-installed plugin and reopened the same disposable profile in a second owned Orca Desktop process. The Run and its stored selection matched before and after reopen. Scripted form controls then produced exactly one request in the assigned Lead's inbox with the original Vietnamese text and literal Windows path. Reading that inbox as the wrong role was denied. No development plugin or RPC was used for this handoff.
+
+This verifies an installed Task handoff to the inbox, not a Lead provider turn or a window jump. Physical input, two-Run routing and Windows 11 x64 remain outside this result. The separate Server x64 installer and normal panel smoke passed on the same commit. The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48182467192) passed 697 Python + 119 Node checks (816 total), no skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: reopened profile and assigned Lead Task handoff | `16227263390` | `1036886f0d8604f729bd26c069d4c6ef4f3509f38ea2260158e51548f9777ccb` |
+| Server x64: installed normal plugin panel | `16227286774` | `9e9e5d4bc1aa22364a586cc0829923636f3bd4345b2bac482c60b92c737aabb4` |
+| Matching portable staging comparison | `16227533974` | `911362ebb2b682150145acb4ac12d038d41ce8d419ea9aa9d374536664dc5ae3` |
+
 The [acceptance ledger](acceptance.md) tracks all **89 installed-product criteria** separately. To take the next installed evidence, use an approved clean Windows desktop with an interactive Orca profile, verify the exact staged candidate and plugin registration, and record each user-level case against its acceptance ID. Use an approved test provider identity only for the cases that explicitly need one. Do not publish credentials, raw logs, screenshots from private profiles, or unredacted fixture data. See the [Windows staging and acceptance guide](windows-acceptance.md).
