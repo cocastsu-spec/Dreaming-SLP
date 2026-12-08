@@ -7,6 +7,7 @@ on:
       - scripts/probe_orca_linux_runtime.py
       - scripts/probe_orca_dev_worker.py
       - scripts/probe_orca_desktop_panel.py
+      - scripts/probe_orca_worktree_changes.py
       - scripts/probe_orca_run_snapshot.py
 permissions:
   contents: read
@@ -43,7 +44,7 @@ jobs:
           if-no-files-found: ignore
   electron-worker:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 19
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,6 +81,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --desktop-panel "$scratch/orca.deb" \
             > orca-linux-desktop-panel-receipt.json
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --file-changes "$scratch/orca.deb" \
+            > orca-linux-file-changes-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,4 +92,5 @@ jobs:
             orca-dev-worker-receipt.json
             orca-run-snapshot-receipt.json
             orca-linux-desktop-panel-receipt.json
+            orca-linux-file-changes-receipt.json
           if-no-files-found: ignore

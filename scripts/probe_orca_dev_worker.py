@@ -110,14 +110,14 @@ def _bundled_inventory(rows, expected_bundles=_BUNDLED):
 
 def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False,
                    reference=None, expected_bundles=_BUNDLED, configured_python=None,
-                   configured_stage=CONFIGURED_STAGE_SHA):
+                   configured_stage=CONFIGURED_STAGE_SHA, repository=None, observer=None):
     try:
         data, directory = temp/"bridge-data",temp/"staged-plugin"
         data.mkdir(mode=0o700)
         stage(directory,data,Path(sys.executable))
         if _snapshot(directory)[1] != STAGE_SHA:
             return "PLUGIN_STAGE_MISMATCH"
-        if configured and configure_probe_stage(directory,configured_python) != configured_stage:
+        if configured and configure_probe_stage(directory,configured_python,repository=repository) != configured_stage:
             return "CONFIGURED_STAGE_MISMATCH"
         def inspect(*, generated_types=False):
             observed = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
@@ -157,7 +157,12 @@ def inspect_worker(cli, env, temp, *, configured=False, task_inbox=False,
             return "WORKER_READBACK_NOT_OBSERVED"
         if not worker_denied(call(METHOD,{"unexpected":True}),METHOD,"VALIDATION"):
             return "WORKER_DENIAL_NOT_OBSERVED"
-        outcome = inspect_run(call,directory,temp,env,task_inbox=task_inbox,python=configured_python) if configured else "LOCAL_DEV_WORKER_OBSERVED"
+        if observer is not None:
+            outcome = observer(call,directory,temp,env,repository)
+        elif configured:
+            outcome = inspect_run(call,directory,temp,env,task_inbox=task_inbox,python=configured_python)
+        else:
+            outcome = "LOCAL_DEV_WORKER_OBSERVED"
         return outcome if inspect(generated_types=True) else "PLUGIN_CONTENT_CHANGED"
     except (OSError,TypeError,AttributeError,ValueError,subprocess.SubprocessError,StageVerificationError):
         return "WORKER_PROBE_FAILED"

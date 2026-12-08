@@ -21,16 +21,20 @@ def _json(value):
     return json.dumps(value,ensure_ascii=True,sort_keys=True,allow_nan=False)
 
 
-def configure_probe_stage(directory, python=None):
+def configure_probe_stage(directory, python=None, *, repository=None):
     """Change only a declared default in the disposable copy, not production."""
     manifest_file = directory/"orca-plugin.json"
     checksums_file = directory/"package-sha256.json"
     manifest = json.loads(manifest_file.read_bytes())
     settings = manifest["contributes"]["settings"]
-    matches = [row for row in settings if row.get("key") == "runtimePython"]
-    if len(matches) != 1 or matches[0].get("default") != "" or matches[0].get("type") != "string":
-        raise ValueError("Expected an unconfigured runtimePython setting")
-    matches[0]["default"] = str(PYTHON if python is None else python)
+    replacements = {"runtimePython":str(PYTHON if python is None else python)}
+    if repository is not None:
+        replacements["runboxRepository"] = str(repository)
+    for key,value in replacements.items():
+        matches = [row for row in settings if row.get("key") == key]
+        if len(matches) != 1 or matches[0].get("default") != "" or matches[0].get("type") != "string":
+            raise ValueError("Expected an unconfigured test setting")
+        matches[0]["default"] = value
     manifest_file.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n")
     checksums = json.loads(checksums_file.read_bytes())
     checksums["orca-plugin.json"] = hashlib.sha256(manifest_file.read_bytes()).hexdigest()

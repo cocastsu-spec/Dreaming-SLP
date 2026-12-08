@@ -180,7 +180,11 @@ def main():
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
     parser.add_argument("--desktop-panel",action="store_true")
+    parser.add_argument("--file-changes",action="store_true")
     option = parser.parse_args()
+    if option.file_changes and not (option.electron and not option.worker and
+                                    not option.run_snapshot and not option.desktop_panel):
+        parser.error("--file-changes requires --electron and a dedicated profile")
     if option.desktop_panel and not (option.electron and not option.worker and not option.run_snapshot):
         parser.error("--desktop-panel requires --electron and runs its own worker probe")
     if option.task_inbox and not option.run_snapshot:
@@ -190,26 +194,31 @@ def main():
     if option.desktop_panel:
         from .probe_orca_desktop_panel import inspect_desktop_panel
         worker = inspect_desktop_panel
+    elif option.file_changes:
+        from .probe_orca_worktree_changes import inspect_scoped_worker
+        worker = inspect_scoped_worker
     elif option.worker:
         from .probe_orca_dev_worker import inspect_worker
         worker = partial(inspect_worker,configured=option.run_snapshot,task_inbox=option.task_inbox)
     else:
         worker = None
     verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
-                    configured=option.run_snapshot,desktop=option.desktop_panel)
+                    configured=option.run_snapshot or option.file_changes,desktop=option.desktop_panel)
     panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED"
     inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
     snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
-    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read
+    file_changes_read = verdict == "LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED"
+    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
                       "runtimeMode":"DESKTOP" if option.desktop_panel else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
                       "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
+                      "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
                       "provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",
-                            "LINUX_DESKTOP_PANEL_OBSERVED"} else 2
+                            "LINUX_DESKTOP_PANEL_OBSERVED","LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED"} else 2
 
 
 if __name__ == "__main__":
