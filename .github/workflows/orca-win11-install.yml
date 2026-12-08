@@ -13,6 +13,7 @@ on:
       - scripts/probe_orca_owned_window.py
       - scripts/check_panel_task_proof.py
       - scripts/probe_orca_folder_install.py
+      - scripts/probe_orca_folder_task.py
 permissions:
   contents: read
 jobs:
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin]
+        check: [panel, task-form, folder-plugin, folder-task]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +67,7 @@ jobs:
             $mode = @()
             if ($env:FIXTURE_CHECK -ceq 'task-form') { $mode = @('--task-form') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-plugin') { $mode = @('--folder-plugin') }
+            elseif ($env:FIXTURE_CHECK -ceq 'folder-task') { $mode = @('--folder-task') }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
             python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-win11-arm-install-receipt.json')
             $code = $LASTEXITCODE

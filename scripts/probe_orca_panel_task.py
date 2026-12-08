@@ -74,7 +74,7 @@ def request_observation(before, after):
         return "REQUEST_OBSERVED"
     return "REQUEST_UNKNOWN"
 
-def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, capture, python=None):
+def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, capture, python=None, existing_run=None):
     if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
         return "LIVE_TASK_CANDIDATE_UNCONFIRMED"
     stage = "SETUP"
@@ -85,10 +85,14 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         profile = temp / "primary" / "profile"
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
             return "LIVE_TASK_PROFILE_UNCONFIRMED"
-        if read("dreaming.runs", {}) != [] or read("dreaming.lastOpenRun", {}) is not None:
-            return "LIVE_TASK_PROFILE_NOT_EMPTY"
-        run = read("dreaming.create", {"objective": "Synthetic panel Task fixture"})
-        if not isinstance(run, str) or not UUID.fullmatch(run) or read("dreaming.ackCreate", {"run": run}) is not True:
+        run = existing_run
+        if run is None:
+            if read("dreaming.runs", {}) != [] or read("dreaming.lastOpenRun", {}) is not None:
+                return "LIVE_TASK_PROFILE_NOT_EMPTY"
+            run = read("dreaming.create", {"objective": "Synthetic panel Task fixture"})
+            if not isinstance(run, str) or not UUID.fullmatch(run) or read("dreaming.ackCreate", {"run": run}) is not True:
+                return "LIVE_TASK_RUN_UNCONFIRMED"
+        elif call is not None or not isinstance(run, str) or not UUID.fullmatch(run):
             return "LIVE_TASK_RUN_UNCONFIRMED"
         data = profile / "dreaming-slp-runtime-v1"
         before = _owner_snapshot(directory, data, env, run, python=python)
@@ -98,7 +102,8 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         # preference. This probes the form itself, not the Run picker.
         restored = {"run":run,"storeInstance":before["storeInstance"]}
         stage = "PANEL_READY"
-        if (read("dreaming.runs", {}) != [run] or read("dreaming.rememberOpenRun", restored) != restored
+        if existing_run is None and (read("dreaming.runs", {}) != [run]
+                or read("dreaming.rememberOpenRun", restored) != restored
                 or read("dreaming.lastOpenRun", {}) != restored):
             return "LIVE_TASK_SELECTION_UNCONFIRMED"
         ready_image = temp / "private-ready-panel.png"
