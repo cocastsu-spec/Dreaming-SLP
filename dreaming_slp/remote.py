@@ -6,6 +6,7 @@ arguments copied from an untrusted client. Actual T3/Orca transports and
 desktop effects are outside this module.
 """
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 import json
 import re
 from uuid import uuid4
@@ -53,6 +54,21 @@ class Target:
         return canonical(asdict(self))
 
 
+_NATIVE_TARGET_PREFIX = "slp-native-"
+
+
+def target_for_native(native, *, generation):
+    """Pin a route-independent publication to one exact registered attempt."""
+    from .native_registry import NativeTarget
+
+    if type(native) is not NativeTarget:
+        raise Rejected("VALIDATION")
+    anchor = _NATIVE_TARGET_PREFIX + sha256(canonical(asdict(native)).encode("utf-8")).hexdigest()
+    target = Target(native.run,native.peer,anchor,generation,native.thread)
+    target.encoded()
+    return target
+
+
 class Remote:
     def __init__(self, store, *, initialize=True):
         self.store = store
@@ -67,6 +83,7 @@ class Remote:
                 "CREATE TABLE IF NOT EXISTS remote_connection(id TEXT PRIMARY KEY,host TEXT NOT NULL,device TEXT NOT NULL,epoch INTEGER NOT NULL,route TEXT NOT NULL,run TEXT NOT NULL,peer TEXT NOT NULL,binding TEXT NOT NULL,active INTEGER NOT NULL)",
                 "CREATE INDEX IF NOT EXISTS remote_connection_live ON remote_connection(host,device,run,peer,active)",
                 "CREATE TABLE IF NOT EXISTS remote_stop(host TEXT,id TEXT,device TEXT NOT NULL,epoch INTEGER NOT NULL,run TEXT NOT NULL,peer TEXT NOT NULL,binding TEXT NOT NULL,state TEXT NOT NULL,claim TEXT,PRIMARY KEY(host,id))",
+                "CREATE TABLE IF NOT EXISTS remote_kernel_stop(host TEXT,id TEXT,store_instance TEXT NOT NULL,effect TEXT NOT NULL UNIQUE,PRIMARY KEY(host,id))",
                 "CREATE TABLE IF NOT EXISTS remote_focus(host TEXT PRIMARY KEY,surface TEXT,seq INTEGER NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS remote_lease(host TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,device TEXT NOT NULL,connection TEXT NOT NULL,surface TEXT NOT NULL,focus_seq INTEGER NOT NULL,expires INTEGER NOT NULL,step INTEGER NOT NULL,active INTEGER NOT NULL)",
             ):
@@ -85,7 +102,7 @@ class Remote:
             db.execute("DELETE FROM remote_target")
             db.execute("UPDATE remote_focus SET surface=NULL,seq=seq+1 WHERE surface IS NOT NULL")
             db.execute("UPDATE remote_stop SET state='denied' WHERE state='pending'")
-            uncertain = db.execute("UPDATE remote_stop SET claim=NULL WHERE state='uncertain'").rowcount
+            uncertain = db.execute("UPDATE remote_stop SET state='uncertain',claim=NULL WHERE state IN ('uncertain','kernel_queued')").rowcount
             db.execute("UPDATE remote_stop SET claim=NULL WHERE claim IS NOT NULL")
             return {"remotePairsNeedingAuthorization":pairs,"remoteStopsNeedingReview":uncertain}
 
@@ -286,6 +303,17 @@ class Remote:
             db.execute("UPDATE remote_connection SET active=0 WHERE id=?", (row["id"],))
             db.execute("UPDATE remote_lease SET active=0 WHERE connection=?", (row["id"],))
 
+    def _stop_state(self, db, row):
+        if row["state"] != "kernel_queued":
+            return row["state"]
+        effect = db.execute("""SELECT e.state,e.stream,k.store_instance FROM remote_kernel_stop k
+            JOIN effects e ON e.id=k.effect WHERE k.host=? AND k.id=?""",
+            (row["host"],row["id"])).fetchone()
+        if (effect and effect["store_instance"] == self.store.instance(db)
+                and effect["stream"] == "run/" + row["run"] and effect["state"] in ("pending","claimed")):
+            return "kernel_queued"
+        return "uncertain"
+
     def request_stop(self, actor, host, connection, operation_id):
         operation_id = _id(operation_id)
         with self.store.transaction() as db:
@@ -296,7 +324,7 @@ class Remote:
                     raise Rejected("SCOPE_DENIED")
                 if existing["binding"] != conn["binding"]:
                     raise Rejected("IDEMPOTENCY_CONFLICT")
-                return {"operationId": operation_id, "state": existing["state"]}
+                return {"operationId": operation_id, "state": self._stop_state(db,existing)}
             if not self._current(db, conn):
                 raise Rejected("STALE_TARGET")
             db.execute("INSERT INTO remote_stop VALUES(?,?,?,?,?,?,?,'pending',NULL)",
@@ -306,11 +334,65 @@ class Remote:
     def stop_status(self, actor, host, operation_id):
         with self.store.read_snapshot() as db:
             pair = self._device(db, actor, host, "session.stop")
-            row = db.execute("SELECT state,run FROM remote_stop WHERE host=? AND id=? AND device=? AND epoch=?",
+            row = db.execute("SELECT * FROM remote_stop WHERE host=? AND id=? AND device=? AND epoch=?",
                              (host, _id(operation_id), actor.subject, pair["epoch"])).fetchone()
             if row is None or not self._within_run(pair, row["run"]):
                 raise Rejected("NOT_FOUND")
-            return {"operationId": operation_id, "state": row["state"]}
+            return {"operationId": operation_id, "state": self._stop_state(db,row)}
+
+    def enqueue_kernel_stop(self, host_actor, lead, host, operation_id, native):
+        """Atomically hand off a paired-device request to the exact Kernel StopPeer.
+
+        The trusted host picks a registry target and a separately authorized
+        Lead/owner principal, not a role or Task copied from the remote client.
+        Merely creating the effect is never native acknowledgment.
+        """
+        from .kernel import Kernel
+        from .native_registry import NativeRegistry, NativeTarget
+
+        self._allow(host_actor,host,"dispatch")
+        operation_id = _id(operation_id)
+        if type(native) is not NativeTarget or native.host != host:
+            raise Rejected("STALE_TARGET")
+        stream = "run/" + native.run
+        self.store._authorize(host_actor,"native.resolve",stream)
+        self.store._authorize(host_actor,"native.host","host/"+host)
+        self.store._authorize(lead,"StopPeer",stream)
+        registry = NativeRegistry(self.store)
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM remote_stop WHERE host=? AND id=?",(host,operation_id)).fetchone()
+            if row is None or (row["run"],row["peer"]) != (native.run,native.peer):
+                raise Rejected("STALE_TARGET")
+            pair = db.execute("SELECT * FROM remote_pair WHERE host=? AND device=?",(host,row["device"])).fetchone()
+            if (not pair or not pair["active"] or pair["epoch"] != row["epoch"]
+                    or "session.stop" not in json.loads(pair["rights"]) or not self._within_run(pair,row["run"])):
+                raise Rejected("SCOPE_DENIED")
+            visible = Target(**json.loads(row["binding"]))
+            if target_for_native(native,generation=visible.generation) != visible or not self._current(db,row):
+                raise Rejected("STALE_TARGET")
+            agg = db.execute("SELECT version,state FROM aggregates WHERE stream=?",(stream,)).fetchone()
+            if not agg:
+                raise Rejected("STALE_TARGET")
+            state = json.loads(agg["state"])
+            if lead.subject not in {state["createdBy"],state["lead"]}:
+                raise Rejected("SCOPE_DENIED")
+            instance = self.store.instance(db)
+            if row["state"] in ("kernel_queued","acknowledged"):
+                existing = db.execute("SELECT store_instance FROM remote_kernel_stop WHERE host=? AND id=?",
+                                      (host,operation_id)).fetchone()
+                if existing and existing["store_instance"] == instance:
+                    return {"operationId":operation_id,"state":self._stop_state(db,row)}
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            if row["state"] != "pending" or registry.target(host_actor,native.run,native.task,connection=db) != native:
+                raise Rejected("STALE_TARGET")
+            key = "remote-stop-" + sha256(canonical([instance,host,operation_id]).encode("utf-8")).hexdigest()
+            receipt = Kernel(self.store).command(lead,native.run,"StopPeer",
+                       {"version":agg["version"],"generation":native.run_epoch,"key":key,
+                        "payload":{"taskId":native.task,"peer":native.peer,"attempt":native.attempt}},
+                       connection=db,_native_remote_stop=True)
+            db.execute("INSERT INTO remote_kernel_stop VALUES (?,?,?,?)",(host,operation_id,instance,receipt["effectId"]))
+            db.execute("UPDATE remote_stop SET state='kernel_queued' WHERE host=? AND id=?",(host,operation_id))
+            return {"operationId":operation_id,"state":"kernel_queued"}
 
     def claim_stop(self, actor, host, operation_id):
         """Record an uncertain local dispatch claim; never resubmit on crash."""
@@ -319,6 +401,8 @@ class Remote:
             row = db.execute("SELECT * FROM remote_stop WHERE host=? AND id=?", (host, _id(operation_id))).fetchone()
             if not row or row["state"] != "pending":
                 return None
+            if json.loads(row["binding"])["launch"].startswith(_NATIVE_TARGET_PREFIX):
+                raise Rejected("KERNEL_STOP_REQUIRED")
             pair = db.execute("SELECT * FROM remote_pair WHERE host=? AND device=?", (host, row["device"])).fetchone()
             if (not pair or not pair["active"] or pair["epoch"] != row["epoch"]
                     or "session.stop" not in json.loads(pair["rights"]) or not self._within_run(pair, row["run"])):

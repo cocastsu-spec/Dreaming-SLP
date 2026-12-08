@@ -40,6 +40,94 @@ class RemoteTests(unittest.TestCase):
         return self.remote.attach(who or self.mobile, "H", route, self.target,
                                   authenticated_host=fingerprint, cursor=cursor)
 
+    def test_native_remote_stop_routes_once_to_exact_kernel_attempt(self):
+        self.verify_kernel_remote_stop(matching=True)
+
+    def test_remote_stop_with_unverified_native_readback_remains_uncertain(self):
+        self.verify_kernel_remote_stop(matching=False)
+
+    def verify_kernel_remote_stop(self, *, matching):
+        from dreaming_slp.dispatch import Dispatcher, NativeTargetStop
+        from dreaming_slp.kernel import Kernel
+        from dreaming_slp.native_registry import NativeRegistry, NativeTarget
+        from dreaming_slp.remote import target_for_native
+
+        store = self.remote.store
+        kernel = Kernel(store)
+        lead = Principal("lead",frozenset({"StopPeer@run/R"}))
+        host = Principal("host",self.owner.grants | {"native.resolve@run/R","native.bind@run/R","native.host@host/H"})
+        viewer = Principal("observer",frozenset({"read@run/R"}))
+        commands = [
+            ("owner","CreateRun",dict(lead="lead",supervisor="supervisor",objective="fixture")),
+        ]
+        for task, peer in (("job","P"),("neighbor","other")):
+            commands += [
+                ("lead","AddTask",dict(taskId=task,criteria=["fixture"],
+                    contract={"goal":"fixture","scope":"fixture","output":"receipt"})),
+                ("lead","Assign",dict(taskId=task,peer=peer,reviewer="reviewer",worktree="tree-"+task)),
+                ("adapter","ConfirmNativeBinding",dict(taskId=task,peer=peer,provider="codex",attempt=1,
+                    worktree="tree-"+task,thread="thread-"+task)),
+            ]
+        for version,(subject,operation,body) in enumerate(commands):
+            kernel.command(Principal(subject,frozenset({operation+"@run/R"})), "R", operation,
+                           {"version":version,"generation":1,"key":"fixture-"+str(version),"payload":body})
+        primary=NativeTarget("R","job","P","tree-job","H","paseo","codex","agent-A","thread-job",1,1)
+        other=NativeTarget("R","neighbor","other","tree-neighbor","H","paseo","codex","agent-B","thread-neighbor",1,1)
+        registry=NativeRegistry(store)
+        registry.bind(host,primary)
+        registry.bind(host,other)
+        target=target_for_native(primary,generation=2)
+        self.remote.publish(self.owner,"H",target,cursor=21)
+        lan=self.remote.attach(self.mobile,"H","lan",target,authenticated_host=IDENTITY,cursor=20)["connection"]
+        self.assertEqual(self.remote.request_stop(self.mobile,"H",lan,"exact")["state"],"pending")
+        self.route("lan",healthy=False)
+        relay=self.remote.attach(self.mobile,"H","relay",target,authenticated_host=IDENTITY,cursor=20)["connection"]
+        self.assertEqual(self.remote.request_stop(self.mobile,"H",relay,"exact")["state"],"pending")
+        with self.assertRaisesRegex(Rejected,"^KERNEL_STOP_REQUIRED$"):
+            self.remote.claim_stop(host,"H","exact")
+        for candidate in (other,replace(primary,attempt=2),replace(primary,thread="wrong")):
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(Rejected,"^STALE_TARGET$"):
+                self.remote.enqueue_kernel_stop(host,lead,"H","exact",candidate)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            self.remote.enqueue_kernel_stop(host,Principal("reviewer",lead.grants),"H","exact",primary)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            receipts=list(pool.map(lambda _: Remote(Store(self.path)).enqueue_kernel_stop(host,lead,"H","exact",primary),
+                                   range(2)))
+        self.assertEqual(receipts,[{"operationId":"exact","state":"kernel_queued"}]*2)
+        reopened=Remote(Store(self.path))
+        self.assertEqual(reopened.stop_status(self.mobile,"H","exact")["state"],"kernel_queued")
+        snapshot=Store(self.path).snapshot(viewer,"run/R")
+        self.assertFalse(snapshot["state"]["stopped"])
+        self.assertEqual(snapshot["state"]["tasks"]["job"]["status"],"STOPPING")
+        self.assertEqual(snapshot["state"]["tasks"]["neighbor"]["status"],"IN_PROGRESS")
+        with self.remote.store.read_snapshot() as db:
+            linked,=db.execute("SELECT effect FROM remote_kernel_stop").fetchall()
+            self.assertEqual(db.execute("SELECT state FROM effects WHERE id=?",(linked[0],)).fetchone()[0],"pending")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE event='StopPeer'").fetchone()[0],1)
+        dispatcher = Dispatcher(Store(self.path))
+        worker = Principal("worker",frozenset({"dispatch@run/R","ConfirmPeerStop@run/R",
+                           "native.stop@run/R","native.host@host/H"}))
+        self.assertEqual(dispatcher.stop_peer_once(worker,"R",lambda _: self.fail("legacy adapter called")),
+                         {"status":"idle"})
+        observed = []
+        def fixture_ack(native,effect,generation):
+            observed.append(native)
+            return NativeTargetStop(effect,generation,native if matching else other,True)
+        self.assertEqual(dispatcher.stop_registered_peer_once(worker,"R",fixture_ack)["status"],
+                         "applied" if matching else "uncertain")
+        want = "acknowledged" if matching else "uncertain"
+        self.assertEqual(reopened.stop_status(self.mobile,"H","exact")["state"],want)
+        self.assertEqual(self.remote.request_stop(self.mobile,"H",relay,"exact")["state"],want)
+        self.assertEqual(reopened.enqueue_kernel_stop(host,lead,"H","exact",primary)["state"],want)
+        self.assertEqual(dispatcher.stop_registered_peer_once(worker,"R",fixture_ack),{"status":"idle"})
+        self.assertEqual(observed,[primary])
+        snap=store.snapshot(viewer,"run/R")["state"]["tasks"]
+        self.assertEqual(snap["job"]["status"],"STOPPED" if matching else "STOPPING")
+        self.assertEqual(snap["neighbor"]["status"],"IN_PROGRESS")
+        self.remote.revoke(self.owner,"H",self.mobile.subject)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            reopened.stop_status(self.mobile,"H","exact")
+
     def test_m09_t01_scoped_route_change_stable_binding_and_cursor(self):
         current = self.attach()
         self.assertEqual([r["id"] for r in self.remote.routes(self.mobile, "H")], ["lan", "relay"])

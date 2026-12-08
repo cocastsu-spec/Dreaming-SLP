@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dreaming_slp.automation import Automation, Daily, preview_schedule
+from dreaming_slp.automation import Automation, Daily, OwnedTarget, preview_schedule
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -138,6 +138,117 @@ class AutomationTests(unittest.TestCase):
             saved = db.execute("SELECT * FROM automation_occurrences").fetchone()
             self.assertNotIn(signature, str(dict(saved)))
             self.assertNotIn(body.decode(), str(dict(saved)))
+
+    def test_webhook_vault_callback_cannot_carry_old_policy_past_pause_and_reenable(self):
+        self.automation.save_webhook(self.owner,"hook","B","note.created","vault:test",now=self.base)
+        body, signature = self.signed({"id":"racing","type":"note.created","version":1},self.base)
+        observed = []
+        def during_lookup(reference):
+            observed.append(reference)
+            # Both writes succeed while the verifier has no writer or reader lock.
+            writer = Automation(Store(self.path))
+            writer.set_enabled(self.owner,"hook",False,now=self.base,expected_generation=1)
+            writer.set_enabled(self.owner,"hook",True,now=self.base+1,expected_generation=2)
+            return self.secret
+        receiving = Automation(self.store,secret_resolver=during_lookup)
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            receiving.receive_webhook(self.scheduler,"hook",body,signed_at=self.base,
+                                      signature=signature,now=self.base+1)
+        self.assertEqual(observed,["vault:test"])
+        self.assertIsNone(self.automation.claim(self.worker,"hook",now=self.base+1))
+        body, signature = self.signed({"id":"new","type":"note.created","version":1},self.base+2)
+        self.assertEqual(self.automation.receive_webhook(self.scheduler,"hook",body,signed_at=self.base+2,
+                         signature=signature,now=self.base+2)["generation"],3)
+
+    def test_configured_webhook_target_is_checked_before_credentials(self):
+        from dreaming_slp.bots import Bots
+        bot_owner = Principal(self.owner.subject,frozenset({"bot.manage@bot/B"}))
+        Bots(self.store).create(bot_owner,"B","fixture",budget=2)
+        self.automation.save_webhook(self.owner,"hook","B","note.created","vault:test",now=self.base)
+        body, signature = self.signed({"id":"bound","type":"note.created","version":1},self.base)
+        calls = []
+        def vault(ref):
+            calls.append(ref)
+            return self.secret
+        receiving = Automation(self.store,secret_resolver=vault)
+        def deliver(target):
+            return receiving.receive_webhook(self.scheduler,"hook",body,signed_at=self.base,
+                       signature=signature,now=self.base,expected_target=target)
+        with self.assertRaisesRegex(Rejected,"^WEBHOOK_TARGET_MISMATCH$"):
+            deliver(OwnedTarget(self.owner.subject,"OTHER","webhook",1))
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            deliver(OwnedTarget(self.owner.subject,"B","webhook",2))
+        self.assertEqual(calls,[])
+        self.assertEqual(deliver(OwnedTarget(self.owner.subject,"B","webhook",1))["status"],"pending")
+        self.assertEqual(calls,["vault:test"])
+
+    def test_webhook_vault_error_is_sanitized_and_store_replacement_fences_receipt(self):
+        self.automation.save_webhook(self.owner,"hook","B","note.created","vault:test",now=self.base)
+        body, signature = self.signed({"id":"racing","type":"note.created","version":1},self.base)
+        def fails(_):
+            raise RuntimeError("private vault detail")
+        def restored(_):
+            Store(self.path).rotate_restored_instance(Principal("recovery",frozenset({"checkpoint.restore@system"})))
+            return self.secret
+        for resolver,error in ((fails,"AUTH_UNAVAILABLE"),(restored,"STORE_INSTANCE_CHANGED")):
+            with self.subTest(error=error), self.assertRaisesRegex(Rejected,"^"+error+"$"):
+                Automation(self.store,secret_resolver=resolver).receive_webhook(self.scheduler,"hook",body,
+                    signed_at=self.base,signature=signature,now=self.base)
+        self.assertIsNone(self.automation.claim(self.worker,"hook",now=self.base))
+
+    def test_webhook_reference_rotation_fences_claims_without_replaying_an_existing_run(self):
+        from dreaming_slp.bots import Bots
+        bot_owner=Principal(self.owner.subject,self.owner.grants | {"bot.manage@bot/B"})
+        Bots(self.store).create(bot_owner,"B","fixture",budget=5)
+        self.automation.save_webhook(bot_owner,"hook","B","fixture","vault:test",now=self.base)
+        secrets = {"vault:test":self.secret,"vault:new":b"N"*32}
+        app=Automation(self.store,secret_resolver=secrets.get)
+        with self.store.read_snapshot() as db:
+            instance=self.store.instance(db)
+        def rotate(actor=bot_owner, secret="vault:new", incarnation=instance, generation=1):
+            return app.rotate_webhook_reference(actor,"hook","B",secret,now=self.base+4,
+                    expected_generation=generation,expected_instance=incarnation)
+        def receive(key, now, *, secret="vault:test", signed=None):
+            signed_at = now if signed is None else signed
+            body=json.dumps({"id":key,"type":"fixture","version":1}).encode()
+            data=app._signature_input("hook",signed_at,body)
+            signature="v1="+hmac.new(secrets[secret],data,hashlib.sha256).hexdigest()
+            return app.receive_webhook(self.scheduler,"hook",body,signed_at=signed_at,
+                       signature=signature,now=now)
+        first=receive("already",self.base)
+        a=app.claim(self.worker,"hook",now=self.base)
+        finished=app.wake(self.worker,a,now=self.base,create_run=self.local_run)
+        receive("claimed",self.base+1)
+        old=app.claim(self.worker,"hook",now=self.base+1)
+        receive("queued",self.base+2)
+        foreign=Principal("foreign",bot_owner.grants)
+        for options,error in (({"actor":foreign},"SCOPE_DENIED"),
+                              ({"incarnation":"0"*32},"STORE_INSTANCE_CHANGED"),
+                              ({"secret":"vault:test"},"WEBHOOK_REFERENCE_UNCHANGED")):
+            with self.subTest(options=options), self.assertRaisesRegex(Rejected,"^"+error+"$"):
+                rotate(**options)
+        receipt=rotate()
+        self.assertEqual(receipt,{"generation":2,"suppressedCount":2,"enabled":True})
+        for secret,signed_at in (("vault:test",self.base+5),("vault:new",self.base+3)):
+            with self.assertRaisesRegex(Rejected,"^AUTH_DENIED$"):
+                receive("undelivered",self.base+5,secret=secret,signed=signed_at)
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            rotate()
+        with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
+            app.wake(self.worker,old,now=self.base+5,create_run=self.local_run)
+        self.assertIsNone(app.claim(self.worker,"hook",now=self.base+5))
+        existing=receive("already",self.base+5,secret="vault:new")
+        self.assertEqual((existing["runId"],existing["wakeId"]),(finished["runId"],first["wakeId"]))
+        self.assertEqual(self.count_runs(),1)
+        fresh=receive("fresh",self.base+5,secret="vault:new")
+        self.assertEqual(fresh["generation"],2)
+        b=app.claim(self.worker,"hook",now=self.base+5)
+        app.wake(self.worker,b,now=self.base+5,create_run=self.local_run)
+        self.assertEqual(self.count_runs(),2)
+        with self.store.read_snapshot() as db:
+            audit=dict(db.execute("SELECT * FROM automation_webhook_rotations").fetchone())
+        self.assertEqual(audit,{"trigger_id":"hook","generation":2,"actor":self.owner.subject,
+                                "observed_at":self.base+4,"suppressed":2})
 
     def test_pause_fences_claim_across_restart_and_reenable(self):
         first, later, *_ = self.schedule()

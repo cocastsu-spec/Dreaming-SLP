@@ -395,7 +395,7 @@ class Kernel:
                                 _git_accept_context=(store_instance,failure))
 
     def command(self, principal, run_id, name, request, *, connection=None, settle_unsent_stop=False,
-                _git_accept_context=None):
+                _git_accept_context=None, _native_remote_stop=False):
         stream = "run/" + identifier(run_id)
         actions = {
             "CreateRun": self._create,
@@ -476,6 +476,10 @@ class Kernel:
                 if any(mcp_write_summary(db,stream).values()):
                     raise Rejected("RUN_MCP_WRITE_UNSETTLED")
             if name == "StopPeer":
+                if _native_remote_stop:
+                    if connection is None or settle_unsent_stop:
+                        raise Rejected("NATIVE_STOP_DISPATCH_REQUIRED")
+                    result[2]["nativeRemote"] = True
                 db.execute("UPDATE effects SET state=CASE WHEN state='pending' THEN 'fenced' ELSE 'uncertain' END"
                            " WHERE stream=? AND state IN ('pending','claimed') AND json_extract(body,'$.taskId')=?"
                            " AND json_extract(body,'$.peer')=? AND json_extract(body,'$.attempt')=? AND"

@@ -267,13 +267,14 @@ class Dispatcher:
             return {"status":"uncertain","effectId":claim.effect_id}
 
 
-    def _claim_stop(self, host, stream, kind):
+    def _claim_stop(self, host, stream, kind, *, registered=False):
         instance = None
         def pin(db, rows):
             nonlocal instance
             if rows:
                 instance = self.store.instance(db)
-        claim = self.effects.claim(host,stream,kinds=(kind,),after_scan=pin)
+        eligible = None if registered or kind != "stop-peer" else lambda _,body: body.get("nativeRemote") is not True
+        claim = self.effects.claim(host,stream,kinds=(kind,),eligible=eligible,after_scan=pin)
         return claim, instance
 
     def _check_stop_claim(self, db, claim, instance):
@@ -361,6 +362,17 @@ class Dispatcher:
         def stop(request, instance):
             effect, generation = request["effectId"], request["generation"]
             target = self.native.target_for_peer_stop(host,run,request["taskId"],generation,expected_instance=instance)
+            if request.get("nativeRemote") is True:
+                from .remote import Target, target_for_native
+                with self.store.read_snapshot() as db:
+                    row = db.execute("""SELECT s.binding,s.host FROM remote_kernel_stop k JOIN remote_stop s
+                        ON s.host=k.host AND s.id=k.id WHERE k.effect=? AND k.store_instance=?
+                        AND s.state='kernel_queued'""",(effect,instance)).fetchone()
+                    if target is None or row is None or row["host"] != target.host:
+                        raise Rejected("REMOTE_STOP_LINK_UNVERIFIED")
+                    published = Target(**json.loads(row["binding"]))
+                    if target_for_native(target,generation=published.generation) != published:
+                        raise Rejected("REMOTE_STOP_LINK_UNVERIFIED")
             if target is not None:
                 receipt = stop_target(target,effect,generation)
                 if (type(receipt) is not NativeTargetStop or receipt.target!=target or
@@ -370,15 +382,15 @@ class Dispatcher:
             return NativePeerStop(effect,request["peer"],request["worktree"],request["attempt"],
                                   request["binding"],True)
 
-        return self._stop_peer_once(host,run,stop)
+        return self._stop_peer_once(host,run,stop,registered=True)
 
     def stop_peer_once(self, host, run, stop_adapter):
         return self._stop_peer_once(host,run,lambda request, _: stop_adapter(request))
 
-    def _stop_peer_once(self, host, run, stop_adapter):
+    def _stop_peer_once(self, host, run, stop_adapter, *, registered=False):
         stream = "run/" + identifier(run)
         self.store._authorize(host,"ConfirmPeerStop",stream)
-        claim, instance = self._claim_stop(host,stream,"stop-peer")
+        claim, instance = self._claim_stop(host,stream,"stop-peer",registered=registered)
         if claim is None:
             return {"status":"idle"}
         def target(db):
@@ -403,6 +415,13 @@ class Dispatcher:
                     "payload":{key:claim.payload[key] for key in ("taskId","peer","attempt","worktree","binding")},
                 },connection=db)
                 db.execute("UPDATE effects SET state='applied' WHERE id=? AND claim=?",(claim.effect_id,claim.token))
+                if claim.payload.get("nativeRemote") is True:
+                    linked = db.execute("SELECT host,id FROM remote_kernel_stop WHERE effect=? AND store_instance=?",
+                                        (claim.effect_id,instance)).fetchone()
+                    if not linked or db.execute("""UPDATE remote_stop SET state='acknowledged'
+                        WHERE host=? AND id=? AND state='kernel_queued' AND run=? AND peer=?""",
+                        (linked["host"],linked["id"],run,claim.payload["peer"])).rowcount != 1:
+                        raise Rejected("REMOTE_STOP_LINK_UNVERIFIED")
             self._trace_task_effect(run,claim,"confirmed",kind="stop")
             return {"status":"applied","effectId":claim.effect_id,"sequence":result["sequence"]}
         except Exception:

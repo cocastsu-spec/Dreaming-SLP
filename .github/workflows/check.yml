@@ -7,7 +7,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            stage: none
+          - os: windows-latest
+            stage: default
+          - os: windows-latest
+            stage: unicode
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +40,8 @@ jobs:
         if: runner.os == 'Windows'
         run: >-
           python -m pip install --only-binary=:all: --require-hashes -r requirements/windows-ci.txt
-      # Windows staging below runs both complete suites against the exact
-      # archived candidate twice. Keep the direct checkout suites on Linux.
+      # Two Windows runners stage the exact archive under different paths.
+      # Each stage runs both complete suites; direct checkout suites are Linux-only.
       - if: runner.os == 'Linux'
         run: python -m unittest discover -s tests -v
       - uses: actions/setup-node@v4
@@ -44,7 +50,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: python -m scripts.run_node_suite
       - name: Verify Windows staging from clean source
-        if: runner.os == 'Windows'
+        if: matrix.stage == 'default'
         shell: pwsh
         run: |
           $raw = & ./scripts/stage_orca_windows.ps1
@@ -52,7 +58,7 @@ jobs:
           $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') -Encoding utf8
           if ($code -ne 0) { exit $code }
       - name: Verify Windows staging from a scratch path with spaces and Unicode
-        if: runner.os == 'Windows'
+        if: matrix.stage == 'unicode'
         shell: pwsh
         run: |
           $scratch = Join-Path $env:RUNNER_TEMP 'Dreaming SLP tiếng Việt'
@@ -70,33 +76,27 @@ jobs:
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
             throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }
-          python -m scripts.compare_windows_stages --candidate $env:GITHUB_SHA `
-            --default (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') `
-            --unicode (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') |
-            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'slp-windows-path-parity.json')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Store sanitized Windows failure receipts
+      - name: Store sanitized Windows failure receipt
         if: runner.os == 'Windows' && failure()
         uses: actions/upload-artifact@v4
         with:
-          name: slp-windows-staging-failure
-          path: |
-            ${{ runner.temp }}/slp-windows-default.json
-            ${{ runner.temp }}/slp-windows-unicode.json
+          name: slp-windows-staging-failure-${{ matrix.stage }}
+          path: ${{ runner.temp }}/slp-windows-${{ matrix.stage }}.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
 
-      - name: Store Windows path parity receipt
+      - name: Store exact Windows stage receipt
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: slp-windows-staging-path-parity
-          path: ${{ runner.temp }}/slp-windows-path-parity.json
+          name: slp-windows-stage-${{ matrix.stage }}
+          path: ${{ runner.temp }}/slp-windows-${{ matrix.stage }}.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
       - name: Reject an implicit Windows Orca CLI
-        if: runner.os == 'Windows'
+        if: matrix.stage == 'default'
         shell: pwsh
         run: |
           $raw = & ./scripts/stage_orca_windows.ps1 -Orca 'orca-ide.exe' 2>$null
@@ -110,7 +110,7 @@ jobs:
           exit 0
 
       - name: Reject an absolute Orca path without a pinned digest
-        if: runner.os == 'Windows'
+        if: matrix.stage == 'default'
         shell: pwsh
         run: |
           $sample = (Get-Process -Id $PID).Path
@@ -127,7 +127,7 @@ jobs:
           exit 0
 
       - name: Reject a wrong Windows Orca executable digest before execution
-        if: runner.os == 'Windows'
+        if: matrix.stage == 'default'
         shell: pwsh
         run: |
           $sample = (Get-Process -Id $PID).Path
@@ -145,6 +145,7 @@ jobs:
           exit 0
 
       - name: Export sanitized fixture observations
+        if: matrix.stage != 'unicode'
         shell: bash
         run: |
           set -euo pipefail
@@ -152,6 +153,7 @@ jobs:
             python -m scripts.export_acceptance --fixtures-stdin > "$RUNNER_TEMP/slp-fixtures.json"
 
       - name: Store fixture export
+        if: matrix.stage != 'unicode'
         uses: actions/upload-artifact@v4
         with:
           name: slp-fixtures-${{ runner.os }}
@@ -170,6 +172,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Retrieve the exact stage receipts from this run
+        uses: actions/download-artifact@v5
+        with:
+          pattern: slp-windows-stage-*
+          path: ${{ runner.temp }}/slp-stages
+      - name: Compare both complete Windows suites without certifying installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m scripts.compare_windows_stages --candidate "$GITHUB_SHA" \
+            --default "$RUNNER_TEMP/slp-stages/slp-windows-stage-default/slp-windows-default.json" \
+            --unicode "$RUNNER_TEMP/slp-stages/slp-windows-stage-unicode/slp-windows-unicode.json" \
+            > "$RUNNER_TEMP/slp-windows-path-parity.json"
+      - name: Store Windows path parity receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-windows-staging-path-parity
+          path: ${{ runner.temp }}/slp-windows-path-parity.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Retrieve both fixture exports from this run
         uses: actions/download-artifact@v5
         with:

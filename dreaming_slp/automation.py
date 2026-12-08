@@ -208,6 +208,10 @@ class Automation:
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, rule TEXT NOT NULL,
                 target_bot TEXT NOT NULL, auth_ref TEXT, generation INTEGER NOT NULL,
                 enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), cursor INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automation_webhook_rotations (
+                trigger_id TEXT NOT NULL, generation INTEGER NOT NULL, actor TEXT NOT NULL,
+                observed_at INTEGER NOT NULL, suppressed INTEGER NOT NULL,
+                PRIMARY KEY(trigger_id,generation))""")
             db.execute("""CREATE TABLE IF NOT EXISTS automation_occurrences (
                 trigger_id TEXT NOT NULL, event_key TEXT NOT NULL, generation INTEGER NOT NULL,
                 instant INTEGER NOT NULL, intended_local TEXT, fingerprint TEXT NOT NULL, auth_verdict TEXT NOT NULL,
@@ -290,6 +294,38 @@ class Automation:
 
     def save_webhook(self, actor, trigger_id, target_bot, event_type, auth_ref, *, now):
         self._create(actor, trigger_id, "webhook", {"eventType": _token(event_type)}, target_bot, now, _token(auth_ref))
+
+    def rotate_webhook_reference(self, actor, trigger_id, target_bot, auth_ref, *,
+                                 now, expected_generation, expected_instance):
+        """Switch an owned trigger to a different host-managed secret reference."""
+        self._authorize(actor,"manage",trigger_id)
+        self.store._authorize(actor,"bot.manage","bot/" + _token(target_bot))
+        auth_ref, now = _token(auth_ref), _timestamp(now)
+        if (not isinstance(expected_instance,str) or not re.fullmatch(r"[a-f0-9]{32}",expected_instance)
+                or type(expected_generation) is not int or not 1 <= expected_generation < 2**63-1):
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            # The explicit store check also fences copied/restored data.
+            if self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            trigger = self._trigger(db,trigger_id)
+            target = OwnedTarget(actor.subject,target_bot,"webhook",expected_generation)
+            self._require_target(db,trigger,target)
+            if auth_ref == trigger["auth_ref"]:
+                raise Rejected("WEBHOOK_REFERENCE_UNCHANGED")
+            if now < trigger["cursor"]:
+                raise Rejected("STALE_WEBHOOK_CLOCK")
+            generation = expected_generation + 1
+            db.execute("UPDATE automation_triggers SET auth_ref=?,generation=?,cursor=? WHERE id=?",
+                       (auth_ref,generation,now,trigger_id))
+            fenced = db.execute("""UPDATE automation_occurrences SET state='suppressed',
+                suppress_reason='generation-fenced' WHERE trigger_id=? AND state IN ('pending','claimed')""",
+                (trigger_id,)).rowcount
+            db.execute("INSERT INTO automation_webhook_rotations VALUES (?,?,?,?,?)",
+                       (trigger_id,generation,actor.subject,now,fenced))
+            db.execute("INSERT INTO automation_state_changes VALUES (?,?,?,?,?)",
+                       (trigger_id,generation,actor.subject,trigger["enabled"],now))
+            return {"generation":generation,"suppressedCount":fenced,"enabled":bool(trigger["enabled"])}
 
     def save_local_subscription(self, actor, trigger_id, target_bot, source, event_type, *, now, source_run=None):
         """Bind an internal producer and one event type to an owned Bot."""
@@ -446,39 +482,62 @@ class Automation:
     def _signature_input(trigger_id, signed_at, body):
         return b"dreaming-slp-webhook-v1\n" + trigger_id.encode("ascii") + b"\n" + str(signed_at).encode() + b"\n" + body
 
-    def receive_webhook(self, actor, trigger_id, body, *, signed_at, signature, now):
-        """Verify scoped HMAC, replay window, and event before persisting a redacted receipt."""
+    def receive_webhook(self, actor, trigger_id, body, *, signed_at, signature, now, expected_target=None):
+        """Verify a signed event outside the writer, then commit under the exact original policy."""
         self._authorize(actor, "ingress", trigger_id)
         signed_at, now = _timestamp(signed_at), _timestamp(now)
         if not isinstance(body, bytes) or len(body) > _MAX_BODY:
             raise Rejected("INVALID_DELIVERY")
         if not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not -30 <= now - signed_at <= _WEBHOOK_MAX_AGE:
             raise Rejected("AUTH_DENIED")
-        with self.store.transaction() as db:
+
+        def read_policy(db):
             trigger = self._trigger(db, trigger_id)
+            self._require_target(db,trigger,expected_target)
             if trigger["kind"] != "webhook":
                 raise Rejected("WRONG_TRIGGER_KIND")
             if not trigger["enabled"]:
                 raise Rejected("TRIGGER_PAUSED")
-            secret = self._secret_resolver(trigger["auth_ref"]) if self._secret_resolver is not None else None
-            if not isinstance(secret, bytes) or len(secret) < 32:
-                raise Rejected("AUTH_UNAVAILABLE")
-            expected = "v1=" + hmac.new(secret, self._signature_input(trigger_id, signed_at, body), sha256).hexdigest()
-            if not hmac.compare_digest(signature, expected):
-                raise Rejected("AUTH_DENIED")
-            try:
-                event = json.loads(body.decode("utf-8"), object_pairs_hook=_unduplicated_pairs)
-            except (ValueError, RecursionError):
-                raise Rejected("INVALID_DELIVERY") from None
-            if (not isinstance(event, dict) or set(event) != {"id", "type", "version"}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_webhook_rotations'").fetchone():
+                rotated_at = db.execute("SELECT MAX(observed_at) FROM automation_webhook_rotations WHERE trigger_id=?",
+                                        (trigger_id,)).fetchone()[0]
+                if rotated_at is not None and signed_at < rotated_at:
+                    raise Rejected("AUTH_DENIED")
+            return trigger
+
+        with self.store.read_snapshot() as db:
+            initial = read_policy(db)
+            instance = self.store.instance(db)
+        # The injected vault may be slow or unavailable. Do not hold either
+        # a writer lock or a read transaction over its callback.
+        try:
+            secret = self._secret_resolver(initial["auth_ref"]) if self._secret_resolver is not None else None
+        except Exception:
+            raise Rejected("AUTH_UNAVAILABLE") from None
+        if not isinstance(secret, bytes) or len(secret) < 32:
+            raise Rejected("AUTH_UNAVAILABLE")
+        digest = hmac.new(secret, self._signature_input(trigger_id, signed_at, body), sha256).hexdigest()
+        if not hmac.compare_digest(signature,"v1=" + digest):
+            raise Rejected("AUTH_DENIED")
+        try:
+            event = json.loads(body.decode("utf-8"), object_pairs_hook=_unduplicated_pairs)
+        except (ValueError, RecursionError):
+            raise Rejected("INVALID_DELIVERY") from None
+        if (not isinstance(event, dict) or set(event) != {"id", "type", "version"}
                 or type(event["version"]) is not int or event["version"] != 1
-                or event["type"] != json.loads(trigger["rule"])["eventType"]):
-                raise Rejected("INVALID_DELIVERY")
-            # Equivalent signed JSON encodings represent the same event. Do not
-            # retain the request body, secrets, source signature or headers.
-            digest = sha256(canonical(event).encode()).hexdigest()
-            return self._accept(db, trigger, "event:" + _token(event["id"]), signed_at,
-                                None, digest, "verified", now)
+                or event["type"] != json.loads(initial["rule"])["eventType"]):
+            raise Rejected("INVALID_DELIVERY")
+        # Equivalent signed JSON encodings represent the same event. Do not
+        # retain the request body, secrets, source signature or headers.
+        digest = sha256(canonical(event).encode()).hexdigest()
+        key = "event:" + _token(event["id"])
+        with self.store.transaction() as db:
+            if self.store.instance(db) != instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            trigger = read_policy(db)
+            if tuple(trigger) != tuple(initial):
+                raise Rejected("STALE_GENERATION")
+            return self._accept(db,trigger,key,signed_at,None,digest,"verified",now)
 
     def claim(self, actor, trigger_id, *, now, lease_seconds=30, webhook_bot=None, expected_target=None):
         self._authorize(actor, "claim", trigger_id)
