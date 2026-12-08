@@ -8,13 +8,14 @@ on:
       - scripts/probe_orca_windows_worker.py
       - scripts/probe_orca_dev_worker.py
       - scripts/probe_orca_run_snapshot.py
+      - scripts/probe_orca_desktop_panel.py
       - scripts/check_source_archive.py
 permissions:
   contents: read
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +78,9 @@ jobs:
               $phase = 'TASK_INBOX_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --run-snapshot --task-inbox $payload > (Join-Path $repo 'orca-windows-run-snapshot-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'run snapshot probe' }
+              $phase = 'PORTABLE_DESKTOP_PANEL_PROBE'
+              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --desktop-panel $payload > (Join-Path $repo 'orca-windows-desktop-panel-receipt.json')
+              if ($LASTEXITCODE -ne 0) { throw 'portable desktop panel probe' }
             } finally {
               Pop-Location
             }
@@ -95,4 +99,5 @@ jobs:
             orca-windows-portable-receipt.json
             orca-windows-worker-receipt.json
             orca-windows-run-snapshot-receipt.json
+            orca-windows-desktop-panel-receipt.json
           if-no-files-found: error

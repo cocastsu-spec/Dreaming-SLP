@@ -21,18 +21,19 @@ def _panel_result(reply, png):
     return struct.unpack(">II",prefix[16:24]) == (read["width"],read["height"])
 
 
-def inspect_desktop_panel(cli,env,temp):
+def inspect_desktop_panel(cli,env,temp,*, worker_probe=None, worker_success="LOCAL_DEV_WORKER_OBSERVED",
+                          success="LINUX_DESKTOP_PANEL_OBSERVED"):
     try:
         # No real projects, provider logins, agents or external connections.
         fixture = temp/"Fixture project"
         fixture.mkdir()
         if not _ok(_rpc(cli,env,"repo","add","--path",str(fixture),"--kind","folder")):
             return "DESKTOP_FIXTURE_FOLDER_UNCONFIRMED"
-        worker = inspect_worker(cli,env,temp)
-        if worker != "LOCAL_DEV_WORKER_OBSERVED":
+        worker = (inspect_worker if worker_probe is None else worker_probe)(cli,env,temp)
+        if worker != worker_success:
             return worker
         screenshot = temp/"private-live-panel.png"
         reply = _rpc(cli,env,"plugin","shot",KEY,"--panel","slp-control","--out",str(screenshot))
-        return "LINUX_DESKTOP_PANEL_OBSERVED" if _panel_result(reply,screenshot) else "DESKTOP_LIVE_PANEL_NOT_OBSERVED"
+        return success if _panel_result(reply,screenshot) else "DESKTOP_LIVE_PANEL_NOT_OBSERVED"
     except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
         return "DESKTOP_PANEL_PROBE_FAILED"

@@ -33,7 +33,7 @@ def profile_env(root, parent):
     return env
 
 
-def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
+def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None):
     env = profile_env(temp/"primary",parent)
     sibling = profile_env(temp/"negative",parent)
     system = Path(env.get("SystemRoot",""))
@@ -46,9 +46,14 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
         return "WINDOWS_BASELINE_STATUS_TIMEOUT"
     if baseline[0] != "RUNTIME_UNREACHABLE":
         return "PROFILE_BASELINE_UNCONFIRMED"
+    if desktop is not None:
+        env.pop("ORCA_SERVE_RUNTIME",None)
+        sibling.pop("ORCA_SERVE_RUNTIME",None)
+    command = ([desktop,"--user-data-dir="+env["ORCA_USER_DATA_PATH"]] if desktop is not None else
+               [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"])
     with (temp/"private-start.log").open("wb") as log:
         server = subprocess.Popen(
-            [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"],
+            command,
             env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=group_flag,
         )
         try:
@@ -59,6 +64,8 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None):
                 except subprocess.TimeoutExpired:
                     return "WINDOWS_PRIMARY_STATUS_TIMEOUT"
                 if state == "RUNTIME_REACHABLE":
+                    if desktop is not None and (identity is None or identity[1] != server.pid):
+                        return "WINDOWS_DESKTOP_PID_UNCONFIRMED"
                     try:
                         if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
                             return "OTHER_PROFILE_NOT_ISOLATED"
@@ -103,7 +110,7 @@ def _cleanup(temporary):
     return False
 
 
-def probe(root, *, worker=None):
+def probe(root, *, worker=None, live_desktop=False):
     if platform.system() != "Windows" or platform.machine().upper() not in {"AMD64","X86_64"}:
         return "UNSUPPORTED_HOST"
     try:
@@ -116,7 +123,8 @@ def probe(root, *, worker=None):
         return "WINDOWS_LOCAL_PROBE_FAILED"
     try:
         verdict = inspect_runtime(cli,Path(temporary.name).resolve(),os.environ,
-                                  group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker)
+                                  group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker,
+                                  desktop=desktop if live_desktop else None)
     except OwnedProcessNotStopped:
         verdict = "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
     except OSError:
@@ -131,6 +139,7 @@ def probe(root, *, worker=None):
             "WINDOWS_DEV_WORKER_OBSERVED":"WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED":"WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",
         }.get(verdict,verdict)
     return verdict
 
@@ -140,27 +149,40 @@ def main():
     parser.add_argument("--worker",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
+    parser.add_argument("--desktop-panel",action="store_true")
     args = parser.parse_args()
+    if args.desktop_panel and (args.worker or args.run_snapshot or args.task_inbox):
+        parser.error("--desktop-panel runs a separate clean profile")
     if args.task_inbox and not args.run_snapshot:
         parser.error("--task-inbox requires --run-snapshot")
     if args.run_snapshot and not args.worker:
         parser.error("--run-snapshot requires --worker")
-    if args.worker:
+    if args.desktop_panel:
+        from .probe_orca_windows_worker import inspect_windows_worker
+        from .probe_orca_desktop_panel import inspect_desktop_panel
+        worker = partial(inspect_desktop_panel,worker_probe=inspect_windows_worker,
+                         worker_success="WINDOWS_DEV_WORKER_OBSERVED",
+                         success="WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED")
+    elif args.worker:
         from .probe_orca_windows_worker import inspect_windows_worker
         worker = partial(inspect_windows_worker,configured=args.run_snapshot,task_inbox=args.task_inbox)
     else:
         worker = None
-    verdict=probe(args.payload.resolve(),worker=worker)
+    verdict=probe(args.payload.resolve(),worker=worker,live_desktop=args.desktop_panel)
+    rendered = verdict in ("WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED","WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED")
     inbox = verdict in ("WINDOWS_TEST_TASK_INBOX_OBSERVED","WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED")
     snapshot = inbox or verdict.startswith("TASK_") or verdict in (
         "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED")
-    observed = snapshot or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
+    observed = rendered or snapshot or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
-                      "runtimeMode":"ELECTRON_SERVER","installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN",
+                      "runtimeMode":"PORTABLE_DESKTOP" if args.desktop_panel else "ELECTRON_SERVER",
+                      "nativeGui":"LIVE_PANEL_RENDER_ONLY" if rendered else "NOT_RUN",
+                      "installedGui":"NOT_RUN","pluginWorker":"DECLARATIONS_ONLY" if observed else "NOT_RUN","runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot else "NOT_RUN",
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox else "NOT_RUN","provider":"NOT_RUN",
                       "windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
-                            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED"} else 2
+                            "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED",
+                            "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED"} else 2
 
 
 if __name__ == "__main__":

@@ -1,4 +1,7 @@
+from contextlib import redirect_stdout
 import errno
+import io
+import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -53,6 +56,45 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                 self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
                 starter.wait.assert_called_once_with(timeout=8)
 
+
+    def test_portable_desktop_checks_owned_top_level_pid_before_panel_probe(self):
+        no=("RUNTIME_UNREACHABLE",None)
+        for pid, expected in ((321,"WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED"),
+                              (322,"WINDOWS_DESKTOP_PID_UNCONFIRMED")):
+            with self.subTest(pid=pid), TemporaryDirectory() as folder:
+                root=Path(folder).resolve()
+                system=root/"Windows"
+                helper=system/"System32"/"taskkill.exe"
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                yes=("RUNTIME_REACHABLE",("fixture",pid))
+                panel=Mock(return_value="WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED")
+                with patch.object(probe,"local_status",side_effect=[no,yes,no,yes,yes]) as read, \
+                     patch.object(probe.subprocess,"Popen",return_value=Mock(pid=321,poll=Mock(return_value=None))) as start, \
+                     patch.object(probe.subprocess,"run") as cleanup:
+                    verdict=probe.inspect_runtime("pinned-cli",root,{"SystemRoot":str(system)},
+                                                  group_flag=512,worker=panel,desktop="pinned-Orca.exe")
+                self.assertEqual(verdict,expected)
+                self.assertEqual(start.call_args.args[0],["pinned-Orca.exe",
+                    "--user-data-dir="+str(root/"primary"/"profile")])
+                self.assertNotIn("ORCA_SERVE_RUNTIME",start.call_args.kwargs["env"])
+                self.assertEqual(panel.call_count, int(pid==321))
+                self.assertEqual(read.call_count,5 if pid==321 else 2)
+                self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
+
+    def test_desktop_receipt_is_never_installed_acceptance(self):
+        for verdict,rc in (("WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED",0),
+                           ("WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",2),
+                           ("WINDOWS_DESKTOP_PID_UNCONFIRMED",2)):
+            with self.subTest(verdict=verdict), patch("sys.argv",["fixture","--desktop-panel","."]), \
+                 patch.object(probe,"probe",return_value=verdict) as check, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(probe.main(),rc)
+            dto=json.loads(out.getvalue())
+            self.assertTrue(check.call_args.kwargs["live_desktop"])
+            self.assertEqual(dto["runtimeMode"],"PORTABLE_DESKTOP")
+            self.assertEqual(dto["nativeGui"],"NOT_RUN" if verdict.endswith("UNCONFIRMED") else "LIVE_PANEL_RENDER_ONLY")
+            for key in ("provider","installedGui","windowsAcceptance","runSnapshot","taskInbox"):
+                self.assertEqual(dto[key],"NOT_RUN")
 
     def test_owned_process_timeout_is_reported_without_searching_by_name(self):
         with TemporaryDirectory() as folder:
