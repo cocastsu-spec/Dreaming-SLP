@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 
+from .probe_orca_run_snapshot import (CONFIGURED_CONTENT_SHA, CONFIGURED_STAGE_SHA, CONFIGURED_TYPES_SHA,
+                                      configure_probe_stage, inspect_run, worker_denied)
 from .stage_orca import stage
 from .verify_worker_install import StageVerificationError, _snapshot
 
@@ -42,11 +44,13 @@ def _ok(reply):
     return result if code == 0 and envelope.get("ok") is True and isinstance(result,dict) else {}
 
 
-def _approved_asset(info, directory, *, generated_types=False):
+def _approved_asset(info, directory, *, generated_types=False, configured=False):
     plugin = info.get("plugin") or {}
     grants = plugin.get("grants") or {}
     capabilities = [cap.get("kind") for cap in grants.get("capabilities",[])]
-    hashes = {CONTENT_SHA,GENERATED_TYPES_CONTENT_SHA} if generated_types else {CONTENT_SHA}
+    content, types = ((CONFIGURED_CONTENT_SHA,CONFIGURED_TYPES_SHA) if configured
+                      else (CONTENT_SHA,GENERATED_TYPES_CONTENT_SHA))
+    hashes = {content,types} if generated_types else {content}
     return (info.get("valid") is True and info.get("path") == str(directory) and
             info.get("contentHash") in hashes and plugin.get("pluginKey") == KEY and
             plugin.get("version") == "0.1.0" and plugin.get("needsApproval") is True and
@@ -102,16 +106,18 @@ def _bundled_inventory(rows):
     return True
 
 
-def inspect_worker(cli, env, temp):
+def inspect_worker(cli, env, temp, *, configured=False):
     try:
         data, directory = temp/"bridge-data",temp/"staged-plugin"
         data.mkdir(mode=0o700)
         stage(directory,data,Path(sys.executable))
         if _snapshot(directory)[1] != STAGE_SHA:
             return "PLUGIN_STAGE_MISMATCH"
+        if configured and configure_probe_stage(directory) != CONFIGURED_STAGE_SHA:
+            return "CONFIGURED_STAGE_MISMATCH"
         def inspect(*, generated_types=False):
             observed = _ok(_rpc(cli,env,"plugin","inspect",str(directory),local=False))
-            return _approved_asset(observed,directory,generated_types=generated_types)
+            return _approved_asset(observed,directory,generated_types=generated_types,configured=configured)
         if not inspect():
             return "PLUGIN_CONTENT_MISMATCH"
         inventory_reply = _rpc(cli,env,"plugin","list")
@@ -140,14 +146,14 @@ def inspect_worker(cli, env, temp):
         # pinned bytes are the only admitted difference before worker I/O.
         if not inspect(generated_types=True):
             return "PLUGIN_CONTENT_CHANGED"
-        request = ("plugin","dev","request",KEY,METHOD,"--panel","slp-control","--timeout-ms","8000")
-        if not _readback(_ok(_rpc(cli,env,*request,"--data","{}"))):
+        def call(method,body):
+            return _rpc(cli,env,"plugin","dev","request",KEY,method,"--panel","slp-control",
+                        "--timeout-ms","10000","--data",json.dumps(body,ensure_ascii=True))
+        if not _readback(_ok(call(METHOD,{}))):
             return "WORKER_READBACK_NOT_OBSERVED"
-        code,denied = _rpc(cli,env,*request,"--data",'{"unexpected":true}')
-        error = denied.get("error") or {}
-        if (code == 0 or denied.get("ok") is not False or error.get("code") != "plugin_request_failed" or
-                (error.get("data") or {}).get("requestCode") != "VALIDATION"):
+        if not worker_denied(call(METHOD,{"unexpected":True}),METHOD,"VALIDATION"):
             return "WORKER_DENIAL_NOT_OBSERVED"
-        return "LOCAL_DEV_WORKER_OBSERVED" if inspect(generated_types=True) else "PLUGIN_CONTENT_CHANGED"
+        outcome = inspect_run(call,directory,temp,env) if configured else "LOCAL_DEV_WORKER_OBSERVED"
+        return outcome if inspect(generated_types=True) else "PLUGIN_CONTENT_CHANGED"
     except (OSError,TypeError,AttributeError,ValueError,subprocess.SubprocessError,StageVerificationError):
         return "WORKER_PROBE_FAILED"

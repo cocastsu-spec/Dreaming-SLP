@@ -1,0 +1,105 @@
+"""One synthetic Run round-trip against an explicitly configured temporary Orca worker."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from .verify_worker_install import _snapshot
+
+PYTHON = "/usr/bin/python3"
+CONFIGURED_STAGE_SHA = "46c6bd0b2df43703712848622215a537dc578309601b8cb75f70433ce4f9eb68"
+CONFIGURED_CONTENT_SHA = "179f5423ea0a794f0920c32bbfc11d3d3de1ac52ea0da10dfa463c80594809b7"
+CONFIGURED_TYPES_SHA = "e94ddd5a1fed93a2690349a6ac2c3a03d1ba80909484793f3bbd0216e9888859"
+OBJECTIVE = "Kiểm tra hồ sơ Run riêng trên CI"
+_KEY = "local.slp-control"
+_RUN = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+_INSTANCE = re.compile(r"[a-f0-9]{32}")
+
+
+def _json(value):
+    return json.dumps(value,ensure_ascii=True,sort_keys=True,allow_nan=False)
+
+
+def configure_probe_stage(directory):
+    """Change only a declared default in the disposable copy, not production."""
+    manifest_file = directory/"orca-plugin.json"
+    checksums_file = directory/"package-sha256.json"
+    manifest = json.loads(manifest_file.read_bytes())
+    settings = manifest["contributes"]["settings"]
+    matches = [row for row in settings if row.get("key") == "runtimePython"]
+    if len(matches) != 1 or matches[0].get("default") != "" or matches[0].get("type") != "string":
+        raise ValueError("Expected an unconfigured runtimePython setting")
+    matches[0]["default"] = str(PYTHON)
+    manifest_file.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n")
+    checksums = json.loads(checksums_file.read_bytes())
+    checksums["orca-plugin.json"] = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
+    checksums_file.write_text(json.dumps(checksums,sort_keys=True,indent=2)+"\n",encoding="utf-8",newline="\n")
+    return _snapshot(directory)[1]
+
+
+def _result(reply,name):
+    code,data = reply
+    result = data.get("result")
+    if (code or data.get("ok") is not True or not isinstance(result,dict) or
+            result.get("pluginKey") != _KEY or result.get("name") != name or "result" not in result):
+        raise ValueError("Expected exact worker reply")
+    return result["result"]
+
+
+def worker_denied(reply,name,reason):
+    code,envelope = reply
+    fault = envelope.get("error") or {}
+    # Orca's development RPC normalizes thrown JS Error to action_failed.
+    # Require the exact handler and reason, not a timeout or generic failure.
+    return (code != 0 and envelope.get("ok") is False and fault.get("code") == "plugin_request_failed" and
+            (fault.get("data") or {}).get("requestCode") == "action_failed" and
+            fault.get("message") == f"{_KEY} answered {name} with action_failed: {reason}")
+
+
+def _owner_snapshot(directory,data,env,run):
+    body = {"schemaVersion":1,"stream":"run/"+run,"operation":"OwnerSnapshot","body":{"stopPreflight":True}}
+    result = subprocess.run([str(PYTHON),"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
+                             "--data",str(data),"--subject","human","--grant","read@run/"+run],
+                            cwd=directory/"runtime",env=env,input=(_json(body)+"\n").encode("utf-8"),
+                            capture_output=True,timeout=10,check=False)
+    if result.returncode or not 0 < len(result.stdout) <= 128*1024:
+        raise ValueError("Independent bridge could not read")
+    envelope = json.loads(result.stdout)
+    if envelope.get("ok") is not True or not isinstance(envelope.get("result"),dict):
+        raise ValueError("Independent bridge rejected the read")
+    return envelope["result"]
+
+
+def inspect_run(call,directory,temp,env):
+    try:
+        profile = temp/"primary"/"profile"
+        if env.get("ORCA_USER_DATA") != str(profile) or profile.resolve(strict=True) != profile:
+            return "RUN_PROFILE_UNCONFIRMED"
+        run = _result(call("dreaming.create",{"objective":OBJECTIVE}),"dreaming.create")
+        if not isinstance(run,str) or not _RUN.fullmatch(run):
+            return "RUN_CREATE_UNCONFIRMED"
+        if _result(call("dreaming.ackCreate",{"run":run}),"dreaming.ackCreate") is not True:
+            return "RUN_CREATE_UNCONFIRMED"
+        data = profile/"dreaming-slp-runtime-v1"
+        if not data.is_dir() or data.resolve(strict=True) != data:
+            return "RUN_STORE_NOT_FOUND"
+        before = _owner_snapshot(directory,data,env,run)
+        instance,state = before.get("storeInstance"),before.get("state")
+        if (before.get("stream") != "run/"+run or not isinstance(instance,str) or not _INSTANCE.fullmatch(instance)
+                or any(type(before.get(k)) is not int or before[k] != 1 for k in ("generation","sequence"))
+                or not isinstance(state,dict) or state.get("objective") != OBJECTIVE
+                or state.get("tasks") != {} or state.get("stopped") is not False):
+            return "RUN_STORE_UNCONFIRMED"
+        params = {"run":run,"storeInstance":instance}
+        observed = _result(call("dreaming.snapshot",params),"dreaming.snapshot")
+        if (_json(before) != _json(observed) or
+                _json(before) != _json(_owner_snapshot(directory,data,env,run))):
+            return "RUN_SNAPSHOT_MISMATCH"
+        wrong = ("0" if instance[0] != "0" else "1")+instance[1:]
+        if not worker_denied(call("dreaming.snapshot",{"run":run,"storeInstance":wrong}),
+                             "dreaming.snapshot","STORE_INSTANCE_CHANGED"):
+            return "RUN_STORE_DENIAL_NOT_OBSERVED"
+        return "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED"
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError):
+        return "RUN_SNAPSHOT_PROBE_FAILED"

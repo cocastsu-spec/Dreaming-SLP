@@ -10,8 +10,8 @@ def ok(result):
     return 0,{"ok":True,"result":result}
 
 
-def error(code,status,data):
-    return code,{"ok":False,"error":{"code":status,"data":data}}
+def error(code,status,data,message=""):
+    return code,{"ok":False,"error":{"code":status,"data":data,"message":message}}
 
 
 def package(directory, *, capabilities=probe.CAPABILITIES):
@@ -31,7 +31,7 @@ def proof():
 
 class OrcaWorkerProbeTests(unittest.TestCase):
     def test_worker_read_uses_only_pinned_dev_folder_and_matches_validation_denial(self):
-        for rejection, expected in (("VALIDATION","LOCAL_DEV_WORKER_OBSERVED"),
+        for rejection, expected in (("action_failed","LOCAL_DEV_WORKER_OBSERVED"),
                                     ("wrong-error","WORKER_DENIAL_NOT_OBSERVED")):
             with TemporaryDirectory() as folder:
                 temp=Path(folder)
@@ -42,7 +42,8 @@ class OrcaWorkerProbeTests(unittest.TestCase):
                           ok(package(directory)),
                           ok({"pluginKey":probe.KEY,"path":str(directory),"approval":"approve-flag"}),
                           ok({**package(directory),"contentHash":probe.GENERATED_TYPES_CONTENT_SHA}),
-                          ok(proof()),error(1,"plugin_request_failed",{"requestCode":rejection}),
+                          ok(proof()),error(1,"plugin_request_failed",{"requestCode":rejection},
+                                            f"{probe.KEY} answered {probe.METHOD} with action_failed: VALIDATION"),
                           ok({**package(directory),"contentHash":probe.GENERATED_TYPES_CONTENT_SHA})]
                 with patch.object(probe,"stage"), patch.object(probe,"_snapshot",return_value=(None,probe.STAGE_SHA)), \
                      patch.object(probe,"_rpc",side_effect=sequence) as rpc:

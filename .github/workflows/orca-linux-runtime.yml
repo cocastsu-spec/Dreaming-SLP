@@ -6,6 +6,7 @@ on:
       - .github/workflows/orca-linux-runtime.yml
       - scripts/probe_orca_linux_runtime.py
       - scripts/probe_orca_dev_worker.py
+      - scripts/probe_orca_run_snapshot.py
 permissions:
   contents: read
 jobs:
@@ -41,7 +42,7 @@ jobs:
           if-no-files-found: ignore
   electron-worker:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,9 +73,14 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron "$scratch/orca.deb" \
             > orca-dev-worker-receipt.json
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --run-snapshot "$scratch/orca.deb" \
+            > orca-run-snapshot-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-orca-electron-worker
-          path: orca-dev-worker-receipt.json
+          path: |
+            orca-dev-worker-receipt.json
+            orca-run-snapshot-receipt.json
           if-no-files-found: ignore

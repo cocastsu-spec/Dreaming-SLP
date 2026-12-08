@@ -1,6 +1,7 @@
 """A pinned, isolated Linux Orca runtime probe. Never loads a plugin or pairs."""
 import argparse
 import errno
+from functools import partial
 import hashlib
 import json
 import os
@@ -60,9 +61,14 @@ def local_status(cli, env):
     return "RUNTIME_REACHABLE",(identity,app["pid"])
 
 
-def inspect_runtime(cli, temp, node_dir, worker=None, display=None):
+def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configured=False):
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
+    if configured:
+        for name, variables in (("primary",env),("negative",sibling)):
+            profile = temp/name/"profile"
+            profile.mkdir(mode=0o700)
+            variables["ORCA_USER_DATA"] = str(profile)
     if display is not None:
         env.update(display,ORCA_SERVE_RUNTIME="electron")
         sibling.update(display,ORCA_SERVE_RUNTIME="electron")
@@ -116,7 +122,7 @@ def _display():
     return {"DISPLAY":name,"XAUTHORITY":authority}
 
 
-def probe(package, *, worker=None, electron=False):
+def probe(package, *, worker=None, electron=False, configured=False):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return "UNSUPPORTED_HOST"
     try:
@@ -150,7 +156,7 @@ def probe(package, *, worker=None, electron=False):
                 cli = payload/"opt/Orca/resources/bin/orca-ide"
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
-            return inspect_runtime(cli,temp,Path(node).parent,worker,display)
+            return inspect_runtime(cli,temp,Path(node).parent,worker,display,configured=configured)
     except (OSError,ValueError,subprocess.SubprocessError):
         return "LOCAL_PROBE_FAILED"
 
@@ -160,17 +166,24 @@ def main():
     parser.add_argument("package",type=Path)
     parser.add_argument("--worker",action="store_true")
     parser.add_argument("--electron",action="store_true")
+    parser.add_argument("--run-snapshot",action="store_true")
     option = parser.parse_args()
+    if option.run_snapshot and not (option.worker and option.electron):
+        parser.error("--run-snapshot requires --worker and --electron")
     if option.worker:
         from .probe_orca_dev_worker import inspect_worker
+        worker = partial(inspect_worker,configured=option.run_snapshot)
     else:
-        inspect_worker = None
-    verdict = probe(option.package.resolve(),worker=inspect_worker,electron=option.electron)
+        worker = None
+    verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
+                    configured=option.run_snapshot)
+    worker_read = verdict in ("LOCAL_DEV_WORKER_OBSERVED","LOCAL_TEST_RUN_SNAPSHOT_OBSERVED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"NOT_RUN",
                       "runtimeMode":"ELECTRON_SERVER" if option.electron else "NODE_SERVER",
-                      "pluginWorker":"DECLARATIONS_ONLY" if verdict == "LOCAL_DEV_WORKER_OBSERVED" else "NOT_RUN",
-                      "runSnapshot":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if verdict in ("LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED") else 2
+                      "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
+                      "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" else "NOT_RUN",
+                      "provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
+    return 0 if worker_read or verdict == "LOCAL_HEADLESS_RUNTIME_OBSERVED" else 2
 
 
 if __name__ == "__main__":
