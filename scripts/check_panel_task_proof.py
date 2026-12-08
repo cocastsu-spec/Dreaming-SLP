@@ -20,7 +20,7 @@ def require(condition, reason):
         raise ProofError(reason)
 
 
-def task_actions(run, expected, *, restored=False):
+def task_actions(run, expected, *, restored=False, refresh=False):
     """Canonical direct-submit actions for one live Orca panel shot."""
     def press(text):
         return {"press":{"text":text}}
@@ -28,7 +28,10 @@ def task_actions(run, expected, *, restored=False):
     def enter(label, text):
         return {"type":{"label":label},"text":text}
 
-    actions = ([] if restored else [press(run)]) + [enter(label,expected[field]) for label,field in
+    if refresh and not restored:
+        raise ValueError("Refresh expects the saved Run selection")
+    prefix = [press("Tải lại")] if refresh else [] if restored else [press(run)]
+    actions = prefix + [enter(label,expected[field]) for label,field in
                               (("Mục tiêu Task","goal"),("Phạm vi","scope"),("Đầu ra","output"))]
     for index, value in enumerate(expected["criteria"],1):
         if index > 1:
@@ -44,7 +47,8 @@ def task_actions(run, expected, *, restored=False):
 
 def check(packet):
     required = {"candidate", "run", "shot", "before", "after", "lead", "expected", "submittedActions"}
-    require(isinstance(packet, dict) and set(packet) in (required, required | {"restoredSelection"}), "PACKET")
+    require(isinstance(packet, dict) and set(packet) in (required, required | {"restoredSelection"},
+            required | {"restoredSelection", "selectionRefresh"}), "PACKET")
     candidate, run = packet["candidate"], packet["run"]
     require(isinstance(candidate, str) and SHA.fullmatch(candidate) and
             isinstance(run, str) and UUID.fullmatch(run), "IDENTITY")
@@ -63,7 +67,9 @@ def check(packet):
             all(isinstance(value, str) and value.strip() and len(value) <= 1024 and
                 all(ord(char) >= 32 for char in value) for value in paths), "EXPECTED_PAYLOAD")
     restored = "restoredSelection" in packet
-    submitted = task_actions(run,expected,restored=restored)
+    refresh = "selectionRefresh" in packet
+    require(not refresh or packet["selectionRefresh"] is True, "SELECTION_REFRESH")
+    submitted = task_actions(run,expected,restored=restored,refresh=refresh)
     require(len(submitted) <= MAX_SHOT_ACTIONS,"SHOT_ACTION_BUDGET")
     # Orca returns positional success booleans, not the original action body.
     # Compare to the separately retained private --act input, not to guesses.

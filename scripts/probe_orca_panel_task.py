@@ -112,7 +112,11 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         if _owner_snapshot(directory,data,env,run,python=python) != before:
             return "LIVE_TASK_WARMUP_MUTATED_RUN"
         expected = deepcopy(EXPECTED)
-        acts = task_actions(run, expected, restored=True)
+        # Orca restores panel atoms after --act; the installed setup created
+        # the Run in an earlier shot. Reopen its durable selection and fill
+        # the form in one shot so atom rollback cannot separate the steps.
+        refresh = existing_run is not None
+        acts = task_actions(run, expected, restored=True, refresh=refresh)
         stage = "SHOT"
         if prepare_window() is not True:
             return "LIVE_TASK_WINDOW_NOT_MINIMIZED"
@@ -145,7 +149,7 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
             return "LIVE_TASK_LEAD_SCOPE_UNCONFIRMED"
         proof = check({"candidate": candidate, "run": run, "shot": _ok(reply), "before": before,
                        "after": after, "lead": lead["result"], "expected": expected, "submittedActions": acts,
-                       "restoredSelection": restored})
+                       "restoredSelection": restored, **({"selectionRefresh": True} if refresh else {})})
         return PASS if proof["status"] == "CONSISTENT" else "LIVE_TASK_READBACK_UNCONFIRMED"
     except ProofError as exc:
         reason = str(exc)

@@ -12,12 +12,13 @@ from tests.test_probe_orca_reopen import result
 
 class LiveTaskProbeTests(unittest.TestCase):
     def test_exact_capture_is_compared_to_durable_request_and_wrong_role(self):
-        for shot_ok, role_denied, verdict in (
-            (True, True, probe.PASS),
-            (False, True, "LIVE_TASK_SHOT_CLI_NONZERO_REQUEST_OBSERVED"),
-            (True, False, "LIVE_TASK_LEAD_SCOPE_UNCONFIRMED"),
+        for installed, shot_ok, role_denied, verdict in (
+            (False, True, True, probe.PASS),
+            (True, True, True, probe.PASS),
+            (False, False, True, "LIVE_TASK_SHOT_CLI_NONZERO_REQUEST_OBSERVED"),
+            (False, True, False, "LIVE_TASK_LEAD_SCOPE_UNCONFIRMED"),
         ):
-            with self.subTest(shot_ok=shot_ok, role_denied=role_denied), TemporaryDirectory() as folder:
+            with self.subTest(installed=installed, shot_ok=shot_ok, role_denied=role_denied), TemporaryDirectory() as folder:
                 root = Path(folder).resolve()
                 profile = root / "primary" / "profile"
                 profile.mkdir(parents=True)
@@ -34,7 +35,7 @@ class LiveTaskProbeTests(unittest.TestCase):
                     if acts is None:
                         return 0, {"ok":True,"result":{"path":str(out),"width":630,"height":480,
                                                       "settled":True,"errors":[],"pendingRequests":0}}
-                    self.assertEqual(acts, probe.task_actions(run, expected, restored=True))
+                    self.assertEqual(acts, probe.task_actions(run, expected, restored=True, refresh=installed))
                     return (0 if shot_ok else 1), {"ok":shot_ok,"result":{
                         **readback["shot"],"actions":[{"ok":True} for _ in acts],
                         "path":str(out),"width":630,"height":480}}
@@ -47,11 +48,12 @@ class LiveTaskProbeTests(unittest.TestCase):
                 with patch.object(probe, "_owner_snapshot", side_effect=[readback["before"], readback["before"], readback["after"]]) as snap, \
                     patch.object(probe, "_bridge_read", side_effect=[{"ok":True,"result":readback["lead"]},
                         {"ok":False,"error":"SCOPE_DENIED"} if role_denied else {"ok":True}]) as inbox:
-                    self.assertEqual(probe.inspect_task_form(route, root, root, {"ORCA_USER_DATA_PATH":str(profile)},
-                        candidate=readback["candidate"],prepare_window=lambda:True,capture=shoot),verdict)
+                    self.assertEqual(probe.inspect_task_form(None if installed else route, root, root,
+                        {"ORCA_USER_DATA_PATH":str(profile)}, candidate=readback["candidate"],
+                        prepare_window=lambda:True,capture=shoot,existing_run=run if installed else None),verdict)
                     self.assertEqual(snap.call_count,3)
                     self.assertEqual(inbox.call_count,2 if shot_ok else 0)
-                self.assertEqual(route.call_count,7)
+                self.assertEqual(route.call_count,0 if installed else 7)
                 self.assertEqual(shoot.call_count,2)
                 self.assertIsNone(shoot.call_args_list[0].args[1])
                 self.assertIsNotNone(shoot.call_args_list[1].args[1])

@@ -69,6 +69,23 @@ class PanelProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ProofError,"RESTORED_SELECTION_MISMATCH"):
             check(data)
 
+    def test_installed_capture_requires_refresh_in_the_same_action_batch(self):
+        data = packet()
+        run = data["run"]
+        data["restoredSelection"] = {"run": run, "storeInstance": data["before"]["storeInstance"]}
+        data["selectionRefresh"] = True
+        data["submittedActions"] = task_actions(run, data["expected"], restored=True, refresh=True)
+        self.assertEqual(data["submittedActions"][0], {"press": {"text": "Tải lại"}})
+        self.assertEqual(check(data)["status"], "CONSISTENT")
+        canonical = data.pop("submittedActions")
+        data["submittedActions"] = canonical[1:]
+        with self.assertRaisesRegex(ProofError, "SHOT_INPUT_MISMATCH"):
+            check(data)
+        data["submittedActions"] = canonical
+        data["selectionRefresh"] = 1
+        with self.assertRaisesRegex(ProofError, "SELECTION_REFRESH"):
+            check(data)
+
     def test_packet_cannot_join_restored_state_or_hide_other_state_mutations(self):
         for side, reason in (("before","STORE_MISMATCH"),("after","STORE_MISMATCH"),
                              ("lead","LEAD_MISMATCH")):
