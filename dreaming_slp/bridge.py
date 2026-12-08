@@ -43,6 +43,15 @@ def _orca_launch(store, principal, run, operation, body):
     # Only a host-controlled adapter may supply the CLI grants.
     from .orca_launches import OrcaLaunchIntent, OrcaLaunchRegistry, OrcaLeadLaunch
 
+    if "storeInstance" in body:
+        # The trusted host carries its already observed profile identity to
+        # every bridge invocation. Recheck on each SQLite transaction rather
+        # than fencing in a separate read that a restore could race.
+        instance = body["storeInstance"]
+        if not isinstance(instance, str) or not re.fullmatch(r"[0-9a-f]{32}", instance):
+            raise Rejected("VALIDATION")
+        store = Store(store.path, initialize=False, expected_instance=instance)
+        body = {key: value for key, value in body.items() if key != "storeInstance"}
     stream = "run/" + run
     if operation == "OrcaLeadResolve":
         store._authorize(principal, "orca.launch.focus", stream)
@@ -511,7 +520,7 @@ def main():
         read_operation = operation
         stream = request.get("stream") if isinstance(request, dict) else None
         quota_view = isinstance(stream, str) and stream.startswith("quota/")
-        existing_read = quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
+        existing_read = quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | {
             "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -530,7 +539,7 @@ def main():
                 raise
             reason = ("QUOTA_STORE_UNAVAILABLE" if quota_view else
                       "ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
-                      "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_FOCUS_READS else
+                      "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_LAUNCH_OPERATIONS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else

@@ -32,6 +32,7 @@ function validMigrationCounts(value) {
     Object.keys(value).sort().join() === MIGRATION_COUNTS.join() &&
     MIGRATION_COUNTS.every(name => Number.isSafeInteger(value[name]) && value[name] >= 0);
 }
+const validStoreInstance = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const PYTHON_FLAGS = ['-B', '-E', '-s', '-X', 'utf8'];
 
 function checkContext(context) {
@@ -184,12 +185,13 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
     if (!validId(run)) return null;
     const got = await readAuthority(run);
     if (got?.run !== run || got.hostId !== 'local' || !validId(got.owner) ||
-        !validId(got.hostSubject) || !validRuntime(got.runtimeId)) return null;
-    return {run,owner:got.owner,hostSubject:got.hostSubject,runtimeId:got.runtimeId,plan:got.plan};
+        !validId(got.hostSubject) || !validRuntime(got.runtimeId) || !validStoreInstance(got.storeInstance)) return null;
+    return {run,owner:got.owner,hostSubject:got.hostSubject,runtimeId:got.runtimeId,
+      storeInstance:got.storeInstance,plan:got.plan};
   }
   async function sameScope(scope) {
     const current = await readScope(scope.run);
-    return current && ['owner','hostSubject','runtimeId'].every(key=>current[key]===scope[key]) ? current : null;
+    return current && ['owner','hostSubject','runtimeId','storeInstance'].every(key=>current[key]===scope[key]) ? current : null;
   }
   function call(scope,operation,body,record) {
     const stream='run/'+scope.run;
@@ -197,7 +199,7 @@ export function createLocalLeadController(orca,cfg,readAuthority) {
       '--subject',record ? scope.hostSubject : scope.owner,
       '--grant',(record ? 'orca.launch.record@' : 'orca.launch.focus@')+stream];
     if (record) args.push('--grant','orca.launch.record@host/local');
-    const input=JSON.stringify({schemaVersion:1,stream,operation,body})+'\n';
+    const input=JSON.stringify({schemaVersion:1,stream,operation,body:{...body,storeInstance:scope.storeInstance}})+'\n';
     if (Buffer.byteLength(input)>64*1024) throw new Error('TOO_LARGE');
     return pythonJson(runtime,args,input,undefined,15000,response=>{
       if (response?.ok!==true) throw new Error('LEAD_JOURNAL_UNAVAILABLE');
@@ -473,7 +475,6 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
   }
   const validBotGoal = value => typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 4096;
   const validBotBudget = value => Number.isInteger(value) && value >= 0 && value <= 10000;
-  const validStoreInstance = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   async function pendingBotCreate() {
     const row = await orca.storage.get(BOT_CREATE_KEY);
     if (row == null) return null;

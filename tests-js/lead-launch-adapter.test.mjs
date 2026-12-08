@@ -28,6 +28,13 @@ async function journalFixture(t, ownerSubject = 'owner') {
   };
   run(owner,'CreateRun',{version:0,generation:1,key:'init',
     payload:{lead:plan.lead,objective:'fixture',supervisor:'supervisor'}});
+  const storeRead=[...owner,'--grant','read@run/R'];
+  const storeInstance=run(storeRead,'OwnerSnapshot',{stopPreflight:true}).storeInstance;
+  const rotateStoreIdentity=()=>execFileSync(process.env.TEST_PYTHON??'python',[
+    '-B','-E','-s','-c',
+    "import pathlib,sqlite3,sys,uuid; p=next(pathlib.Path(sys.argv[1]).glob('*.sqlite')); db=sqlite3.connect(p); db.execute('UPDATE store_identity SET nonce=?',(uuid.uuid4().hex,)); db.commit(); db.close()",
+    dir,
+  ]);
   const reopen=()=>({
     begin:target=>run(adapter,'OrcaLeadBegin',target),
     readAck:target=>run(adapter,'OrcaLeadReadAck',target),
@@ -36,7 +43,7 @@ async function journalFixture(t, ownerSubject = 'owner') {
   });
   const python=execFileSync(process.env.TEST_PYTHON??'python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
   return {cfg:{python,source:process.cwd(),data:dir},reopen,resolve:()=>run(owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId}),
-    owner,adapter,run};
+    owner,adapter,run,storeInstance,rotateStoreIdentity};
 }
 
 function host({launch=()=>({terminalId:agent.terminalId}),list=()=>[agent],workspaces=()=>[workspace],
@@ -119,7 +126,7 @@ test('trusted stdio requires both scopes and exact local identity before recordi
 test('local controller launches then focuses exact pane, but a prepared control cannot cross runtime',async t=>{
   const file=await journalFixture(t);
   const orca=host();
-  let authority={run:plan.run,hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan};
+  let authority={run:plan.run,hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan};
   const lookup=run=>run===authority.run ? authority : null;
   const first=createLocalLeadController(orca,file.cfg,lookup);
   assert.deepEqual(await first.launch({run:'R',runtimeId:plan.runtimeId}),result('UNAVAILABLE'));
@@ -141,12 +148,15 @@ test('local controller launches then focuses exact pane, but a prepared control 
 test('local controller refuses remote or unverified scopes before asking Orca to launch',async t=>{
   const file=await journalFixture(t);
   const orca=host();
+  const exact={run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,
+    storeInstance:file.storeInstance,plan};
   const denied=[
     null,
-    {run:'R',hostId:'remote',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
-    {run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:'other-runtime',plan},
-    {run:'neighbor',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
-    {run:'R',hostId:'local',owner:'wrong-owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan},
+    {...exact,storeInstance:undefined},
+    {...exact,hostId:'remote'},
+    {...exact,runtimeId:'other-runtime'},
+    {...exact,run:'neighbor'},
+    {...exact,owner:'wrong-owner'},
   ];
   for(const scope of denied){
     const local=createLocalLeadController(orca,file.cfg,()=>scope);
@@ -159,7 +169,7 @@ test('local controller refuses remote or unverified scopes before asking Orca to
 test('panel can offer an already-bound Lead only through trusted local host authority',async t=>{
   const file=await journalFixture(t,'human');
   const orca=host();
-  let authority={run:'R',hostId:'local',owner:'human',hostSubject:'host',runtimeId:plan.runtimeId,plan};
+  let authority={run:'R',hostId:'local',owner:'human',hostSubject:'host',runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan};
   const lookup=run=>run==='R' ? authority : null;
   const routes=new Map();
   orca.panels={handle:(key,callback)=>routes.set(key,callback)};
@@ -200,7 +210,7 @@ test('panel can offer an already-bound Lead only through trusted local host auth
 
 test('reopened controller binds focus to the project in the durable vendor ACK',async t=>{
   const file=await journalFixture(t);
-  const lookup=()=>({run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,plan});
+  const lookup=()=>({run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan});
   const started=host();
   assert.deepEqual(await createLocalLeadController(started,file.cfg,lookup).launch('R'),result('PANE_BINDING_RECORDED'));
   assert.equal(file.run(file.owner,'OrcaLeadResolve',{runtimeId:plan.runtimeId,requireAck:true}).projectId,plan.projectId);
@@ -214,4 +224,37 @@ test('reopened controller binds focus to the project in the durable vendor ACK',
   projectId=plan.projectId;
   assert.deepEqual(await focus(),{status:'WORKSPACE_CONFIRMED',exactPaneReadback:'NOT_AVAILABLE'});
   assert.equal(reopened.calls.filter(([method])=>method==='terminal.focus').length,1);
+});
+
+test('trusted adapter cannot carry a Lead launch offer across a replacement store',async t=>{
+  const file=await journalFixture(t);
+  const orca=host();
+  const authority={run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',
+    runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan};
+  const controller=createLocalLeadController(orca,file.cfg,()=>authority);
+  file.rotateStoreIdentity();
+  assert.deepEqual(await controller.launch('R'),result('UNAVAILABLE'));
+  assert.equal(await controller.prepareFocus('R'),null);
+  assert.deepEqual(orca.calls,[]);
+  assert.throws(()=>file.run(file.adapter,'OrcaLeadBegin',{...plan,storeInstance:file.storeInstance}),
+    /^Error: STORE_INSTANCE_CHANGED$/);
+  assert.throws(()=>file.run(file.adapter,'OrcaLeadBegin',{...plan,storeInstance:null}),
+    /^Error: VALIDATION$/);
+  assert.equal(file.reopen().begin(plan),'SEND_ONCE');
+});
+
+test('a vendor ACK arriving after replacement cannot bind or cause a second Lead launch',async t=>{
+  const file=await journalFixture(t);
+  const orca=host({launch:()=>{
+    file.rotateStoreIdentity();
+    return {terminalId:agent.terminalId};
+  }});
+  const authority={run:'R',hostId:'local',owner:'owner',hostSubject:'daemon',
+    runtimeId:plan.runtimeId,storeInstance:file.storeInstance,plan};
+  const controller=createLocalLeadController(orca,file.cfg,()=>authority);
+  assert.deepEqual(await controller.launch('R'),result('SEND_UNCERTAIN'));
+  assert.deepEqual(await controller.launch('R'),result('UNAVAILABLE'));
+  assert.equal(await controller.prepareFocus('R'),null);
+  assert.equal(orca.calls.filter(([k])=>k==='agent.launch').length,1);
+  assert.equal(orca.calls.filter(([k])=>k==='agents.list').length,0);
 });
