@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -31,6 +32,29 @@ class InstalledTaskProbeTests(unittest.TestCase):
                 self.assertEqual(len(probe.runs_at(profile)), 2)
             finally:
                 db.close()
+
+    def test_failure_readback_reports_only_fixture_selection_categories(self):
+        with TemporaryDirectory() as root:
+            profile = Path(root).resolve()
+            storage = profile / "plugins-data" / probe.KEY / "storage.json"
+            instance = "a" * 32
+            self.assertEqual(probe.selection_readback(profile, RUN, instance), "PLUGIN_STORAGE_UNCONFIRMED")
+            storage.parent.mkdir(parents=True)
+            data = {"portable.runs.v1": [RUN], "private_fixture":"nonce-private"}
+            def inspect():
+                storage.write_text(json.dumps(data), encoding="utf-8")
+                result = probe.selection_readback(profile, RUN, instance)
+                self.assertNotIn("nonce-private", result)
+                self.assertNotIn(RUN, result)
+                return result
+            self.assertEqual(inspect(), "RUN_PREFERENCE_UNCONFIRMED")
+            data["portable.run-create.v1"] = {"run":RUN}
+            self.assertEqual(inspect(), "RUN_CREATE_NOT_ACKED")
+            data["portable.run-create.v1"] = None
+            data["portable.last-open-run.v1"] = {"run":RUN,"storeInstance":instance}
+            self.assertEqual(inspect(), "RUN_PREFERENCE_MATCHED")
+            data["portable.runs.v1"] = [RUN, "neighbor"]
+            self.assertEqual(inspect(), "RUN_NOT_INDEXED")
 
     def test_uses_only_normal_restart_and_real_panel_actions(self):
         for is_dev in (False, True):

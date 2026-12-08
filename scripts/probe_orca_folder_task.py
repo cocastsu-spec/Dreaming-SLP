@@ -1,8 +1,10 @@
 """Submit a Task through the normally installed plugin, without development RPC."""
 from contextlib import closing
 from functools import partial
+import json
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -32,6 +34,34 @@ def runs_at(profile):
     if any(not UUID.fullmatch(key) for key in keys):
         raise ValueError("Invalid fixture Run")
     return keys
+
+
+def selection_readback(profile, run, instance):
+    """Report only a bounded verdict from Orca's pinned fixture storage file."""
+    storage = profile / "plugins-data" / KEY / "storage.json"
+    try:
+        for path in (profile, storage.parent.parent, storage.parent, storage):
+            info = path.lstat()
+            if (path.resolve(strict=True) != path or stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+                return "PLUGIN_STORAGE_UNCONFIRMED"
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 16384):
+            return "PLUGIN_STORAGE_UNCONFIRMED"
+        with storage.open("rb") as handle:
+            raw = handle.read(16385)
+        if len(raw) > 16384:
+            return "PLUGIN_STORAGE_UNCONFIRMED"
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return "PLUGIN_STORAGE_UNCONFIRMED"
+        if data.get("portable.runs.v1") != [run]:
+            return "RUN_NOT_INDEXED"
+        if data.get("portable.run-create.v1") is not None:
+            return "RUN_CREATE_NOT_ACKED"
+        return ("RUN_PREFERENCE_MATCHED" if data.get("portable.last-open-run.v1") ==
+                {"run": run, "storeInstance": instance} else "RUN_PREFERENCE_UNCONFIRMED")
+    except (OSError, RuntimeError, ValueError):
+        return "PLUGIN_STORAGE_UNCONFIRMED"
 
 
 def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None):
@@ -85,11 +115,15 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None):
             return "FOLDER_TASK_RUN_COUNT_UNCONFIRMED"
         run, = runs
         data = profile / "dreaming-slp-runtime-v1"
-        if _owner_snapshot(directory, data, env, run, python=python)["state"].get("objective") != OBJECTIVE:
+        baseline = _owner_snapshot(directory, data, env, run, python=python)
+        if baseline["state"].get("objective") != OBJECTIVE:
             return "FOLDER_TASK_OBJECTIVE_UNCONFIRMED"
 
         phase = "SUBMIT"
-        return inspect_task_form(None, directory, temp, env, candidate=candidate,
-                                 prepare_window=prepare, capture=capture, python=python, existing_run=run)
+        result = inspect_task_form(None, directory, temp, env, candidate=candidate,
+                                   prepare_window=prepare, capture=capture, python=python, existing_run=run)
+        if result.startswith("LIVE_TASK_SHOT_ACTION_") and result.endswith("_REQUEST_ABSENT"):
+            return result + "_" + selection_readback(profile, run, baseline["storeInstance"])
+        return result
     except (OSError, TypeError, ValueError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         return "FOLDER_TASK_" + phase + "_FAILED"

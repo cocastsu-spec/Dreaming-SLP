@@ -58,6 +58,19 @@ class LiveTaskProbeTests(unittest.TestCase):
                 self.assertIsNone(shoot.call_args_list[0].args[1])
                 self.assertIsNotNone(shoot.call_args_list[1].args[1])
 
+    def test_known_renderer_action_errors_do_not_publish_query_text(self):
+        out = Path("/fixture/out.png")
+        for error, expected in (
+            ('press: nothing in the panel matches { testId="private-key" }', "CONTROL_NOT_FOUND"),
+            ("press: the Button is disabled", "CONTROL_DISABLED"),
+            ("type: the Input is not on screen", "CONTROL_OFFSCREEN"),
+            ("press: the Button has no onPress", "CONTROL_NO_HANDLER"),
+            ("private Windows path", "REJECTED"),
+        ):
+            with self.subTest(error=error):
+                reply = (1, {"ok":False,"result":{"actions":[{"ok":True},{"ok":False,"error":error}]}})
+                self.assertEqual(probe.shot_issue(reply,out,2),f"ACTION_2_{expected}")
+
     def test_diagnostics_record_only_bounded_reasons_and_action_numbers(self):
         out = Path("/fixture/out.png")
         error = {"ok":False,"error":{"data":{"reason":"window_shown"},"message":"private filepath"}}

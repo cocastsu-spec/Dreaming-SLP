@@ -1,6 +1,7 @@
 """Match one live Orca panel submission to the assigned Lead's durable inbox."""
 from copy import deepcopy
 import json
+import re
 import subprocess
 
 from .check_panel_task_proof import ProofError, check, task_actions, UUID, SHA
@@ -23,6 +24,21 @@ def capture_live(cli, env, out, actions=None):
     return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out), *opts)
 
 
+def action_rejection(error):
+    """Recognize the pinned renderer's action classes, not its echoed query."""
+    if not isinstance(error, str) or len(error) > 8192:
+        return "REJECTED"
+    if re.fullmatch(r'(press|type): nothing in the panel matches \{ [^\r\n]+ \}', error):
+        return "CONTROL_NOT_FOUND"
+    if re.fullmatch(r'(press|type): the (Button|Input|Textarea) is disabled', error):
+        return "CONTROL_DISABLED"
+    if re.fullmatch(r'type: the (Input|Textarea) is not on screen', error):
+        return "CONTROL_OFFSCREEN"
+    if re.fullmatch(r'press: the (Button|ListItem) has no onPress', error):
+        return "CONTROL_NO_HANDLER"
+    return "REJECTED"
+
+
 def shot_issue(reply, image, action_count):
     """Return only closed-set reasons and a bounded action number, never CLI text."""
     code, envelope = reply
@@ -41,7 +57,8 @@ def shot_issue(reply, image, action_count):
     if isinstance(actions, list) and len(actions) <= action_count:
         for index, action in enumerate(actions, 1):
             if not isinstance(action, dict) or action.get("ok") is not True or action.get("error"):
-                return f"ACTION_{index}_REJECTED"
+                reason = action_rejection(action.get("error") if isinstance(action, dict) else None)
+                return f"ACTION_{index}_{reason}"
         if len(actions) != action_count:
             return "ACTION_RECEIPTS_INCOMPLETE"
     if info.get("settled") is not True:
