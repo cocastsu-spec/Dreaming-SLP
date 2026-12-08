@@ -264,6 +264,9 @@ import sys
 import time
 from pathlib import Path
 
+# MCP stdio carries UTF-8 even when a Windows pipe defaults to a local code page.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8")
 marker, logfile, behavior = sys.argv[1:4]
 schema = {"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":False}
 for line in sys.stdin:
