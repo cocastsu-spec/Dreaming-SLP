@@ -130,7 +130,7 @@ const skillPinStateLabels: Record<string,string> = {
 }
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
-  storeInstance:string, candidateEvidence:string,
+  storeInstance:string, candidateEvidence:string, candidateDigest:string | null,
   currentUncertainOperations: AttemptOperation[] | null,
   currentSkillBlock: string | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
@@ -919,6 +919,8 @@ function renderRunOverview() {
             ? 'Dữ liệu của Run đã đổi. Tải lại trước khi đọc file.'
             : error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
             ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
+            : error instanceof Error && error.message === 'CHANGE_LIST_LIMIT'
+            ? 'Danh sách thay đổi vượt giới hạn. Không hiển thị danh sách thiếu.'
             : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
         }
       })}>Xem file thay đổi</Button>
@@ -977,7 +979,7 @@ function renderPeerTools(run: string, taskId: string) {
   </Stack>
 }
 
-function renderWorktreeChanges(scope: {run: string, taskId: string, generation: number, sequence: number, attempt: number}) {
+function renderWorktreeChanges(scope: RetentionScope) {
   const current = read(worktreeChanges)
   const revision = read(worktreeViewRevision)
   const page = fileChangesPage(current, scope, read(worktreePage))
@@ -1060,6 +1062,7 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     {current ? <Stack gap="sm">
       <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
       {candidateEvidenceLabels[current.candidateEvidence] ? <Text>{candidateEvidenceLabels[current.candidateEvidence]}</Text> : null}
+      {current.candidateDigest ? <Text>Mã nội dung đối chiếu (SHA-256): {current.candidateDigest}</Text> : null}
       {current.attempt === latest && current.currentSkillBlock
         ? <Text>Lần kiểm tra skill gần nhất chưa cho chạy: {skillBlockLabels[current.currentSkillBlock]} Tải lại sau khi sửa.</Text>
         : null}

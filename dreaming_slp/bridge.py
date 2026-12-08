@@ -91,7 +91,7 @@ def _bot_view_instance(body):
     return instance
 
 
-def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None, runbox_paths=(None,None)):
+def dispatch(store, principal, request, *, native_activity_host=None, runbox_host=None, model_catalog_host=None, memory_correction_source=None, skill_scope_host=None, runbox_paths=(None,None), telemetry=None):
     if not isinstance(request, dict) or set(request) != {"schemaVersion", "stream", "operation", "body"}:
         raise Rejected("VALIDATION")
     if type(request["schemaVersion"]) is not int or request["schemaVersion"] != 1:
@@ -106,7 +106,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
         store._authorize(principal,"quota.read",stream)
         if principal.subject!=viewer:
             raise Rejected("SCOPE_DENIED")
-        return QuotaCache(store).overview(principal,viewer,now=int(time.time()))
+        return QuotaCache(store, initialize=False).overview(principal,viewer,now=int(time.time()))
     if stream.startswith("bot/"):
         bot_id = identifier(stream.removeprefix("bot/"))
         if action not in BOT_OPERATIONS:
@@ -429,7 +429,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
             if expected != store.instance(db):
                 raise Rejected("STORE_INSTANCE_CHANGED")
             return Kernel(store).command(principal,run_id,action,body,connection=db)
-    return Kernel(store).command(principal, run_id, action, body,
+    return Kernel(store, telemetry=telemetry).command(principal, run_id, action, body,
                                  settle_unsent_stop=action in {"StopRun","StopPeer"})
 
 
@@ -508,8 +508,10 @@ def main():
                 except (OSError, RunboxError):
                     raise Rejected("WORKTREE_HOST_UNAVAILABLE") from None
         read_operation = operation
-        existing_read = git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
-            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
+        stream = request.get("stream") if isinstance(request, dict) else None
+        quota_view = isinstance(stream, str) and stream.startswith("quota/")
+        existing_read = quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_FOCUS_READS | WORKTREE_READS | BOT_MEMORY_READS | {
+            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -525,13 +527,14 @@ def main():
         except sqlite3.Error:
             if not existing_read:
                 raise
-            reason = ("ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
+            reason = ("QUOTA_STORE_UNAVAILABLE" if quota_view else
+                      "ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_FOCUS_READS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else
-                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory"} else
+                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None

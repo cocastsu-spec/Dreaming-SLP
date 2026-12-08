@@ -203,6 +203,13 @@ export function fileChangesPage(observation, scope, requestedPage) {
   if (!matchesWorktreeRetention(observation,scope) ||
       !Array.isArray(observation.committed) || !Array.isArray(observation.pending) ||
       !Number.isSafeInteger(requestedPage) || requestedPage < 0) return null;
+  if (observation.committed.length + observation.pending.length > 1000) return null;
+  const hasPath = row => row && typeof row.path === 'string' && row.path.length > 0 && !row.path.includes('\0');
+  const marker = value => typeof value === 'string' && value.length === 1 && ' MTADRCU?!'.includes(value);
+  if (!observation.committed.every(row => hasPath(row) && Object.keys(row).sort().join() === 'path,status' &&
+        typeof row.status === 'string' && row.status.length === 1 && 'ACDMRTUXB'.includes(row.status)) ||
+      !observation.pending.every(row => hasPath(row) && Object.keys(row).sort().join() === 'index,path,workingTree' &&
+        marker(row.index) && marker(row.workingTree))) return null;
   const size = 30;
   const pages = Math.max(1, Math.ceil(Math.max(observation.committed.length, observation.pending.length) / size));
   if (requestedPage >= pages) return null;

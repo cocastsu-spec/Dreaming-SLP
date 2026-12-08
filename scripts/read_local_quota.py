@@ -33,12 +33,16 @@ def main():
         except UnicodeError:
             raise Rejected("VALIDATION") from None
         probe = CockpitQuota((str(args.cockpit),), directory=args.data, home=args.home)
+        store = Store(db_path, initialize=False)
+        with store.read_snapshot() as db:
+            instance = store.instance(db)
         started_ns = time.time_ns()
         receipt = probe.read(account_ref, alias=args.alias)
         now = int(time.time())
         result = receipt.summary(now=now)
         writer = Principal("cockpit-quota-cli", frozenset({"quota.write@quota/human"}))
-        cache = QuotaCache(Store(db_path))
+        # A response from before restore cannot confirm or invalidate the new store.
+        cache = QuotaCache(Store(db_path, initialize=False, expected_instance=instance))
         # One validated window can be recorded, but neither the panel nor
         # account policy should treat it as a complete observation.
         if result["state"] not in {"available", "partial"}:

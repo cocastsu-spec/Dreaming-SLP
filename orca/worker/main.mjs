@@ -849,8 +849,12 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
       const result = await bridge(cfg,input.run,'OwnerAttemptTimeline',
         {taskId:input.taskId,attempt:input.attempt,storeInstance:input.storeInstance},ctx.signal);
       const operations = result?.currentUncertainOperations;
+      const candidateBound = ['REVIEW_BOUND','ACCEPTANCE_BOUND'].includes(result?.candidateEvidence);
       if (result?.run !== input.run || result.taskId !== input.taskId || result.attempt !== input.attempt ||
           result.storeInstance !== input.storeInstance ||
+          (candidateBound ? (typeof result.candidateDigest !== 'string' ||
+             result.candidateDigest.length !== 64 || !/^[a-f0-9]{64}$/.test(result.candidateDigest)) :
+             result.candidateDigest !== null) ||
           !['UNRECORDED','LEGACY_UNVERIFIED','CONFLICT','REVIEW_BOUND','ACCEPTANCE_BOUND'].includes(result.candidateEvidence) ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
           (result.currentSkillBlock !== null && !SKILL_BLOCKS.has(result.currentSkillBlock)) ||

@@ -17,13 +17,13 @@ The Cockpit adapter reads cached quota only, through the same-user Cockpit deskt
 
 For the local Orca panel, a trusted host may persist a `QuotaReceipt` via `QuotaCache.record` under `quota.write@quota/human`. Supply a non-sensitive, stable display alias for each account; no raw account ID, token, or path is stored. The panel reads only its own cached summary through `quota.read@quota/human`. This is not a vendor refresh, account-selection policy, or migration action. Older responses cannot overwrite newer observations; a failed live read never makes an older value look current.
 
-From a source checkout, the same-user operator can run a one-shot cached read using an approved matching Cockpit CLI:
+From the staged package, the same-user operator can run a one-shot cached read with an independently approved Cockpit CLI. The equivalent source-checkout path is `scripts/read_local_quota.py`.
 
 ```text
-python scripts/read_local_quota.py --data "<absolute SLP data directory>" --cockpit "<absolute Cockpit CLI binary>" --home "<absolute same-user home>" --alias work
+python -B -E -s -X utf8 runtime/scripts/read_local_quota.py --data "<absolute SLP data directory>" --cockpit "<absolute Cockpit CLI binary>" --home "<absolute same-user home>" --alias work
 ```
 
-Supply one exact account ID as ASCII on standard input from a private source, with an optional LF or CRLF. Do not put the ID on the operator command line or reuse an alias for a different account. The vendor subprocess receives the account ID as required by its CLI. An existing isolated SLP database is required. The command records only a fresh source observation for the local human panel; wrong-account, unavailable, stale and older observations leave the previous snapshot alone. This does not activate refresh, account switching, a background service, or a panel write endpoint.
+Supply one exact account ID as ASCII on standard input from a private source, with an optional LF or CRLF. Do not put the ID on the operator command line or reuse an alias for a different account. The vendor subprocess receives the account ID as required by its CLI. An existing isolated SLP database is required. The command records only a fresh source observation for the local human panel; wrong-account, unavailable, stale and older observations leave the previous snapshot alone. If data was restored during the probe, discard that result and start a fresh read. This does not activate refresh, account switching, a background service, or a panel write endpoint.
 
 A maintainer should record exact upstream release, declared license, immutable artifact digest, and the verified fixture/live boundary for any vendor binary later added to a distribution. No license change for this checkout is implied by using a documented external protocol.
 Provider account reservations are local SQLite leases, not proof of login or quota. Release requires the receipt for that particular acquisition and the same holder, Run and native binding. An older receipt cannot release a replacement lease even when it is reacquired by the same holder. Legacy rows without receipts remain exclusive until their original expiration.

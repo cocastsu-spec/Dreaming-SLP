@@ -38,6 +38,7 @@ class LocalRuntime:
         self.connectors = Connectors(self.store)
         self.effects = Effects(self.store)
         self.telemetry = TraceBuffer()
+        self.kernel = Kernel(self.store, telemetry=self.telemetry)
         self.dispatcher = Dispatcher(self.store, telemetry=self.telemetry)
         self.native_registry = self.dispatcher.native
         self.browser = Browser(self.store, Path(db_path).absolute().parent / "browser-profiles")
@@ -51,7 +52,7 @@ class LocalRuntime:
         """Read the assigned Supervisor's view; query a configured adapter only for an exact Task."""
         if (self._supervisor_native_host is None or not isinstance(options,dict) or
                 set(options) != {"taskId"}):
-            return Kernel(self.store).supervisor_overview(principal,run,options)
+            return self.kernel.supervisor_overview(principal,run,options)
         host_actor, observers = self._supervisor_native_host
         async def observe(target):
             callback = observers.get((target.host,target.adapter))

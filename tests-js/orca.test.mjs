@@ -1343,6 +1343,11 @@ for run in ('left','right','foreign','blocked','uncertain'):
         continue
     send('adapter','ConfirmNativeBinding',3,dict(taskId='same',peer='peer',worktree='fixture-tree-'+run,
          provider='codex',thread='fixture-private-thread',attempt=1))
+    if run=='right':
+        payload=dict(taskId='same',attempt=1,digest='c'*64)
+        send('peer','Handback',4,dict(**payload,evidence=['fixture-private-evidence']))
+        send('reviewer','Review',5,dict(**payload,checks={'fixture':True}))
+        send('lead','AcceptTask',6,payload)
 actor=Principal('adapter',frozenset({'migration.manage@run/left'}))
 before=Binding('left','same','peer','fixture-tree-left','codex','fixture-private-thread','fixture-old',1)
 print(Migrations(store).begin(actor,before,target_account='fixture-new',session_epoch=2,
@@ -1356,7 +1361,24 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   const blocked = await query('blocked');
   assert.equal(blocked.currentSkillBlock,'SKILL_HOST_UNCONFIGURED');
   assert.ok(!JSON.stringify(blocked).includes('fixture-private-skill'));
-  assert.deepEqual((await query('right')).migrationOutcomes,empty);
+  const reviewed = await query('right');
+  assert.deepEqual(reviewed.migrationOutcomes,empty);
+  assert.equal(reviewed.candidateEvidence,'ACCEPTANCE_BOUND');
+  assert.equal(reviewed.candidateDigest,'c'.repeat(64));
+  assert.equal(actual.candidateDigest,null);
+  assert.ok(!JSON.stringify(reviewed).includes('fixture-private-evidence'));
+  runFixture(`
+from pathlib import Path
+import sys
+from dreaming_slp.store import Store
+with Store(Path(sys.argv[1])/'dreaming-slp.sqlite').transaction() as db:
+    db.execute("UPDATE events SET body=json_set(body,'$.data.digest',?) WHERE stream='run/right' AND event='Review'",
+               ('e'*64,))
+`);
+  const conflict = await query('right');
+  assert.equal(conflict.candidateEvidence,'CONFLICT');
+  assert.equal(conflict.candidateDigest,null);
+  assert.ok(!JSON.stringify(conflict).includes('e'.repeat(64)));
   await assert.rejects(query('foreign'),/SCOPE_DENIED/);
   const call = (method,body)=>routes.get('dreaming.'+method)(body,context);
   for (const [method,body] of [['snapshot',{}],['goalStatus',{generation:1,sequence:4,storeInstance:timelineStore}],['events',{after:0,storeInstance:timelineStore}],

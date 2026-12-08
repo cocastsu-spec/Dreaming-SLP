@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_TOOLS = ('run_local_schedule.py',)
+HOST_TOOLS = ('read_local_quota.py', 'run_local_schedule.py')
 PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "worker/paseo-native.mjs",
                 "worker/lead-focus.mjs", "worker/lead-launch-adapter.mjs", "worker/lead-launch-readback.mjs", "src/panel.tsx", "src/activity.mjs", "src/task-draft.mjs")
 RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bot_handoff.py", "bots.py", "bridge.py", "browser.py", "checkpoint_admin.py", "checkpoints.py", "cockpit.py", "connectors.py", "dispatch.py", "effects.py",

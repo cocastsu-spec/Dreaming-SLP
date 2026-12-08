@@ -1,9 +1,11 @@
 """One explicit local Bot handoff. No provider, parser of payloads, or scheduler."""
 import argparse
 from pathlib import Path
+import sqlite3
 import time
 
 from .bots import Bots
+from .file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from .kernel import identifier
 from .store import Principal, Rejected, Store, canonical
 
@@ -15,7 +17,8 @@ def _dispatch(bots, args, *, now):
     if args.action == "link":
         return {"linked":True,"linkIncarnation":bots.connect(operator, source, target)}
     if args.action == "unlink":
-        return {"linked":False,"removed":bots.disconnect(operator, source, target)}
+        removed = bots.disconnect(operator, source, target, expected_incarnation=args.link_incarnation)
+        return {"linked":False,"removed":removed}
     parent, event, payload = (identifier(v) for v in (args.parent_run, args.message_id, args.payload_ref))
     if not now < args.expires <= now + 900:
         raise Rejected("EXPIRED_OR_INVALID")
@@ -36,8 +39,9 @@ def main():
     parser.add_argument("--sender", required=True)
     parser.add_argument("--recipient", required=True)
     sub = parser.add_subparsers(dest="action", required=True)
-    for command in ("link", "unlink"):
-        sub.add_parser(command)
+    sub.add_parser("link")
+    unlink = sub.add_parser("unlink")
+    unlink.add_argument("--link-incarnation", required=True, help="exact link to remove")
     send = sub.add_parser("send")
     send.add_argument("--parent-run", required=True)
     send.add_argument("--message-id", required=True)
@@ -48,13 +52,19 @@ def main():
     send.add_argument("--expires", type=int, required=True, help="UTC epoch seconds, no more than 15 minutes ahead")
     args = parser.parse_args()
     try:
-        path = args.data / "dreaming-slp.sqlite"
-        if not path.is_absolute() or not path.is_file() or path.resolve() != path:
-            raise Rejected("BOT_STORE_UNAVAILABLE")
-        result = _dispatch(Bots(Store(path)), args, now=int(time.time()))
+        path = checked_sqlite_files(args.data / "dreaming-slp.sqlite")
+        with Store(path, initialize=False).read_snapshot() as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+                raise Rejected("BOT_STORE_UNAVAILABLE")
+            instance = Store.instance(db)
+        store = Store(path, initialize=False, expected_instance=instance)
+        result = _dispatch(Bots(store, initialize=False), args, now=int(time.time()))
         print(canonical({"ok":True,"result":result}))
     except Rejected as error:
         print(canonical({"ok":False,"error":str(error)}))
+        return 2
+    except (UnsafeSQLiteFiles, sqlite3.Error):
+        print(canonical({"ok":False,"error":"BOT_STORE_UNAVAILABLE"}))
         return 2
     return 0
 

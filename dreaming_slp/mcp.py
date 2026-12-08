@@ -178,13 +178,18 @@ class Tool:
         return {"description": self.description, "input": schema, "effect": self.effect, "resultLimit": self.result_limit}
 
 
+def _legacy_unverified_write_cancel(row):
+    return row["status"] == "cancelled" and row["effect"] == "write" and row["claim"] is not None
+
+
 def mcp_write_summary(db, scope, *, peer=None):
     """Coarse counts from the caller's SQLite snapshot, never call metadata."""
     result = {"inFlight":0,"unresolved":0}
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_calls'").fetchone():
         return result
     query = """SELECT status,COUNT(*) FROM mcp_calls WHERE scope=? AND effect='write'
-               AND status IN ('in_flight','uncertain','cancel_pending')"""
+               AND (status IN ('in_flight','uncertain','cancel_pending')
+                    OR (status='cancelled' AND claim IS NOT NULL))"""
     args = (scope,)
     if peer is not None:
         query += " AND actor=?"
@@ -543,8 +548,10 @@ class ToolFabric:
 
     @staticmethod
     def _receipt(row):
-        return {"callId": row["id"], "status": row["status"], "ref": ToolRef(row["server"], row["name"], row["schema"]),
-                "grantRevision": row["grant_revision"], "effectReceipt": row["receipt"]}
+        legacy_cancel = _legacy_unverified_write_cancel(row)
+        return {"callId": row["id"], "status": "uncertain" if legacy_cancel else row["status"],
+                "ref": ToolRef(row["server"], row["name"], row["schema"]),
+                "grantRevision": row["grant_revision"], "effectReceipt": None if legacy_cancel else row["receipt"]}
 
     def _call(self, db, scope, call_id, actor=None):
         row = db.execute("SELECT * FROM mcp_calls WHERE scope=? AND id=?", (scope, call_id)).fetchone()
@@ -630,7 +637,15 @@ class ToolFabric:
             row = self._call(db, scope, call_id)
             if row["claim"] != token or row["status"] not in ("in_flight", "cancel_pending"):
                 raise Rejected("STALE_CLAIM")
-            status = ("uncertain" if row["effect"] == "write" else "unavailable") if outcome == "transport_lost" else ("uncertain" if outcome == "failed" and row["effect"] == "write" else outcome)
+            status = outcome
+            if row["effect"] == "write" and outcome != "completed":
+                status = "uncertain"
+                if outcome == "cancelled":
+                    # A cancel acknowledgement does not say whether the write
+                    # took effect before it arrived. Require reconciliation.
+                    effect_receipt = None
+            elif outcome == "transport_lost":
+                status = "unavailable"
             data = None
             if outcome == "completed":
                 # Successful completion is durable even when the payload must
@@ -677,15 +692,30 @@ class ToolFabric:
                    (row["id"],row["scope"],len(data),sha256(data).hexdigest(),now+_ARTIFACT_TTL,data))
         return True
 
-    def reconcile(self, worker, scope, call_id, *, applied, effect_receipt):
+    @staticmethod
+    def _require_reconcilable_write(row):
+        if row["effect"] != "write" or (row["status"] not in ("uncertain", "in_flight", "cancel_pending")
+                                        and not _legacy_unverified_write_cancel(row)):
+            raise Rejected("INVALID_TRANSITION")
+
+    def reconciliation_store(self, worker, scope, call_id):
+        """Pin the exact store before an authorized worker reads target evidence."""
+        self._scope(worker, "worker", scope)
+        with self.store.read_snapshot() as db:
+            self._require_reconcilable_write(self._call(db, scope, call_id))
+            return self.store.instance(db)
+
+    def reconcile(self, worker, scope, call_id, *, applied, effect_receipt, expected_instance):
         self._scope(worker, "worker", scope)
         _name(effect_receipt)
-        if type(applied) is not bool:
+        if (type(applied) is not bool or not isinstance(expected_instance, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", expected_instance)):
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
+            if self.store.instance(db) != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
             row = self._call(db, scope, call_id)
-            if row["status"] not in ("uncertain", "in_flight", "cancel_pending"):
-                raise Rejected("INVALID_TRANSITION")
+            self._require_reconcilable_write(row)
             status = "reconciled_applied" if applied else "reconciled_no_effect"
             db.execute("UPDATE mcp_calls SET status=?,receipt=? WHERE id=?", (status, effect_receipt, call_id))
             self._audit(db, scope, worker, status, call_id, row["grant_revision"])

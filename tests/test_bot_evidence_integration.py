@@ -182,7 +182,8 @@ class BotEvidenceIntegration(unittest.TestCase):
             self.assertEqual(progress()["mcpWrites"],{"inFlight":1,"unresolved":0})
             with self.assertRaisesRegex(Rejected,"^RUN_MCP_WRITE_UNSETTLED$"):
                 issue(lead_id,"CompleteRun",candidate=candidate)
-            runtime.mcp.finish(worker,scope,open_write,token,outcome="transport_lost")
+            self.assertEqual(runtime.mcp.cancel(peer,scope,open_write)["status"],"cancel_pending")
+            runtime.mcp.finish(worker,scope,open_write,token,outcome="cancelled")
             held = progress()
             self.assertEqual(held["status"],"NEEDS_EFFECT_RECONCILIATION")
             self.assertEqual(held["mcpWrites"],{"inFlight":0,"unresolved":1})
@@ -190,7 +191,9 @@ class BotEvidenceIntegration(unittest.TestCase):
                 self.assertNotIn(private,repr(held))
             with self.assertRaisesRegex(Rejected,"^RUN_MCP_WRITE_UNSETTLED$"):
                 issue(lead_id,"CompleteRun",candidate=candidate)
-            runtime.mcp.reconcile(worker,scope,open_write,applied=False,effect_receipt="fixture-no-write")
+            instance = runtime.mcp.reconciliation_store(worker,scope,open_write)
+            runtime.mcp.reconcile(worker,scope,open_write,applied=False,effect_receipt="fixture-no-write",
+                                  expected_instance=instance)
             self.assertEqual(progress()["status"],"READY_FOR_LEAD")
             final=issue(lead_id,"CompleteRun",candidate=candidate)
             self.assertEqual(final["data"]["status"],"COMPLETED")

@@ -126,7 +126,7 @@ The telemetry metric definition is now version 2. It reconciles duplicate confir
 
 The fixture evaluator can compare a baseline and candidate only when the suite and frozen oracle-input digests match. It reports case-level improvements and regressions even if both overall verdicts are FAIL. Each input report and the comparison are hashed without exporting the raw input; hashes permit consistency checks, not authentication. This comparison neither runs installed acceptance nor changes its ledger.
 
-The local Run bridge supports an exact-attempt timeline for durable assignment, handback, review and acceptance events. New review and acceptance receipts carry the verified attempt. Older rows without one are counted as unattributed and never attached by timestamp or by the current attempt number. The view omits artifact digests, findings, and provider bindings. The staged Orca panel offers a read-only current/previous attempt view for indexed local Runs; unknown attempts are rejected. This is a worker integration fixture, not installed Orca evidence, and does not include native provider traces. The view also groups recorded migration outcomes by the exact Run, Task and attempt. Stored pending records are explicitly unconfirmed, distinct from fenced, logical-only or native-attested outcomes. It does not infer chronology across systems or return account, lease, or provider identifiers.
+The local Run bridge supports an exact-attempt timeline for durable assignment, handback, review and acceptance events. New review and acceptance receipts carry the verified attempt. Older rows without one are counted as unattributed and never attached by timestamp or by the current attempt number. The generic view omits artifact digests, findings, and provider bindings. The staged Orca panel offers a read-only current/previous attempt view for indexed local Runs; unknown attempts are rejected. This is a worker integration fixture, not installed Orca evidence, and does not include native provider traces. The view also groups recorded migration outcomes by the exact Run, Task and attempt. Stored pending records are explicitly unconfirmed, distinct from fenced, logical-only or native-attested outcomes. It does not infer chronology across systems or return account, lease, or provider identifiers.
 
 Copied local schedules always restore paused. The new generation exceeds both copies and the cursor does not move backward. Pending and claimed wake rows are fenced without replay; completed receipts remain historical. The owner must explicitly resume before future ticks. This does not validate real network ingress or already-created native Run effects.
 
@@ -148,7 +148,7 @@ The staged Bot panel labels Run origins from durable records: local wake, Bot ha
 
 Bot memory search matches equivalent Unicode spellings of accented words, such as Vietnamese composed and decomposed text, without changing the source or folding away accents. Stored bytes, digests and excerpts stay as the owner entered them.
 
-The staged runtime also includes a single-operation owner CLI: `python -m dreaming_slp.bot_handoff --data <private-dir> --sender <Bot-A> --recipient <Bot-B> link`. Use `send --parent-run <Bot-A-run> --message-id <unique-id> --payload-ref <opaque-id> --link-incarnation <link-id> --sender-epoch <Bot-A-epoch> --epoch <Bot-B-epoch> --expires <UTC-seconds>` for one explicit handoff, or `unlink` to revoke the directional link. Only the current local owner of both Bots can use it. Keep the `linkIncarnation` returned by `link` and take both epochs before preparing the handoff. Unlinking and re-linking creates a new link identity; old envelopes remain stale. Pausing and resuming the sender invalidates any old envelope; do not refresh its sender epoch automatically. The expiry must be within 15 minutes. It creates at most one Kernel Run for the same envelope, never starts a model, and does not read or execute the referenced payload.
+The staged runtime also includes a single-operation owner CLI: `python -m dreaming_slp.bot_handoff --data <private-dir> --sender <Bot-A> --recipient <Bot-B> link`. Use `send --parent-run <Bot-A-run> --message-id <unique-id> --payload-ref <opaque-id> --link-incarnation <link-id> --sender-epoch <Bot-A-epoch> --epoch <Bot-B-epoch> --expires <UTC-seconds>` for one explicit handoff, or `unlink --link-incarnation <link-id>` to revoke that exact directional link. A late unlink cannot revoke a replacement link. Only the current local owner of both Bots can use it. Keep the `linkIncarnation` returned by `link` and take both epochs before preparing the handoff. Unlinking and re-linking creates a new link identity; old envelopes remain stale. Pausing and resuming the sender invalidates any old envelope; do not refresh its sender epoch automatically. The expiry must be within 15 minutes. It creates at most one Kernel Run for the same envelope, never starts a model, and does not read or execute the referenced payload. It requires an existing initialized Bot store, pins its identity for the operation, and does not initialize or migrate an unrelated database.
 
 Restored Bot profiles always start paused at a fresh epoch. Directional Bot links require explicit reauthorization. For a known current Bot, restore preserves at least the current spent budget and fences events already processed after the backup without copying their payloads or inventing missing Run history. This does not stop or edit Bots in the original store.
 
@@ -498,3 +498,23 @@ for the exact selected snapshot, including the reason and time. It rejects
 late, restored-store, or unrelated-Run readbacks and does not expose a
 handover write button. A stand-in Orca host exercises the packaged worker's
 routing; installed panel acceptance is still separate.
+
+The in-process runtime can observe committed Task reviews, including failed
+checks, against the exact Run, generation, task, and attempt. A cached receipt
+or externally managed transaction does not emit a review observation.
+Artifact access gates the private reviewed digest and the sanitized export
+pseudonymizes it. This is partial process-local telemetry, not an installed
+Orca panel integration or product acceptance result.
+
+
+The owner-only Attempt Timeline shows the reviewed content SHA-256
+when the durable receipts match for that attempt. A missing, legacy
+or conflicting binding has no digest in the panel. This identifies the
+reviewed handback, not the current Git checkout or release candidate.
+
+
+An MCP write recovery worker records the store identity before independently
+reading the effect at its target. Reconciliation refuses a receipt observed
+before a database restore, even when the copied call identifier is unchanged.
+A fresh observation in the replacement store may reconcile that write. This
+does not retry the tool, renew grants, or treat an interrupted read as a write.

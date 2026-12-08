@@ -198,15 +198,23 @@ class Bots:
                        (sender,recipient,incarnation))
             return incarnation
 
-    def disconnect(self, actor, sender, recipient):
+    def disconnect(self, actor, sender, recipient, *, expected_incarnation):
         sender, recipient = identifier(sender), identifier(recipient)
         _require(actor, "manage", sender)
         _require(actor, "manage", recipient)
+        if not isinstance(expected_incarnation,str) or not re.fullmatch(r"[0-9a-f]{32}",expected_incarnation):
+            raise Rejected("VALIDATION")
         with self.store.transaction() as db:
             if any(self._profile(db, who)["owner"] != actor.subject for who in (sender, recipient)):
                 raise Rejected("SCOPE_DENIED")
-            return bool(db.execute("DELETE FROM bot_links WHERE sender=? AND recipient=?",
-                                   (sender, recipient)).rowcount)
+            prior = db.execute("SELECT incarnation FROM bot_links WHERE sender=? AND recipient=?",
+                               (sender,recipient)).fetchone()
+            if prior is None:
+                return False
+            if prior["incarnation"] != expected_incarnation:
+                raise Rejected("STALE_BOT_LINK")
+            db.execute("DELETE FROM bot_links WHERE sender=? AND recipient=?",(sender,recipient))
+            return True
 
     def fence_restored_bots(self, actor, active):
         """Retain current pause/budget/replay safety without importing newer Runs."""

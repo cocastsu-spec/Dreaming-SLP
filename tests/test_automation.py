@@ -285,6 +285,28 @@ class AutomationTests(unittest.TestCase):
                                       create_run=lambda *_: self.fail("receipt replay sent twice")), receipt)
         self.assertEqual(self.count_runs(), 1)
 
+    def test_observed_claim_expiry_cannot_be_undone_by_clock_rollback(self):
+        first = self.schedule()[0].instant
+        for day, observed_by in enumerate(("wake", "retry")):
+            now = first + day * 86400
+            with self.subTest(observed_by=observed_by):
+                self.automation.collect_due(self.scheduler, "schedule", now=now)
+                claim = self.automation.claim(self.worker, "schedule", now=now, lease_seconds=2)
+                with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+                    getattr(self.automation, observed_by)(self.worker, claim, now=now + 2)
+                reopened = Automation(Store(self.path))
+                with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+                    reopened.wake(self.worker, claim, now=now + 1, create_run=self.local_run)
+                with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
+                    reopened.retry(self.worker, claim, now=now + 1)
+                self.assertIsNone(reopened.claim(self.worker, "schedule", now=now + 1))
+                current = reopened.claim(self.worker, "schedule", now=now + 2)
+                self.assertNotEqual(current.token, claim.token)
+                self.assertEqual(current.wake_id, claim.wake_id)
+                self.assertEqual(reopened.wake(self.worker, current, now=now + 2,
+                                               create_run=self.local_run)["status"], "woken")
+        self.assertEqual(self.count_runs(), 2)
+
     def test_legacy_claim_has_no_dispatch_authority_until_reclaimed_at_expiry(self):
         now = self.schedule()[0].instant
         self.automation.collect_due(self.scheduler, "schedule", now=now)

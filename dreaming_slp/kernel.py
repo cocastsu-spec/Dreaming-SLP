@@ -6,6 +6,7 @@ import time
 from hashlib import sha256
 
 from .effects import proven_unsent_launch
+from .evaluation import Trace
 from .store import Rejected, canonical
 
 
@@ -33,8 +34,9 @@ def git_review_digest(commit):
 
 
 class Kernel:
-    def __init__(self, store):
+    def __init__(self, store, *, telemetry=None):
         self.store = store
+        self.telemetry = telemetry
 
     def _read_revision(self, db, operation, stream, principal, row):
         # A pagination consistency token, not an authorization credential.
@@ -233,7 +235,7 @@ class Kernel:
                 AND json_extract(body,'$.data.taskId')=? AND json_extract(body,'$.data.attempt')=?
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
             from .role_profiles import launch_profile_readback
-            candidate_evidence = self._attempt_candidate_evidence(db,stream,task_id,attempt)
+            candidate_evidence, candidate_digest = self._attempt_candidate_evidence(db,stream,task_id,attempt)
             projected = []
             for event in rows[:limit]:
                 body = json.loads(event["body"])
@@ -250,6 +252,7 @@ class Kernel:
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
                 "currentSkillBlock":skill_block,"candidateEvidence":candidate_evidence,"storeInstance":instance,
+                **({"candidateDigest":candidate_digest} if owner_only else {}),
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
     @staticmethod
@@ -262,21 +265,21 @@ class Kernel:
             ORDER BY seq LIMIT 4""",(stream,task_id,attempt)).fetchall()
         types = [row["event"] for row in rows]
         if not types or types==["Handback"]:
-            return "UNRECORDED"
+            return "UNRECORDED", None
         if types not in (["Handback","Review"],["Handback","Review","AcceptTask"]):
-            return "CONFLICT"
+            return "CONFLICT", None
         records = [json.loads(row["body"])["data"] for row in rows]
         passed = records[1].get("passed")
         if type(passed) is not bool or (len(records)==3 and not passed):
-            return "CONFLICT"
+            return "CONFLICT", None
         hashes = [record.get("digest") for record in records]
         if hashes[1] is None:
-            return "LEGACY_UNVERIFIED"
+            return "LEGACY_UNVERIFIED", None
         if any(not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{64}",value) for value in hashes):
-            return "CONFLICT"
+            return "CONFLICT", None
         if len(set(hashes))!=1:
-            return "CONFLICT"
-        return "ACCEPTANCE_BOUND" if len(records)==3 else "REVIEW_BOUND"
+            return "CONFLICT", None
+        return ("ACCEPTANCE_BOUND" if len(records)==3 else "REVIEW_BOUND"), hashes[1]
 
     @staticmethod
     def _current_uncertain_operations(db, stream, generation, state, *, task_id=None):
@@ -441,7 +444,10 @@ class Kernel:
             if self.store.instance(connection) != instance:
                 raise Rejected("STORE_INSTANCE_CHANGED")
 
+        review_instance = None
+
         def handler(db, state, payload):
+            nonlocal review_instance
             if name != "CreateRun" and not state:
                 raise Rejected("NOT_FOUND")
             if state.get("completed"):
@@ -478,6 +484,11 @@ class Kernel:
                             or self.store.instance(db) != _git_accept_context[0]):
                         raise Rejected("TRUSTED_GIT_RECHECK_REQUIRED")
             result = actions[name](principal.subject, state, payload)
+            if name == "Review" and self.telemetry is not None and connection is None:
+                try:
+                    review_instance = self.store.instance(db)
+                except Exception:
+                    pass
             if name == "CompleteRun":
                 from .mcp import mcp_write_summary
                 if any(mcp_write_summary(db,stream).values()):
@@ -514,9 +525,24 @@ class Kernel:
                 db.execute("INSERT OR IGNORE INTO kernel_worktree_refs VALUES(?,?,?)", (worktree,stream,task_id))
             return result
 
-        return self.store.execute(principal, stream=stream, action=name, key=request["key"],
-                                  expected_version=request["version"], generation=request["generation"],
-                                  payload=request["payload"], apply=handler, connection=connection)
+        receipt = self.store.execute(principal, stream=stream, action=name, key=request["key"],
+                                     expected_version=request["version"], generation=request["generation"],
+                                     payload=request["payload"], apply=handler, connection=connection)
+        # A cached receipt never ran the handler. An outer transaction can still
+        # roll back, so only publish after this command's own commit.
+        if review_instance is not None:
+            try:
+                data = receipt["data"]
+                operation = sha256(canonical([review_instance,stream,receipt["sequence"]]).encode()).hexdigest()
+                self.telemetry.emit(Trace(
+                    run_id,data["taskId"],data["attempt"],receipt["generation"],operation,operation,
+                    "review","confirmed" if data["passed"] else "failed",time.time_ns() // 1_000_000,
+                    artifact=data["digest"],
+                ))
+            except Exception:
+                # Observability must not change a committed review receipt.
+                pass
+        return receipt
 
     @staticmethod
     def _task(state, p, allowed):

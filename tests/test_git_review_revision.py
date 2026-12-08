@@ -11,6 +11,7 @@ import unittest
 from dreaming_slp.bridge import dispatch
 from dreaming_slp.kernel import Kernel, git_review_digest
 from dreaming_slp.runbox import Runbox
+from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -56,16 +57,24 @@ class GitReviewRevisionTests(unittest.TestCase):
             h1 = commit(engineer_worktree,first_code,"first handback")
             d1 = git_review_digest(h1)
 
-            store = Store(root/"run.sqlite")
-            kernel = Kernel(store)
+            runtime = LocalRuntime(root/"run.sqlite")
+            store = runtime.store
+            kernel = runtime.kernel
+            viewer = Principal("viewer",frozenset({"trace.read@run/R","trace.export@run/R"}))
             sequence = 0
             stream = "run/R"
             owner = Principal("owner",frozenset({"read@run/R"}))
             lead = Principal("lead",frozenset({"AcceptTask@run/R","GitReviewHead@run/R"}))
             def send(actor, op, **payload):
                 nonlocal sequence
-                result = kernel.command(Principal(actor,frozenset({op+"@"+stream})), "R", op,
-                    {"version":sequence,"generation":1,"key":f"{op}-{sequence}","payload":payload})
+                actor = Principal(actor,frozenset({op+"@"+stream}))
+                body = {"version":sequence,"generation":1,"key":f"{op}-{sequence}","payload":payload}
+                if op == "Review":
+                    request = {"schemaVersion":1,"stream":stream,"operation":op,"body":body}
+                    result = dispatch(store,actor,request,telemetry=runtime.telemetry)
+                    self.assertEqual(dispatch(store,actor,request,telemetry=runtime.telemetry),result)
+                else:
+                    result = kernel.command(actor,"R",op,body)
                 sequence = result["sequence"]
                 return result
 
@@ -91,6 +100,15 @@ class GitReviewRevisionTests(unittest.TestCase):
             binding(1)
             send("engineer","Handback",taskId="T",attempt=1,digest=d1,gitCommit=h1,evidence=["first"])
             self.assertEqual(reviewer_read(h1,"first"),(8,sha256(first_code).hexdigest()))
+            with self.assertRaisesRegex(RuntimeError,"rollback"):
+                with store.transaction() as db:
+                    kernel.command(Principal("reviewer",frozenset({"Review@run/R"})),"R","Review",
+                        {"version":sequence,"generation":1,"key":"rolled-back-review",
+                         "payload":{"taskId":"T","attempt":1,"digest":d1,
+                                    "checks":{"blank-input":False},"findings":["F1"]}},
+                        connection=db)
+                    raise RuntimeError("rollback")
+            self.assertEqual(runtime.telemetry.query(viewer,"R"),[])
             send("reviewer","Review",taskId="T",attempt=1,digest=d1,
                  checks={"blank-input":False},findings=["F1"])
             revision = send("lead","RequestRevision",taskId="T",attempt=1,digest=d1)
@@ -139,12 +157,36 @@ class GitReviewRevisionTests(unittest.TestCase):
             accepted = dispatch(store,lead,request,runbox_host=runbox)
             self.assertEqual((accepted["sequence"],accepted["data"]["digest"]),(sequence+1,d2))
 
+            for attempt, expected, status in ((1,d1,"REVIEW_BOUND"),(2,d2,"ACCEPTANCE_BOUND")):
+                body = {"taskId":"T","attempt":attempt,"storeInstance":instance}
+                envelope = {"schemaVersion":1,"stream":stream,"operation":"OwnerAttemptTimeline","body":body}
+                view = dispatch(store,owner,envelope)
+                self.assertEqual((view["candidateEvidence"],view["candidateDigest"]),(status,expected))
+                public = {"schemaVersion":1,"stream":stream,"operation":"AttemptTimeline",
+                          "body":{"taskId":"T","attempt":attempt}}
+                reader = Principal("scoped-reader",owner.grants)
+                self.assertNotIn("candidateDigest",dispatch(store,reader,public))
+                with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                    dispatch(store,reader,envelope)
             task = Store(store.path).snapshot(owner,stream)["state"]["tasks"]["T"]
             self.assertEqual((task["peer"],task["worktree"],task["binding"]["thread"]),
                              ("engineer","work-engineer","same-thread"))
             self.assertEqual([(item["attempt"],item["gitCommit"],item["digest"],item["review"]["passed"])
                              for item in task["history"]],[(1,h1,d1,False),(2,h2,d2,True)])
             self.assertEqual(task["history"][1]["review"]["closures"],{"F1":"F1-closure"})
+            observations = runtime.telemetry.query(viewer,"R")
+            self.assertEqual([(row["task"],row["attempt"],row["generation"],row["kind"],row["outcome"])
+                              for row in observations],
+                             [("T",1,1,"review","failed"),("T",2,1,"review","confirmed")])
+            self.assertTrue(all("artifact" not in row for row in observations))
+            self.assertNotEqual(observations[0]["operation"],observations[1]["operation"])
+            detailed = Principal("viewer",viewer.grants | {"artifact.read@run/R"})
+            self.assertEqual([row["artifact"] for row in runtime.telemetry.query(detailed,"R")],[d1,d2])
+            with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+                runtime.telemetry.query(viewer,"another")
+            exported = json.dumps(runtime.telemetry.export(detailed,"R",candidate=h2))
+            for private in (d1,d2,"F1-closure","work-engineer","same-thread", "blank-input"):
+                self.assertNotIn(private,exported)
             self.assertIn("F1-closure",task["history"][1]["evidence"])
             self.assertEqual(git(base,"rev-parse","HEAD"),base_id)
             self.assertEqual((base/"answer.py").read_bytes(),initial)

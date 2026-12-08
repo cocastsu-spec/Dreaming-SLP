@@ -195,7 +195,11 @@ class QuotaCache:
         self.store._authorize(actor,"quota.read",self._scope(viewer))
         if actor.subject!=viewer:
             raise Rejected("SCOPE_DENIED")
-        with self.store.transaction() as db:
+        if not Path(self.store.path).exists():
+            return []
+        with self.store.read_snapshot() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cockpit_quota_view'").fetchone() is None:
+                return []
             instance = self.store.instance(db)
             rows=db.execute("""SELECT alias,observed_at,windows,source_instance,account_tag,check_state
                                FROM cockpit_quota_view WHERE viewer=? ORDER BY alias""",(viewer,)).fetchall()

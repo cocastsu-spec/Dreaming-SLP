@@ -253,6 +253,27 @@ test('File Changes can page past thirty without keeping files from a prior Run, 
   assert.equal(fileChangesPage({...scope, committed:[], pending:[]}, scope, 0).pages,1);
 });
 
+test('File Changes refuses malformed rows instead of rendering a partial or misleading page', async () => {
+  const {fileChangesPage, loadFileChanges} = await import('../orca/src/activity.mjs');
+  const scope = {run:'A',taskId:'T',generation:3,sequence:20,attempt:2,storeInstance:OWN_STORE};
+  const changed = {path:'nhật ký.txt',index:' ',workingTree:'M'};
+  const receipt = {...scope,committed:[{path:'mã.js',status:'T'}],pending:[changed]};
+  assert.deepEqual(fileChangesPage(receipt,scope,0).pending,[changed]);
+  for (const patch of [
+    {pending:[null]}, {pending:[{...changed,index:2}]},
+    {pending:[{...changed,path:''}]},
+    {pending:[...Array(30).fill(changed),{path:'tệp khác',index:'?',workingTree:null}]},
+    {pending:[{...changed,body:'not a filename'}]},
+    {committed:[{path:'mã.js',status:'unknown'}]},
+    {pending:Array(1000).fill(changed)},
+  ]) {
+    const bad = {...receipt,...patch};
+    assert.equal(fileChangesPage(bad,scope,0),null);
+    await assert.rejects(loadFileChanges({active:()=>true,observe:async()=>bad,confirm:async()=>scope}),
+                        /STALE_WORKTREE_READ/);
+  }
+});
+
 test('Peer display filter requires the exact Run, generation, store and Kernel snapshot', () => {
   const selection = {runId:'run-A',generation:2,sequence:9,storeInstance:OWN_STORE,status:'OPEN',taskRows:[
     {taskId:'A',peer:'pA',status:'IN_PROGRESS',attempt:2},

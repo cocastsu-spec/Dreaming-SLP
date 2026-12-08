@@ -8,7 +8,7 @@ from threading import Barrier
 from pathlib import Path
 
 from dreaming_slp.kernel import Kernel
-from dreaming_slp.mcp import LocalMcp, Tool, ToolFabric
+from dreaming_slp.mcp import LocalMcp, Tool, ToolFabric, mcp_write_summary
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -196,8 +196,42 @@ class ToolFabricTests(unittest.TestCase):
         self.assertIsNone(self.fabric.claim(self.peer, self.scope, q["callId"], self.args)[1])
         with self.assertRaisesRegex(Rejected, "IDEMPOTENCY_CONFLICT"):
             self.enqueue(ref, {"value": "different"})
-        self.fabric.reconcile(self.worker, self.scope, q["callId"], applied=True, effect_receipt="db-record-1")
+        instance = self.fabric.reconciliation_store(self.worker,self.scope,q["callId"])
+        self.fabric.reconcile(self.worker, self.scope, q["callId"], applied=True, effect_receipt="db-record-1",
+                              expected_instance=instance)
         self.assertEqual(self.enqueue(ref)["effectReceipt"], "db-record-1")
+
+    def test_cancelled_write_requires_reconciliation_only_after_claim(self):
+        ref, = self.fabric.register(self.lead, self.scope, "B", [self.tool(effect="write")], version="2")
+        self.grant(ref)
+        pending = self.fabric.enqueue(self.peer, self.scope, ref, "before-send", self.args)["callId"]
+        self.assertEqual(self.fabric.cancel(self.peer, self.scope, pending)["status"], "cancelled")
+
+        call = self.enqueue(ref)["callId"]
+        _, token = self.fabric.claim(self.peer, self.scope, call, self.args)
+        self.assertEqual(self.fabric.cancel(self.peer, self.scope, call)["status"], "cancel_pending")
+        ack = self.fabric.finish(self.worker, self.scope, call, token, outcome="cancelled",
+                                 effect_receipt="fixture-cancellation-ack")
+        self.assertEqual(ack["status"], "uncertain")
+        self.assertIsNone(ack["effectReceipt"])
+
+        # Older stores recorded a generic cancelled outcome for sent writes.
+        with self.fabric.store.transaction() as db:
+            db.execute("UPDATE mcp_calls SET status='cancelled',receipt=? WHERE id=?",
+                       ("fixture-cancellation-ack", call))
+        reopened = ToolFabric(Store(self.path), now=lambda: self.policy_time)
+        with reopened.store.read_snapshot() as db:
+            self.assertEqual(mcp_write_summary(db, self.scope), {"inFlight": 0, "unresolved": 1})
+        self.assertEqual(reopened.status(self.peer, self.scope, pending)["status"], "cancelled")
+        replay, ticket = reopened.claim(self.peer, self.scope, call, self.args)
+        self.assertIsNone(ticket)
+        self.assertEqual((replay["status"], replay["effectReceipt"]), ("uncertain", None))
+        instance = reopened.reconciliation_store(self.worker,self.scope,call)
+        settled = reopened.reconcile(self.worker, self.scope, call, applied=False, effect_receipt="fixture-no-effect",
+                                     expected_instance=instance)
+        self.assertEqual((settled["status"], settled["effectReceipt"]), ("reconciled_no_effect", "fixture-no-effect"))
+        with reopened.store.read_snapshot() as db:
+            self.assertEqual(mcp_write_summary(db, self.scope), {"inFlight": 0, "unresolved": 0})
 
     def test_output_is_data_and_schema_change_invalidates_grant(self):
         self.grant(self.ref_b)
@@ -398,11 +432,13 @@ for line in sys.stdin:
         for blocked in (reserve,begin):
             with self.assertRaisesRegex(Rejected,"^MIGRATION_RECONCILIATION_REQUIRED$"):
                 blocked()
+        instance = self.fabric.reconciliation_store(self.worker,self.scope,active["callId"])
         records = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(records,["C:"+key])
         api = Migrations(Store(self.path))
         self.fabric.reconcile(self.worker,self.scope,active["callId"],applied=True,
-                              effect_receipt=sha256(records[0].encode("utf-8")).hexdigest())
+                              effect_receipt=sha256(records[0].encode("utf-8")).hexdigest(),
+                              expected_instance=instance)
         self.assertEqual(reserve()[1],reservation)
         move = begin()
         self.assertEqual(move["state"],"pending")
@@ -462,6 +498,7 @@ for line in sys.stdin:
                 worker = self.principal("recovery-" + str(index),"worker")
                 _, replacement = self.connect("C",write=True)
                 with replacement:
+                    instance = fabric.reconciliation_store(worker,self.scope,held["callId"])
                     start.wait()
                     fabric.dispatch_local(self.peer,worker,self.scope,held["callId"],args,replacement)
                     # Oracle is a fresh read of the committed target record, not an MCP ACK.
@@ -469,7 +506,8 @@ for line in sys.stdin:
                     self.assertEqual(len(matches),1)
                     proof = sha256(matches[0].encode("utf-8")).hexdigest()
                     try:
-                        return fabric.reconcile(worker,self.scope,held["callId"],applied=True,effect_receipt=proof)["status"]
+                        return fabric.reconcile(worker,self.scope,held["callId"],applied=True,effect_receipt=proof,
+                                                expected_instance=instance)["status"]
                     except Rejected as exc:
                         self.assertEqual(str(exc),"INVALID_TRANSITION")
                         self.assertEqual(fabric.status(self.peer,self.scope,held["callId"])["effectReceipt"],proof)

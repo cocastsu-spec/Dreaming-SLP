@@ -372,8 +372,11 @@ class CheckpointTests(unittest.TestCase):
         pending = fabric.enqueue(peer, scope, read, "queued-read", {})["callId"]
         reading = fabric.enqueue(peer, scope, read, "started-read", {})["callId"]
         fabric.claim(peer, scope, reading, {})
+        with self.assertRaisesRegex(Rejected, "^INVALID_TRANSITION$"):
+            fabric.reconciliation_store(worker, scope, reading)
         writing = fabric.enqueue(peer, scope, write, "started-write", {})["callId"]
         _, stale_claim = fabric.claim(peer, scope, writing, {})
+        old_instance = fabric.reconciliation_store(worker, scope, writing)
         self.checkpoints.capture(self.actor, "old")
         fabric.revoke(admin, scope, peer.subject, read.server, read.name)
         original = self.store.path.read_bytes()
@@ -388,6 +391,15 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(recovered.status(peer, scope, complete)["status"], "completed")
         with self.assertRaisesRegex(Rejected, "^STALE_CLAIM$"):
             recovered.finish(worker, scope, writing, stale_claim, outcome="completed")
+        with self.assertRaisesRegex(Rejected, "^STORE_INSTANCE_CHANGED$"):
+            recovered.reconcile(worker, scope, writing, applied=True, effect_receipt="late-fixture",
+                                expected_instance=old_instance)
+        self.assertEqual(recovered.status(peer, scope, writing)["status"], "uncertain")
+        revised_instance = recovered.reconciliation_store(worker, scope, writing)
+        self.assertNotEqual(revised_instance, old_instance)
+        fresh = recovered.reconcile(worker, scope, writing, applied=True, effect_receipt="fresh-readback",
+                                    expected_instance=revised_instance)
+        self.assertEqual((fresh["status"],fresh["effectReceipt"]),("reconciled_applied","fresh-readback"))
         recovered.set_enabled(admin, scope, "fixture", True)
         self.assertEqual(recovered.discover(peer, scope), [])
         recovered.grant(admin, scope, peer.subject, read, invoke=True)
@@ -491,7 +503,7 @@ class CheckpointTests(unittest.TestCase):
         self.checkpoints.capture(self.actor, "old")
         bots.wake(owner,"A","after-backup",epoch=1,now=1,expires=10)
         paused = bots.set_enabled(owner,"A",False,expected_epoch=1)
-        bots.disconnect(owner,"A","B")
+        bots.disconnect(owner,"A","B",expected_incarnation=link)
         original = self.store.path.read_bytes()
 
         dest = self.root/"restored.sqlite"

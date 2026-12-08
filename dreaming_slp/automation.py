@@ -1,7 +1,7 @@
 """Durable, local M12 trigger scheduling. No network listener or shell execution."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import datetime as dt
 from dataclasses import dataclass
 from hashlib import sha256
@@ -574,23 +574,39 @@ class Automation:
                        (token, actor.subject, now, now + lease_seconds, trigger_id, row["event_key"]))
             return Claim(trigger_id, row["event_key"], token, row["generation"], row["wake_id"])
 
-    @staticmethod
-    def _active_claim(actor, db, claim, now):
-        trigger = Automation._trigger(db, claim.trigger_id)
-        row = Automation._select_occurrence(db, claim.trigger_id, claim.event_key)
-        if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
-            or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
-            raise Rejected("STALE_CLAIM")
-        if row["state"] == "woken" or (row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_REASONS):
-            return trigger, row
-        if not trigger["enabled"] or trigger["generation"] != claim.generation:
-            raise Rejected("STALE_GENERATION")
-        # Upgraded legacy claims without an issuance time remain exclusive
-        # until their stored expiry, but cannot authorize a new wake or retry.
-        if (row["state"] != "claimed" or row["lease_issued_at"] is None or
-                not row["lease_issued_at"] <= now < row["lease_until"]):
-            raise Rejected("STALE_CLAIM")
-        return trigger, row
+    @contextmanager
+    def _claimed(self, actor, claim, now, expected_target, *, waking=False):
+        with self.store.transaction() as db:
+            trigger = self._trigger(db, claim.trigger_id)
+            row = self._select_occurrence(db, claim.trigger_id, claim.event_key)
+            if (not row or row["generation"] != claim.generation or row["wake_id"] != claim.wake_id
+                or row["lease_token"] != claim.token or row["lease_actor"] != actor.subject):
+                raise Rejected("STALE_CLAIM")
+            terminal = row["state"] == "woken" or (
+                row["state"] == "suppressed" and row["suppress_reason"] in _TERMINAL_WAKE_REASONS)
+            if not terminal and (not trigger["enabled"] or trigger["generation"] != claim.generation):
+                raise Rejected("STALE_GENERATION")
+            self._require_dispatch_target(actor, db, trigger, expected_target)
+            if waking:
+                self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
+            if terminal:
+                yield db, trigger, row
+                return
+            if row["state"] != "claimed" or row["lease_until"] is None:
+                raise Rejected("STALE_CLAIM")
+            if now >= row["lease_until"]:
+                # Commit loss of this token before reporting expiry. Keep the
+                # deadline so clock rollback cannot allow early re-claim.
+                db.execute("""UPDATE automation_occurrences SET lease_token=NULL,
+                    lease_actor=NULL,lease_issued_at=NULL WHERE trigger_id=? AND event_key=?""",
+                           (claim.trigger_id, claim.event_key))
+            else:
+                # Legacy claims and reads before issuance have no dispatch authority.
+                if row["lease_issued_at"] is None or now < row["lease_issued_at"]:
+                    raise Rejected("STALE_CLAIM")
+                yield db, trigger, row
+                return
+        raise Rejected("STALE_CLAIM")
 
     def _expire_webhook(self, db, trigger, row, claim, now):
         if trigger["kind"] != "webhook" or now - row["instant"] <= _WEBHOOK_MAX_AGE:
@@ -609,10 +625,7 @@ class Automation:
             raise Rejected("VALIDATION")
         self._authorize(actor, "dispatch", claim.trigger_id)
         now = _timestamp(now)
-        with self.store.transaction() as db:
-            trigger, row = self._active_claim(actor, db, claim, now)
-            self._require_dispatch_target(actor,db,trigger,expected_target)
-            self.store._authorize(actor, "wake", "bot/" + trigger["target_bot"])
+        with self._claimed(actor, claim, now, expected_target, waking=True) as (db, trigger, row):
             if row["state"] in {"woken", "suppressed"}:
                 return self._receipt(row)
             expired = self._expire_webhook(db, trigger, row, claim, now)
@@ -643,9 +656,7 @@ class Automation:
             raise Rejected("VALIDATION")
         self._authorize(actor, "dispatch", claim.trigger_id)
         now = _timestamp(now)
-        with self.store.transaction() as db:
-            trigger, row = self._active_claim(actor, db, claim, now)
-            self._require_dispatch_target(actor,db,trigger,expected_target)
+        with self._claimed(actor, claim, now, expected_target) as (db, trigger, row):
             if row["state"] not in {"woken", "suppressed"}:
                 expired = self._expire_webhook(db, trigger, row, claim, now)
                 if expired is not None:
