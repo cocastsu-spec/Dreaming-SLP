@@ -90,3 +90,13 @@ print(json.dumps(readback.focus_binding()))
 `,join(folder,'fixture.sqlite'),JSON.stringify(observation.binding)],{encoding:'utf8',timeout:10000});
   assert.deepEqual(JSON.parse(output),observation.binding);
 });
+
+test('session changing while confirming the workspace cannot become the observed binding', async () => {
+  const row={...marker};
+  let reads=0;
+  const orca=host({...good,'agents.list':()=>({agents:[row]}),'workspace.list':()=>{
+    if (++reads===2) row.sessionId='orca-session-replacement';
+    return workspaceList([b]);
+  }});
+  assert.deepEqual(await readLeadLaunch(orca,ack,()=>ack),unavailable);
+});

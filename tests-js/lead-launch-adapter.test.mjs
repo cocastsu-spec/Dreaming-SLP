@@ -289,3 +289,25 @@ test('trusted panel Lead launch consumes only its exact single-use offer and can
   assert.deepEqual(orca.calls.filter(([method])=>method==='agent.launch'),
     [['agent.launch',{workspaceId:plan.workspaceId,agent:plan.agent}]]);
 });
+
+test('losing the current launch plan during final ACK read cannot register the pane',async t=>{
+  const file=await journalFixture(t);
+  const journal=file.reopen();
+  assert.equal(journal.begin(plan),'SEND_ONCE');
+  journal.acknowledge(plan,agent.terminalId);
+  const orca=host({enabled:false});
+  let current=plan;
+  const readAck=journal.readAck;
+  journal.readAck=target=>{
+    const ack=readAck(target);
+    if (orca.calls.filter(([op])=>op==='workspace.list').length===3) {
+      current={...plan,runtimeId:'replacement-runtime'};
+    }
+    return ack;
+  };
+  assert.deepEqual(await launchLeadOnce(orca,plan,{journal,resolvePlan:()=>current}),
+    result('ACK_RECORDED_UNVERIFIED'));
+  assert.equal(file.resolve(),null);
+  assert.equal(readAck(plan).terminalId,agent.terminalId);
+  assert.ok(orca.calls.every(([op])=>op!=='agent.launch'));
+});

@@ -497,8 +497,11 @@ requires the Run owner. These grants are not issued by the panel. The CLI
 arguments identify the caller chosen by a trusted host, not an authentication
 mechanism for another user or a network service. A host-only controller links
 the journal, launch and focus adapters, but requires an injected trusted local
-runtime scope and checks the selected Run owner before acting. No product
-button or native host identity handshake is enabled by this controller.
+runtime scope and checks the selected Run owner before acting. In that
+explicit test host only, use **Kiểm tra khởi chạy Lead**, then **Khởi chạy Lead**.
+The normal installed manifest has no native launch grant or runtime identity
+handshake. An ACK without current authority or an unchanged, verified session
+does not register a pane; do not retry it as a new launch.
 
 For pinned Orca 1.4.290, use the actual plugin worker's
 [`agent.launch` host method](https://github.com/stablyai/orca/blob/v1.4.290/docs/reference/plugin-host-api.md#agentlaunch)

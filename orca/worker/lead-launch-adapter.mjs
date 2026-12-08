@@ -1,4 +1,4 @@
-/** Optional host-side Lead launch. Not registered as a panel operation. */
+/** Optional host-side Lead launch behind an explicit trusted-host offer. */
 import {readLeadLaunch} from './lead-launch-readback.mjs';
 
 const keys = ['run','generation','lead','launchId','runtimeId','projectId','workspaceId','agent','hostId'];
@@ -62,8 +62,11 @@ export async function launchLeadOnce(orca, intent, {journal,resolvePlan} = {}) {
     if (!exact(target,ack) || !valid(ack.terminalId)) return status('ACK_RECORDED_UNVERIFIED');
     recordedAck = true;
     const expected = Object.freeze({...target,terminalId:ack.terminalId});
-    const verified = await readLeadLaunch(orca,expected,async () =>
-      await samePlan() ? journal.readAck(target) : null);
+    const verified = await readLeadLaunch(orca,expected,async () => {
+      if (!await samePlan()) return null;
+      const currentAck = await journal.readAck(target);
+      return await samePlan() ? currentAck : null;
+    });
     if (verified.status!=='PANE_BINDING_OBSERVED') return status('ACK_RECORDED_UNVERIFIED');
     await journal.register(verified.binding);
     return status('PANE_BINDING_RECORDED');

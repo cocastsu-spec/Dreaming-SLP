@@ -34,14 +34,16 @@ export async function readLeadLaunch(orca, ack, resolveCurrent) {
     const reply = await orca.host.call('agents.list',{workspaceId:exact.workspaceId});
     if (!Array.isArray(reply?.agents) || reply.agents.length > 4096) return opaqueResult('UNAVAILABLE');
     const rows = reply.agents.filter(row => row?.terminalId === exact.terminalId);
-    if (rows.length !== 1 || rows[0].agent !== exact.agent || !valid(rows[0].sessionId) ||
-        reply.agents.filter(row => row?.sessionId === rows[0].sessionId).length !== 1 ||
-        !await sameWorkspace() || !await same()) return opaqueResult('UNAVAILABLE');
+    const sessionId = rows[0]?.sessionId;
+    if (rows.length !== 1 || rows[0].agent !== exact.agent || !valid(sessionId) ||
+        reply.agents.filter(row => row?.sessionId === sessionId).length !== 1 ||
+        !await sameWorkspace() || !await same() ||
+        rows[0].sessionId !== sessionId) return opaqueResult('UNAVAILABLE');
 
     // No title, path, prompt, account or provider-thread data leaves this
     // boundary. This is a host correlation, not focus or native readiness.
     const {projectId,agent,...selection} = exact;
-    return {status:'PANE_BINDING_OBSERVED',binding:{...selection,hostId:'local',sessionId:rows[0].sessionId}};
+    return {status:'PANE_BINDING_OBSERVED',binding:{...selection,hostId:'local',sessionId}};
   } catch {
     return opaqueResult('UNAVAILABLE');
   }
