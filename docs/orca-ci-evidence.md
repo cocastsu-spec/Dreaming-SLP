@@ -50,4 +50,16 @@ The separate panel-only job passed on the same commit; [portable checks](https:/
 | Installed ARM64: live panel only | `16211459399` | `199fc4923b584008dd54a098d367d56cc6641b153542179c3c9e034e092b6eab` |
 | Matching portable staging comparison | `16213395504` | `0c4cee4741aae8a262c5b91d2a4b313c1d21fa8f3724f40ec86beaafec514fd9` |
 
+## Normal folder plugin on installed Windows 11 ARM64
+
+At [`835a209`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/835a2097e9bd19607f6e1a9e8bdf196cb3aff029), the [folder-plugin job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48160080321) installed the exact staged Dreaming-SLP folder using Orca's normal local-folder flow. Orca refused both missing and stale approvals before accepting approval for that package. The installed inventory showed a non-development plugin, and its live panel rendered in the clean profile.
+
+The same workflow passed the Task form check separately with the **development** plugin. This does not prove that the normally installed plugin can submit a Task to the Lead. No x64 installation, native provider session, physical input, or full acceptance case was verified. The matching [portable checks](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48160080280) passed 688 Python + 119 Node checks (807 total), no skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: normal folder install and live panel | `16213723245` | `ff6a567a6bc5875b5fd438780c7a174177cf010f6d6366154755b5eb8dedc5cc` |
+| Installed ARM64: development plugin Task handoff | `16214814592` | `5e417c1b88c02f5815bfd380321733467573340b2039a20a1176f54667638a2d` |
+| Matching portable staging comparison | `16214348482` | `120b4045ca26c8bc5e323c6f611133c5f77eaec45469a5b64bb750835d1aa807` |
+
 The [acceptance ledger](acceptance.md) tracks all **89 installed-product criteria** separately. To take the next installed evidence, use an approved clean Windows desktop with an interactive Orca profile, verify the exact staged candidate and plugin registration, and record each user-level case against its acceptance ID. Use an approved test provider identity only for the cases that explicitly need one. Do not publish credentials, raw logs, screenshots from private profiles, or unredacted fixture data. See the [Windows staging and acceptance guide](windows-acceptance.md).
