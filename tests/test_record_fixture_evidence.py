@@ -1,3 +1,4 @@
+import subprocess
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -65,3 +66,19 @@ class FixtureEvidenceTests(TestCase):
             with self.subTest(status=status, output=output), mock.patch.object(fixture.subprocess, "run",
                  return_value=SimpleNamespace(returncode=0, stdout=output, stderr="")):
                 self.assertEqual(fixture._run(["synthetic"], False), status)
+
+    def test_only_the_full_orca_contract_has_a_longer_bounded_budget(self):
+        with (mock.patch.object(fixture, "_pinned_ledger", return_value=("fixture", None)),
+              mock.patch.object(fixture, "_run", return_value="PASS") as run):
+            receipt = fixture.build()
+        calls = {call.args[0][-1]:call.kwargs.get("timeout", fixture._DEFAULT_TIMEOUT)
+                 for call in run.call_args_list if call.args[0][0] == "node"}
+        self.assertEqual(calls, {"tests-js/orca.test.mjs":180, "tests-js/activity.test.mjs":30,
+                                 "tests-js/paseo-native.test.mjs":30, "tests-js/packaged-worker.test.mjs":30})
+        self.assertEqual(receipt["classification"],"SYNTHETIC_FIXTURE")
+
+    def test_timed_out_orca_slice_is_still_blocked_even_with_a_pass_footer(self):
+        err = subprocess.TimeoutExpired("node", 180, output=b"# tests 1\n# pass 1")
+        with mock.patch.object(fixture.subprocess, "run", side_effect=err) as run:
+            self.assertEqual(fixture._run(["node", "fixture"], False, timeout=180), "BLOCKED")
+        self.assertEqual(run.call_args.kwargs["timeout"], 180)

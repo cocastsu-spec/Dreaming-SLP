@@ -1,6 +1,27 @@
 # Implementation evidence and remaining gates
 
-This is a Linux development checkpoint, not an installed release. Do not infer that the 89 acceptance IDs passed from the count of the development tests.
+This checkpoint distinguishes Linux and Windows fixture results from installed
+release evidence. All 89 installed acceptance rows remain `NOT_RUN`. A passed
+suite, a package hash, or part of a native procedure does not close a row.
+
+## Verified cross-platform reference
+
+The [branch build for `94c77c5`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/47855896704)
+passed the Windows staging suites in both the default scratch directory and an
+explicit scratch directory whose name contains spaces and non-ASCII text. Each
+ran 575 Python and 103 Node tests with zero skips; the staged package metadata
+matched. The Linux and Windows fixture reports had 75 matching passing
+observations and one matching blocked observation. These are separate evidence
+sets: the full Orca worker contract can pass during staging while its dedicated
+collector exceeds the shorter per-slice deadline. The comparison is not an
+installed GUI result and does not certify a module.
+
+Use the [Windows acceptance procedure](windows-acceptance.md) on an isolated
+profile. Prioritize collecting evidence for the Human-to-Lead form and exact
+Lead window focus, then for two simultaneous Runs with distinct worktrees.
+Where a case needs a signed-in test provider, keep profile/account readiness
+separate from same-thread turns, Stop readback, or failover. Never use a
+personal provider profile as a substitute for an approved fixture.
 
 | Spec area | Implementation currently checked | Not yet verified |
 |---|---|---|
@@ -9,7 +30,7 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 | M05 | Real Git worktrees isolated by directory/data/temp, full-SHA pin, dirty preservation, and a bounded ordinary-file snapshot | Container/VM/remote native backends and installed restore acceptance |
 | M06, M12 | Transactional schedule → Bot → one Kernel Run; budgets, pause, local signed-hook and DST/missed tick tests; Bot Factory worker fixture | Hosted ingress, configured provider turn or installed end-to-end |
 | M07 | Durable namespace/grant/call records; two real local stdio MCP processes and lost-ACK negative control | External transports and OAuth, host/provider UI path, verified remote cancellation |
-| M08–M09 | Browser scope/takeover/download policy; remote pair grants, route model, stable target and input fence fixtures | Persistent live Chromium contexts; live T3 routes, desktop screen/input, host Stop readback |
+| M08–M09 | Browser scope/takeover/download policy, isolated Windows Chrome loopback checks; remote pair grants, route model, stable target and input fence fixtures | Installed browser profile and takeover journey; live T3 routes, desktop screen/input, host Stop readback |
 | M10–M11 | Scoped/versioned memory and tombstones; pinned skills, reviewed promotion, runtime/resource integrity | Installed Bot/provider lifecycle and native skill load conformance |
 | M13–M14 | Durable claim and uncertainty discipline; bounded telemetry and negative oracles | Cross-process crash cutovers with live effects and packaged soak tests |
 | Plugin, ACP, A2A | Local registry cutover/rollback, ACP v1 stdio fixture, idempotent A2A handback into Kernel, credential epoch and redaction fixtures | Live plugin migrations, ACP providers, external A2A endpoint transport and OAuth |
@@ -18,20 +39,22 @@ This is a Linux development checkpoint, not an installed release. Do not infer t
 
 - Verified the official Linux Orca 1.4.290 distribution SHA-256 and extracted it into an isolated test directory. Its CLI accepted the Dreaming-SLP manifest and rendered the Orca component tree with no reported renderer issues in the CLI stand-in host. This is not installed Desktop evidence.
 - A loopback-only headless startup did not return a ready runtime from the CLI status path. The isolated Xorg test could not establish a listening socket. Neither was counted as a GUI pass. No change was made to OS sandbox settings.
-- A later isolated attempt found a local Chromium executable, but the required sandboxed Playwright launch failed. No sandbox settings were weakened. Live cookie isolation remains unverified.
-- GitHub CLI authentication is absent on the Linux host. The public repo is not initialized here; the first push should target only the dedicated branch. Never put credentials or raw local receipts in the Git history.
-- Windows build and clean-profile acceptance remain required. UTC scheduling is built in; install IANA timezone data for DST/local-zone tests on Windows where not already available.
+- An isolated Linux Chromium/Playwright launch did not complete under the required sandbox. A separate Windows Chrome loopback fixture did run with the sandbox requested and checked recorded takeover readback and fencing of the old lease. Neither outcome is installed Orca browser acceptance. No sandbox settings were weakened.
+- The public repository has the verified `dots/cross-platform` branch. Only publish tested, sanitized changes to that branch. Main, merge and deployment are separate review steps. Never put credentials or raw local receipts in Git history.
+- Windows staging has run and is not a clean-profile acceptance verdict. UTC scheduling is built in; install IANA timezone data for DST/local-zone tests on Windows where not already available.
 
 ## Reproducible local checks
 
 The M04 recovery gate tests the pinned [Codex full usage response](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountRateLimitsResponse.ts). A positive percentage or sparse notification cannot authorize recovery. The full affirmative reply must match the active reservation, verified provider account, exact running Task attempt and fresh request. Stop Peer blocks the gate even when the Run and lease remain active. This gate does not issue the read or resume the Peer; native continuity still requires its own evidence.
 
     python -m unittest discover -s tests -v
-    node --test tests-js/*.test.mjs
+    python -m scripts.run_node_suite
 
 For a trusted local test of the Orca component tree, use `orca-ide plugin validate orca` and the official CLI's `plugin check` on the checkout. The latter uses a stand-in host and must not be used with untrusted plugins. Capture only sanitized result summaries.
 
-Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b31565fbf7802a7244b52ac8602ae2046c4a445f`. Their tests use a local fake CLI response; no installed Paseo daemon was used, and a Paseo agent identifier is not a native provider thread receipt.
+Paseo CLI diagnostics and launch receipts are mapped to upstream revision `b31565fbf7802a7244b52ac8602ae2046c4a445f`. Their launch-receipt tests use a local fake CLI response. Separate read-only
+SDK checks below used isolated official daemons; a Paseo agent identifier is
+not a native provider thread receipt.
 
 ## Latest cross-module checks
 

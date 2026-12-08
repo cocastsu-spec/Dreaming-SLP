@@ -19,6 +19,8 @@ else:
 
 DOMAIN = {
     "test_multi_run.py": ("M01-T01","M01-T04"),
+    # Worktree fixture processes and scoped Stop, without native GUI/provider proof.
+    "test_parallel_peer_fixture.py": ("E01",),
     "test_kernel.py": ("M01-T02","M01-T05"),
     "test_store.py": ("M01-T03",),
     "test_review_failover_integration.py": ("E02","E03","E04","M04-T02"),
@@ -59,6 +61,10 @@ WORKER = {
     "tests-js/activity.test.mjs": ("M02-T02","M02-T04","E09"),
     "tests-js/paseo-native.test.mjs": ("M03-T05",),
 }
+# The complete Orca contract launches many real Python worker subprocesses.
+# Keep a bounded per-slice deadline without silently dropping slow tests.
+_WORKER_TIMEOUT = {"tests-js/orca.test.mjs": 180}
+_DEFAULT_TIMEOUT = 30
 _RAN = re.compile(r"(?m)^Ran ([0-9]+) tests?(?: in [0-9.]+s)?$")
 _PY_OK = re.compile(r"(?m)^OK(?: \([^\r\n]*\))?$")
 _NOT_EXECUTED = re.compile(r"(?:skipped|expected failures)[= ]([0-9]+)")
@@ -76,10 +82,10 @@ def node_pass_count(stdout):
     return totals["tests"]
 
 
-def _run(argv, is_python, *, expected_count=None):
+def _run(argv, is_python, *, expected_count=None, timeout=_DEFAULT_TIMEOUT):
     try:
         outcome = subprocess.run(argv,cwd=CHECKOUT,stdin=subprocess.DEVNULL,capture_output=True,
-                                 timeout=30,text=True,encoding="utf-8",errors="replace",shell=False)
+                                 timeout=timeout,text=True,encoding="utf-8",errors="replace",shell=False)
     except (OSError,subprocess.TimeoutExpired):
         return "BLOCKED"
     if outcome.returncode != 0:
@@ -112,7 +118,8 @@ def build():
         status=_run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,"-q"],True)
         records.extend({"id":case,"kind":"DOMAIN","status":status} for case in ids)
     for filename, ids in WORKER.items():
-        status=_run(["node","--test","--test-reporter=tap",filename],False)
+        status=_run(["node","--test","--test-reporter=tap",filename],False,
+                    timeout=_WORKER_TIMEOUT.get(filename,_DEFAULT_TIMEOUT))
         records.extend({"id":case,"kind":"WORKER_CONTRACT","status":status} for case in ids)
     status = _run(["node","--test","--test-reporter=tap","tests-js/packaged-worker.test.mjs"],False)
     records.append({"id":"M02-T01","kind":"PACKAGE_STAGING","status":status})
