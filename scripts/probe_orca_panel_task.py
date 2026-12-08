@@ -18,9 +18,9 @@ EXPECTED = {
 }
 
 
-def capture_live(cli, env, out, actions):
-    return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out),
-                "--act", json.dumps(actions, ensure_ascii=True))
+def capture_live(cli, env, out, actions=None):
+    opts = () if actions is None else ("--act", json.dumps(actions, ensure_ascii=True))
+    return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out), *opts)
 
 
 def shot_issue(reply, image, action_count):
@@ -94,8 +94,20 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         before = _owner_snapshot(directory, data, env, run, python=python)
         if before.get("sequence") != 1 or before["state"].get("taskRequests") != {}:
             return "LIVE_TASK_BASELINE_UNCONFIRMED"
+        # Preselect only the sole fixture Run via the normal reopened-panel
+        # preference. This probes the form itself, not the Run picker.
+        restored = {"run":run,"storeInstance":before["storeInstance"]}
+        stage = "PANEL_READY"
+        if (read("dreaming.runs", {}) != [run] or read("dreaming.rememberOpenRun", restored) != restored
+                or read("dreaming.lastOpenRun", {}) != restored):
+            return "LIVE_TASK_SELECTION_UNCONFIRMED"
+        ready_image = temp / "private-ready-panel.png"
+        if not _panel_result(capture(ready_image, None), ready_image):
+            return "LIVE_TASK_PANEL_NOT_READY"
+        if _owner_snapshot(directory,data,env,run,python=python) != before:
+            return "LIVE_TASK_WARMUP_MUTATED_RUN"
         expected = deepcopy(EXPECTED)
-        acts = task_actions(run, expected)
+        acts = task_actions(run, expected, restored=True)
         stage = "SHOT"
         if prepare_window() is not True:
             return "LIVE_TASK_WINDOW_NOT_MINIMIZED"
@@ -127,7 +139,8 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
         if lead.get("ok") is not True or denied != {"ok": False, "error": "SCOPE_DENIED"}:
             return "LIVE_TASK_LEAD_SCOPE_UNCONFIRMED"
         proof = check({"candidate": candidate, "run": run, "shot": _ok(reply), "before": before,
-                       "after": after, "lead": lead["result"], "expected": expected, "submittedActions": acts})
+                       "after": after, "lead": lead["result"], "expected": expected, "submittedActions": acts,
+                       "restoredSelection": restored})
         return PASS if proof["status"] == "CONSISTENT" else "LIVE_TASK_READBACK_UNCONFIRMED"
     except ProofError as exc:
         reason = str(exc)

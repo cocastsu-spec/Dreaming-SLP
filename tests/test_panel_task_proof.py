@@ -58,6 +58,17 @@ class PanelProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ProofError, "REQUEST_MISMATCH"):
             check(data)
 
+    def test_restored_selection_is_exact_and_does_not_claim_picker_input(self):
+        data=packet()
+        data["restoredSelection"]={"run":data["run"],"storeInstance":data["before"]["storeInstance"]}
+        data["submittedActions"]=task_actions(data["run"],data["expected"],restored=True)
+        data["shot"]["actions"]=[{"ok":True} for _ in data["submittedActions"]]
+        self.assertEqual(len(data["submittedActions"]),6)
+        self.assertEqual(check(data)["status"],"CONSISTENT")
+        data["restoredSelection"]["storeInstance"]="a"*32
+        with self.assertRaisesRegex(ProofError,"RESTORED_SELECTION_MISMATCH"):
+            check(data)
+
     def test_packet_cannot_join_restored_state_or_hide_other_state_mutations(self):
         for side, reason in (("before","STORE_MISMATCH"),("after","STORE_MISMATCH"),
                              ("lead","LEAD_MISMATCH")):

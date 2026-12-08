@@ -30,23 +30,31 @@ class LiveTaskProbeTests(unittest.TestCase):
                 readback["lead"]["request"] = {**expected, "requestId": request, "status": "PENDING_LEAD"}
 
                 def capture(out, acts):
-                    self.assertEqual(acts, probe.task_actions(run, expected))
                     out.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + struct.pack(">II", 630, 480))
-                    return (0 if shot_ok else 1), {"ok": shot_ok, "result": {
-                        **readback["shot"], "path": str(out), "width": 630, "height": 480}}
+                    if acts is None:
+                        return 0, {"ok":True,"result":{"path":str(out),"width":630,"height":480,
+                                                      "settled":True,"errors":[],"pendingRequests":0}}
+                    self.assertEqual(acts, probe.task_actions(run, expected, restored=True))
+                    return (0 if shot_ok else 1), {"ok":shot_ok,"result":{
+                        **readback["shot"],"actions":[{"ok":True} for _ in acts],
+                        "path":str(out),"width":630,"height":480}}
 
+                hint={"run":run,"storeInstance":readback["before"]["storeInstance"]}
                 route = Mock(side_effect=[result("dreaming.runs", []),result("dreaming.lastOpenRun",None),
-                                          result("dreaming.create",run),result("dreaming.ackCreate",True)])
+                    result("dreaming.create",run),result("dreaming.ackCreate",True),result("dreaming.runs",[run]),
+                    result("dreaming.rememberOpenRun",hint),result("dreaming.lastOpenRun",hint)])
                 shoot = Mock(side_effect=capture)
-                with patch.object(probe, "_owner_snapshot", side_effect=[readback["before"], readback["after"]]) as snap, \
+                with patch.object(probe, "_owner_snapshot", side_effect=[readback["before"], readback["before"], readback["after"]]) as snap, \
                     patch.object(probe, "_bridge_read", side_effect=[{"ok":True,"result":readback["lead"]},
                         {"ok":False,"error":"SCOPE_DENIED"} if role_denied else {"ok":True}]) as inbox:
                     self.assertEqual(probe.inspect_task_form(route, root, root, {"ORCA_USER_DATA_PATH":str(profile)},
                         candidate=readback["candidate"],prepare_window=lambda:True,capture=shoot),verdict)
-                    self.assertEqual(snap.call_count,2)
+                    self.assertEqual(snap.call_count,3)
                     self.assertEqual(inbox.call_count,2 if shot_ok else 0)
-                self.assertEqual(route.call_count,4)
-                self.assertEqual(shoot.call_count,1)
+                self.assertEqual(route.call_count,7)
+                self.assertEqual(shoot.call_count,2)
+                self.assertIsNone(shoot.call_args_list[0].args[1])
+                self.assertIsNotNone(shoot.call_args_list[1].args[1])
 
     def test_diagnostics_record_only_bounded_reasons_and_action_numbers(self):
         out = Path("/fixture/out.png")
