@@ -241,6 +241,7 @@ def main():
                       "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
+                      "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",

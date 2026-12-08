@@ -29,9 +29,9 @@ class ReopenProofTests(unittest.TestCase):
                 self.assertEqual(probe.restart_worker("pinned",{}),expected)
                 rpc.assert_called_once_with("pinned",{},"plugin","restart",probe.KEY)
 
-    def test_real_store_reselects_or_detects_a_worker_forgetting_its_selection(self):
-        for lost in (False,True):
-            with self.subTest(lost=lost), TemporaryDirectory() as folder:
+    def test_real_store_reselects_or_detects_missing_or_false_readback(self):
+        for lost,wrong_goal in ((False,False),(True,False),(False,True)):
+            with self.subTest(lost=lost,wrong_goal=wrong_goal), TemporaryDirectory() as folder:
                 root=Path(folder).resolve()
                 data=root/"primary"/"profile"/"dreaming-slp-runtime-v1"
                 data.mkdir(parents=True)
@@ -65,6 +65,15 @@ class ReopenProofTests(unittest.TestCase):
                     snap=store.snapshot(actor,stream,include_instance=True)
                     if "storeInstance" in params and params["storeInstance"]!=snap["storeInstance"]:
                         return denial(method,"STORE_INSTANCE_CHANGED")
+                    if method==probe.GOAL:
+                        scope={key:params[key] for key in ("storeInstance","sequence","generation")}
+                        try:
+                            goal=Kernel(store).goal_progress(actor,params["run"],selection=scope)
+                        except Rejected as exc:
+                            return denial(method,str(exc))
+                        if wrong_goal and goal["pendingLeadRequests"]:
+                            goal["status"]="COMPLETED"
+                        return result(method,goal)
                     if method==probe.SNAPSHOT:
                         return result(method,snap)
                     if method==probe.REMEMBER:
@@ -73,5 +82,6 @@ class ReopenProofTests(unittest.TestCase):
                     return result(method,[{"type":row["type"],"generation":row["generation"],"sequence":row["sequence"]}
                                           for row in store.events(actor,stream,0,50)])
                 outcome=probe.inspect_reopen(call,root/"stage",root,os.environ,restart=restart,python=sys.executable)
-                self.assertEqual(outcome,"REOPEN_AFTER_RESTART_DIVERGED" if lost else probe.PASS)
+                self.assertEqual(outcome,"REOPEN_AFTER_RESTART_DIVERGED" if lost else
+                                 "REOPEN_GOAL_PROGRESS_DIVERGED" if wrong_goal else probe.PASS)
                 self.assertEqual(restarts,[True])

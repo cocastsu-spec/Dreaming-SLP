@@ -1,16 +1,18 @@
 """Exercise selection across the actual Orca worker restart and a fixture store fence."""
 import subprocess
 
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
 from .probe_orca_dev_worker import KEY,_ok,_rpc
-from .probe_orca_run_snapshot import _owner_snapshot,_result,_RUN,worker_denied
+from .probe_orca_run_snapshot import _bridge_read,_owner_snapshot,_result,_RUN,worker_denied
 
 PASS = "LOCAL_TEST_REOPEN_RUN_OBSERVED"
 LAST = "dreaming.lastOpenRun"
 REMEMBER = "dreaming.rememberOpenRun"
 SNAPSHOT = "dreaming.snapshot"
 EVENTS = "dreaming.events"
+GOAL = "dreaming.goalStatus"
 
 
 def restart_worker(cli,env):
@@ -51,12 +53,36 @@ def inspect_reopen(call,directory,temp,env,_repository=None,*,restart,python=Non
                 _result(call(SNAPSHOT,remembered),SNAPSHOT)!=second or own(a)!=first or own(b)!=second):
             return "REOPEN_AFTER_RESTART_DIVERGED"
         store=Store(data/"dreaming-slp.sqlite",initialize=False)
+        phase="GOAL_STATUS"
+        def goal_scope(s):
+            return {**selection(s),**{key:s[key] for key in ("sequence","generation")}}
+        def scoped_goal(s,status,pending):
+            scope=goal_scope(s)
+            run=scope.pop("run")
+            direct=_bridge_read(directory,data,env,run,"human","read","OwnerGoalStatus",scope,python=python)
+            observed=_result(call(GOAL,{**scope,"run":run}),GOAL)
+            return (direct=={"ok":True,"result":observed} and
+                    all(observed.get(key)==value for key,value in {**scope,"run":run,"status":status,
+                        "pendingLeadRequests":pending,"taskCount":0,"acceptedTaskCount":0,
+                        "gates":[{"id":"integration","status":"NOT_VERIFIED"}]}.items()))
+        if not all(scoped_goal(s,"WAITING_TASKS",0) for s in (first,second)):
+            return "REOPEN_GOAL_BASELINE_DIVERGED"
+        # Seed just one durable request, without a Lead or provider process.
+        before_request=second
+        Kernel(store).command(Principal("human",frozenset({"RequestTask@run/"+b})),b,"RequestTask",{
+            "key":"goal-fixture-request","generation":1,"version":1,"payload":{"requestId":"fixture-request",
+                "goal":"Synthetic task","scope":"Fixture only","output":"Receipt","criteria":["Read back"],"paths":[]}})
+        second=own(b)
+        if (second["sequence"]!=2 or not worker_denied(call(GOAL,goal_scope(before_request)),GOAL,"STALE_GOAL_STATUS")
+                or not scoped_goal(second,"WAITING_LEAD_REQUESTS",1) or not scoped_goal(first,"WAITING_TASKS",0)
+                or own(a)!=first or own(b)!=second):
+            return "REOPEN_GOAL_PROGRESS_DIVERGED"
         phase="STORE_FENCE"
         store.rotate_restored_instance(Principal("fixture-restorer",frozenset({"checkpoint.restore@system"})))
         # The old hint is not authority to resume a Run against a replacement store.
         if _result(call(LAST,{}),LAST)!=remembered or any(
             not worker_denied(call(action,old),action,"STORE_INSTANCE_CHANGED") for action,old in
-            ((SNAPSHOT,remembered),(REMEMBER,remembered),(EVENTS,{**remembered,"after":0}))
+            ((SNAPSHOT,remembered),(REMEMBER,remembered),(EVENTS,{**remembered,"after":0}),(GOAL,goal_scope(second)))
         ):
             return "REOPEN_STALE_SELECTION_NOT_FENCED"
         phase="RESELECT"
@@ -66,7 +92,8 @@ def inspect_reopen(call,directory,temp,env,_repository=None,*,restart,python=Non
                 observed!={**second,"storeInstance":fresh["storeInstance"]} or own(b)!=observed or
                 _result(call(REMEMBER,fresh),REMEMBER)!=fresh or _result(call(LAST,{}),LAST)!=fresh or
                 _result(call(EVENTS,{**fresh,"after":0}),EVENTS)!=
-                [{"type":"CreateRun","generation":1,"sequence":1}] or
+                [{"type":"CreateRun","generation":1,"sequence":1},{"type":"RequestTask","generation":1,"sequence":2}] or
+                not scoped_goal(observed,"WAITING_LEAD_REQUESTS",1) or
                 own(a)!={**first,"storeInstance":fresh["storeInstance"]} or own(b)!=observed):
             return "REOPEN_RESELECTION_DIVERGED"
         return PASS

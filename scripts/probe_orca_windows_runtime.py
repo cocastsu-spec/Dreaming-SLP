@@ -211,6 +211,7 @@ def main():
                       "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
+                      "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
     return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
                             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED",
