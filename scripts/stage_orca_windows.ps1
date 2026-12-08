@@ -420,6 +420,8 @@ try {
             $receipt.pythonFailedTests = @($pythonResult.failedTests)
             throw 'Python suite failed or did not run any unskipped tests.'
         }
+        # This is failure-only metadata; successful parity receipts have a fixed schema.
+        $receipt.Remove('pythonSuiteResult')
         $receipt.evidence.pythonSuite = 'PASS'
 
         $phase = 'nodeSuite'

@@ -35,7 +35,8 @@ class WindowsStageComparison(unittest.TestCase):
     def test_wrong_path_candidate_or_untrusted_fields_fail_closed(self):
         original = self.receipt("EXPLICIT")
         for field, value in (("candidate","b"*40),("scratchRootMode","DEFAULT"),
-                             ("nativeGui","PASS"),("path","private-path"),("nodeExitCode",False)):
+                             ("nativeGui","PASS"),("path","private-path"),("nodeExitCode",False),
+                             ("pythonSuiteResult","PASS")):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError,"^STAGE_RECEIPT_INVALID$"):
                 compare(self.receipt("DEFAULT"),{**original,field:value},self.commit)
 
