@@ -60,11 +60,15 @@ def _stock_reference(cli,env):
     return expected
 
 
-def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False):
+def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, file_changes=False, peer_stop=False):
     if file_changes and (not configured or task_inbox):
         return "WINDOWS_FILE_CHANGES_PROFILE_NOT_CONFIGURED"
+    if peer_stop and (not configured or task_inbox or file_changes):
+        return "WINDOWS_PEER_STOP_PROFILE_NOT_CONFIGURED"
     if file_changes:
-        from .probe_orca_worktree_changes import PASS, create_repo, inspect_file_changes
+        from .probe_orca_worktree_changes import PASS as FILE_CHANGES_PASS, create_repo, inspect_file_changes
+    if peer_stop:
+        from .probe_orca_peer_stop import PASS as PEER_STOP_PASS, inspect_peer_stop
     try:
         directory,data = temp/"worker-reference",temp/"worker-reference-data"
         data.mkdir()
@@ -86,8 +90,12 @@ def inspect_windows_worker(cli,env,temp,*, configured=False, task_inbox=False, f
             options["task_inbox"] = True
         if file_changes:
             options.update(repository=repo,observer=partial(inspect_file_changes,python=python))
+        if peer_stop:
+            options["observer"] = partial(inspect_peer_stop,python=python)
         outcome = inspect_worker(cli,env,temp,reference=pins,expected_bundles=stock,**options)
-        if file_changes and outcome == PASS:
+        if peer_stop and outcome == PEER_STOP_PASS:
+            return "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED"
+        if file_changes and outcome == FILE_CHANGES_PASS:
             return "WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED"
         return {"LOCAL_DEV_WORKER_OBSERVED":"WINDOWS_DEV_WORKER_OBSERVED",
                 "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED",

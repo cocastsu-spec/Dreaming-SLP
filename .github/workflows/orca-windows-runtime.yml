@@ -10,13 +10,14 @@ on:
       - scripts/probe_orca_run_snapshot.py
       - scripts/probe_orca_desktop_panel.py
       - scripts/probe_orca_worktree_changes.py
+      - scripts/probe_orca_peer_stop.py
       - scripts/check_source_archive.py
 permissions:
   contents: read
 jobs:
   portable-orca:
     runs-on: windows-latest
-    timeout-minutes: 28
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +86,9 @@ jobs:
               $phase = 'FILE_CHANGES_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --file-changes $payload > (Join-Path $repo 'orca-windows-file-changes-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'file changes probe' }
+              $phase = 'PEER_STOP_PROBE'
+              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --peer-stop $payload > (Join-Path $repo 'orca-windows-peer-stop-receipt.json')
+              if ($LASTEXITCODE -ne 0) { throw 'peer stop probe' }
             } finally {
               Pop-Location
             }
@@ -105,4 +109,5 @@ jobs:
             orca-windows-run-snapshot-receipt.json
             orca-windows-desktop-panel-receipt.json
             orca-windows-file-changes-receipt.json
+            orca-windows-peer-stop-receipt.json
           if-no-files-found: error

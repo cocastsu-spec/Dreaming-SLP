@@ -125,3 +125,21 @@ class WindowsOrcaWorkerReferenceTests(unittest.TestCase):
             self.assertEqual(options["configured_stage"],expected)
             self.assertEqual(options["repository"],repo)
             self.assertEqual(options["observer"].keywords,{"python":python})
+
+
+    def test_peer_stop_requires_configured_probe_and_pinned_interpreter(self):
+        from scripts import probe_orca_peer_stop as stop
+        with TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            cli=root/"resources"/"bin"/"orca.exe"
+            with patch.object(probe,"_reference",return_value=("4"*64,"5"*64)), \
+                 patch.object(probe,"_stock_reference",return_value={}), \
+                 patch.object(probe,"inspect_worker",return_value=stop.PASS) as worker:
+                self.assertEqual(probe.inspect_windows_worker(cli,{},root,peer_stop=True),
+                                 "WINDOWS_PEER_STOP_PROFILE_NOT_CONFIGURED")
+                worker.assert_not_called()
+                self.assertEqual(probe.inspect_windows_worker(cli,{},root,configured=True,peer_stop=True),
+                                 "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED")
+            observer=worker.call_args.kwargs["observer"]
+            self.assertIs(observer.func,stop.inspect_peer_stop)
+            self.assertEqual(observer.keywords,{"python":Path(sys.executable).resolve()})

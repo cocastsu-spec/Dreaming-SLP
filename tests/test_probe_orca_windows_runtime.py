@@ -111,6 +111,20 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
             for name in ("provider","nativeGui","installedGui","windowsAcceptance","runSnapshot","taskInbox"):
                 self.assertEqual(receipt[name],"NOT_RUN")
 
+    def test_peer_stop_receipt_cannot_claim_provider_cancellation(self):
+        for verdict,code in (("WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED",0),
+                             ("WINDOWS_PEER_STOP_OBSERVED_CLEANUP_BLOCKED",2),
+                             ("PEER_STOP_STALE_NOT_DENIED",2)):
+            with self.subTest(verdict=verdict), patch("sys.argv",["fixture","--peer-stop","."]), \
+                 patch.object(probe,"probe",return_value=verdict) as check, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(probe.main(),code)
+            self.assertEqual(check.call_args.kwargs["worker"].keywords,{"configured":True,"peer_stop":True})
+            self.assertFalse(check.call_args.kwargs["live_desktop"])
+            receipt=json.loads(out.getvalue())
+            self.assertEqual(receipt["peerStop"],"NOT_RUN" if verdict.startswith("PEER_STOP_") else "UNSENT_LAUNCH_ONLY")
+            for key in ("providerCancellation","provider","nativeGui","installedGui","windowsAcceptance","fileChanges"):
+                self.assertEqual(receipt[key],"NOT_RUN")
+
     def test_owned_process_timeout_is_reported_without_searching_by_name(self):
         with TemporaryDirectory() as folder:
             root=Path(folder).resolve()
