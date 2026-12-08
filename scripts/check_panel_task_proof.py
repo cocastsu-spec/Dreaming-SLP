@@ -30,7 +30,7 @@ def task_actions(run, expected, *, restored=False, refresh=False):
 
     if refresh and not restored:
         raise ValueError("Refresh expects the saved Run selection")
-    prefix = [press("Tải lại")] if refresh else [] if restored else [press(run)]
+    prefix = [press("Tải lại"), {"press": {"testId": run}}] if refresh else [] if restored else [press(run)]
     actions = prefix + [enter(label,expected[field]) for label,field in
                               (("Mục tiêu Task","goal"),("Phạm vi","scope"),("Đầu ra","output"))]
     for index, value in enumerate(expected["criteria"],1):

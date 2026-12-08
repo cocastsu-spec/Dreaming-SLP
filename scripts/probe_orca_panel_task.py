@@ -113,8 +113,8 @@ def inspect_task_form(call, directory, temp, env, *, candidate, prepare_window, 
             return "LIVE_TASK_WARMUP_MUTATED_RUN"
         expected = deepcopy(EXPECTED)
         # Orca restores panel atoms after --act; the installed setup created
-        # the Run in an earlier shot. Reopen its durable selection and fill
-        # the form in one shot so atom rollback cannot separate the steps.
+        # the Run in an earlier shot. Refresh and select the exact keyed
+        # Run in the same shot as entry, independent of its display label.
         refresh = existing_run is not None
         acts = task_actions(run, expected, restored=True, refresh=refresh)
         stage = "SHOT"
