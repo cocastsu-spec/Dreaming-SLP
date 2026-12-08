@@ -14,6 +14,14 @@ STAGE_SHA = "2b56749043497aaad0b8210cdddc1bb7bdab4692882ce2353095241268723f15"
 CONTENT_SHA = "4dcaa98eba6ed6df94b900cd41942594a8896d304e62bfdcb931321a6d225bcc"
 GENERATED_TYPES_CONTENT_SHA = "04e1f93ceb04d09b02b73e1d4c75697e13ffac8a95297473e6f925fa060c224c"
 METHOD = "dreaming.orcaHostReadiness"
+# Public built-ins in the pinned Linux Orca package, verified by its own inspect
+# command. Recipes never receive consent, and no bundle can start a worker.
+_BUNDLED = {
+    "stablyai.orca-github-vscode-theme":("data","7e17af8557dd0163ee0bc74aca3a6eb227f00bdd4b2ca04a68d78d891a24afb3"),
+    "stablyai.orca-vscode-default-themes":("data","ce11b29f4c21bedeaa3613e7ce9c4a6863f800e6945754ad1e36d04e24991139"),
+    "stablyai.orca-multipass-recipes":("declarative","577329442a4e838c367acdd64e7e8b9918d84af14884335a649b3e76ce4d7b09"),
+}
+
 
 
 def _rpc(cli, env, *args, local=True):
@@ -71,6 +79,29 @@ def _readback(result):
             all(value in {"EXPOSED","NOT_EXPOSED","UNKNOWN"} for value in methods.values()))
 
 
+def _bundled_inventory(rows):
+    if not isinstance(rows,list) or len(rows) > len(_BUNDLED):
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row,dict):
+            return False
+        key, source = row.get("pluginKey"),row.get("source")
+        if not isinstance(key,str) or key in seen or key not in _BUNDLED or not isinstance(source,dict):
+            return False
+        execution,expected = _BUNDLED[key]
+        if (row.get("version") != "1.0.0" or row.get("bundled") is not True or row.get("isDev") is not False or
+                row.get("hasWorker") is not False or row.get("execution") != execution or
+                row.get("capabilities") != [] or row.get("commands") != [] or row.get("panels") != [] or
+                row.get("mcpServers") not in (None,[]) or row.get("hooks") not in (None,[]) or
+                source.get("kind") != "bundled" or source.get("contentHash") != expected or
+                row.get("status") not in (("pending","disabled") if execution != "data"
+                                          else ("idle","running","pending","disabled"))):
+            return False
+        seen.add(key)
+    return True
+
+
 def inspect_worker(cli, env, temp):
     try:
         data, directory = temp/"bridge-data",temp/"staged-plugin"
@@ -90,11 +121,13 @@ def inspect_worker(cli, env, temp):
             if error.get("code") == "runtime_unsupported" or error.get("message") == "Plugin service is not available on this runtime":
                 return "PLUGIN_SERVICE_UNAVAILABLE"
             return "PLUGIN_INVENTORY_UNCONFIRMED"
-        if inventory:
-            return "PROFILE_NOT_EMPTY"
-        code,system = _rpc(cli,env,"plugin","system","on")
-        if code or system.get("ok") is not True:
+        if not _bundled_inventory(inventory):
+            return "UNRECOGNIZED_PROFILE_PLUGIN"
+        system = _ok(_rpc(cli,env,"plugin","system","on"))
+        if system.get("enabled") is not True:
             return "PLUGIN_HOST_UNAVAILABLE"
+        if not _bundled_inventory(system.get("plugins")):
+            return "UNRECOGNIZED_PROFILE_PLUGIN"
         load = ("plugin","dev","load",str(directory))
         fingerprint = _fingerprint(_rpc(cli,env,*load))
         if not fingerprint or not inspect():

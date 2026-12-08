@@ -37,7 +37,7 @@ class OrcaWorkerProbeTests(unittest.TestCase):
                 temp=Path(folder)
                 directory=temp/"staged-plugin"
                 fingerprint="v1:"+"5"*64
-                sequence=[ok(package(directory)),ok({"plugins":[]}),ok({}),
+                sequence=[ok(package(directory)),ok({"plugins":[]}),ok({"enabled":True,"plugins":[]}),
                           error(3,"approval_required",{"approvalFingerprint":fingerprint,"command":"never execute"}),
                           ok(package(directory)),
                           ok({"pluginKey":probe.KEY,"path":str(directory),"approval":"approve-flag"}),
@@ -66,7 +66,7 @@ class OrcaWorkerProbeTests(unittest.TestCase):
             directory=temp/"staged-plugin"
             with patch.object(probe,"stage"), patch.object(probe,"_snapshot",return_value=(None,probe.STAGE_SHA)), \
                  patch.object(probe,"_rpc",side_effect=[ok(package(directory)),ok({"plugins":[{"pluginKey":probe.KEY}]})]) as rpc:
-                self.assertEqual(probe.inspect_worker("fixture",{},temp),"PROFILE_NOT_EMPTY")
+                self.assertEqual(probe.inspect_worker("fixture",{},temp),"UNRECOGNIZED_PROFILE_PLUGIN")
                 self.assertEqual(rpc.call_count,2)
 
 
@@ -79,3 +79,18 @@ class OrcaWorkerProbeTests(unittest.TestCase):
                  patch.object(probe,"_rpc",side_effect=sequence) as rpc:
                 self.assertEqual(probe.inspect_worker("fixture",{},temp),"PLUGIN_SERVICE_UNAVAILABLE")
                 self.assertEqual(rpc.call_count,2)
+
+
+    def test_only_exact_workerless_bundles_are_admitted_and_recipes_stay_unapproved(self):
+        def row(key,status):
+            execution, checksum=probe._BUNDLED[key]
+            return {"pluginKey":key,"version":"1.0.0","bundled":True,"isDev":False,"hasWorker":False,
+                    "execution":execution,"capabilities":[],"commands":[],"panels":[],"status":status,
+                    "source":{"kind":"bundled","contentHash":checksum}}
+        theme=row("stablyai.orca-vscode-default-themes","running")
+        recipe=row("stablyai.orca-multipass-recipes","pending")
+        self.assertTrue(probe._bundled_inventory([theme,recipe]))
+        for rows in ([theme,theme],[{**theme,"hasWorker":True}],[{**recipe,"status":"idle"}],
+                     [{**theme,"source":{**theme["source"],"contentHash":"0"*64}}],
+                     [{**theme,"pluginKey":probe.KEY}],[{**theme,"commands":[{"id":"unsafe"}]}]):
+            self.assertFalse(probe._bundled_inventory(rows))
