@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-task, folder-two-run-task, server-x64]
+        check: [panel, task-form, folder-plugin, folder-task, folder-two-run-task, folder-two-run-stop, server-x64]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +70,7 @@ jobs:
             elseif ($env:FIXTURE_CHECK -ceq 'folder-plugin') { $mode = @('--folder-plugin') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-task') { $mode = @('--folder-task') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-two-run-task') { $mode = @('--folder-two-run-task') }
+            elseif ($env:FIXTURE_CHECK -ceq 'folder-two-run-stop') { $mode = @('--folder-two-run-stop') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64') { $mode = @('--server-x64') }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
             python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-installed-receipt.json')

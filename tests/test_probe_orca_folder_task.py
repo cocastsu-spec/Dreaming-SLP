@@ -147,3 +147,53 @@ class InstalledTaskProbeTests(unittest.TestCase):
                     self.assertEqual(capture.call_args_list[-1].args[1][-1],{"press":{"text":"Tạo mục tiêu"}})
                     self.assertIsNone(submit.call_args.args[0])
                     self.assertEqual(submit.call_args.kwargs["existing_run"],RUN)
+
+    def test_stop_cancel_and_confirm_require_exact_scoped_receipt(self):
+        base = {"stream": "run/" + RUN, "storeInstance": "a" * 32, "sequence": 1,
+                "generation": 1, "state": {"stopped": False, "completed": False,
+                "objective": probe.OBJECTIVE, "taskRequests": {}, "tasks": {}}}
+        stopped = {**base, "sequence": 2, "generation": 2, "state": {**base["state"],
+                   "stopped": True, "stopReceipt": {"status": "STOPPED", "peers": [], "proof": "NO_NATIVE_LAUNCH"}}}
+        cases = [
+            (base, True, stopped, probe.STOP_PASS, 3),
+            (stopped, True, stopped, "FOLDER_STOP_CANCEL_MUTATED_RUN", 2),
+            (base, False, stopped, "FOLDER_STOP_CANCEL_MUTATED_RUN", 2),
+            (base, True, {**stopped, "generation": 1}, "FOLDER_STOP_RECEIPT_UNCONFIRMED", 3),
+            (base, True, {**stopped, "state": {**stopped["state"], "completed": True}},
+             "FOLDER_STOP_RECEIPT_UNCONFIRMED", 3),
+        ]
+        for cancel, neighbor, confirm, expected, shots in cases:
+            with self.subTest(receipt=expected), patch.object(probe, "_panel_result", return_value=True), \
+                    patch.object(probe, "shot_issue", return_value=None), \
+                    patch.object(probe, "_owner_snapshot", side_effect=[base, cancel, confirm]):
+                capture = Mock()
+                observed = probe.inspect_stop_controls(None, None, Path("."), {}, RUN, base,
+                    prepare=lambda: True, capture=capture, python=None, neighbor_unchanged=lambda: neighbor)
+                self.assertEqual(observed, expected)
+                self.assertEqual(capture.call_count, shots)
+                self.assertEqual(capture.call_args_list[1].args[1], [
+                    {"press": {"text": "Dừng toàn bộ Run"}}, {"press": {"text": "Hủy"}},
+                ])
+                if shots == 3:
+                    self.assertEqual(capture.call_args_list[2].args[1][1],
+                                     {"press": {"text": "Xác nhận dừng toàn bộ Run"}})
+
+    def test_stop_never_claims_success_when_neighbor_changed_after_confirm(self):
+        other = "2207462b-8461-44e3-9a98-073b6157c852"
+        baseline = {"storeInstance": "a" * 32, "sequence": 1}
+        handoff = {"run": RUN, "baseline": baseline, "neighbor": other, "neighbor_baseline": baseline}
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            profile = temp / "primary" / "profile"
+            profile.mkdir(parents=True)
+            env = {"ORCA_USER_DATA_PATH": str(profile)}
+            with patch.object(probe, "runs_at", return_value=[other, RUN]), \
+                    patch.object(probe, "selection_readback", return_value="RUN_PREFERENCE_MATCHED"), \
+                    patch.object(probe, "_owner_snapshot", side_effect=[baseline, baseline, {**baseline, "sequence": 2}]), \
+                    patch.object(probe, "inspect_stop_controls", return_value=probe.STOP_PASS) as controls, \
+                    patch.object(probe, "inspect_task_form") as task:
+                result = probe.inspect_reopened_task("cli", env, temp, candidate="a"*40,
+                                                     prepare=lambda: True, handoff=handoff, stop=True)
+            self.assertEqual(result, "FOLDER_STOP_NEIGHBOR_CHANGED_AFTER")
+            controls.assert_called_once()
+            task.assert_not_called()

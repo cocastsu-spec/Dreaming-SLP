@@ -90,3 +90,14 @@ This verifies an installed Task handoff to the inbox, not a Lead provider turn o
 | Matching portable staging comparison | `16227533974` | `911362ebb2b682150145acb4ac12d038d41ce8d419ea9aa9d374536664dc5ae3` |
 
 The [acceptance ledger](acceptance.md) tracks all **89 installed-product criteria** separately. To take the next installed evidence, use an approved clean Windows desktop with an interactive Orca profile, verify the exact staged candidate and plugin registration, and record each user-level case against its acceptance ID. Use an approved test provider identity only for the cases that explicitly need one. Do not publish credentials, raw logs, screenshots from private profiles, or unredacted fixture data. See the [Windows staging and acceptance guide](windows-acceptance.md).
+
+## Two-Run Task routing on the normally installed ARM64 plugin
+
+At [`340f40e`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/340f40ecaf9ceb5e67f241cc46887158bc270359), the [installed ARM64 job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48187177550) created two distinct fixture Runs in the normal panel. The second Orca Desktop process reopened the same isolated profile and its exact saved selection. One scripted Task was written to Run B's assigned Lead inbox with the original Vietnamese text and path. Run A's durable snapshot remained identical, and the index still contained exactly the two fixture Runs.
+
+The matching [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48187177411) passed 699 Python and 119 Node checks (818 total), with no skips and identical default and Unicode Windows staging results. This is routing and isolation evidence, not concurrent native provider execution, physical input, Lead window jump, or Windows 11 x64 workstation acceptance.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: reopened profile and isolated two-Run Task handoff | `16230026184` | `521361af2f44df5ba31fe9b9f5c3b10df47c0f802cc92669e190c2506aa48517` |
+| Matching portable staging comparison | `16230765439` | `4d1be028bf81db14a66b99871dd4c70143065af2616af8dfa3785aa4fb5c3cd2` |

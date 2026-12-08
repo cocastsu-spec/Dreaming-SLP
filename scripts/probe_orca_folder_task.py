@@ -10,7 +10,7 @@ import sys
 
 from dreaming_slp.file_identity import checked_sqlite_files
 
-from .check_panel_task_proof import UUID
+from .check_panel_task_proof import SHA, UUID
 from .probe_orca_desktop_panel import _panel_result
 from .probe_orca_dev_worker import KEY, _ok, _rpc
 from .probe_orca_folder_install import PASS as INSTALL_PASS, inspect_folder_install
@@ -20,6 +20,7 @@ from .probe_orca_run_snapshot import _owner_snapshot
 OBJECTIVE = "Synthetic installed plugin Run"
 NEIGHBOR_OBJECTIVE = "Mục tiêu kiểm tra không nhận Task"
 REOPEN_READY = "CI_NORMAL_PLUGIN_RUN_READY_FOR_DESKTOP_REOPEN"
+STOP_PASS = "CI_LIVE_PANEL_TWO_RUN_STOP_OBSERVED"
 
 
 def runs_at(profile, *, cap=2):
@@ -169,12 +170,49 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
         return "FOLDER_TASK_" + phase + "_FAILED"
 
 
-def inspect_reopened_task(cli, env, temp, *, candidate, prepare, handoff, capture=None):
-    """Use the normal panel on the second owned Desktop, with no Run mutation."""
+def inspect_stop_controls(directory, data, temp, env, run, baseline, *, prepare, capture, python, neighbor_unchanged):
+    """Exercise Cancel and Confirm only on an otherwise empty disposable Run."""
+    state = baseline["state"]
+    if (baseline.get("stream") != "run/" + run or baseline.get("sequence") != 1
+            or baseline.get("generation") != 1 or state.get("objective") != OBJECTIVE
+            or state.get("stopped") is not False or state.get("completed") is not False
+            or state.get("tasks") != {} or state.get("taskRequests") != {}):
+        return "FOLDER_STOP_BASELINE_UNCONFIRMED"
+
+    def snapshot():
+        return _owner_snapshot(directory, data, env, run, python=python)
+
+    def controls(step, button):
+        if prepare() is not True:
+            return "WINDOW_NOT_MINIMIZED"
+        image = temp / f"private-folder-stop-{step}.png"
+        actions = [{"press": {"text": "Dừng toàn bộ Run"}}, {"press": {"text": button}}]
+        return shot_issue(capture(image, actions), image, len(actions))
+
+    image = temp / "private-folder-stop-warmup.png"
+    if not _panel_result(capture(image, None), image) or snapshot() != baseline:
+        return "FOLDER_STOP_PANEL_NOT_READY"
+    if issue := controls("cancel", "Hủy"):
+        return "FOLDER_STOP_CANCEL_" + issue
+    if snapshot() != baseline or not neighbor_unchanged():
+        return "FOLDER_STOP_CANCEL_MUTATED_RUN"
+    if issue := controls("confirm", "Xác nhận dừng toàn bộ Run"):
+        return "FOLDER_STOP_CONFIRM_" + issue
+
+    expected_state = {**state, "stopped": True,
+                      "stopReceipt": {"status": "STOPPED", "peers": [], "proof": "NO_NATIVE_LAUNCH"}}
+    expected = {**baseline, "sequence": 2, "generation": 2, "state": expected_state}
+    return STOP_PASS if snapshot() == expected else "FOLDER_STOP_RECEIPT_UNCONFIRMED"
+
+
+def inspect_reopened_task(cli, env, temp, *, candidate, prepare, handoff, capture=None, stop=False):
+    """Verify the reopened normal plugin before exercising the selected fixture Run."""
     try:
         run = handoff["run"]
         baseline = handoff["baseline"]
         neighbor, neighbor_baseline = handoff.get("neighbor"), handoff.get("neighbor_baseline")
+        if stop and (neighbor is None or not isinstance(candidate, str) or not SHA.fullmatch(candidate)):
+            return "FOLDER_STOP_CANDIDATE_UNCONFIRMED"
         profile = temp / "primary" / "profile"
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
             return "FOLDER_TASK_REOPEN_PROFILE_UNCONFIRMED"
@@ -192,15 +230,20 @@ def inspect_reopened_task(cli, env, temp, *, candidate, prepare, handoff, captur
             return (neighbor is None or
                     _owner_snapshot(directory, data, env, neighbor, python=python) == neighbor_baseline)
         if not neighbor_unchanged():
-            return "FOLDER_TASK_NEIGHBOR_CHANGED_BEFORE_SUBMIT"
+            return "FOLDER_STOP_NEIGHBOR_CHANGED_BEFORE" if stop else "FOLDER_TASK_NEIGHBOR_CHANGED_BEFORE_SUBMIT"
         capture = partial(capture_live, cli, env) if capture is None else capture
-        result = inspect_task_form(None, directory, temp, env, candidate=candidate,
-                                   prepare_window=prepare, capture=capture, python=python,
-                                   existing_run=run, reopened_desktop=True)
+        if stop:
+            result = inspect_stop_controls(directory, data, temp, env, run, baseline,
+                                           prepare=prepare, capture=capture, python=python,
+                                           neighbor_unchanged=neighbor_unchanged)
+        else:
+            result = inspect_task_form(None, directory, temp, env, candidate=candidate,
+                                       prepare_window=prepare, capture=capture, python=python,
+                                       existing_run=run, reopened_desktop=True)
         if not neighbor_unchanged():
-            return "FOLDER_TASK_NEIGHBOR_CHANGED_AFTER_SUBMIT"
+            return "FOLDER_STOP_NEIGHBOR_CHANGED_AFTER" if stop else "FOLDER_TASK_NEIGHBOR_CHANGED_AFTER_SUBMIT"
         if neighbor is not None and sorted(runs_at(profile, cap=3)) != sorted(actual_runs):
-            return "FOLDER_TASK_RUN_INDEX_CHANGED_AFTER_SUBMIT"
+            return "FOLDER_STOP_RUN_INDEX_CHANGED" if stop else "FOLDER_TASK_RUN_INDEX_CHANGED_AFTER_SUBMIT"
         return result
     except (OSError, TypeError, ValueError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         return "FOLDER_TASK_REOPEN_FAILED"
