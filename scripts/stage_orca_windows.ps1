@@ -383,20 +383,17 @@ try {
     Push-Location -LiteralPath $candidateSource
     try {
         $phase = 'pythonSuite'
-        $unit = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
+        $unit = Invoke-Tool $pythonExe @('-B', '-E', '-s', '-X', 'utf8', '-m', 'scripts.run_python_suite')
         $receipt.pythonExitCode = $unit.Code
-        $ran = [regex]::Match($unit.Text, '(?m)^Ran (?<count>[1-9][0-9]*) tests? in ')
-        if ($unit.Code -ne 0 -or -not $ran.Success) {
-            throw 'Python suite failed or produced no test summary.'
-        }
-        $receipt.pythonTests = [int]$ran.Groups['count'].Value
-        $receipt.pythonTestsSkipped = 0
-        if ($unit.Text -match '(?m)^OK \(skipped=(?<count>[0-9]+)\)\r?$') {
-            $receipt.pythonTestsSkipped = [int]$Matches.count
-        }
-        if ($receipt.pythonTestsSkipped -ge $receipt.pythonTests -or
-            $unit.Text -notmatch '(?m)^OK( \(skipped=[0-9]+\))?\r?$') {
-            throw 'Python suite did not run any unskipped tests or had an incomplete summary.'
+        $pythonResult = $unit.Text | ConvertFrom-Json
+        $receipt.pythonTests = $pythonResult.tests
+        $receipt.pythonTestsSkipped = $pythonResult.skipped
+        if ($unit.Code -ne 0 -or $pythonResult.status -cne 'PASS' -or
+            $receipt.pythonTests -le $receipt.pythonTestsSkipped) {
+            $receipt.pythonFailureCount = $pythonResult.failureCount
+            $receipt.pythonErrorCount = $pythonResult.errorCount
+            $receipt.pythonFailedTests = @($pythonResult.failedTests)
+            throw 'Python suite failed or did not run any unskipped tests.'
         }
         $receipt.evidence.pythonSuite = 'PASS'
 

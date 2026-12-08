@@ -5,6 +5,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -47,8 +48,9 @@ jobs:
         shell: pwsh
         run: |
           $raw = & ./scripts/stage_orca_windows.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $code = $LASTEXITCODE
           $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') -Encoding utf8
+          if ($code -ne 0) { exit $code }
       - name: Verify Windows staging from a scratch path with spaces and Unicode
         if: runner.os == 'Windows'
         shell: pwsh
@@ -56,7 +58,9 @@ jobs:
           $scratch = Join-Path $env:RUNNER_TEMP 'Dreaming SLP tiếng Việt'
           New-Item -ItemType Directory -Path $scratch | Out-Null
           $raw = & ./scripts/stage_orca_windows.ps1 -ScratchRoot $scratch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $code = $LASTEXITCODE
+          $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') -Encoding utf8
+          if ($code -ne 0) { exit $code }
           $receipt = ($raw -join "`n") | ConvertFrom-Json
           if ($receipt.scratchRootMode -cne 'EXPLICIT' -or $receipt.stageCleanup -cne 'REMOVED' -or
               $receipt.evidence.orcaOfflineValidate -cne 'NOT_RUN' -or $receipt.sourceArchiveGitBlobs -cne 'MATCHED' -or
@@ -66,12 +70,23 @@ jobs:
               @(Get-ChildItem -LiteralPath $scratch -Force).Count -ne 0) {
             throw 'Unicode scratch root, cleanup or unrequested Orca gate was not verified.'
           }
-          $raw | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') -Encoding utf8
           python -m scripts.compare_windows_stages --candidate $env:GITHUB_SHA `
             --default (Join-Path $env:RUNNER_TEMP 'slp-windows-default.json') `
             --unicode (Join-Path $env:RUNNER_TEMP 'slp-windows-unicode.json') |
             Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'slp-windows-path-parity.json')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Store sanitized Windows failure receipts
+        if: runner.os == 'Windows' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-windows-staging-failure
+          path: |
+            ${{ runner.temp }}/slp-windows-default.json
+            ${{ runner.temp }}/slp-windows-unicode.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
       - name: Store Windows path parity receipt
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
