@@ -1,6 +1,5 @@
 import os
 import sys
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -29,10 +28,12 @@ class FileChangesProofTest(unittest.TestCase):
         for corrupt in (False,True):
             with self.subTest(corrupt=corrupt), TemporaryDirectory() as folder:
                 root=Path(folder).resolve()
-                data=root/"primary"/"profile"/"dreaming-slp-runtime-v1"
+                # Rehearse behavior under the validator temp directory without
+                # reproducing the full Orca profile nesting a second time.
+                data=root/"db"
                 data.mkdir(parents=True)
                 repo=probe.create_repo(root,os.environ)
-                box=Runbox(repo,data/("runbox-"+sha256(str(repo).encode()).hexdigest()))
+                box=Runbox(repo,root/"wb")
                 store=Store(data/"dreaming-slp.sqlite")
                 kernel=Kernel(store)
                 calls=[]
@@ -65,6 +66,6 @@ class FileChangesProofTest(unittest.TestCase):
                 staging_data.mkdir()
                 stage(staged,staging_data,Path(sys.executable))
                 with patch("scripts.probe_orca_run_snapshot.PYTHON",sys.executable):
-                    self.assertEqual(probe.inspect_file_changes(call,staged,root,os.environ,repo),
+                    self.assertEqual(probe.exercise_file_changes(call,staged,data,box.root,os.environ,repo),
                                      "FILE_CHANGES_COMMIT_CROSSED_SCOPE" if corrupt else probe.PASS)
                 self.assertEqual(len(calls),7)

@@ -27,7 +27,7 @@ def _commit(repo, env):
 
 
 def create_repo(temp, env):
-    repo, hooks = temp/"synthetic local repository", temp/"empty-hooks"
+    repo, hooks = temp/"repo", temp/"hooks"
     repo.mkdir()
     hooks.mkdir()
     _git(repo, env, "init", "--template=", "--quiet")
@@ -49,11 +49,19 @@ def _task(kernel, run, worktree):
 
 
 def inspect_file_changes(call, directory, temp, env, repo):
+    data = temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
+    root = data/("runbox-"+sha256(str(repo).encode()).hexdigest())
     try:
-        data = temp/"primary"/"profile"/"dreaming-slp-runtime-v1"
-        root = data/("runbox-"+sha256(str(repo).encode()).hexdigest())
         if not root.is_dir() or root.resolve(strict=True) != root:
             return "FILE_CHANGES_RUNBOX_UNCONFIRMED"
+    except OSError:
+        return "FILE_CHANGES_RUNBOX_UNCONFIRMED"
+    return exercise_file_changes(call,directory,data,root,env,repo)
+
+
+def exercise_file_changes(call, directory, data, root, env, repo):
+    phase = "BASE"
+    try:
         base = _git(repo,env,"rev-parse","HEAD").decode().strip()
         if _git(repo,env,"status","--porcelain"):
             return "FILE_CHANGES_BASE_NOT_CLEAN"
@@ -65,11 +73,14 @@ def inspect_file_changes(call, directory, temp, env, repo):
                     any(payload["run"] == run for payload in payloads) or
                     _result(call("dreaming.ackCreate",{"run":run}),"dreaming.ackCreate") is not True):
                 return "FILE_CHANGES_RUN_CREATE_UNCONFIRMED"
-            worktree = "fixture-"+run
+            phase = "ALLOCATION"
+            worktree = "proof-"+str(index)
             path = runbox.allocate(worktree,base)
             (path/SHARED).write_bytes(f"fixture-{index}\n".encode())
             (path/MARKERS[index]).write_bytes(b"fixture\n")
+            phase = "TASK_SETUP"
             _task(Kernel(Store(data/"dreaming-slp.sqlite",initialize=False)),run,worktree)
+            phase = "SNAPSHOT"
             snap = _owner_snapshot(directory,data,env,run)
             payloads.append({"run":run,"taskId":TASK,"attempt":1,
                              **{key:snap[key] for key in ("storeInstance","sequence","generation")}})
@@ -82,12 +93,14 @@ def inspect_file_changes(call, directory, temp, env, repo):
         def read(payload):
             dto = _result(call(ACTION,payload),ACTION)
             return {**dto,"pending":sorted(dto["pending"],key=lambda row:row["path"])}
+        phase = "OBSERVATION"
         if [read(one),read(two),read(one)] != [expected[0],expected[1],expected[0]]:
             return "FILE_CHANGES_SELECTION_DIVERGED"
         if not worker_denied(call(ACTION,{**one,"sequence":one["sequence"]-1}),ACTION,"STALE_WORKTREE_READ"):
             return "FILE_CHANGES_STALE_NOT_DENIED"
         if not worker_denied(call(ACTION,{**one,"run":"unregistered-fixture-run"}),ACTION,"SCOPE_DENIED"):
             return "FILE_CHANGES_WRONG_RUN_NOT_DENIED"
+        phase = "COMMIT"
         _commit(paths[0],env)
         committed = {**one,"pending":[],"committed":[{"path":MARKERS[0],"status":"A"},{"path":SHARED,"status":"M"}]}
         if [read(two),read(one)] != [expected[1],committed]:
@@ -96,7 +109,7 @@ def inspect_file_changes(call, directory, temp, env, repo):
             return "FILE_CHANGES_BASE_CHANGED"
         return PASS
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,RunboxError,subprocess.SubprocessError):
-        return "FILE_CHANGES_PROBE_FAILED"
+        return "FILE_CHANGES_"+phase+"_FAILED"
 
 
 def inspect_scoped_worker(cli,env,temp):
