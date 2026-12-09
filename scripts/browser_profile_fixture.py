@@ -84,13 +84,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         host = f"127.0.0.1:{self.server.server_port}"
         path = self.server.fixture_route.removesuffix("index.html") + "submit"
+        length = self.headers.get_all("Content-Length")
+        expected = b"synthetic fixture only"
+        # Consume only the one fixed-size fixture payload, even on a denied
+        # route. Closing with those bytes unread can reset the TCP response.
+        body = self.rfile.read(len(expected)) if length == [str(len(expected))] else None
         if self.headers.get_all("Host") != [host] or self.path != path:
             self._send(404, b"", "text/plain")
             return
         self.server.post_hits += 1
-        length = self.headers.get_all("Content-Length")
-        expected = b"synthetic fixture only"
-        if length != [str(len(expected))] or self.rfile.read(len(expected)) != expected:
+        if body != expected:
             self._send(400,b"", "text/plain")
             return
         self._send(200,b"fixture only", "text/plain")

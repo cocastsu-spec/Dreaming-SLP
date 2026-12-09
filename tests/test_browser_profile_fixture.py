@@ -1,8 +1,11 @@
 import http.client
+from io import BytesIO
+from types import SimpleNamespace
 from threading import Thread
 import unittest
+from unittest.mock import Mock
 
-from scripts.browser_profile_fixture import create_server
+from scripts.browser_profile_fixture import Handler, create_server
 
 
 class BrowserProfileFixtureTests(unittest.TestCase):
@@ -54,6 +57,20 @@ class BrowserProfileFixtureTests(unittest.TestCase):
         self.assertEqual(self.request(target,"POST",body=b"not the fixture")[0],400)
         status, _, payload = self.request(target,"POST",body=literal)
         self.assertEqual((status,payload,self.server.post_hits),(200,b"fixture only",2))
+
+    def test_rejected_route_drains_only_the_exact_fixture_length(self):
+        literal = b"synthetic fixture only"
+        for length, expected_read in (([str(len(literal))],len(literal)), (["100000"],0),
+                                      ([str(len(literal))]*2,0)):
+            with self.subTest(length=length):
+                body = BytesIO(literal+b"trailing")
+                handler = SimpleNamespace(server=self.server,path="/wrong",
+                    headers=Mock(get_all=lambda name: length if name=="Content-Length" else []),
+                    rfile=body,_send=Mock())
+                Handler.do_POST(handler)
+                handler._send.assert_called_once_with(404,b"","text/plain")
+                self.assertEqual(body.tell(),expected_read)
+                self.assertEqual(self.server.post_hits,0)
 
     def test_optional_redirects_are_exact_and_loopback_only(self):
         from scripts.browser_profile_fixture import prepare_policy_routes
