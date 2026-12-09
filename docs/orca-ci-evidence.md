@@ -129,3 +129,12 @@ The [pinned Server x64 job](https://github.com/cocastsu-spec/Dreaming-SLP/action
 |---|---:|---|
 | Installed Server x64: two-Run Task handoff | `16233276586` | `387b5116739e9499f32e55f59cb6a9d8a9642f47560818b6a75ac8d451ef10c4` |
 | Matching portable staging comparison | `16232937017` | `bb30cd5841d3452631a2568df7971ea0d36821fb40dbfd0197df895c8d8e04e5` |
+
+## Normal folder plugin on installed Linux x64
+
+At [`95f9673`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/95f9673c5d5d93bbe16f270d540e466e71fe51a7), the [Linux workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48196709090) installed the pinned official Orca `.deb` in a disposable runner. It used a private display, a clean Orca profile and the normal local-folder flow. Missing and stale approvals were denied. The verified Dreaming-SLP folder registered as a normal plugin and its live panel rendered. Task submission, File Changes, provider execution and full Linux or Windows acceptance are outside this particular receipt. The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48196709128) passed 709 Python and 119 Node checks with zero skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed Linux x64: normal folder and live panel, inside the Electron receipt bundle | `16233109030` | `0055c8b30d791e99c96a7fbd33e6be985750ed34878ae71b439fa579e3fea173` |
+| Matching portable staging comparison | `16233374305` | `5a402e7bc26b3ddff99c6f1b4a6abd14ab5296cfc032b1b1fb1dac7de36bbdcc` |

@@ -1,8 +1,11 @@
 """Exercise private File Changes for two synthetic Runs through real Orca IPC."""
 from hashlib import sha256
 import os
+from pathlib import Path
+import sqlite3
 import subprocess
 
+from dreaming_slp.file_identity import checked_sqlite_files
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Principal, Rejected, Store
@@ -61,20 +64,55 @@ def inspect_file_changes(call, directory, temp, env, repo, *, python=None):
     return exercise_file_changes(call,directory,data,root,env,repo,python=python)
 
 
+def fresh_fixture_snapshots(directory, data, root, env, runs, *, python=None):
+    """Admit only the two empty owned runs of an isolated fixture before Git writes."""
+    if (not isinstance(runs, (list, tuple)) or len(runs) != 2
+            or any(not isinstance(run, str) or not _RUN.fullmatch(run) for run in runs)
+            or runs[0] == runs[1] or not isinstance(data, Path) or not isinstance(root, Path)
+            or data.resolve(strict=True) != data or not data.is_dir()
+            or root.resolve(strict=True) != root or not root.is_dir() or root.parent != data):
+        return None
+    store_path = data / "dreaming-slp.sqlite"
+    checked_sqlite_files(store_path)
+    with Store(store_path, initialize=False).read_snapshot() as db:
+        indexed = db.execute("SELECT stream FROM aggregates WHERE stream LIKE 'run/%' LIMIT 3").fetchall()
+    if {row[0] for row in indexed} != {"run/" + run for run in runs} or len(indexed) != 2:
+        return None
+    observed = [_owner_snapshot(directory, data, env, run, python=python) for run in runs]
+    identities = [item.get("storeInstance") for item in observed]
+    if (identities[0] != identities[1] or not isinstance(identities[0], str) or len(identities[0]) != 32):
+        return None
+    for run, item in zip(runs, observed):
+        state = item["state"]
+        if (item.get("stream") != "run/" + run or item.get("sequence") != 1 or item.get("generation") != 1
+                or state.get("lead") != "lead-" + run or state.get("objective") != "Synthetic file isolation"
+                or state.get("stopped") is not False or state.get("completed") is not False
+                or state.get("tasks") != {} or state.get("taskRequests") != {}):
+            return None
+    return observed
+
+
 def exercise_file_changes(call, directory, data, root, env, repo, *, python=None):
     phase = "BASE"
     try:
         base = _git(repo,env,"rev-parse","HEAD").decode().strip()
         if _git(repo,env,"status","--porcelain"):
             return "FILE_CHANGES_BASE_NOT_CLEAN"
+        phase = "CREATE"
+        runs = []
+        for _ in range(2):
+            run = _result(call("dreaming.create",{"objective":"Synthetic file isolation"}),"dreaming.create")
+            if (not isinstance(run,str) or not _RUN.fullmatch(run) or run in runs
+                    or _result(call("dreaming.ackCreate",{"run":run}),"dreaming.ackCreate") is not True):
+                return "FILE_CHANGES_RUN_CREATE_UNCONFIRMED"
+            runs.append(run)
+        phase = "PREFLIGHT"
+        initial = fresh_fixture_snapshots(directory, data, root, env, runs, python=python)
+        if initial is None:
+            return "FILE_CHANGES_FIXTURE_SCOPE_UNCONFIRMED"
         runbox = Runbox(repo,root)
         payloads, paths = [], []
-        for index in range(2):
-            run = _result(call("dreaming.create",{"objective":"Synthetic file isolation"}),"dreaming.create")
-            if (not isinstance(run,str) or not _RUN.fullmatch(run) or
-                    any(payload["run"] == run for payload in payloads) or
-                    _result(call("dreaming.ackCreate",{"run":run}),"dreaming.ackCreate") is not True):
-                return "FILE_CHANGES_RUN_CREATE_UNCONFIRMED"
+        for index, run in enumerate(runs):
             phase = "ALLOCATION"
             worktree = "proof-"+str(index)
             path = runbox.allocate(worktree,base)
@@ -84,6 +122,9 @@ def exercise_file_changes(call, directory, data, root, env, repo, *, python=None
             _task(Kernel(Store(data/"dreaming-slp.sqlite",initialize=False)),run,worktree)
             phase = "SNAPSHOT"
             snap = _owner_snapshot(directory,data,env,run,python=python)
+            if (snap["storeInstance"] != initial[index]["storeInstance"]
+                    or snap["generation"] != initial[index]["generation"] or snap["sequence"] != 3):
+                return "FILE_CHANGES_TASK_BINDING_UNCONFIRMED"
             payloads.append({"run":run,"taskId":TASK,"attempt":1,
                              **{key:snap[key] for key in ("storeInstance","sequence","generation")}})
             paths.append(path)
@@ -110,7 +151,7 @@ def exercise_file_changes(call, directory, data, root, env, repo, *, python=None
         if _git(repo,env,"status","--porcelain") or _git(repo,env,"rev-parse","HEAD").decode().strip()!=base:
             return "FILE_CHANGES_BASE_CHANGED"
         return PASS
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,RunboxError,subprocess.SubprocessError):
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,RunboxError,sqlite3.Error,subprocess.SubprocessError):
         return "FILE_CHANGES_"+phase+"_FAILED"
 
 

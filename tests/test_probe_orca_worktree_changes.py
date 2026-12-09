@@ -33,7 +33,7 @@ class FileChangesProofTest(unittest.TestCase):
                 data=root/"db"
                 data.mkdir(parents=True)
                 repo=probe.create_repo(root,os.environ)
-                box=Runbox(repo,root/"wb")
+                box=Runbox(repo,data/"wb")
                 store=Store(data/"dreaming-slp.sqlite")
                 kernel=Kernel(store)
                 calls=[]
@@ -69,3 +69,51 @@ class FileChangesProofTest(unittest.TestCase):
                     self.assertEqual(probe.exercise_file_changes(call,staged,data,box.root,os.environ,repo),
                                      "FILE_CHANGES_COMMIT_CROSSED_SCOPE" if corrupt else probe.PASS)
                 self.assertEqual(len(calls),7)
+
+    def test_only_two_fresh_fixture_runs_are_admitted_before_allocating_worktrees(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            data = root / "db"
+            data.mkdir()
+            stage_data = root / "stage-data"
+            stage_data.mkdir()
+            staged = root / "stage"
+            python = Path(sys.executable)
+            stage(staged, stage_data, python)
+            repo = probe.create_repo(root, os.environ)
+            box = Runbox(repo, data / "runbox")
+            store = Store(data / "dreaming-slp.sqlite")
+            kernel = Kernel(store)
+            def create(objective):
+                run = str(uuid4())
+                actor = Principal("human", frozenset({"CreateRun@run/" + run}))
+                kernel.command(actor, run, "CreateRun", {"version": 0, "generation": 1, "key": "create",
+                    "payload": {"lead": "lead-" + run, "supervisor": "supervisor-" + run, "objective": objective}})
+                return run
+
+            a = create("Synthetic file isolation")
+            b = create("Synthetic file isolation")
+            def scoped(runs, runbox=box.root):
+                return probe.fresh_fixture_snapshots(staged, data, runbox, os.environ, runs, python=python)
+
+            saved = scoped([a, b])
+            self.assertEqual([row["stream"] for row in saved], ["run/" + a, "run/" + b])
+            self.assertEqual(saved[0]["storeInstance"], saved[1]["storeInstance"])
+            self.assertIsNone(scoped([a, a]))
+            self.assertIsNone(scoped([a, b], root))
+            lead = Principal("lead-" + b, frozenset({"AddTask@run/" + b}))
+            kernel.command(lead, b, "AddTask", {"version": 1, "generation": 1, "key": "extra",
+                "payload": {"taskId": "already-used", "criteria": ["fixture"],
+                            "contract": {"goal": "fixture", "scope": "local", "output": "receipt"}}})
+            self.assertIsNone(scoped([a, b]))
+            c = create("Other run")
+            self.assertIsNone(scoped([a, c]))
+            response = [success("dreaming.create", a), success("dreaming.ackCreate", True),
+                        success("dreaming.create", c), success("dreaming.ackCreate", True)]
+            with patch.object(probe.Runbox, "allocate") as allocate:
+                def reply(_method, _body):
+                    return response.pop(0)
+                self.assertEqual(probe.exercise_file_changes(reply, staged, data, box.root, os.environ, repo,
+                                                             python=python), "FILE_CHANGES_FIXTURE_SCOPE_UNCONFIRMED")
+                allocate.assert_not_called()
+            self.assertEqual(probe._git(repo, os.environ, "status", "--porcelain"), b"")
