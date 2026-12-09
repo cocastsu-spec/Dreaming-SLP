@@ -28,7 +28,7 @@ class OrcaInstalledPeerStopTest(unittest.TestCase):
                         rows[RUN]["state"]["unexpected"] = True
                     if len(calls)==2:
                         rows[RUN]["state"]["tasks"][proof.TASK]["status"] = "STOPPING"
-                    return "ACTION_3_CONTROL_NOT_FOUND" if len(calls)==3 else None
+                    return "ACTION_2_CONTROL_NOT_FOUND" if len(calls)==3 else None
 
                 def exercise(_exe,_digest,_root,report,*,installed):
                     _, run, neighbor, request_stop, read_stopped = installed
@@ -51,8 +51,8 @@ class OrcaInstalledPeerStopTest(unittest.TestCase):
                 self.assertEqual(outcome,"INSTALLED_PEER_STOP_CANCEL_MUTATED_SCOPE" if cancel_mutates else proof.PASS)
                 self.assertEqual(len(calls),1 if cancel_mutates else 3)
                 for actions in calls:
-                    self.assertEqual(actions[1],{"press":{"testId":RUN}})
-                    self.assertEqual(actions[2],{"press":{"text":"Stop Peer"}})
+                    self.assertEqual(actions[0],{"press":{"text":f"{RUN} (đang xem)"}})
+                    self.assertEqual(actions[1],{"press":{"text":"Stop Peer"}})
                 self.assertEqual(calls[0][-1],{"press":{"text":"Hủy"}})
                 if not cancel_mutates:
                     self.assertEqual(calls[1][-1],{"press":{"text":"Xác nhận dừng Peer"}})

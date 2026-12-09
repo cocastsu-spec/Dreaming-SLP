@@ -17,8 +17,9 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_CODEX_PEER_STOP_LOOPBACK"
 
 
 def cases(run):
-    refresh = [{"press":{"text":"Tải lại"}},{"press":{"testId":run}}]
-    origin = refresh + [{"press":{"text":"Stop Peer"}}]
+    # React's key is not a testId in this installed panel. Press the
+    # already-selected Run's actual label; that loads its fresh snapshot.
+    origin = [{"press":{"text":f"{run} (đang xem)"}},{"press":{"text":"Stop Peer"}}]
     return (origin + [{"press":{"text":"Hủy"}}],
             origin + [{"press":{"text":"Xác nhận dừng Peer"}}],
             origin)
@@ -86,9 +87,9 @@ def inspect_installed_peer_stop(executable, temp, env, handoff, *, prepare, capt
                 issue = "STOPPED_NOT_OBSERVED"
                 return False
             # The installed panel no longer offers this control for a stopped
-            # Peer. First prove refresh and exact Run selection both succeeded.
+            # Peer. First prove the exact visible Run button reloaded its state.
             issue = action("after",repeat)
-            if issue!="ACTION_3_CONTROL_NOT_FOUND":
+            if issue!="ACTION_2_CONTROL_NOT_FOUND":
                 issue = "POST_STOP_CONTROL_"+(issue or "STILL_PRESENT")
                 return False
             issue = None
