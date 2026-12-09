@@ -8,8 +8,8 @@ function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase6
 $expectedProfile = $Bot + (Decode 'OiDEkMaw4bujYyBi4bqtdA==')
 $expectedWake = $Run + (Decode 'IMK3IFRoZW8gbOG7i2NoIMK3IFJ1biDEkWFuZyBt4buf')
 $expectedBudget = if ($Stage -ceq 'scheduled') {
-    Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDEvMiDCtyBDw7JuIDE='
-} else { Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDAvMiDCtyBDw7JuIDI=' }
+    Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDEvMSDCtyBDw7JuIDA='
+} else { Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDAvMSDCtyBDw7JuIDE=' }
 $expectedCount = if ($Stage -ceq 'scheduled') { 1 } else { 0 }
 $button = [Windows.Automation.ControlType]::Button
 $label = [Windows.Automation.ControlType]::Text

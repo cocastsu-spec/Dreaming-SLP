@@ -20,7 +20,7 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
             store=proof.Store(data/"dreaming-slp.sqlite")
             runtime=proof.LocalRuntime(store.path)
             for bot, name in zip(BOTS,proof.NAMES):
-                runtime.bots.create(proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),bot,name,budget=2)
+                runtime.bots.create(proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),bot,name,budget=1)
             observed=[]
             result=proof.exercise(store,BOTS,package,data,os.environ,observe=lambda *args:observed.append(args))
             self.assertEqual(result,proof.PASS)
@@ -28,3 +28,11 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                              [(BOTS[0],"scheduled"),(BOTS[1],"neighbor")])
             self.assertEqual(observed[0][1],observed[1][1])
             self.assertNotIn(observed[0][1],BOTS)
+            self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,
+                                            observe=lambda *_:self.fail("wrong Bot order")),
+                             "BOT_PROFILE_OBJECTIVE_UNCONFIRMED")
+            with store.transaction() as db:
+                db.execute("UPDATE bot_profiles SET budget=2 WHERE id=?", (BOTS[1],))
+            self.assertEqual(proof.exercise(store,BOTS,package,data,os.environ,
+                                            observe=lambda *_:self.fail("wrong budget")),
+                             "BOT_PROFILE_BUDGET_UNCONFIRMED")

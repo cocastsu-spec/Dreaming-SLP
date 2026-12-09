@@ -20,6 +20,7 @@ READY = "CI_INSTALLED_BOTS_READY_FOR_REOPEN"
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_SCHEDULE"
 TRIGGER = "slp-ci-schedule-only"
 NAMES = ("Synthetic scheduled Bot A","Synthetic adjacent Bot B")
+DEFAULT_BUDGET = 1
 
 
 def indexed_bots(profile):
@@ -44,8 +45,8 @@ def setup_bots(_cli, env, temp, *, prepare, capture, handoff):
         if not prepare():
             return "INSTALLED_BOT_CREATE_WINDOW_UNCONFIRMED"
         png = temp/f"private-bot-create-{index}.png"
+        # Use the real form default. The shot type action is not a verified replace.
         actions = [{"type":{"label":"Mục tiêu Bot"},"text":name},
-                   {"type":{"label":"Giới hạn số Run"},"text":"2"},
                    {"press":{"text":"Tạo Bot"}}]
         error = shot_issue(capture(png,actions),png,len(actions))
         if error not in (None,"REQUESTS_PENDING"):
@@ -70,8 +71,12 @@ def exercise(store, bots, directory, data, env, *, observe):
         return runtime.bots.history(human,bot,panel_summary=True)
     with store.read_snapshot() as db:
         saved = [db.execute("SELECT owner,objective,budget FROM bot_profiles WHERE id=?",(bot,)).fetchone() for bot in bots]
-        if any(row is None for row in saved) or [tuple(row) for row in saved]!=[("human",name,2) for name in NAMES]:
+        if any(row is None or row["owner"]!="human" for row in saved):
             return "BOT_PROFILE_SCOPE_UNCONFIRMED"
+        if [row["objective"] for row in saved]!=list(NAMES):
+            return "BOT_PROFILE_OBJECTIVE_UNCONFIRMED"
+        if any(row["budget"]!=DEFAULT_BUDGET for row in saved):
+            return "BOT_PROFILE_BUDGET_UNCONFIRMED"
     before_a,before_b = history(a),history(b)
     if any(row["consumed"]!=0 or row["runCount"]!=0 for row in (before_a,before_b)):
         return "BOT_INITIAL_HISTORY_UNCONFIRMED"
