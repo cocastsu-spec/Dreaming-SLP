@@ -74,6 +74,55 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse((failed/"manifest.json").exists())
         self.assertEqual(self.store.path.read_bytes(),original)
 
+    def test_capture_rejects_an_oversize_source_before_copying_it(self):
+        with self.store.transaction() as db:
+            limit = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+        accepted = self.root / "exact.sqlite"
+        with patch("dreaming_slp.checkpoints._MAX", limit):
+            self.assertEqual(self.checkpoints.capture(self.actor, "exact")["size"], limit)
+            self.assertEqual(self.checkpoints.restore(self.actor, "exact", destination=accepted)["status"], "restored")
+
+        with self.store.transaction() as db:
+            db.execute("CREATE TABLE synthetic_payload (body BLOB)")
+            db.execute("INSERT INTO synthetic_payload VALUES (zeroblob(1048576))")
+        original = self.store.path.read_bytes()
+        with patch("dreaming_slp.checkpoints._MAX", limit):
+            with self.assertRaisesRegex(Rejected, "^CHECKPOINT_TOO_LARGE$"):
+                self.checkpoints.capture(self.actor, "oversize")
+        failed = self.root / "backups" / "oversize"
+        self.assertFalse((failed / "manifest.json").exists())
+        self.assertEqual((failed / "state.sqlite").stat().st_size, 0)
+        self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_capture_stops_if_source_grows_after_the_size_check(self):
+        with self.store.transaction() as db:
+            db.execute("CREATE TABLE synthetic_payload (body BLOB)")
+            limit = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+        original_path = self.store.path
+        connect = sqlite3.connect
+
+        class GrowingSource(sqlite3.Connection):
+            def backup(self, destination, **options):
+                # A separate writer commits after preflight and before copying.
+                with closing(connect(original_path)) as writer, writer:
+                    writer.execute("INSERT INTO synthetic_payload VALUES (zeroblob(1048576))")
+                return super().backup(destination, **options)
+
+        def select_source(path, *args, **kwargs):
+            if isinstance(path, str) and path == original_path.as_uri() + "?mode=ro":
+                kwargs["factory"] = GrowingSource
+            return connect(path, *args, **kwargs)
+
+        with patch("dreaming_slp.checkpoints._MAX", limit), patch(
+                "dreaming_slp.checkpoints.sqlite3.connect", side_effect=select_source):
+            with self.assertRaisesRegex(Rejected, "^CHECKPOINT_TOO_LARGE$"):
+                self.checkpoints.capture(self.actor, "grew")
+        failed = self.root / "backups" / "grew"
+        self.assertFalse((failed / "manifest.json").exists())
+        self.assertLessEqual((failed / "state.sqlite").stat().st_size, limit)
+        with closing(connect(original_path)) as writer:
+            self.assertEqual(writer.execute("SELECT length(body) FROM synthetic_payload").fetchone(), (1048576,))
+
     def test_restore_applies_independent_deletion_before_exposing_db(self):
         row = self.memory.ingest(self.actor,scope="bot/B",source_id="seed",content="synthetic note",subject="note",kind="semantic")
         self.checkpoints.capture(self.actor,"old")

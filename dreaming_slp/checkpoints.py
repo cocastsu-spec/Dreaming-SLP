@@ -188,7 +188,17 @@ class Checkpoints:
             fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             os.close(fd)
             with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
-                source.backup(candidate)
+                page_size = source.execute("PRAGMA page_size").fetchone()[0]
+                max_pages = _MAX // page_size
+                if source.execute("PRAGMA page_count").fetchone()[0] > max_pages:
+                    raise Rejected("CHECKPOINT_TOO_LARGE")
+
+                def check_progress(_status, _remaining, total):
+                    # Other writers may grow the logical database after preflight.
+                    if total > max_pages:
+                        raise Rejected("CHECKPOINT_TOO_LARGE")
+
+                source.backup(candidate,pages=min(64,max_pages),progress=check_progress)
                 if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise Rejected("CHECKPOINT_INVALID")
                 schema = candidate.execute("PRAGMA user_version").fetchone()[0]
