@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
     $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100 -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -22,7 +22,7 @@ $knownLabel = @{
     READY_FOR_LEAD = 'xJDDoyDEkeG6oXQga2nhu4NtIHRo4butLCBjaOG7nSBMZWFkIGvhur90IHRow7pjIFJ1bg=='
     COMPLETED = 'UnVuIMSRw6MgaG/DoG4gdGjDoG5o'
 }
-if ($Status -cne 'LEAD_FOCUS_DEFAULT_DENIED') {
+if ($Status -cin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED')) {
     $expected = (Decode $knownLabel[$Status]) + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') + $Sequence
     $gate = Decode $knownGate[$Status]
 }
@@ -96,6 +96,45 @@ for ($attempt=0; $attempt -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $but
     Start-Sleep -Milliseconds 250
 }
 Assert-Selection
+if ($Status -cin @('MOTION_TOGGLE','MOTION_REFRESH')) {
+    $motionLabel = Decode 'R2nhuqNtIGNodXnhu4NuIMSR4buZbmc='
+    function Read-Motion {
+        Assert-Selection
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty,$motionLabel)
+        $items = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+        if ($items.Count -gt 8) { exit 13 }
+        $toggles = @()
+        foreach ($item in $items) {
+            $toggle = $null
+            if ($item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) {
+                $toggles += @{node=$item; pattern=$toggle; state=$toggle.Current.ToggleState}
+            }
+        }
+        if ($toggles.Count -gt 1) { exit 13 }
+        if ($toggles.Count -eq 1) { return $toggles[0] }
+        return $null
+    }
+    if ($Status -ceq 'MOTION_TOGGLE') {
+        $before = Read-Motion
+        if ($null -eq $before -or !$before.node.Current.IsEnabled -or
+            $before.state -ne [Windows.Automation.ToggleState]::On) { exit 13 }
+        $before.pattern.Toggle()
+    } else {
+        Press-Exact (Decode 'VOG6o2kgbOG6oWk=')
+    }
+    $budget = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $result = Read-Motion
+        if ($null -ne $result -and $result.node.Current.IsEnabled -and
+            $result.state -eq [Windows.Automation.ToggleState]::Off) {
+            [Console]::WriteLine('MOTION_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($budget.Elapsed.TotalSeconds -lt 10)
+    exit 13
+}
 if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {
     $jump = Decode 'TeG7nyBj4butYSBz4buVIExlYWQ='
     $old = Decode 'S2nhu4NtIHRyYSBj4butYSBz4buVIExlYWQ='

@@ -8,7 +8,7 @@ from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store, canonical
 from .check_panel_task_proof import UUID
 from .probe_orca_dev_worker import KEY, _ok, _rpc
-from .probe_orca_folder_task import selection_readback
+from .probe_orca_folder_task import plugin_data, selection_readback
 from .probe_orca_owned_window import restore_fixture_window
 
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
@@ -16,6 +16,8 @@ TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
 DIGEST = "3"*64
 JUMP = "LEAD_FOCUS_DEFAULT_DENIED"
+MOTION = ("MOTION_TOGGLE","MOTION_REFRESH")
+MOTION_KEY = "portable.reduced-motion.v1"
 STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED")
 
 
@@ -102,6 +104,20 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
                 return "SELECTION_UNCONFIRMED"
             result = ui(*args)
             return result if selected() else "SELECTION_CHANGED"
+        data = plugin_data(profile,"storage.json")
+        if data is None or MOTION_KEY in data:
+            return "INSTALLED_MOTION_INITIAL_UNCONFIRMED"
+        for stage in MOTION:
+            result = observe(run,neighbor,stage,1)
+            if result:
+                return stage+"_"+result
+            stored = plugin_data(profile,"storage.json")
+            if stored is None or stored.get(MOTION_KEY) is not False or stored!={**data,MOTION_KEY:False}:
+                return stage+"_STORAGE_UNCONFIRMED"
+            for key, name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
+                owner = Principal("human",frozenset({"read@run/"+key}))
+                if store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
+                    return stage+"_MUTATED_RUN"
         answer = exercise(store,run,neighbor,observe)
         return answer if answer==PASS else "INSTALLED_GOAL_"+answer
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
@@ -109,7 +125,7 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
 
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP) or type(sequence) is not int or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION) or type(sequence) is not int or
             not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
                                                        for key in (run,neighbor))):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -117,6 +133,12 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
     if not root.is_absolute() or not powershell.is_file() or not identity():
         return "UIA_UNAVAILABLE"
+    if status==MOTION[1]:
+        restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
+        plugin = restarted.get("plugin") or {}
+        if ((restarted.get("pluginKey"),plugin.get("pluginKey"),plugin.get("isDev"),plugin.get("hasWorker"))
+                !=(KEY,KEY,False,True) or not identity()):
+            return "MOTION_WORKER_RESTART_UNCONFIRMED"
     opened = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
     if (opened.get("pluginKey"),opened.get("kind"),opened.get("panelId"))!=(KEY,"panel","slp-control"):
         return "PANEL_OPEN_UNCONFIRMED"
@@ -131,9 +153,10 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
         return "UIA_TIMEOUT"
     if not identity():
         return "WINDOW_IDENTITY_UNCONFIRMED"
-    expected = b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else b"GOAL_UIA_MATCHED"
+    expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
+                b"MOTION_UIA_MATCHED" if status in MOTION else b"GOAL_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==expected:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
-            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
