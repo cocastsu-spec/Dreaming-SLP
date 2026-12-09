@@ -195,6 +195,20 @@ class LinuxOrcaProbeTests(unittest.TestCase):
         self.assertEqual(row["providerCancellation"], "NOT_RUN")
         self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
 
+    def test_runbox_stays_distinct_from_desktop_reopen_or_native_provider(self):
+        args = ["fixture", "fixture.deb", "--electron", "--folder-runbox"]
+        admitted = {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}
+        with patch("sys.argv", args), patch.dict(probe.os.environ, admitted, clear=True), \
+             patch.object(probe, "probe", return_value=probe.FOLDER_RUNBOX_PASS) as inspect, \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(probe.main(), 0)
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt["runboxSetup"], "EXACT_REPOSITORY_BOUND_AFTER_WORKER_RESTART")
+        for key in ("desktopReopen", "provider", "windowsAcceptance"):
+            self.assertEqual(receipt[key], "NOT_RUN")
+        self.assertTrue(inspect.call_args.kwargs["desktop"])
+        self.assertIsNone(inspect.call_args.kwargs["reopen"])
+
     def test_folder_probe_does_not_enable_dev_worker_or_accept_headless(self):
         for extra in (["--worker"], ["--desktop-panel"], ["--file-changes"], ["--peer-stop"], ["--reopen-run"], []):
             args = ["fixture", "fixture.deb", "--folder-plugin", *extra, *(["--electron"] if extra else [])]

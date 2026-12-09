@@ -4,6 +4,7 @@ set -euo pipefail
 case "${3:-task}" in
   task) mode=--folder-two-run-task ;;
   stop) mode=--folder-two-run-stop ;;
+  runbox) mode=--folder-runbox ;;
   *) exit 2 ;;
 esac
 HOME="$2" /usr/bin/openbox > "$2/private-wm.log" 2>&1 &
