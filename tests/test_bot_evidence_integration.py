@@ -1,11 +1,14 @@
 """E05 portable integration slice: schedule, Bot, memory, skills, MCP and evidence."""
 from hashlib import sha256
+import hmac
+import json
+from secrets import token_bytes
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from dreaming_slp.automation import Daily
+from dreaming_slp.automation import Daily, OwnedTarget
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.mcp import LocalMcp, Tool
 from dreaming_slp.runtime import LocalRuntime
@@ -43,12 +46,17 @@ class BotEvidenceIntegration(unittest.TestCase):
     def test_one_wake_scopes_sources_and_tools_then_routes_evidence_to_review(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "db.sqlite"
-            runtime = LocalRuntime(path)
+            secret = token_bytes(32)  # Disposable input, never stored or printed.
+            def resolver(ref):
+                return secret if ref == "fixture:local" else None
+            runtime = LocalRuntime(path,resolve_webhook_secret=resolver)
             actor = Principal("operator", frozenset({
                 "bot.manage@bot/B", "bot.wake@bot/B", "wake@bot/B", "manage@trigger/timer",
                 "collect@trigger/timer","claim@trigger/timer","dispatch@trigger/timer",
+                "manage@trigger/fixture-hook","ingress@trigger/fixture-hook",
+                "claim@trigger/fixture-hook","dispatch@trigger/fixture-hook",
             }))
-            runtime.bots.create(actor,"B","Check a local fixture",budget=1,tools=["B.read"])
+            runtime.bots.create(actor,"B","Check a local fixture",budget=2,tools=["B.read"])
             aim = runtime.automation.save_schedule(actor,"timer","B",Daily("UTC",8,0),now=1700000000)[0].instant
             run = runtime.tick(actor,"timer",now=aim)["receipts"][0]["runId"]
             self.assertEqual(runtime.tick(actor,"timer",now=aim)["receipts"],[])
@@ -119,12 +127,21 @@ class BotEvidenceIntegration(unittest.TestCase):
                 done=runtime.mcp.dispatch_local(peer,worker,scope,pending["callId"],{},server_b)
                 self.assertEqual(done["status"],"completed")
                 self.assertEqual(runtime.mcp.dispatch_local(peer,worker,scope,pending["callId"],{},server_b),done)
+                result=LocalRuntime(path).mcp.result(peer,scope,pending["callId"])["output"]
+                self.assertEqual(result,{"content":[{"type":"text","text":"fixture B"}]})
+                output=result["content"][0]["text"]
+                queued=runtime.mcp.enqueue(peer,scope,b,"queued-before-revoke",{})
+                self.assertEqual(runtime.mcp.revoke(lead,scope,peer.subject,b.server,b.name),2)
+                reopened_tools=LocalRuntime(path).mcp
+                self.assertEqual(reopened_tools.discover(peer,scope,"read"),[])
+                with self.assertRaisesRegex(Rejected,"^GRANT_DENIED$"):
+                    reopened_tools.enqueue(peer,scope,b,"after-revoke",{})
+                with self.assertRaisesRegex(Rejected,"^GRANT_DENIED$"):
+                    reopened_tools.result(peer,scope,pending["callId"])
+                self.assertEqual(reopened_tools.dispatch_local(
+                    peer,worker,scope,queued["callId"],{},server_b)["status"],"denied")
             self.assertFalse(traces["A"].exists())
             self.assertEqual(traces["B"].read_text(encoding="utf-8").splitlines(),["B"])
-            reopened_runtime=LocalRuntime(path)
-            result=reopened_runtime.mcp.result(peer,scope,pending["callId"])["output"]
-            self.assertEqual(result,{"content":[{"type":"text","text":"fixture B"}]})
-            output=result["content"][0]["text"]
 
             kernel=Kernel(runtime.store)
             seq=1
@@ -217,3 +234,31 @@ class BotEvidenceIntegration(unittest.TestCase):
             reopened=Bots(Store(path))
             self.assertEqual(reopened.history(open_view,"B")["runs"][0]["evidence"],[pending["callId"]])
             self.assertNotIn("evidence",reopened.history(viewer,"B")["runs"][0])
+
+            # An independently authenticated local delivery may wake the same
+            # Bot once, but its replay cannot inherit the schedule Run.
+            trigger = "fixture-hook"
+            at = aim + 10
+            runtime.automation.save_webhook(actor,trigger,"B","marker.ready","fixture:local",now=at)
+            target = OwnedTarget(actor.subject,"B","webhook",1)
+            body = json.dumps({"id":"synthetic-fixture","type":"marker.ready","version":1}).encode()
+            signature = "v1="+hmac.new(secret,f"dreaming-slp-webhook-v1\n{trigger}\n{at}\n".encode()+body,sha256).hexdigest()
+            pending_hook = runtime.automation.receive_webhook(
+                actor,trigger,body,signed_at=at,signature=signature,now=at,expected_target=target)
+            after_reopen=LocalRuntime(path,resolve_webhook_secret=resolver)
+            delivered,=after_reopen.drain_webhook(actor,trigger,"B",now=at,expected_target=target)
+            replay=after_reopen.automation.receive_webhook(
+                actor,trigger,body,signed_at=at,signature=signature,now=at+1,expected_target=target)
+            self.assertEqual(replay,delivered)
+            self.assertEqual(delivered["wakeId"],pending_hook["wakeId"])
+            self.assertEqual(after_reopen.drain_webhook(actor,trigger,"B",now=at+1,expected_target=target),[])
+            hook_run = delivered["runId"]
+            self.assertNotEqual(hook_run,run)
+            expected={run:("schedule","COMPLETED"),hook_run:("webhook","OPEN")}
+            reads=after_reopen.bots.history(viewer,"B",panel_summary=True)
+            self.assertEqual((reads["runCount"],reads["consumed"]),(2,2))
+            self.assertEqual({row["run"]:(row["wakeOrigin"],row["phase"]) for row in reads["runs"]},expected)
+            self.assertEqual(after_reopen.skills.load_resource(skill_peer,"project",run,"guide","SKILL.md"),files["SKILL.md"])
+            read_other=Principal("Other",frozenset({"memory.read@bot/Other","memory.source.read@source/Other"}))
+            self.assertEqual(after_reopen.memory.search(read_other,query="public hint",scopes=["bot/B","bot/Other"])["count"],0)
+            self.assertEqual(traces["B"].read_text(encoding="utf-8").splitlines(),["B"])
