@@ -144,6 +144,10 @@ def _snapshot(stage):
                     retain(relative, _read_file(item, metadata))
                 else:
                     _fail("UNEXPECTED_STAGE_ENTRY")
+    return bytes_by_path, _validate_inventory(bytes_by_path)
+
+
+def _validate_inventory(bytes_by_path):
     if set(bytes_by_path) != _EXPECT | {_CHECKSUMS}:
         _fail("MISSING_STAGE_ENTRY")
     declared = _json(bytes_by_path[_CHECKSUMS], "INVALID_CHECKSUM_MANIFEST")
@@ -153,7 +157,7 @@ def _snapshot(stage):
     if {k: v.lower() for k, v in declared.items()} != actual:
         _fail("FILE_HASH_MISMATCH")
     canonical = json.dumps(actual, sort_keys=True, separators=(",", ":")).encode("ascii")
-    return bytes_by_path, sha256(canonical).hexdigest()
+    return sha256(canonical).hexdigest()
 
 
 def _manifest(raw):

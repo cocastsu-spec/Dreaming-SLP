@@ -28,6 +28,12 @@ To hand a reviewer a reproducible preview, archive the verified staged folder:
 
 The ZIP contains only the allowlisted plugin package and its checksum manifest, not the private data folder. The command reports both SHA-256 values, never replaces an existing ZIP, and requires a local filesystem that supports hard links (for example, NTFS). This is a preview, not an installer, release, or acceptance receipt.
 
+Before extracting a preview sent by someone else, independently obtain its expected ZIP SHA-256, then verify the archive without executing or extracting anything:
+
+    python -m scripts.verify_orca_preview --zip "<absolute preview.zip>" --expected-sha256 "<trusted ZIP SHA-256>"
+
+This also checks the package's allowed files, per-file checksums, and default plugin permissions. It does not sign the ZIP or verify an installation.
+
 Optional: set **Local Runbox repository** to a trusted local Git checkout outside the Orca profile and restart the worker. Each configured repository gets a separate allocation directory inside the current profile. The configuration alone does not run Git, allocate worktrees, or run an agent. The Runbox check can inspect the selected repository; File Changes still requires a matching Run/Task allocation. This is worktree separation, not OS process isolation.
 
 For an optional account-policy preview, put a local `quota-policy.json` in this profile’s `dreaming-slp-runtime-v1` directory and restart the worker. It is an array of records with `alias`, `accountId`, `models`, `priority`, `authenticated` and `excluded`. Treat it as private configuration. Do not put tokens or passwords in it. The preview explains existing cached observations; it does not sign in, refresh quota, reserve accounts or switch sessions.
