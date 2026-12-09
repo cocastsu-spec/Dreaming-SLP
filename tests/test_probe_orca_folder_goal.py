@@ -10,7 +10,7 @@ OTHER = "22222222-2222-2222-2222-222222222222"
 
 class InstalledGoalFixtureTests(unittest.TestCase):
     def test_fixture_requires_all_four_exact_states_and_leaves_neighbor_untouched(self):
-        for failed in (None,"VERIFICATION_FAILED"):
+        for failed in (None,"VERIFICATION_FAILED",proof.JUMP):
             with self.subTest(failed=failed), TemporaryDirectory() as tmp:
                 store = proof.Store(Path(tmp)/"fixture.sqlite")
                 for run in (RUN,OTHER):
@@ -28,7 +28,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     return "UIA_TEST_MISSING" if status==failed else None
                 outcome = proof.exercise(store,RUN,OTHER,ui)
                 self.assertEqual(store.snapshot(read,"run/"+OTHER),before)
-                self.assertEqual(calls,[(stage,index+7) for index,stage in enumerate(
-                    proof.STATUSES if failed is None else proof.STATUSES[:2])])
-                self.assertEqual(outcome,proof.PASS if failed is None else "VERIFICATION_FAILED_UIA_TEST_MISSING")
+                goal_states = () if failed==proof.JUMP else proof.STATUSES if failed is None else proof.STATUSES[:2]
+                self.assertEqual(calls,[(proof.JUMP,1)]+[(stage,index+7) for index,stage in enumerate(goal_states)])
+                self.assertEqual(outcome,proof.PASS if failed is None else failed+"_UIA_TEST_MISSING")
                 self.assertEqual(store.snapshot(read,"run/"+RUN)["state"]["completed"],failed is None)

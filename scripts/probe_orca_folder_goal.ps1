@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
     $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100 -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -22,8 +22,10 @@ $knownLabel = @{
     READY_FOR_LEAD = 'xJDDoyDEkeG6oXQga2nhu4NtIHRo4butLCBjaOG7nSBMZWFkIGvhur90IHRow7pjIFJ1bg=='
     COMPLETED = 'UnVuIMSRw6MgaG/DoG4gdGjDoG5o'
 }
-$expected = (Decode $knownLabel[$Status]) + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') + $Sequence
-$gate = Decode $knownGate[$Status]
+if ($Status -cne 'LEAD_FOCUS_DEFAULT_DENIED') {
+    $expected = (Decode $knownLabel[$Status]) + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') + $Sequence
+    $gate = Decode $knownGate[$Status]
+}
 $counter = Decode 'VGFzayDEkcOjIG5naGnhu4dtIHRodTogMS8xIMK3IFnDqnUgY+G6p3UgY2jhu50gTGVhZDogMA=='
 $button = [Windows.Automation.ControlType]::Button
 $labels = [Windows.Automation.PropertyCondition]::new(
@@ -94,6 +96,25 @@ for ($attempt=0; $attempt -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $but
     Start-Sleep -Milliseconds 250
 }
 Assert-Selection
+if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {
+    $jump = Decode 'TeG7nyBj4butYSBz4buVIExlYWQ='
+    $old = Decode 'S2nhu4NtIHRyYSBj4butYSBz4buVIExlYWQ='
+    $blocked = Decode 'Q2jGsGEgY+G6pXUgaMOsbmggbmd14buTbiB4w6FjIG1pbmggY+G7rWEgc+G7lSBMZWFkIGPhu6dhIGhvc3Qu'
+    if (@(Find-Exact $old $button).Count -ne 0 -or (Text-Count $blocked @(Read-GoalText)) -ne 0) { exit 12 }
+    # An accessibility Invoke on the exact one-click control, in the stock
+    # plugin. This is an unavailable-surface check, not native pane focus.
+    Press-Exact $jump
+    $readBudget = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-Selection
+        if ((Text-Count $blocked @(Read-GoalText)) -eq 1) {
+            [Console]::WriteLine('LEAD_DEFAULT_DENIAL_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($readBudget.Elapsed.TotalSeconds -lt 10)
+    exit 12
+}
 if ((Text-Count $expected @(Read-GoalText)) -ne 0) { exit 7 }
 Press-Exact ($Run + $selectedSuffix)
 Press-Exact $goalButton

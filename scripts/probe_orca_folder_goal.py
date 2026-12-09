@@ -15,6 +15,7 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
 DIGEST = "3"*64
+JUMP = "LEAD_FOCUS_DEFAULT_DENIED"
 STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED")
 
 
@@ -26,6 +27,11 @@ def exercise(store, run, neighbor, observe):
     if any(row["sequence"]!=1 or row["generation"]!=1 or row["state"]["tasks"] or
            row["state"]["stopped"] or row["state"]["completed"] for row in (initial,unrelated)):
         return "INITIAL_STATE_UNCONFIRMED"
+    jump = observe(run,neighbor,JUMP,initial["sequence"])
+    if jump is not None:
+        return JUMP+"_"+jump
+    if view(run)!=initial or view(neighbor)!=unrelated:
+        return JUMP+"_READ_MUTATED_SCOPE"
     lead = initial["state"]["lead"]
     kernel = Kernel(store)
 
@@ -103,7 +109,7 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
 
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
-    if (type(pid) is not int or pid<1 or status not in STATUSES or type(sequence) is not int or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP) or type(sequence) is not int or
             not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
                                                        for key in (run,neighbor))):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -125,8 +131,9 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
         return "UIA_TIMEOUT"
     if not identity():
         return "WINDOW_IDENTITY_UNCONFIRMED"
-    if reply.returncode==0 and reply.stdout.strip()==b"GOAL_UIA_MATCHED":
+    expected = b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else b"GOAL_UIA_MATCHED"
+    if reply.returncode==0 and reply.stdout.strip()==expected:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
-            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
