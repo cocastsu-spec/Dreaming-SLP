@@ -1,4 +1,5 @@
 """Check actual scoped File Changes rendered by a normally installed Orca panel."""
+from base64 import b64decode
 from pathlib import Path
 import re
 import sqlite3
@@ -61,15 +62,19 @@ def pixel_matches(text, target, *, committed=False):
     return pixel_result(text, target, committed=committed) is None
 
 
-def _pixels(image, env, *, calibrate=False):
+def _pixels(image, env):
     system = Path(env.get("SystemRoot", ""))
     exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = Path(__file__).resolve().with_name("probe_orca_file_pixels.ps1")
     if not system.is_absolute() or not exe.is_file():
         return "PIXEL_READER_NOT_AVAILABLE", None
-    mode = ["-Calibrate"] if calibrate else []
-    result = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image), *mode],
-                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=27, check=False)
+    try:
+        result = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image)],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=27, check=False)
+    except subprocess.TimeoutExpired:
+        return "OCR_PROCESS_TIMED_OUT", None
+    except OSError:
+        return "OCR_PROCESS_START_FAILED", None
     if result.returncode != 0:
         return {3:"OCR_LANGUAGE_UNAVAILABLE",4:"OCR_IMAGE_TOO_LARGE"}.get(result.returncode, "OCR_FAILED"), None
     if len(result.stdout) > 16000 or not result.stdout.isascii():
@@ -153,7 +158,13 @@ def take(temp, prepare, capture, name, actions):
     if prepare() is not True:
         return "WINDOW_UNCONFIRMED", None
     path = temp / ("private-file-view-" + name + ".png")
-    issue = shot_issue(capture(path, actions), path, len(actions))
+    try:
+        reply = capture(path, actions)
+    except subprocess.TimeoutExpired:
+        return "CAPTURE_TIMED_OUT", None
+    except OSError:
+        return "CAPTURE_START_FAILED", None
+    issue = shot_issue(reply, path, len(actions))
     return issue, path
 
 
@@ -170,7 +181,17 @@ def selected(profile, runs, seeded, target):
 
 
 def calibrate_file_ocr(temp, env):
-    issue, text = _pixels(temp / "private-file-view-ocr-calibration.png", env, calibrate=True)
+    path = temp / "private-file-view-ocr-calibration.png"
+    try:
+        source = Path(__file__).with_name("orca-ocr-fixture.b64")
+        content = b64decode(b"".join(source.read_bytes().split()), validate=True)
+        if not content.startswith(b"\x89PNG\r\n\x1a\n") or not 100 <= len(content) <= 32768:
+            return "OCR_CALIBRATION_FIXTURE_UNVERIFIED"
+        with path.open("xb") as handle:
+            handle.write(content)
+    except (OSError, ValueError):
+        return "OCR_CALIBRATION_FIXTURE_UNVERIFIED"
+    issue, text = _pixels(path, env)
     if issue:
         return "OCR_CALIBRATION_" + issue
     if pixel_matches(text, 1) and not pixel_matches(text, 0):
@@ -212,9 +233,11 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         warmup = temp / ("private-file-view-reopen-" + stage + ".png")
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
-        phase = "PIXELS"
+        phase = "CALIBRATION"
         if stage == "b" and (issue := calibrate(temp, env)):
             return "FILE_VIEW_" + issue
+
+        phase = "LIVE_CAPTURE"
 
         def read_view(name, committed):
             issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
