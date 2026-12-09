@@ -69,13 +69,20 @@ class Handler(BaseHTTPRequestHandler):
         self.server.request_hits += 1
         if self.path == route:
             self.server.page_hits += 1
-            self._send(200, _PAGE, "text/html; charset=utf-8")
+            page = _PAGE
+            if self.server.popup_target:
+                page += (b'<a id="fixture-popup" target="_blank" rel="opener" href="' +
+                         self.server.popup_target.encode("ascii") + b'">Open fixture popup</a>')
+            self._send(200, page, "text/html; charset=utf-8")
         elif self.path in self.server.fixture_redirects:
             self.send_response(302)
             self.send_header("Location", self.server.fixture_redirects[self.path])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == self.server.fixture_attachment:
+            self.server.attachment_hits += 1
+            self._send(200, b"synthetic attachment", "application/octet-stream", attachment=True)
         elif self.path == route.removesuffix("index.html") + "fixture.js":
             self._send(200, _SCRIPT, "text/javascript; charset=utf-8")
         else:
@@ -98,9 +105,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200,b"fixture only", "text/plain")
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, *, attachment=False):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if attachment:
+            self.send_header("Content-Disposition", 'attachment; filename="synthetic.txt"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -123,6 +132,9 @@ def create_server():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     server.fixture_route = f"/{secrets.token_hex(12)}/index.html"
     server.fixture_redirects = {}
+    server.fixture_attachment = server.fixture_route.removesuffix("index.html") + "attachment"
+    server.attachment_hits = 0
+    server.popup_target = None
     server.page_hits = 0
     server.request_hits = 0
     server.post_hits = 0
@@ -136,6 +148,7 @@ def prepare_policy_routes(server, other):
         raise ValueError("distinct loopback fixtures required")
     prefix = server.fixture_route.removesuffix("index.html")
     same, cross = prefix + "same", prefix + "cross"
+    server.popup_target = f"http://127.0.0.1:{other.server_port}{other.fixture_route}"
     server.fixture_redirects = {
         same: server.fixture_route,
         cross: f"http://127.0.0.1:{other.server_port}{other.fixture_route}",

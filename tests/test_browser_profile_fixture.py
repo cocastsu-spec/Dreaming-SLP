@@ -72,6 +72,21 @@ class BrowserProfileFixtureTests(unittest.TestCase):
                 self.assertEqual(body.tell(),expected_read)
                 self.assertEqual(self.server.post_hits,0)
 
+    def test_popup_and_attachment_serve_only_disposable_targets(self):
+        from scripts.browser_profile_fixture import prepare_policy_routes
+        with create_server() as other:
+            prepare_policy_routes(self.server,other)
+            status, _, page = self.request(self.server.fixture_route)
+            href = f"http://127.0.0.1:{other.server_port}{other.fixture_route}".encode("ascii")
+            self.assertEqual(status,200)
+            self.assertIn(b'id="fixture-popup" target="_blank"',page)
+            self.assertIn(b'href="' + href + b'"',page)
+            status, headers, body = self.request(self.server.fixture_attachment)
+            self.assertEqual((status,body,self.server.attachment_hits),(200,b"synthetic attachment",1))
+            self.assertEqual(headers["Content-Disposition"],'attachment; filename="synthetic.txt"')
+            self.assertEqual(self.request(self.server.fixture_attachment+"?change=1")[0],404)
+            self.assertEqual((self.server.attachment_hits,other.request_hits),(1,0))
+
     def test_optional_redirects_are_exact_and_loopback_only(self):
         from scripts.browser_profile_fixture import prepare_policy_routes
         with create_server() as other:

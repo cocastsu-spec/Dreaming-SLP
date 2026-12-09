@@ -37,6 +37,7 @@ _FLAGS = (
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
     "openBrowserProfilesWithIsolatedRunboxChildren",
+    "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -166,6 +167,39 @@ def _check_redirect(adapter, actor, profile, origin_url, routes, other, flags):
         lambda: adapter.act(actor,profile=profile,lease=lease,action="navigate",value=origin_url + cross),
         "ORIGIN_DENIED",
     ) and other.request_hits == baseline
+
+
+def _check_popup_and_attachment(adapter, actor, profile, lease, url, server, other, flags):
+    # Observe real Chromium page creation and closure instead of calling the
+    # URL policy directly. The foreign listener independently counts requests.
+    state = adapter._profiles[profile]
+    opener = state.tabs[lease.tab_id].page
+    base, other_hits = set(state.context.pages), other.request_hits
+    with state.context.expect_page(timeout=5_000) as event:
+        adapter.act(actor,profile=profile,lease=lease,action="click",element="fixture-popup")
+    popup = event.value
+    deadline = monotonic() + 3
+    while not popup.is_closed() and monotonic() < deadline:
+        opener.wait_for_timeout(30)
+    flags["unboundPopupClosedWithoutTargetRequest"] = (
+        popup not in base and popup.is_closed() and set(state.context.pages)==base and
+        other.request_hits==other_hits and _observe(adapter,actor,profile,lease,"A")
+    )
+
+    # The allowlisted GET can reach the fixture, but the attachment must not
+    # become a Chromium download, a local file or a published artifact.
+    observed_download = []
+    opener.on("download", lambda _: observed_download.append(True))
+    before = server.attachment_hits
+    denied = _denied(lambda: adapter.act(actor,profile=profile,lease=lease,action="navigate",
+                     value=origin(url)+server.fixture_attachment),"BROWSER_DOWNLOAD_DISABLED")
+    opener.wait_for_timeout(30)
+    with adapter.policy.store.read_snapshot() as db:
+        records = db.execute("SELECT COUNT(*) FROM browser_downloads WHERE profile=?",(profile,)).fetchone()[0]
+    flags["attachmentBlockedWithoutPublication"] = (
+        denied and server.attachment_hits==before+1 and not observed_download and records==0 and
+        not (state.lease.storage_root/"downloads").exists()
+    )
 
 
 def _check_form_policy(adapter, actor, profile, tab, server):
@@ -383,6 +417,9 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         if flags["scheduledBotFormReceiptBoundToRun"]:
             receipt_record = _record_browser_receipt(runtime,run,receipt_digest)
         _check_takeover(reopened,owners[0],profiles[0],leases[0],flags,run)
+        _check_popup_and_attachment(reopened,owners[0],profiles[0],
+                                    reopened.open_tab(owners[0],profile=profiles[0],run=run,url=url),
+                                    url,server,other,flags)
         _check_redirect(reopened,owners[0],profiles[0],origin(url),routes,other,flags)
     flags["browserReceiptRecalledByExactBot"] = bool(receipt_record) and _read_browser_receipt(
         path,receipt_record,run,receipt_digest)
