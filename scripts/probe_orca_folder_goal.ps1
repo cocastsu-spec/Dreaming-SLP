@@ -26,31 +26,42 @@ $expected = (Decode $knownLabel[$Status]) + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') 
 $gate = Decode $knownGate[$Status]
 $counter = Decode 'VGFzayDEkcOjIG5naGnhu4dtIHRodTogMS8xIMK3IFnDqnUgY+G6p3UgY2jhu50gTGVhZDogMA=='
 $button = [Windows.Automation.ControlType]::Button
-$label = [Windows.Automation.ControlType]::Text
-function Find-Exact($name, $type) {
+$labels = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+$textCache = [Windows.Automation.CacheRequest]::new()
+$textCache.TreeScope = [Windows.Automation.TreeScope]::Element
+$textCache.TreeFilter = [Windows.Automation.Automation]::RawViewCondition
+$textCache.Add([Windows.Automation.AutomationElement]::NameProperty)
+function Assert-Window {
     if ($null -eq $root -or $root.Current.ProcessId -ne $OwnerId -or
         $root.Current.NativeWindowHandle -ne $WindowHandle -or $root.Current.IsOffscreen) { exit 3 }
+}
+function Find-Exact($name, $type) {
+    Assert-Window
     $condition = [Windows.Automation.AndCondition]::new(
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name),
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
     $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
 }
-function Text-Count($expected) {
-    $exact = @(Find-Exact $expected $label).Count
+function Read-GoalText {
+    Assert-Window
+    # One fresh UIA snapshot per poll, no cross-process read per label.
+    $active = $textCache.Activate()
+    try { $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$labels) }
+    finally { $active.Dispose() }
+    if ($nodes.Count -gt 512) { exit 8 }
+    foreach ($node in $nodes) { $node.Cached.Name }
+}
+function Text-Count($expected, $texts) {
+    $exact = @($texts | Where-Object { $_ -ceq $expected }).Count
     if ($exact -ne 0) { return $exact }
     # Electron can expose interpolated text as consecutive text leaves.
     # Require the complete expected text, never a partial match or status alone.
-    if ($root.Current.ProcessId -ne $OwnerId -or $root.Current.NativeWindowHandle -ne $WindowHandle -or
-        $root.Current.IsOffscreen) { exit 3 }
-    $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty, $label)
-    $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
-    if ($nodes.Count -gt 512) { exit 8 }
     $wanted = [regex]::Replace($expected,'\s+','')
     $pending = ''
     $matched = 0
-    foreach ($node in $nodes) {
-        $name = [regex]::Replace($node.Current.Name,'\s+','')
+    foreach ($labelText in $texts) {
+        $name = [regex]::Replace($labelText,'\s+','')
         if ($name.Length -eq 0) { continue }
         if ($name.Length -gt $wanted.Length) { $pending = ''; continue }
         $next = $pending + $name
@@ -83,15 +94,25 @@ for ($attempt=0; $attempt -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $but
     Start-Sleep -Milliseconds 250
 }
 Assert-Selection
-if ((Text-Count $expected) -ne 0) { exit 7 }
+if ((Text-Count $expected @(Read-GoalText)) -ne 0) { exit 7 }
 Press-Exact ($Run + $selectedSuffix)
 Press-Exact $goalButton
-for ($attempt=0; $attempt -lt 20; $attempt++) {
+$readBudget = [Diagnostics.Stopwatch]::StartNew()
+$goalCount = $gateCount = $counterCount = 0
+do {
     Assert-Selection
-    if ((Text-Count $expected) -eq 1 -and (Text-Count $gate) -eq 1 -and (Text-Count $counter) -eq 1) {
+    $texts = @(Read-GoalText)
+    $goalCount = Text-Count $expected $texts
+    $gateCount = Text-Count $gate $texts
+    $counterCount = Text-Count $counter $texts
+    if ($goalCount -eq 1 -and $gateCount -eq 1 -and $counterCount -eq 1) {
+        Assert-Selection
         [Console]::WriteLine('GOAL_UIA_MATCHED')
         exit 0
     }
     Start-Sleep -Milliseconds 250
-}
+} while ($readBudget.Elapsed.TotalSeconds -lt 10)
+if ($goalCount -ne 1) { exit 9 }
+if ($gateCount -ne 1) { exit 10 }
+if ($counterCount -ne 1) { exit 11 }
 exit 6

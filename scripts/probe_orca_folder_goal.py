@@ -128,4 +128,5 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     if reply.returncode==0 and reply.stdout.strip()==b"GOAL_UIA_MATCHED":
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
-            6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
+            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
