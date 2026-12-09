@@ -126,6 +126,17 @@ Run the same credential-free probe with a fully qualified executable path:
 
 On Windows pass the absolute Codex executable path, quoted if it contains spaces.
 
+A separate, synthetic Codex 0.172.0 protocol fixture checked readback of the
+same persistent thread, session, worktree and an exact previously completed
+turn. It uses
+[metadata-only thread/read](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadParams.ts)
+and a bounded
+[thread/turns/list](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadTurnsListParams.ts)
+with items disabled. Same-label replacement thread/session, missing or
+interrupted prior turn, and unexpected items fail the check. No account,
+native session or user history was queried, no turn was started, and no
+product acceptance row changed.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held

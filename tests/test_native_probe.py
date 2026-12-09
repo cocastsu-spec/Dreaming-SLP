@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from dreaming_slp.native_probe import MAX_MESSAGE, Probe, ProbeError, Rpc, _probe_rpc, codex_probe
+from scripts.verify_codex_persistent_fixture import fixture_persistent_readback
 
 
 class Wire:
@@ -23,6 +24,38 @@ EMPTY = {"id":2, "result":{"account":None, "requiresOpenaiAuth":True}}
 
 
 class NativeProbeTests(unittest.TestCase):
+    def test_persistent_fixture_matches_exact_session_and_prior_turn_without_items(self):
+        scope = {"thread_id":"known-thread", "session_id":"known-session", "prior_turn_id":"prior-turn"}
+        metadata = {"id":1, "result":{"thread":{
+            "id":"known-thread", "sessionId":"known-session", "cwd":str(PROFILE),
+            "ephemeral":False, "turns":[], "name":"shared label",
+        }}}
+        prior = {"id":"prior-turn", "status":"completed", "itemsView":"notLoaded", "items":[], "error":None}
+        new = {**prior, "id":"later-turn"}
+        def observe(turns, expected, thread=None, **override):
+            wire = Wire(metadata if thread is None else {"id":1, "result":{"thread":thread}},
+                        {"id":2, "result":{"data":turns, "nextCursor":None}})
+            result = fixture_persistent_readback(Rpc(wire, 1), PROFILE, **{**scope, **override})
+            self.assertEqual(result, expected)
+            self.assertNotIn("known-", result)
+            return [json.loads(line) for line in wire.stdin.getvalue().splitlines()]
+        for turns in ([prior], [new, prior]):
+            requests = observe(turns, "fixture_history_matched")
+            self.assertEqual(requests, [
+                {"id":1, "method":"thread/read", "params":{"threadId":"known-thread", "includeTurns":False}},
+                {"id":2, "method":"thread/turns/list", "params":{
+                    "threadId":"known-thread", "limit":8, "sortDirection":"desc", "itemsView":"notLoaded"}},
+            ])
+        for updates in ({"id":"neighbor-thread"}, {"sessionId":"other-session"},
+                        {"ephemeral":True}, {"cwd":str(PROFILE.parent)}, {"turns":[prior]}):
+            self.assertEqual(len(observe([prior], "fixture_thread_unconfirmed",
+                                         thread={**metadata["result"]["thread"], **updates})), 1)
+        for turns in ([new], [prior, prior], [{**prior, "status":"interrupted"}],
+                      [{**prior, "itemsView":"full", "items":[{"text":"private fixture"}]}],
+                      [{**prior, "error":{"message":"private fixture"}}], []):
+            self.assertEqual(len(observe(turns, "fixture_prior_turn_unconfirmed")), 2)
+        self.assertEqual(observe([prior], "fixture_scope_unconfirmed", thread_id=""), [])
+
     def test_interleaved_event_cannot_satisfy_request(self):
         wire = Wire({"id": 1, "method": "permission/request"}, {"method": "thread/started"},
                     {"id": 1, "result": {"ok": True}})
