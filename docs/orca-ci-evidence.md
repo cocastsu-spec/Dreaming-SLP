@@ -101,3 +101,15 @@ The matching [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/a
 |---|---:|---|
 | Installed ARM64: reopened profile and isolated two-Run Task handoff | `16230026184` | `521361af2f44df5ba31fe9b9f5c3b10df47c0f802cc92669e190c2506aa48517` |
 | Matching portable staging comparison | `16230765439` | `4d1be028bf81db14a66b99871dd4c70143065af2616af8dfa3785aa4fb5c3cd2` |
+
+## Whole-Run Stop on the normally installed ARM64 plugin
+
+At [`49fc026`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/49fc0265341c87c2c382224269a58650e721335e), the [two-Run Stop job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48190018609/job/147915077740) reopened the saved profile in a fresh Orca Desktop process and drove the normal panel's Stop controls. Cancel left both Runs unchanged. Confirm advanced only Run B's generation and sequence and wrote `STOPPED / NO_NATIVE_LAUNCH`; Run A and the Run index remained unchanged. No running native agent was canceled.
+
+The separate two-Run Task job passed. The single-Run Task job reported a status timeout during Desktop startup before entering the affected phase's panel. Its receipt did not verify a Task handoff at this commit. The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48190018533) passed 701 Python and 119 Node checks, zero skips, with identical default and Unicode Windows staging results.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: isolated two-Run Cancel and Confirm Stop | `16230512573` | `3fe4feb13a5581317222c0e8e79acd40f17d07a533327675b25213e752c3465e` |
+| Installed ARM64: single-Run Task startup timeout | `16231931777` | `9f16f17eccb745f15d7894075bf9dcc81f8c543468b9b33b409a8a52cb7ed47c` |
+| Matching portable staging comparison | `16230433347` | `473249aac69fb5b9a25e36a9e94665b20d6d145233144daddcb4ecc0165a15b3` |

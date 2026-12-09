@@ -67,11 +67,20 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                 if old_pid is not None and old_pid == server.pid:
                     return "WINDOWS_REOPEN_PID_REUSED"
                 cutoff = time.monotonic()+45
+                status_timed_out = False
+                timeout_reason = ("WINDOWS_PRIMARY_STATUS_TIMEOUT" if old_pid is None
+                                  else "WINDOWS_REOPEN_STATUS_TIMEOUT")
                 while time.monotonic() < cutoff and server.poll() is None:
                     try:
                         state,identity = local_status(cli,env)
                     except subprocess.TimeoutExpired:
-                        return "WINDOWS_PRIMARY_STATUS_TIMEOUT"
+                        # A transient status read during boot is not a failed worker
+                        # operation. Allow one more read against this owned process.
+                        if status_timed_out:
+                            return timeout_reason
+                        status_timed_out = True
+                        time.sleep(1)
+                        continue
                     if state == "RUNTIME_REACHABLE":
                         if desktop is not None and (identity is None or identity[1] != server.pid):
                             return "WINDOWS_DESKTOP_PID_UNCONFIRMED"
@@ -92,6 +101,8 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                                 return "WINDOWS_POST_WORKER_STATUS_TIMEOUT"
                         return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"
                     time.sleep(1)
+                if status_timed_out and server.poll() is None:
+                    return timeout_reason
                 return "WINDOWS_RUNTIME_START_NOT_OBSERVED"
             finally:
                 if server.poll() is None:

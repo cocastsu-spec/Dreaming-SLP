@@ -197,3 +197,58 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
             self.assertFalse(probe._cleanup(temp))
         temp.cleanup.assert_called_once_with()
         wait.assert_not_called()
+
+    def test_startup_status_retry_never_restarts_or_repeats_the_worker(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        yes = ("RUNTIME_REACHABLE", ("owned", 321))
+        timeout = subprocess.TimeoutExpired("status", 5)
+        for startup, verdict, calls in (
+            ([timeout, yes, no, yes, yes], "PANEL", 1),
+            ([timeout, timeout], "WINDOWS_PRIMARY_STATUS_TIMEOUT", 0),
+            ([yes, no, yes, timeout], "WINDOWS_POST_WORKER_STATUS_TIMEOUT", 1),
+        ):
+            with self.subTest(verdict=verdict), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                system = root / "Windows"
+                helper = system / "System32" / "taskkill.exe"
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                worker = Mock(return_value="PANEL")
+                owned = Mock(pid=321, poll=Mock(return_value=None))
+                with patch.object(probe, "local_status", side_effect=[no, *startup]) as status, \
+                        patch.object(probe.subprocess, "Popen", return_value=owned) as start, \
+                        patch.object(probe.subprocess, "run") as stop, patch.object(probe.time, "sleep") as wait:
+                    result = probe.inspect_runtime("cli", root, {"SystemRoot": str(system)},
+                        group_flag=512, worker=worker, desktop="Orca", bind_desktop_pid=True)
+                self.assertEqual(result, verdict)
+                self.assertEqual(status.call_count, len(startup) + 1)
+                self.assertEqual(worker.call_count, calls)
+                self.assertEqual(wait.call_count, int(startup[0] is timeout))
+                if calls:
+                    self.assertEqual(worker.call_args.kwargs["desktop_pid"], 321)
+                start.assert_called_once()
+                self.assertEqual(stop.call_args.args[0], [helper, "/PID", "321", "/T", "/F"])
+
+    def test_reopen_startup_timeout_is_distinct_and_does_not_replay_setup(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        first = ("RUNTIME_REACHABLE", ("first", 321))
+        timeout = subprocess.TimeoutExpired("status", 5)
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            system = root / "Windows"
+            helper = system / "System32" / "taskkill.exe"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            owned = [Mock(pid=pid, poll=Mock(return_value=None)) for pid in (321, 654)]
+            seed, observe = Mock(return_value="SEEDED"), Mock()
+            with patch.object(probe, "local_status", side_effect=[no, first, no, first, first, no, timeout, timeout]), \
+                    patch.object(probe.subprocess, "Popen", side_effect=owned) as start, \
+                    patch.object(probe.subprocess, "run") as stop, patch.object(probe.time, "sleep"):
+                result = probe.inspect_runtime("cli", root, {"SystemRoot": str(system)},
+                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                    reopen_worker=observe, reopen_after="SEEDED")
+            self.assertEqual(result, "WINDOWS_REOPEN_STATUS_TIMEOUT")
+            seed.assert_called_once()
+            observe.assert_not_called()
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual([call.args[0][2] for call in stop.call_args_list], ["321", "654"])
