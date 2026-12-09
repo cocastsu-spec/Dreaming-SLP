@@ -202,7 +202,7 @@ def calibrate_file_ocr(temp, env):
 
 
 def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels,
-                               calibrate=calibrate_file_ocr):
+                               calibrate=calibrate_file_ocr, accessible=None):
     phase = "REOPEN"
     try:
         profile = temp / "primary" / "profile"
@@ -236,13 +236,16 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
         phase = "CALIBRATION"
-        calibration_issue = calibrate(temp, env) if stage == "b" else None
+        calibration_issue = calibrate(temp, env) if stage == "b" and accessible is None else None
 
         phase = "LIVE_CAPTURE"
 
         def read_view(name, committed):
-            issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
             label = name.upper().replace("-", "_")
+            if accessible is not None:
+                issue = accessible(target, committed)
+                return "FILE_VIEW_" + label + "_" + issue if issue else None
+            issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
             if issue:
                 return "FILE_VIEW_" + label + "_" + issue
             issue, text = pixels(image, env)

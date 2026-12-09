@@ -1,0 +1,67 @@
+param([long]$WindowHandle, [int]$OwnerId, [string]$Objective, [string]$Own,
+      [string]$Neighbor, [int]$Committed, [string]$Button)
+$ErrorActionPreference = 'Stop'
+if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Committed -notin (0, 2) -or
+    $Objective -cnotmatch '^(ALPHAMEMO|BRAVOTASK)$' -or
+    $Own -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or $Neighbor -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or
+    $Own -ceq $Neighbor -or $Button -cne ('Xem file thay ' + [char]0x0111 + [char]0x1ED5 + 'i')) { exit 3 }
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$handle = [IntPtr]::new($WindowHandle)
+$root = [Windows.Automation.AutomationElement]::FromHandle($handle)
+function Assert-FixtureWindow {
+    if ($null -eq $root -or $root.Current.ProcessId -ne $OwnerId -or $root.Current.NativeWindowHandle -ne $WindowHandle -or
+        $root.Current.IsOffscreen) { exit 3 }
+}
+function Find-Exact($name, $type) {
+    $condition = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
+    $root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+$buttonType = [Windows.Automation.ControlType]::Button
+$labels = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+$buttonNode = $null
+for ($attempt = 0; $attempt -lt 12; $attempt++) {
+    Assert-FixtureWindow
+    $buttons = @(Find-Exact $Button $buttonType)
+    if ($buttons.Count -gt 1) { exit 4 }
+    if ($buttons.Count -eq 1 -and $buttons[0].Current.IsEnabled) {
+        $buttonNode = $buttons[0]
+        break
+    }
+    Start-Sleep -Milliseconds 350
+}
+if ($null -eq $buttonNode) { exit 4 }
+Assert-FixtureWindow
+# The exact isolated window and run fixture are already checked by the Python harness.
+# This uses the OS accessibility action, not fake input or a worker request.
+$invoke = $null
+if (!$buttonNode.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { exit 5 }
+Assert-FixtureWindow
+$invoke.Invoke()
+$status = 6
+$Pending = 2 - $Committed
+for ($attempt = 0; $attempt -lt 12; $attempt++) {
+    Assert-FixtureWindow
+    $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels)
+    if ($nodes.Count -gt 3000) { exit 9 }
+    $names = @(
+        foreach ($node in $nodes) {
+            if (!$node.Current.IsOffscreen) { $node.Current.Name }
+        }
+    )
+    if (@($names -match ('\b' + $Neighbor + '\.md$')).Count) { exit 10 }
+    if (@($names -match ('\b' + $Objective + '\b')).Count -ne 1) { $status = 6 }
+    elseif (@($names -ceq 'File Changes').Count -ne 1) { $status = 7 }
+    elseif (@($names -match ("\bcommit: $Committed\b.*\bcommit: $Pending\b")).Count -ne 1) { $status = 8 }
+    elseif (@($names -match ('\b' + $Own + '\.md$')).Count -ne 1 -or
+            @($names -match '\bSHAREDFILE\.md$').Count -ne 1) { $status = 9 }
+    else {
+        Assert-FixtureWindow
+        [Console]::WriteLine('FILE_VIEW_UIA_MATCHED')
+        exit 0
+    }
+    Start-Sleep -Milliseconds 350
+}
+exit $status

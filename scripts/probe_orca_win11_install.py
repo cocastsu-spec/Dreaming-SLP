@@ -24,7 +24,7 @@ TASK_PASS = "WINDOWS_11_ARM64_INSTALLED_APP_TASK_HANDOFF_OBSERVED"
 FOLDER_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
 FOLDER_TWO_TASK_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"
 RUNBOX_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_RUNBOX_BOUND"
-FILE_VIEW_PASS = "WINDOWS_11_ARM64_INSTALLED_RENDERED_TWO_RUN_FILE_CHANGES"
+FILE_VIEW_PASS = "WINDOWS_11_ARM64_INSTALLED_ACCESSIBLE_TWO_RUN_FILE_CHANGES"
 FOLDER_TWO_STOP_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PREFIX = "WINDOWS_SERVER_2025_X64"
 SERVER_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
@@ -96,8 +96,12 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
         if file_view:
             from .probe_orca_folder_file_view import PASS as FILES_OBSERVED, REOPEN_READY, inspect_reopened_file_view, seed_file_view
             if reopened:
-                outcome = inspect_reopened_file_view(temp, env, prepare=prepare,
-                                                     capture=partial(capture_live, cli, env, readable=True), handoff=handoff, stage=file_phase)
+                from .probe_orca_file_accessibility import observe_file_view
+                accessible = partial(observe_file_view, cli, env, desktop_pid,
+                                     identity=lambda: local_status(cli, env) == ready)
+                outcome = inspect_reopened_file_view(
+                    temp, env, prepare=prepare, capture=partial(capture_live, cli, env),
+                    handoff=handoff, stage=file_phase, accessible=accessible)
                 return FILE_VIEW_PASS if outcome == FILES_OBSERVED else outcome
             binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
@@ -239,7 +243,7 @@ def main():
         "candidate": candidate if installed and re.fullmatch(r"[a-f0-9]{40}", candidate) else None,
         "orcaVersion": "1.4.290", "cleanOrcaInstall": "CI_INSTALLER_VERIFIED" if installed else "NOT_VERIFIED",
         "nativeGui": ("LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if args.folder_runbox
-                      else "LIVE_PANEL_SCRIPTED_FILE_CHANGES" if args.folder_file_view
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if args.folder_file_view
                       else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
@@ -249,8 +253,8 @@ def main():
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if outcome in (RUNBOX_PASS, FILE_VIEW_PASS) else "NOT_RUN",
-        "fileChanges": "TWO_RUN_RENDERED_FILE_LIST" if outcome == FILE_VIEW_PASS else "NOT_RUN",
-        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "fileChanges": "TWO_RUN_FILE_LIST_ACCESSIBILITY" if outcome == FILE_VIEW_PASS else "NOT_RUN",
+        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or args.folder_file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
         "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS) else "NOT_RUN",
         "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",

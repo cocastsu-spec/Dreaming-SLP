@@ -18,6 +18,7 @@ on:
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_folder_runbox.py
       - scripts/probe_orca_folder_file_view.py
+      - scripts/probe_orca_file_accessibility.*
       - scripts/probe_orca_file_pixels.ps1
       - scripts/orca-ocr-fixture.b64
       - scripts/probe_orca_worktree_changes.py

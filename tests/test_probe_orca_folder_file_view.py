@@ -94,6 +94,15 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 self.assertEqual([actions[0]["press"]["text"] for _, actions in captures if actions],
                                  ["Xem file thay đổi"])
                 captures.clear()
+                accessible = unittest.mock.Mock(return_value="UIA_NEIGHBOR_VISIBLE")
+                self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                 capture=capture, handoff=handoff, stage="b", pixels=pixels,
+                                 calibrate=lambda *_: self.fail("not an OCR test"), accessible=accessible),
+                                 "FILE_VIEW_B_UIA_NEIGHBOR_VISIBLE")
+                accessible.assert_called_once_with(1, False)
+                self.assertEqual(selected_run[0], ids[1])
+                self.assertTrue(all(actions is None for _, actions in captures))
+                captures.clear()
                 for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:
                     self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
                                      capture=capture, handoff=handoff, stage=stage, pixels=pixels, calibrate=lambda *_: None), outcome)

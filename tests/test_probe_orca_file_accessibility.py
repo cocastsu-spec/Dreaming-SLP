@@ -1,0 +1,45 @@
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from scripts import probe_orca_file_accessibility as probe
+from scripts.probe_orca_owned_window import set_exact_window_state
+
+
+class FileAccessibilityTests(TestCase):
+    def test_window_handle_is_returned_only_while_same_unique_owner(self):
+        change = Mock(return_value=True)
+        def state(handle):
+            self.assertEqual(handle, 91)
+            return change.called
+        self.assertEqual(set_exact_window_state(45, lambda: [90, 91], {90: 33, 91: 45}.get, state, change), 91)
+        change.assert_called_once_with(91)
+        owner = Mock(side_effect=[45, 45, 33])
+        self.assertIsNone(set_exact_window_state(45, lambda: [91], owner, lambda _: True, change))
+
+    def test_exact_marker_and_identity_are_required_without_forwarding_stdout(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory).resolve()
+            exe = path / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            rpc = (0, {"ok": True, "result": {"pluginKey": probe.KEY, "kind": "panel", "panelId": "slp-control"}})
+            with patch.object(probe, "_rpc", return_value=rpc), \
+                 patch.object(probe, "restore_fixture_window", return_value=91), \
+                 patch.object(probe.subprocess, "run") as run:
+                identity = Mock(side_effect=[True, True, False])
+                run.return_value = subprocess.CompletedProcess([], 0, b"FILE_VIEW_UIA_MATCHED\n", b"")
+                args = ("orca", {"SystemRoot": str(path)}, 45, 1, True)
+                self.assertEqual(probe.observe_file_view(*args, identity=identity), "UIA_SCOPE_UNCONFIRMED")
+                self.assertIsNone(probe.observe_file_view(*args, identity=lambda: True))
+                self.assertEqual(run.call_args.args[0][-7:], ["91", "45", "BRAVOTASK", "BRAVOFILE", "ALPHAFILE", "2",
+                                                               "Xem file thay đổi"])
+                run.return_value = subprocess.CompletedProcess([], 0, b"unverified receipt", b"")
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_FAILED")
+                run.return_value = subprocess.CompletedProcess([], 10, b"unverified receipt", b"")
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_NEIGHBOR_VISIBLE")
+                run.reset_mock()
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: False), "UIA_SCOPE_UNCONFIRMED")
+                run.assert_not_called()
