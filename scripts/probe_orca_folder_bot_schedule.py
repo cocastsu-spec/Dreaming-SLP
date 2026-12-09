@@ -1,0 +1,153 @@
+"""Read the scoped history of one scheduled Bot in installed Orca."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+
+from dreaming_slp.automation import Daily
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.store import Principal, Rejected, Store
+from .check_panel_task_proof import UUID
+from .probe_orca_dev_worker import KEY, _ok, _rpc
+from .probe_orca_folder_task import plugin_data
+from .probe_orca_owned_window import restore_fixture_window
+from .probe_orca_panel_task import shot_issue
+
+READY = "CI_INSTALLED_BOTS_READY_FOR_REOPEN"
+PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_SCHEDULE"
+TRIGGER = "slp-ci-schedule-only"
+NAMES = ("Synthetic scheduled Bot A","Synthetic adjacent Bot B")
+
+
+def indexed_bots(profile):
+    rows = plugin_data(profile,"storage.json")
+    if type(rows) is not dict or rows.get("portable.bot-create.v1") is not None:
+        return None
+    bots = rows.get("portable.bots.v1",[])
+    if (type(bots) is not list or len(bots)>2 or
+            any(type(key) is not str or not UUID.fullmatch(key) for key in bots) or len(set(bots))!=len(bots)):
+        return None
+    return bots
+
+
+def setup_bots(_cli, env, temp, *, prepare, capture, handoff):
+    profile = temp/"primary"/"profile"
+    index = indexed_bots(profile)
+    storage = profile/"plugins-data"/KEY/"storage.json"
+    fresh = index==[] or index is None and not storage.exists() and not storage.is_symlink()
+    if env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile or not fresh:
+        return "INSTALLED_BOT_INITIAL_SCOPE_UNCONFIRMED"
+    for index, name in enumerate(NAMES,1):
+        if not prepare():
+            return "INSTALLED_BOT_CREATE_WINDOW_UNCONFIRMED"
+        png = temp/f"private-bot-create-{index}.png"
+        actions = [{"type":{"label":"Mục tiêu Bot"},"text":name},
+                   {"type":{"label":"Giới hạn số Run"},"text":"2"},
+                   {"press":{"text":"Tạo Bot"}}]
+        error = shot_issue(capture(png,actions),png,len(actions))
+        if error not in (None,"REQUESTS_PENDING"):
+            return "INSTALLED_BOT_CREATE_"+error
+        deadline = time.monotonic()+6
+        while time.monotonic()<deadline:
+            bots = indexed_bots(profile)
+            if bots is not None and len(bots)==index:
+                break
+            time.sleep(.1)
+        else:
+            return "INSTALLED_BOT_CREATE_NOT_OBSERVED"
+    handoff["bots"] = bots
+    return READY
+
+
+def exercise(store, bots, directory, data, env, *, observe):
+    runtime = LocalRuntime(store.path)
+    a,b = bots
+    human = Principal("human",frozenset({"bot.read@bot/"+a,"bot.read@bot/"+b,"bot.manage@bot/"+a}))
+    def history(bot):
+        return runtime.bots.history(human,bot,panel_summary=True)
+    with store.read_snapshot() as db:
+        saved = [db.execute("SELECT owner,objective,budget FROM bot_profiles WHERE id=?",(bot,)).fetchone() for bot in bots]
+        if any(row is None for row in saved) or [tuple(row) for row in saved]!=[("human",name,2) for name in NAMES]:
+            return "BOT_PROFILE_SCOPE_UNCONFIRMED"
+    before_a,before_b = history(a),history(b)
+    if any(row["consumed"]!=0 or row["runCount"]!=0 for row in (before_a,before_b)):
+        return "BOT_INITIAL_HISTORY_UNCONFIRMED"
+    now = int(time.time())
+    hour = (datetime.fromtimestamp(now,timezone.utc).hour+6)%24
+    daily = Daily("UTC",hour,15,"skip")
+    plan = runtime.automation.plan_bot_schedule(human,a,TRIGGER,daily,now=now)
+    if runtime.automation.plan_bot_schedule(human,a,TRIGGER,daily,now=now,expected_plan=plan["plan"])!={
+            "status":"SAVED","triggerId":TRIGGER} or history(a)!=before_a or history(b)!=before_b:
+        return "BOT_SCHEDULE_SAVE_UNCONFIRMED"
+    instant = plan["ticks"][0]["instant"]
+    def tick(bot,time_at,expected_code=0):
+        script = directory/"runtime"/"scripts"/"run_local_schedule.py"
+        result = subprocess.run([sys.executable,"-B","-E","-s","-X","utf8",str(script),"--data",str(data),
+            "--bot",bot,"--trigger",TRIGGER,"--at",str(time_at),"tick"],env=env,capture_output=True,timeout=15)
+        if result.returncode!=expected_code or result.stderr or not 0<len(result.stdout)<=32768:
+            raise ValueError("tick")
+        return json.loads(result.stdout)
+    empty = {"ok":True,"result":{"triggerId":TRIGGER,"collected":0,"receipts":[]}}
+    if tick(b,instant,2)!={"ok":False,"error":"SCHEDULE_TARGET_MISMATCH"} or tick(a,instant-1)!=empty:
+        return "BOT_EARLY_OR_NEIGHBOR_TICK_MUTATED"
+    response = tick(a,instant)
+    result = response.get("result",{})
+    rows = result.get("receipts")
+    if response.get("ok") is not True or result.get("collected")!=1 or type(rows) is not list or len(rows)!=1:
+        return "BOT_EXACTLY_ONE_WAKE_UNCONFIRMED"
+    run = rows[0].get("runId")
+    if type(run) is not str or not run or rows[0].get("status")!="woken":
+        return "BOT_WAKE_UNCONFIRMED"
+    after = history(a)
+    if (after["runs"]!=[{"run":run,"epoch":1,"wakeOrigin":"schedule","phase":"OPEN"}] or
+            after["consumed"]!=1 or after["runCount"]!=1 or history(b)!=before_b or tick(a,instant)!=empty):
+        return "BOT_HISTORY_SCOPE_UNCONFIRMED"
+    for bot, stage in ((a,"scheduled"),(b,"neighbor")):
+        issue = observe(bot,run,stage)
+        if issue:
+            return stage.upper()+"_"+issue
+    return PASS if history(a)==after and history(b)==before_b else "BOT_PANEL_READ_MUTATED"
+
+
+def inspect_bots(temp,env,handoff,*,ui):
+    try:
+        profile = temp/"primary"/"profile"
+        bots = indexed_bots(profile)
+        if (env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile or
+                bots!=handoff["bots"] or len(bots)!=2):
+            return "INSTALLED_BOT_REOPEN_UNCONFIRMED"
+        data = profile/"dreaming-slp-runtime-v1"
+        outcome = exercise(Store(data/"dreaming-slp.sqlite",initialize=False),bots,temp/"folder-install-plugin",data,env,observe=ui)
+        return outcome if outcome==PASS else "INSTALLED_"+outcome
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
+        return "INSTALLED_BOT_FIXTURE_FAILED"
+
+
+def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("scheduled","neighbor"):
+        return "UIA_SCOPE_UNCONFIRMED"
+    root = Path(env.get("SystemRoot",""))
+    powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not root.is_absolute() or not powershell.is_file() or not identity():
+        return "UIA_UNAVAILABLE"
+    panel = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
+    if (panel.get("pluginKey"),panel.get("kind"),panel.get("panelId"))!=(KEY,"panel","slp-control"):
+        return "PANEL_OPEN_UNCONFIRMED"
+    hwnd = restore_fixture_window(pid)
+    if not hwnd or not identity():
+        return "UIA_WINDOW_UNCONFIRMED"
+    try:
+        reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
+            Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),bot,run,stage],
+            env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
+    except subprocess.TimeoutExpired:
+        return "UIA_TIMEOUT"
+    if not identity():
+        return "UIA_WINDOW_UNCONFIRMED"
+    if reply.returncode==0 and reply.stdout.strip()==b"BOT_UIA_MATCHED":
+        return None
+    return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
+            8:"UIA_TEXT_LIMIT"}.get(reply.returncode,"UIA_UNCONFIRMED")
