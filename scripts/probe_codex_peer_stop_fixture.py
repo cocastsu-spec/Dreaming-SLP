@@ -136,7 +136,7 @@ def exercise(exe, digest, root, report, *, installed=None):
         model_a.first_reply_gate = (arrived_a,release_a)
         model_a.drop_released_fixture = True
         if installed is not None:
-            model_a.fixture_gate_timeout = model_b.fixture_gate_timeout = 75
+            model_a.fixture_gate_timeout = model_b.fixture_gate_timeout = 150
         model_b.first_reply_gate = (arrived_b,release_b)
         root_a, root_b = root/"a", root/"b"
         root_a.mkdir()

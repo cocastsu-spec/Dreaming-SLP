@@ -3,6 +3,11 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Mode -cnotin @('cancel','confirm','after')) { exit 3 }
+function Phase($name) {
+    [Console]::WriteLine('STOP_STAGE_' + $name)
+    [Console]::Out.Flush()
+}
+Phase 'LOAD_ASSEMBLIES'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 function Decode($encoded) {
@@ -16,8 +21,9 @@ $cancel = Decode 'SOG7p3k='
 $stopped = Decode 'Zml4dHVyZS1wZWVyOmZpeHR1cmUtdGFzazogU1RPUFBFRCDCtyBVTlZFUklGSUVE'
 $button = [Windows.Automation.ControlType]::Button
 $label = [Windows.Automation.ControlType]::Text
+Phase 'OWNED_ROOT'
+$root = [Windows.Automation.AutomationElement]::FromHandle($handle)
 function Find-Exact($name, $type) {
-    $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
     if ($null -eq $root -or $root.Current.ProcessId -ne $OwnerId -or
         $root.Current.NativeWindowHandle -ne $WindowHandle -or $root.Current.IsOffscreen) { exit 3 }
     $condition = [Windows.Automation.AndCondition]::new(
@@ -29,7 +35,7 @@ function Assert-Selection {
     if (@(Find-Exact ($Run + $selectedSuffix) $button).Count -ne 1 -or
         @(Find-Exact ($Neighbor + $selectedSuffix) $button).Count -ne 0) { exit 4 }
 }
-function Invoke-Unique($name, $failure, [bool]$requiresQuestion) {
+function Invoke-Unique($name, $failure, [bool]$requiresQuestion, $phase) {
     for ($i = 0; $i -lt 16; $i++) {
         Assert-Selection
         $items = @(Find-Exact $name $button)
@@ -38,6 +44,7 @@ function Invoke-Unique($name, $failure, [bool]$requiresQuestion) {
             $invoke = $null
             if ($requiresQuestion -and @(Find-Exact $question $label).Count -ne 1) { exit 6 }
             if (!$items[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit $failure }
+            Phase $phase
             $invoke.Invoke()
             return
         }
@@ -45,13 +52,15 @@ function Invoke-Unique($name, $failure, [bool]$requiresQuestion) {
     }
     exit $failure
 }
+Phase 'SELECTED_RUN'
 for ($i = 0; $i -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $button).Count -eq 0; $i++) {
     Start-Sleep -Milliseconds 250
 }
 Assert-Selection
 # Reopen the existing exact selection once, forcing a fresh bridge snapshot.
-Invoke-Unique ($Run + $selectedSuffix) 4 $false
+Invoke-Unique ($Run + $selectedSuffix) 4 $false "INVOKE_RUN"
 if ($Mode -ceq 'after') {
+    Phase 'STOPPED_ROW'
     for ($i = 0; $i -lt 24; $i++) {
         Assert-Selection
         if (@(Find-Exact $stopped $label).Count -eq 1 -and
@@ -64,14 +73,17 @@ if ($Mode -ceq 'after') {
     exit 8
 }
 if (@(Find-Exact $question $label).Count -ne 0) { exit 6 }
-Invoke-Unique 'Stop Peer' 5 $false
+Phase 'STOP_CONTROL'
+Invoke-Unique 'Stop Peer' 5 $false 'INVOKE_STOP'
 # Invoke is asynchronous. The confirmation is found in a fresh owned tree.
+Phase 'CONFIRMATION_QUESTION'
 for ($i = 0; $i -lt 20 -and @(Find-Exact $question $label).Count -eq 0; $i++) {
     Assert-Selection
     Start-Sleep -Milliseconds 250
 }
 if (@(Find-Exact $question $label).Count -ne 1) { exit 6 }
-if ($Mode -ceq 'cancel') { Invoke-Unique $cancel 7 $true } else { Invoke-Unique $confirm 7 $true }
+if ($Mode -ceq 'cancel') { Invoke-Unique $cancel 7 $true 'INVOKE_DIALOG' } else { Invoke-Unique $confirm 7 $true 'INVOKE_DIALOG' }
+Phase 'DIALOG_CLOSED'
 for ($i = 0; $i -lt 20; $i++) {
     Assert-Selection
     if (@(Find-Exact $question $label).Count -eq 0) {
