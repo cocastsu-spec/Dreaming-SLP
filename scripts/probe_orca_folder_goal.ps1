@@ -251,9 +251,10 @@ public static class QuotaFixtureFocus {
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
             !$target.Current.HasKeyboardFocus -or $target.Current.Name -cne $preview) { exit 29 }
         [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        return $target
     }
-    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30},
-                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31})) {
+    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; Phase='SUPPORTED'},
+                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; Phase='UNSUPPORTED'})) {
         Assert-Selection
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
@@ -277,9 +278,25 @@ public static class QuotaFixtureFocus {
         [System.Windows.Forms.SendKeys]::SendWait($check.Value)
         Assert-QuotaFocus $node
         if ($value.Current.Value -cne $check.Value) { exit 17 }
-        Press-QuotaPreview
+        [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_EDITED")
+        $target = Press-QuotaPreview
+        [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
+        $busySeen = $false
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
+            # Optimistic keyboard readback is not a completed worker request.
+            # A disabled transition is useful evidence, but a fast request can
+            # finish between observations; absence must not cause a failure.
+            if (!$busySeen) {
+                try {
+                    if ($target.Current.Name -ceq $preview -and !$target.Current.IsEnabled) {
+                        $busySeen = $true
+                        [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
+                    }
+                } catch [Windows.Automation.ElementNotAvailableException] {
+                    # The button may be replaced by a subsequent panel render.
+                }
+            }
             $texts = @(Read-GoalText)
             if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
             $reason = Text-Count $check.Expected $texts

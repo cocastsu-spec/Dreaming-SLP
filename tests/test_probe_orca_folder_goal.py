@@ -119,9 +119,28 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                  patch.object(proof, "restore_fixture_window", return_value=123):
                 for code, stdout, expected in cases:
                     with self.subTest(code=code, stdout=stdout), patch.object(
-                            proof.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=stdout)):
+                            proof.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=stdout, stderr=b"")):
                         self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER, proof.QUOTA_POLICY,
                                                               1, identity=lambda: True), expected)
+
+                from subprocess import TimeoutExpired
+                for marker, phase in (
+                    (b"QUOTA_POLICY_SUPPORTED_EDITED", "SUPPORTED_EDITED"),
+                    (b"QUOTA_POLICY_SUPPORTED_SENT", "SUPPORTED_SENT"),
+                    (b"QUOTA_POLICY_SUPPORTED_BUSY", "SUPPORTED_BUSY"),
+                    (b"QUOTA_POLICY_UNSUPPORTED_BUSY", "UNSUPPORTED_BUSY"),
+                    (b"other text with QUOTA_POLICY_SUPPORTED_BUSY", None),
+                ):
+                    with self.subTest(marker=marker), patch.object(proof.subprocess, "run",
+                            side_effect=TimeoutExpired("probe", 50, stderr=marker+b"\r\n")):
+                        self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
+                            proof.QUOTA_POLICY, 1, identity=lambda: True),
+                            "UIA_TIMEOUT" if phase is None else "UIA_TIMEOUT_"+phase)
+                with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=30, stdout=b"", stderr=b"QUOTA_POLICY_SUPPORTED_SENT\nQUOTA_POLICY_SUPPORTED_BUSY")):
+                    self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
+                        proof.QUOTA_POLICY, 1, identity=lambda: True),
+                        "UIA_QUOTA_POLICY_SUPPORTED_BUSY_RESULT_UNCONFIRMED")
 
                 with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
                         returncode=35, stdout=b"GOAL_UIA_MATCHED")):

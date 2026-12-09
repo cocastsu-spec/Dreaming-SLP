@@ -163,6 +163,15 @@ def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
         return "INSTALLED_GOAL_FIXTURE_FAILED"
 
 
+def _quota_phase(stderr):
+    """Only expose exact fixture phase markers, never child-process logs."""
+    prefix = b"QUOTA_POLICY_"
+    phases = {prefix + (model + "_" + step).encode("ascii")
+              for model in ("SUPPORTED", "UNSUPPORTED") for step in ("EDITED", "SENT", "BUSY")}
+    return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
+                 if line in phases), None)
+
+
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY) or type(sequence) is not int or
             not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
@@ -188,8 +197,11 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
         reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
             Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),run,neighbor,status,str(sequence)],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
-    except subprocess.TimeoutExpired:
-        return "UIA_TIMEOUT"
+    except subprocess.TimeoutExpired as exc:
+        if not identity():
+            return "WINDOW_IDENTITY_UNCONFIRMED"
+        phase = _quota_phase(exc.stderr) if status == QUOTA_POLICY else None
+        return "UIA_TIMEOUT" + ("_" + phase if phase else "")
     if not identity():
         return "WINDOW_IDENTITY_UNCONFIRMED"
     expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
@@ -198,6 +210,10 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else b"GOAL_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==expected:
         return None
+    if status == QUOTA_POLICY and reply.returncode in (30, 31):
+        phase = _quota_phase(reply.stderr)
+        if phase == {30: "SUPPORTED_BUSY", 31: "UNSUPPORTED_BUSY"}[reply.returncode]:
+            return "UIA_QUOTA_POLICY_" + phase + "_RESULT_UNCONFIRMED"
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
             10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED",14:"UIA_QUOTA_UNCONFIRMED",15:"UIA_QUOTA_POLICY_INPUT_UNAVAILABLE",16:"UIA_QUOTA_POLICY_FOCUS_UNCONFIRMED",
