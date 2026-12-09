@@ -210,3 +210,54 @@ test('Reduced motion changes only after confirmation and survives panel reopen',
   assert.equal(reopened.valueOf(control),false)
   assert.deepEqual(writes,[{enabled:false},{enabled:false}])
 })
+
+test('Cached quota keeps the original observation and model changes clear old eligibility', async () => {
+  const observedAt = 1780000000
+  let reads = 0
+  const requested = []
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.reducedMotion':{enabled:true},
+    'dreaming.bots':[], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.quotaOverview': input => {
+      assert.deepEqual(input,{})
+      return [{alias:'fixture-cache',source:'cockpit',state:'stale',observedAt,
+        ageSeconds:600 + 6 * reads++,windows:[{name:'hourly',remainingPercent:10,resetAt:null}],
+        needsRefresh:true}]
+    },
+    'dreaming.quotaPolicyPreview': ({model}) => {
+      requested.push(model)
+      return {status:'PREVIEW',model,selectedAlias:model==='supported-model' ? 'fixture-ready' : null,
+        reasons:[{alias:'fixture-ready',reason:model==='supported-model' ? 'ELIGIBLE' : 'MODEL_UNAVAILABLE',
+          observedAt:null,cachedThrough:null}]}
+    },
+  }})
+  const view = await mount(panel,{host})
+  const find = text => view.find({type:'Text',text})
+  const quotaButton = {text:'Đọc lại quota đã lưu'}
+  const model = {label:'Model cần kiểm tra'}
+  const preview = {text:'Xem tài khoản đủ điều kiện'}
+  const time = new Date(observedAt*1000).toISOString()
+  try {
+    assert.equal(reads,0)
+    await view.press(quotaButton)
+    assert.ok(find('fixture-cache · Cockpit · Dữ liệu đã cũ'))
+    assert.ok(find('Quan sát lúc '+time+' · 600 giây trước khi đọc'))
+    await view.press(quotaButton)
+    assert.ok(find('Quan sát lúc '+time+' · 606 giây trước khi đọc'))
+    assert.equal(find('Quan sát lúc '+time+' · 600 giây trước khi đọc'),null)
+    await view.type(model,'supported-model',{replace:true})
+    await view.press(preview)
+    assert.ok(find('Ưu tiên tại thời điểm kiểm tra: fixture-ready'))
+    await view.type(model,'unsupported-model',{replace:true})
+    assert.equal(find('Ưu tiên tại thời điểm kiểm tra: fixture-ready'),null)
+    assert.deepEqual(requested,['supported-model'])
+    await view.press(preview)
+    assert.ok(find('fixture-ready : Không có model này'))
+    assert.ok(find('Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'))
+    assert.equal(view.valueOf(model),'unsupported-model')
+    assert.deepEqual(requested,['supported-model','unsupported-model'])
+    assert.equal(reads,2)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
