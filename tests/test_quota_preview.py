@@ -11,7 +11,7 @@ import unittest
 from dreaming_slp.cockpit import QuotaCache, parse_quota
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.providers import Binding, Leases
-from dreaming_slp.store import Principal, Store
+from dreaming_slp.store import Principal, Rejected, Store
 from scripts.stage_orca import stage
 
 
@@ -111,6 +111,69 @@ class QuotaPreviewTests(unittest.TestCase):
                              {"alias":"secondary","reason":"OBSERVATION_STALE","observedAt":None,"cachedThrough":None})
             rows[-1]["accountId"] = rows[-2]["accountId"]
             self.assertEqual(run(rows)["error"],"VALIDATION")
+
+
+    def test_late_quota_refresh_respects_manually_reordered_host_policy(self):
+        with tempfile.TemporaryDirectory(prefix="Quota ưu tiên ") as scratch:
+            root = Path(scratch).resolve()
+            data = root / "data"
+            data.mkdir()
+            policy = root / "policy.json"
+            store = Store(data / "dreaming-slp.sqlite")
+            cache = QuotaCache(store)
+            writer = Principal("host",frozenset({"quota.write@quota/human"}))
+            now = int(time.time())
+            accounts = {"old":"fixture-account-a","manual":"fixture-account-b"}
+
+            def record(alias, observed, remaining):
+                account = accounts[alias]
+                payload = {"platform":"codex","accountId":account,"quota":{"status":"available",
+                    "updatedAt":observed,"data":{
+                        "hourly":{"remainingPercent":remaining,"resetAt":now+600},
+                        "weekly":{"remainingPercent":remaining,"resetAt":now+1200}}}}
+                row = parse_quota(json.dumps(payload).encode(),alias=alias,expected_account_id=account)
+                cache.record(writer,"human",row,now=now,started_ns=observed)
+
+            def set_order(*aliases):
+                # The documented preference is host-owned input, not a
+                # command to change a provider application's default login.
+                replacement = policy.with_suffix(".new")
+                replacement.write_text(json.dumps([
+                    {"alias":alias,"accountId":accounts[alias],"priority":index,
+                     "models":["fixture-model"],"authenticated":True,"excluded":False}
+                    for index,alias in enumerate(aliases)]),encoding="utf-8")
+                replacement.replace(policy)
+
+            def recent_preview():
+                before = store.path.read_bytes()
+                expected_policy = policy.read_bytes()
+                run = subprocess.run([sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.quota_preview",
+                    "--data",str(data),"--model","fixture-model","--policy-file",str(policy),"--check-reservations"],
+                    input=b"",capture_output=True,timeout=15)
+                self.assertEqual(run.returncode,0,run.stderr)
+                self.assertNotIn(b"fixture-account",run.stdout)
+                self.assertEqual(store.path.read_bytes(),before)
+                self.assertEqual(policy.read_bytes(),expected_policy)
+                return json.loads(run.stdout)["result"]
+
+            record("old",now-20,70)
+            record("manual",now-20,40)
+            set_order("old","manual")
+            self.assertEqual(recent_preview()["selectedAlias"],"old")
+
+            set_order("manual","old")
+            record("manual",now-5,40)
+            # A late response for the formerly preferred account is valid
+            # quota data, but has no authority to rewrite manual preference.
+            record("old",now-2,99)
+            with self.assertRaisesRegex(Rejected,"STALE_OBSERVATION"):
+                record("manual",now-12,0)
+            report = recent_preview()
+            self.assertEqual(report["selectedAlias"],"manual")
+            self.assertEqual({row["alias"]:row["observedAt"] for row in report["reasons"]},
+                             {"manual":now-5,"old":now-2})
+            self.assertEqual((report["nativeAuth"],report["migration"],report["leaseEvaluation"]),
+                             ("NOT_TESTED","NOT_RUN","NO_LEASE_LEDGER"))
 
 
     def test_preview_does_not_initialize_or_migrate_legacy_database(self):
