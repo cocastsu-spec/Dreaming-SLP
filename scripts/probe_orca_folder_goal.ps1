@@ -210,19 +210,46 @@ public static class QuotaFixtureFocus {
             $inputNode.Current.IsOffscreen) { exit 16 }
     }
     function Press-QuotaPreview {
-        $buttons = @(Find-Exact $preview $button)
-        if ($buttons.Count -ne 1 -or !$buttons[0].Current.IsEnabled) { exit 29 }
-        $target = $buttons[0]
+        # The button is disabled during the panel's update. Wait for the
+        # typed model to reach the panel before trying to move keyboard focus.
+        $target = $null
+        for ($readyWait=0; $readyWait -lt 16; $readyWait++) {
+            Assert-Selection
+            $buttons = @(Find-Exact $preview $button)
+            if ($buttons.Count -gt 1) { exit 32 }
+            if ($buttons.Count -eq 1 -and $buttons[0].Current.IsEnabled) {
+                $target = $buttons[0]
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($null -eq $target) {
+            if ($buttons.Count -eq 0) { exit 32 }
+            exit 33
+        }
+        if ($target.Current.IsOffscreen) {
+            $scroll = $null
+            if ($target.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+                Assert-Selection
+                if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 29 }
+                $scroll.ScrollIntoView()
+            }
+        }
         # Keep Enter within the exact disposable window and focused button.
-        $target.SetFocus()
+        try { $target.SetFocus() }
+        catch {
+            if ($target.Current.IsOffscreen) { exit 34 }
+            exit 29
+        }
         for ($focusWait=0; $focusWait -lt 10 -and !$target.Current.HasKeyboardFocus; $focusWait++) {
             if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 29 }
             Start-Sleep -Milliseconds 100
         }
         Assert-Selection
+        if ($target.Current.IsOffscreen) { exit 34 }
+        if (!$target.Current.IsEnabled) { exit 33 }
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-            !$target.Current.IsEnabled -or !$target.Current.HasKeyboardFocus -or
-            $target.Current.IsOffscreen -or $target.Current.Name -cne $preview) { exit 29 }
+            !$target.Current.HasKeyboardFocus -or $target.Current.Name -cne $preview) { exit 29 }
         [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30},
