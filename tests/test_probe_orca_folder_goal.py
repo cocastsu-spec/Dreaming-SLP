@@ -97,7 +97,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual((runtime/"quota-policy.json").exists(),scenario!="base")
 
 
-    def test_keyboard_quota_receipt_keeps_failures_distinct_and_requires_marker(self):
+    def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace
 
         with TemporaryDirectory() as tmp:
@@ -122,3 +122,9 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                             proof.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=stdout)):
                         self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER, proof.QUOTA_POLICY,
                                                               1, identity=lambda: True), expected)
+
+                with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=35, stdout=b"GOAL_UIA_MATCHED")):
+                    self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
+                                                          "VERIFICATION_FAILED", 8, identity=lambda: True),
+                                     "UIA_GOAL_RUN_REFRESH_UNCONFIRMED")

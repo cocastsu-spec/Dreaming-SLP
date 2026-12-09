@@ -326,6 +326,18 @@ if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {
 }
 if ((Text-Count $expected @(Read-GoalText)) -ne 0) { exit 7 }
 Press-Exact ($Run + $selectedSuffix)
+# The new Goal read uses the currently rendered Run snapshot. A still-enabled
+# button on the old render is not evidence that the selection has refreshed.
+$overviewState = if ($Status -ceq 'COMPLETED') { 'COMPLETED' } else { 'OPEN' }
+$expectedOverview = (Decode 'VHLhuqFuZyB0aMOhaSBSdW46IA==') + $overviewState + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') + $Sequence
+$overviewBudget = [Diagnostics.Stopwatch]::StartNew()
+do {
+    Assert-Selection
+    $observedOverview = (Text-Count $expectedOverview @(Read-GoalText)) -ge 1
+    if ($observedOverview) { break }
+    Start-Sleep -Milliseconds 250
+} while ($overviewBudget.Elapsed.TotalSeconds -lt 10)
+if (!$observedOverview) { exit 35 }
 Press-Exact $goalButton
 $readBudget = [Diagnostics.Stopwatch]::StartNew()
 $goalCount = $gateCount = $counterCount = 0
