@@ -352,6 +352,77 @@ class CheckpointTests(unittest.TestCase):
             self.checkpoints.capture(self.actor, "incomplete-source")
         self.assertFalse((self.root / "backups" / "incomplete-source" / "manifest.json").exists())
 
+    def test_checkpoint_rejects_missing_or_mismatched_skill_references(self):
+        from dreaming_slp.skills import SkillRegistry, package_digest
+
+        catalog = SkillRegistry(self.store)
+        author = Principal("author", frozenset({"skill.register@skills/project", "skill.propose@skills/project"}))
+        reviewer = Principal("reviewer", frozenset({"skill.review@skills/project"}))
+        operator = Principal("operator", frozenset({"skill.promote@skills/project", "skill.revoke@skills/project"}))
+        runner = Principal("runner", frozenset({"skill.pin@skills/project", "skill.use@run/r1"}))
+        files = {"SKILL.md": b"synthetic instructions"}
+        manifest = {"id": "guide", "version": "1.0.0", "source": "synthetic", "entry": "SKILL.md",
+                    "resources": ["SKILL.md"], "runtimes": ["codex"], "dependencies": {},
+                    "requires": [], "trust": "reviewed-source", "license": "MIT"}
+
+        def register(**fields):
+            candidate = dict(manifest, **fields)
+            return catalog.register(author, "project", candidate, files, expected_digest=package_digest(candidate, files))
+
+        parent = register()
+        suite = "a" * 64
+        first = catalog.propose(author, "project", "guide", parent, suite_digest=suite, objective="baseline")
+        catalog.review(reviewer, "project", first, suite_digest=suite, result_digest="b" * 64,
+                       candidate_digest=parent, baseline_digest=None, passed=True)
+        catalog.promote(operator, "project", first)
+        catalog.pin(runner, "project", "r1", "guide", runtime="codex")
+        candidate = register(version="2.0.0")
+        proposal = catalog.propose(author, "project", "guide", candidate, suite_digest=suite, objective="upgrade")
+        register(id="dependent", dependencies={"guide": candidate})
+        other = register(id="other")
+        isolated_dependency = register(id="leaf")
+        register(id="root-skill", dependencies={"leaf": isolated_dependency})
+        catalog.revoke(operator, "project", "guide", parent, reason="retain recalled history")
+        original = self.store.path.read_bytes()
+        self.checkpoints.capture(self.actor, "valid")
+        restored = self.root / "valid.sqlite"
+        self.assertEqual(self.checkpoints.restore(self.actor, "valid", destination=restored)["skillPackagesVerified"], 6)
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("SELECT digest,parent FROM skill_proposals WHERE id=?", (proposal,)).fetchone(),
+                             (candidate, parent))
+            self.assertEqual(db.execute("SELECT digest FROM skill_pins").fetchone(), (parent,))
+
+        mutations = {
+            "deleted-version": (("DELETE FROM skill_files WHERE digest=?", (candidate,)),
+                                ("DELETE FROM skill_versions WHERE digest=?", (candidate,))),
+            "wrong-active": (("UPDATE skill_active SET digest=?", (other,)),),
+            "wrong-pin": (("UPDATE skill_pins SET digest=?", (other,)),),
+            "wrong-candidate": (("UPDATE skill_proposals SET digest=? WHERE id=?", (other, proposal)),),
+            "wrong-parent": (("UPDATE skill_proposals SET parent=? WHERE id=?", (other, proposal)),),
+            "missing-index": (("DROP TABLE skill_proposals", ()),),
+            "missing-dependency": (("DELETE FROM skill_audit WHERE digest=?", (isolated_dependency,)),
+                                   ("DELETE FROM skill_files WHERE digest=?", (isolated_dependency,)),
+                                   ("DELETE FROM skill_versions WHERE digest=?", (isolated_dependency,))),
+        }
+        for name, statements in mutations.items():
+            with self.subTest(name=name):
+                self.checkpoints.capture(self.actor, name)
+                snapshot = self.root / "backups" / name / "state.sqlite"
+                with closing(sqlite3.connect(snapshot)) as copy, copy:
+                    for sql, args in statements:
+                        copy.execute(sql, args)
+                raw = snapshot.read_bytes()
+                marker = snapshot.with_name("manifest.json")
+                metadata = json.loads(marker.read_bytes())
+                metadata.update(sha256=sha256(raw).hexdigest(), size=len(raw))
+                marker.write_text(json.dumps(metadata), encoding="utf-8")
+                refused = self.root / (name + ".sqlite")
+                for verb in (self.checkpoints.rehearse, self.checkpoints.restore):
+                    with self.assertRaisesRegex(Rejected, "^CHECKPOINT_SKILL_INTEGRITY$"):
+                        verb(self.actor, name, destination=refused)
+                    self.assertFalse(refused.exists())
+        self.assertEqual(self.store.path.read_bytes(), original)
+
     def test_restore_pauses_schedules_and_fences_copied_claims(self):
         from dreaming_slp.automation import Automation, Daily
 

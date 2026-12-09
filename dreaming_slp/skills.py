@@ -269,20 +269,40 @@ class SkillRegistry:
     @staticmethod
     def audit_stored_packages(db):
         """Verify bytes in a private checkpoint copy without granting load authority."""
-        tables = {row[0] for row in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('skill_versions','skill_files')")}
-        if not tables:
+        # These tables are created atomically; skill_dispatch_blocks is
+        # independent and can exist without a catalog.
+        links = (("skill_active", "digest"), ("skill_pins", "digest"),
+                 ("skill_proposals", "digest"), ("skill_proposals", "parent"), ("skill_audit", "digest"))
+        expected_tables = {"skill_versions", "skill_files"} | {table for table, _ in links}
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        present = tables & expected_tables
+        if not present:
             return 0
-        if len(tables) != 2 or db.execute(
+        if present != expected_tables or db.execute(
             "SELECT 1 FROM skill_files f LEFT JOIN skill_versions v "
             "ON v.scope=f.scope AND v.digest=f.digest WHERE v.digest IS NULL LIMIT 1"
         ).fetchone():
             raise Rejected("SKILL_INTEGRITY")
+        for table, column in links:
+            # SQL identifiers come only from the fixed catalog schema above.
+            include = "r.parent IS NOT NULL AND " if column == "parent" else ""
+            if db.execute(
+                f"SELECT 1 FROM {table} r LEFT JOIN skill_versions v "
+                f"ON v.scope=r.scope AND v.digest=r.{column} AND v.skill=r.skill "
+                f"WHERE {include}v.digest IS NULL LIMIT 1"
+            ).fetchone():
+                raise Rejected("SKILL_INTEGRITY")
         checked = 0
         for scope, skill, digest in db.execute("SELECT scope,skill,digest FROM skill_versions"):
             # Recalled packages remain non-loadable; checking their bytes does
             # not change revocation, active versions, or existing Run bindings.
-            SkillRegistry._artifact(db, _name(scope), _digest(digest), _name(skill), verify_revoked=True)
+            manifest, _ = SkillRegistry._artifact(db, _name(scope), _digest(digest), _name(skill), verify_revoked=True)
+            for dependency, target in manifest["dependencies"].items():
+                if not db.execute(
+                    "SELECT 1 FROM skill_versions WHERE scope=? AND digest=? AND skill=?",
+                    (scope, target, dependency),
+                ).fetchone():
+                    raise Rejected("SKILL_INTEGRITY")
             checked += 1
         return checked
 
