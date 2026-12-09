@@ -38,6 +38,7 @@ _FLAGS = (
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
     "openBrowserProfilesWithIsolatedRunboxChildren",
     "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
+    "chromeProfileCloseFencesSyntheticPartial",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -329,6 +330,46 @@ def _isolated_worktree_children(root, runs, before, still_open):
     return still_open()
 
 
+def _check_synthetic_partial_reopen(adapter, owners, profiles, runs, url):
+    # Fixture bytes exercise the real durable store, not Chromium downloads.
+    a, b = owners
+    pa, pb = profiles
+    scopes, ids = [], []
+    payloads = (b"partial fixture", b"neighbor fixture")
+    for actor, profile, run, payload in zip(owners,profiles,runs,payloads,strict=True):
+        lease = adapter.open_tab(actor,profile=profile,run=run,url=url)
+        scope = {"profile_lease":adapter._profiles[profile].lease,"tab_lease":lease}
+        item = adapter.policy.begin_download(actor,**scope,url=url,filename="fixture.txt")
+        if adapter.policy.append_download(actor,**scope,download_id=item,offset=0,data=payload)!=len(payload):
+            return False
+        scopes.append(scope)
+        ids.append(item)
+    old = adapter._profiles[pa]
+    bound_pages = tuple(old.context.pages)
+    if not bound_pages:
+        return False
+    adapter.close_profile(a,profile=pa)
+    if pa in adapter._profiles or not all(page.is_closed() for page in bound_pages):
+        return False
+    closed = adapter.policy.download(a,profile=pa,download_id=ids[0])
+    if (closed["state"]!="interrupted" or closed["size"]!=len(payloads[0]) or
+            closed["digest"] is not None or "artifact" in closed or
+            not _observe(adapter,b,pb,scopes[1]["tab_lease"],"B")):
+        return False
+    digest = sha256(payloads[1]).hexdigest()
+    adapter.policy.finish_download(b,**scopes[1],download_id=ids[1],size=len(payloads[1]),digest=digest)
+    neighbor = adapter.policy.download(b,profile=pb,download_id=ids[1])
+    adapter.open_profile(a,profile=pa)
+    new = adapter._profiles[pa].lease
+    lease = adapter.open_tab(a,profile=pa,run=runs[0],url=url)
+    stale = _denied(lambda: adapter.policy.finish_download(a,**scopes[0],download_id=ids[0],
+                   size=len(payloads[0]),digest=sha256(payloads[0]).hexdigest()),"STALE_PROFILE_LEASE")
+    return (neighbor.get("artifact")==ids[1] and neighbor["digest"]==digest and
+            new.storage_root==old.lease.storage_root and new.generation>old.lease.generation and
+            stale and adapter.policy.download(a,profile=pa,download_id=ids[0])==closed and
+            _observe(adapter,a,pa,lease,"A") and _observe(adapter,b,pb,scopes[1]["tab_lease"],"B"))
+
+
 def _record_browser_receipt(runtime,run,digest):
     scope = "bot/fixture-A"
     source = "form-fixture"
@@ -361,14 +402,18 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
                 for _ in range(2)]
     owners = [Principal("fixture-" + mark, frozenset(
         {"browser.host@host/fixture"} | {f"browser.{action}@profile/{profile}"
-                                       for action in ("open", "route", "input", "form.dispatch")}))
+                                       for action in ("open", "route", "input", "form.dispatch", "download", "read")}))
               for mark, profile in zip(("A","B"), profiles, strict=True)]
     flags["distinctProfiles"] = len(set(profiles)) == 2
 
     def opening(stack, adapter):
         for actor, profile in zip(owners, profiles, strict=True):
             adapter.open_profile(actor, profile=profile)
-            stack.callback(adapter.close_profile, actor, profile=profile)
+            stack.callback(close_if_open,adapter,actor,profile)
+
+    def close_if_open(adapter,actor,profile):
+        if profile in adapter._profiles:
+            adapter.close_profile(actor,profile=profile)
 
     def tabs(adapter):
         return [adapter.open_tab(actor, profile=profile, run=key, url=url)
@@ -421,6 +466,8 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
                                     reopened.open_tab(owners[0],profile=profiles[0],run=run,url=url),
                                     url,server,other,flags)
         _check_redirect(reopened,owners[0],profiles[0],origin(url),routes,other,flags)
+        flags["chromeProfileCloseFencesSyntheticPartial"] = _check_synthetic_partial_reopen(
+            reopened,owners,profiles,runs,url)
     flags["browserReceiptRecalledByExactBot"] = bool(receipt_record) and _read_browser_receipt(
         path,receipt_record,run,receipt_digest)
     if not all(flags.values()):
