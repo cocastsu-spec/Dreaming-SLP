@@ -33,7 +33,7 @@ try {
     # Output only synthetic tokens and count-label lines, never a full transcription.
     foreach ($line in $result.Lines) {
       $text = $line.Text.ToUpperInvariant()
-      if ($text -match 'ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|COMMIT\W') {
+      if ($text -match 'ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
         [Console]::WriteLine(($text -replace '[^A-Z0-9.: ]', ' '))
       }
     }

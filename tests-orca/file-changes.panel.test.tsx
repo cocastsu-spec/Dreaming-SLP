@@ -45,6 +45,7 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
   const find = text => view.find({ type: 'Text', text })
   const pendingMarker = path => '? / ? · ' + path
   const hidden = () => {
+    assert.equal(view.find({ type: "Heading", text: "File Changes" }), null)
     for (const path of files) {
       assert.equal(find(pendingMarker(path)), null)
       assert.equal(find('A · ' + path), null)
@@ -54,6 +55,8 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
     await view.press({ text: ids[i] })
     hidden()
     await view.press({ text: 'Xem file thay đổi' })
+    const headings = view.findAll({ type: 'Heading' }).map(item => item.text)
+    assert.deepEqual(headings.slice(0, 2), ['Dreaming-SLP', 'File Changes'])
     if (i === 0 && aCommitted) {
       assert.ok(find('Đã commit: 2 · Chưa commit: 0'))
       assert.ok(find('A · ' + files[0]))

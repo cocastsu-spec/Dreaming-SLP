@@ -459,6 +459,7 @@ export default function Panel() {
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
+    {renderSelectedWorktreeChanges(overview)}
     {read(pythonSetup) === 'first-run' ? <Stack gap="sm">
       <Text>Chọn tệp Python 3.12+ mà bạn tin cậy. Orca sẽ chạy tệp này sau khi worker khởi động lại.</Text>
       <Input label="Đường dẫn Python cục bộ" value={read(pythonDraft)}
@@ -991,8 +992,6 @@ function renderRunOverview() {
             : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
         }
       })}>Xem file thay đổi</Button>
-      {view.storeInstance ? renderWorktreeChanges({run: view.runId, taskId: row.taskId, sequence: view.sequence,
-        generation: view.generation, attempt: row.attempt, storeInstance: view.storeInstance}) : null}
       {view.storeInstance && row.attempt > 0 ? renderRetention({run:view.runId,taskId:row.taskId,sequence:view.sequence,
         generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}, view) : null}
       {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
@@ -1046,11 +1045,16 @@ function renderPeerTools(run: string, taskId: string) {
   </Stack>
 }
 
-function renderWorktreeChanges(scope: RetentionScope) {
+function renderSelectedWorktreeChanges(view: ReturnType<typeof summarizeRun> | null) {
   const current = read(worktreeChanges)
+  if (!current || !view?.storeInstance || read(selectedRun) !== view.runId) return null
+  const row = view.taskRows.find(task => task.taskId === current.taskId)
+  if (!row) return null
+  const scope = {run: view.runId, taskId: row.taskId, sequence: view.sequence,
+    generation: view.generation, attempt: row.attempt, storeInstance: view.storeInstance}
   const revision = read(worktreeViewRevision)
   const page = fileChangesPage(current, scope, read(worktreePage))
-  if (!page || !current) return null
+  if (!page) return null
   function navigate(next: number) {
     // A click queued from a prior Task or refresh cannot page the new result.
     if (read(worktreeViewRevision) === revision && fileChangesPage(read(worktreeChanges), scope, next)) {
@@ -1058,6 +1062,8 @@ function renderWorktreeChanges(scope: RetentionScope) {
     }
   }
   return <Stack gap="sm">
+    <Heading>File Changes</Heading>
+    <Text>Task {scope.taskId} · Lần giao {scope.attempt}</Text>
     <Text>Đã commit: {current.committed.length} · Chưa commit: {current.pending.length}</Text>
     <Text>Danh sách tại lần đọc Git. Bấm xem lại để cập nhật.</Text>
     {page.committed.map(row => <Text key={'commit:'+row.path}>{row.status} · {row.path}</Text>)}

@@ -10,7 +10,7 @@ from scripts.probe_orca_worktree_changes import create_repo
 
 def fixture(i, committed=False):
     count = "2  CHUA COMMIT: 0" if committed else "0  CHUA COMMIT: 2"
-    return f"{probe.OBJECTIVES[i]}\nDA COMMIT: {count}\nSHAREDFILE.md\n{probe.MARKERS[i]}.md\n"
+    return f"{probe.OBJECTIVES[i]}\nFile Changes\nDA COMMIT: {count}\nSHAREDFILE.md\n{probe.MARKERS[i]}.md\n"
 
 
 class InstalledFileViewPixelTests(unittest.TestCase):
@@ -20,6 +20,9 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 text = fixture(i)
                 self.assertTrue(probe.pixel_matches(text, i))
                 self.assertFalse(probe.pixel_matches(text, 1 - i))
+                self.assertEqual(probe.pixel_result(text.replace("File Changes", ""), i), "LIST_HEADING_UNVERIFIED")
+                self.assertEqual(probe.pixel_result(text.replace("COMMIT: 2", ""), i), "COUNTS_UNVERIFIED")
+                self.assertEqual(probe.pixel_result(text + probe.MARKERS[1-i], i), "NEIGHBOR_MARKER_VISIBLE")
                 for token in (probe.OBJECTIVES[i], "SHAREDFILE.md", "COMMIT: 2", probe.MARKERS[i]):
                     self.assertFalse(probe.pixel_matches(text.replace(token, ""), i))
                 self.assertFalse(probe.pixel_matches(text.replace("\nSHAREDFILE.md\n", "\nSHAREDFILE.md "), i))

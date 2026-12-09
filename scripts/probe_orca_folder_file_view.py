@@ -24,13 +24,19 @@ MARKERS = ("ALPHAFILE", "BRAVOFILE")
 COMMON = "SHAREDFILE"
 
 
-def pixel_matches(text, target, *, committed=False):
+def pixel_result(text, target, *, committed=False):
+    """Return only bounded classifications, never actual recognized text."""
     if target not in (0, 1) or type(text) is not str or len(text) > 16000:
-        return False
+        return "OCR_OUTPUT_UNVERIFIED"
     lines = text.upper().splitlines()
-    # The neighbor can have a button/control drawn. Markers are exclusive to rows.
-    if len(lines) > 36 or not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
-        return False
+    if len(lines) > 36:
+        return "OCR_OUTPUT_UNVERIFIED"
+    if any(re.search(rf"\b{MARKERS[1-target]}\b", line) for line in lines):
+        return "NEIGHBOR_MARKER_VISIBLE"
+    if not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
+        return "RUN_HEADING_UNVERIFIED"
+    if not any(re.search(r"\bFILE\s+CHANGES\b", line) for line in lines):
+        return "LIST_HEADING_UNVERIFIED"
     own = rf"\b{MARKERS[target]}\s*\.\s*MD\b"
     common = rf"\b{COMMON}\s*\.\s*MD\b"
     count = r"\bCOMMIT\s*:?\s*2\b[^0-9]*\bCOMMIT\s*:?\s*0\b" if committed else (
@@ -38,9 +44,15 @@ def pixel_matches(text, target, *, committed=False):
     rows = [i for i, line in enumerate(lines) if re.search(own, line)]
     shared = [i for i, line in enumerate(lines) if re.search(common, line)]
     totals = [i for i, line in enumerate(lines) if re.search(count, line)]
-    return (len(rows) == len(shared) == len(totals) == 1 and rows[0] != shared[0]
-            and totals[0] < min(rows[0], shared[0])
-            and not any(re.search(rf"\b{MARKERS[1-target]}\b", line) for line in lines))
+    if len(totals) != 1:
+        return "COUNTS_UNVERIFIED"
+    if len(rows) != 1 or len(shared) != 1 or rows[0] == shared[0] or totals[0] >= min(rows[0], shared[0]):
+        return "ROWS_UNVERIFIED"
+    return None
+
+
+def pixel_matches(text, target, *, committed=False):
+    return pixel_result(text, target, committed=committed) is None
 
 
 def _pixels(image, env):
@@ -192,8 +204,10 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
             issue, text = pixels(image, env)
             if issue:
                 return "FILE_VIEW_" + label + "_" + issue
-            if not pixel_matches(text, target, committed=committed) or pixel_matches(text, other, committed=committed):
-                return "FILE_VIEW_" + label + "_ROWS_UNVERIFIED"
+            if issue := pixel_result(text, target, committed=committed):
+                return "FILE_VIEW_" + label + "_" + issue
+            if pixel_matches(text, other, committed=committed):
+                return "FILE_VIEW_" + label + "_SWAPPED_CONTROL_UNVERIFIED"
             return None
         if issue := read_view(stage, False):
             return issue
