@@ -29,17 +29,24 @@ class LinuxFileViewAccessibilityTests(unittest.TestCase):
 
     def test_fallback_requires_fresh_unknown_and_refuses_conflicting_peer_or_status(self):
         row = f"peer-{RUN}:same-task: UNKNOWN · UNVERIFIED"
-        exact = [row, fixture.PEER_UNAVAILABLE]
+        time_label = fixture.PEER_TIME_PREFIX+"00:12:03 10/12/2026"
+        unavailable = time_label+fixture.PEER_UNKNOWN_SUFFIX
+        exact = [row, unavailable]
         self.assertIsNone(fixture.check_peer_fallback(exact,RUN,NEIGHBOR))
         self.assertEqual(fixture.check_peer_fallback([row],RUN,NEIGHBOR),
                          "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED")
-        self.assertIsNone(fixture.check_peer_fallback([fixture.PEER_UNAVAILABLE],RUN,NEIGHBOR))
+        self.assertIsNone(fixture.check_peer_fallback([unavailable],RUN,NEIGHBOR))
         self.assertIsNone(fixture.check_peer_fallback([row],RUN,NEIGHBOR,before=True))
         self.assertEqual(fixture.check_peer_fallback(exact,RUN,NEIGHBOR,before=True),
                          "AT_SPI_PEER_FALLBACK_STALE")
+        for malformed in (fixture.PEER_UNKNOWN_SUFFIX,
+                          fixture.PEER_TIME_PREFIX+"hư"+fixture.PEER_UNKNOWN_SUFFIX,
+                          time_label+fixture.PEER_UNKNOWN_SUFFIX+" cũ"):
+            self.assertEqual(fixture.check_peer_fallback([row,malformed],RUN,NEIGHBOR),
+                             "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED")
         for label in (f"peer-{NEIGHBOR}:same-task: UNKNOWN · UNVERIFIED",
-                      "Lần kiểm tra vừa thực hiện: Runtime báo Peer không có lượt đang chạy",
-                      "Lần kiểm tra vừa thực hiện: Runtime báo Peer đang chạy"):
+                      time_label+fixture.PEER_RUNTIME_SUFFIX+"Peer không có lượt đang chạy",
+                      time_label+fixture.PEER_RUNTIME_SUFFIX+"Peer đang chạy"):
             self.assertEqual(fixture.check_peer_fallback([*exact,label],RUN,NEIGHBOR),
                              "AT_SPI_FOREIGN_OR_ERROR")
 

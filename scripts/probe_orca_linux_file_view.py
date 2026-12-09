@@ -13,7 +13,11 @@ from .probe_orca_x11_window import restore_fixture_window
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 VIEW_BUTTON = "Xem file thay đổi"
 PEER_BUTTON = "Kiểm tra Peer đang chạy"
-PEER_UNAVAILABLE = "Lần kiểm tra vừa thực hiện: Chưa xác minh được trạng thái runtime"
+PEER_TIME_PREFIX = "Kiểm tra lúc "
+PEER_RUNTIME_SUFFIX = " (giờ máy): Runtime báo "
+PEER_UNKNOWN_SUFFIX = " (giờ máy): Chưa xác minh được trạng thái runtime"
+_PEER_UNAVAILABLE = re.compile(re.escape(PEER_TIME_PREFIX) +
+                               r"[0-9][0-9/:,. -]{9,47}" + re.escape(PEER_UNKNOWN_SUFFIX))
 
 
 def check_peer_fallback(names, run, neighbor, *, before=False):
@@ -24,9 +28,9 @@ def check_peer_fallback(names, run, neighbor, *, before=False):
     own = f"peer-{run}:same-task:"
     if any((name.startswith("peer-") and ":same-task:" in name and not name.startswith(own)) or
            name.startswith(f"peer-{neighbor}:") or
-           name.startswith("Lần kiểm tra vừa thực hiện: Runtime báo ") for name in labels):
+           (name.startswith(PEER_TIME_PREFIX) and PEER_RUNTIME_SUFFIX in name) for name in labels):
         return "AT_SPI_FOREIGN_OR_ERROR"
-    shown = PEER_UNAVAILABLE in labels
+    shown = any(_PEER_UNAVAILABLE.fullmatch(name) for name in labels)
     if before:
         return "AT_SPI_PEER_FALLBACK_STALE" if shown else None
     return None if shown else "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED"

@@ -6,8 +6,10 @@ function Phase($name) {
     [Console]::Out.Flush()
 }
 $peerButton = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('S2nhu4NtIHRyYSBQZWVyIMSRYW5nIGNo4bqheQ=='))
-$peerUnavailable = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBDaMawYSB4w6FjIG1pbmggxJHGsOG7o2MgdHLhuqFuZyB0aMOhaSBydW50aW1l'))
-$peerForbiddenPrefix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBSdW50aW1lIGLDoW8g'))
+$peerTimePrefix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('S2nhu4NtIHRyYSBsw7pjIA=='))
+$peerUnknownSuffix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('IChnaeG7nSBtw6F5KTogQ2jGsGEgeMOhYyBtaW5oIMSRxrDhu6NjIHRy4bqhbmcgdGjDoWkgcnVudGltZQ=='))
+$peerRuntimeSuffix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('IChnaeG7nSBtw6F5KTogUnVudGltZSBiw6FvIA=='))
+$peerUnavailablePattern = '^' + [regex]::Escape($peerTimePrefix) + '[0-9][0-9/:,. -]{9,47}' + [regex]::Escape($peerUnknownSuffix) + '$'
 $expectedButton = if ($Mode -ceq 'PeerFallback') { $peerButton } else { 'Xem file thay ' + [char]0x0111 + [char]0x1ED5 + 'i' }
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Committed -notin (0, 2) -or
     $Run -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
@@ -78,9 +80,10 @@ function Test-PeerFallback([bool]$before) {
     $seen = $false
     foreach ($node in $rows) {
         $name = $node.Cached.Name
-        if ($name.StartsWith($peerForbiddenPrefix,[StringComparison]::Ordinal) -or
+        if (($name.StartsWith($peerTimePrefix,[StringComparison]::Ordinal) -and
+             $name.Contains($peerRuntimeSuffix)) -or
             $name.StartsWith(('peer-' + $NeighborRun + ':'),[StringComparison]::Ordinal)) { return 10 }
-        if ($name -ceq $peerUnavailable) { $seen = $true }
+        if ($name -cmatch $peerUnavailablePattern) { $seen = $true }
     }
     if ($before -and $seen) { return 15 }
     if ($before -or $seen) { return 0 }
