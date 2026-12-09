@@ -70,6 +70,10 @@ class Handler(BaseHTTPRequestHandler):
                     or FIXTURE_INPUTS[index] not in json.dumps(data.get("input"))):
                 self.server.fixture_rejected = True
                 return self.reject()
+            check = getattr(self.server,"fixture_input_check",None)
+            if check is not None and not check(data.get("input")):
+                self.server.fixture_rejected = True
+                return self.reject()
             self.server.fixture_calls += 1
         gate = getattr(self.server, "first_reply_gate", None)
         if index == 0 and gate is not None:

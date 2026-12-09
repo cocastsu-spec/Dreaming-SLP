@@ -6,6 +6,7 @@ on:
       - .github/workflows/m11-windows-catalog.yml
       - scripts/probe_codex_thread_metadata.py
       - scripts/probe_codex_skill_catalog.py
+      - scripts/probe_codex_deep_skill_turn_fixture.py
       - scripts/probe_codex_cold_fixture.py
       - scripts/probe_codex_peer_review_fixture.py
       - scripts/probe_codex_peer_activity_fixture.py
@@ -119,6 +120,18 @@ jobs:
             if ($code -ne 0 -or $coldFixture.classification -cne 'COLD_CODEX_LOOPBACK_FIXTURE_ONLY') {
               throw 'Cold loopback fixture continuity was not confirmed.'
             }
+            $phase = 'explicit-deep-skill-turn-loopback'
+            $raw = & python -B -m scripts.probe_codex_deep_skill_turn_fixture $exe --sha256 $exePin
+            $code = $LASTEXITCODE
+            $deepTurn = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              fixture = $deepTurn } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-deep-skill-turn.json') -Encoding utf8
+            if ($code -ne 0 -or $deepTurn.classification -cne 'CODEX_DEEP_SKILL_TURN_LOOPBACK_ONLY' -or
+                $deepTurn.deepSkillPath -cne 'OVER_260_UTF16_UNITS' -or $deepTurn.skillBody -cne 'EXACT_SELECTED_SCOPE' -or
+                $deepTurn.fixtureTurns -ne 1 -or $deepTurn.providerAuth -cne 'NOT_TESTED') {
+              throw 'Selected skill body was not confirmed.'
+            }
             $phase = 'same-peer-review-loopback-fixture'
             $raw = & python -B -m scripts.probe_codex_peer_review_fixture $exe --sha256 $exePin
             $code = $LASTEXITCODE
@@ -212,5 +225,13 @@ jobs:
         with:
           name: windows-codex-deep-skill-catalog
           path: ${{ runner.temp }}/native-deep-skill-catalog.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized explicit deep skill turn receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-deep-skill-turn-loopback
+          path: ${{ runner.temp }}/native-deep-skill-turn.json
           if-no-files-found: warn
           retention-days: 7

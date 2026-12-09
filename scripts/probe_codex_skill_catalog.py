@@ -34,7 +34,7 @@ def _entry(project):
     return project / ".agents" / "skills" / _SKILL / "SKILL.md"
 
 
-def _prepare(registry, root, label, index, *, deep=False):
+def _prepare(registry, root, label, index, *, deep=False, marker=""):
     workspace_base = root
     if deep:
         while _units(_entry(workspace_base / label)) < 278:
@@ -49,7 +49,7 @@ def _prepare(registry, root, label, index, *, deep=False):
                 "entry": _RESOURCES[0], "resources": list(_RESOURCES), "runtimes": ["codex"],
                 "requires": [], "dependencies": {}, "trust": "reviewed-source", "license": "MIT"}
     files = dict(zip(_RESOURCES, (
-        f"---\nname: {_SKILL}\ndescription: Plain document fixture {index}.\n---\nRead sample.txt.\n".encode(),
+        f"---\nname: {_SKILL}\ndescription: Plain document fixture {index}.\n---\nRead sample.txt.\n{marker}".encode(),
         f"Synthetic local sample {index}.\n".encode(),
     )))
     author = _actor("fixture-author", "register", "propose")
