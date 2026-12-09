@@ -1,0 +1,80 @@
+// Copy into the staged plugin's src/ and run with the pinned Orca CLI.
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+
+const ids = ['run-a', 'run-b']
+const files = ['dấu riêng A.md', 'dấu riêng B.md']
+const common = 'tệp chung.md'
+const storeInstance = 'a'.repeat(32)
+const scope = run => ({ run, storeInstance, sequence: 3, generation: 1, taskId: 'same-task', attempt: 1 })
+const snapshot = ({ run }) => ({
+  stream: 'run/' + run, storeInstance, sequence: 3, generation: 1,
+  state: {
+    objective: run, lead: 'lead-' + run, supervisor: 'supervisor-' + run,
+    stopped: false, completed: false, taskRequests: {},
+    tasks: { 'same-task': { status: 'ASSIGNED', attempt: 1, dependencies: [], peer: 'peer-' + run } },
+  },
+})
+const modified = path => ({ path, index: ' ', workingTree: 'M' })
+
+test('File Changes are cleared on Run switch and only show the chosen Run', async () => {
+  const reads = []
+  let aCommitted = false
+  const host = mockHost({ requests: {
+    'dreaming.health': { backend: 'protocol-ready' },
+    'dreaming.runs': ids,
+    'dreaming.lastOpenRun': null,
+    'dreaming.activityFilter': { mode: 'all' },
+    'dreaming.bots': [],
+    'dreaming.pendingCreate': null, 'dreaming.pendingBotCreate': null,
+    'dreaming.pendingTaskRequest': null,
+    'dreaming.snapshot': snapshot,
+    'dreaming.rememberOpenRun': ({ run, storeInstance }) => ({ run, storeInstance }),
+    'dreaming.worktreeChanges': request => {
+      const ix = ids.indexOf(request.run)
+      assert.ok(ix >= 0)
+      assert.deepEqual(request, scope(ids[ix]))
+      reads.push(request.run)
+      return { ...request,
+        committed: ix === 0 && aCommitted ? [{path: files[0], status: 'A'}, {path: common, status: 'M'}] : [],
+        pending: ix === 0 && aCommitted ? [] : [modified(common), {path: files[ix], index: '?', workingTree: '?'}],
+      }
+    },
+  }})
+  const view = await mount(panel, { host })
+  const find = text => view.find({ type: 'Text', text })
+  const pendingMarker = path => '? / ? · ' + path
+  const hidden = () => {
+    for (const path of files) {
+      assert.equal(find(pendingMarker(path)), null)
+      assert.equal(find('A · ' + path), null)
+    }
+  }
+  const show = async i => {
+    await view.press({ text: ids[i] })
+    hidden()
+    await view.press({ text: 'Xem file thay đổi' })
+    if (i === 0 && aCommitted) {
+      assert.ok(find('Đã commit: 2 · Chưa commit: 0'))
+      assert.ok(find('A · ' + files[0]))
+      assert.ok(find('M · ' + common))
+    } else {
+      assert.ok(find('Đã commit: 0 · Chưa commit: 2'))
+      assert.ok(find(pendingMarker(files[i])))
+      assert.ok(find('– / M · ' + common))
+    }
+    assert.equal(find(pendingMarker(files[1-i])), null)
+    assert.equal(find('A · ' + files[1-i]), null)
+  }
+  try {
+    hidden()
+    await show(0)
+    await show(1)
+    await show(0)
+    aCommitted = true
+    await show(1)
+    await show(0)
+    assert.deepEqual(reads, ['run-a', 'run-b', 'run-a', 'run-b', 'run-a'])
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})

@@ -154,3 +154,16 @@ The first [installed Runbox setup trial](https://github.com/cocastsu-spec/Dreami
 In the [second installed Runbox trial](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48203404471) at `2d57e45`, the refresh action succeeded but its next action still could not find the repository input. No Save was reached. The sanitized receipt is artifact `16237507810`, ZIP SHA-256 `0703f1b72982e3708fea49e35448be960c3b5f476a2fb0cf4d533ab7b3f098e4`. This does not identify which runtime or settings condition hid the control. The first-run configuration now reads the declared repository setting independently of Python health; validation and binding are still performed by the worker.
 
 The [third installed Runbox trial](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48205660952) at `c86749f` passed the UI Save, exact on-disk settings readback, restart acknowledgement and passive panel capture, but did not prove the binding directory (receipt `16239270403`, ZIP SHA-256 `24bb1b3b6918a590344ede7f4d5e02c3674f9b1a26b562174a81227c83cf8338`). The next trial requests a read-only refresh after restart before checking the exact binding; it still does not replay Save. The separate Server x64 two-Run Task job did not confirm its neighboring fixture baseline on this run (receipt `16239450997`); that job had passed on the previous candidate, and this result is not counted as a pass.
+
+
+### Installed Runbox setup on Windows 11 ARM64
+
+At [`aa4f4f4`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/aa4f4f4265ac6891f3159071ba51c389b7061ae7), all nine [installed CI jobs](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48207674701) passed. The ARM64 job installed the pinned Orca release, used the normal folder plugin, saved a synthetic local Git repository through the actual panel, then refreshed after restart to activate the replacement worker. It verified the exact canonical repo-specific Runbox directory, preserved the settings, and left the Git fixture unchanged. It did not open the File Changes list. The Server x64 two-Run Task case also passed on this candidate. The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48207674646) passed 711 Python and 121 Node tests, with no skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed Windows 11 ARM64: Runbox bound after restart | `16238329926` | `91e2f47e440966acee9dfe013d1d2054e972532bbc5697acc72eb39e5c0d98ba` |
+| Installed Windows Server x64: two-Run Task handoff | `16238679622` | `b5c91eebcb99724998f8f5ee3bce3264b2064b50f5daa5321e62f2a2cd807289` |
+| Matching portable staging comparison | `16240065433` | `b8d344248d7637f6e759b4c916a28bf17beb87e723121e5945c31b5d54288438` |
+
+The separate File Changes renderer test uses the official pinned Orca test kit with a mock host. It drives the real panel controls through A → B → A and checks its exact visible Unicode filenames and counts, including removal on a Run switch and independent display after a simulated commit in A. This is a component test, not evidence that an installed Orca displayed File Changes or that a provider was started.

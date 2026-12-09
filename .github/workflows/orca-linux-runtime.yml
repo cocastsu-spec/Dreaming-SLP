@@ -13,6 +13,7 @@ on:
       - scripts/probe_orca_reopen.py
       - scripts/probe_orca_schedule.py
       - scripts/probe_orca_run_snapshot.py
+      - tests-orca/file-changes.panel.test.tsx
 permissions:
   contents: read
 jobs:
@@ -76,6 +77,14 @@ jobs:
           chmod 0644 "$scratch/orca.deb"
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xauth "$scratch/orca.deb"
+          # Use the pinned package's real panel renderer with a mock host.
+          # The test source is staged temporarily, never vendored into the plugin.
+          test "$(sha256sum /opt/Orca/resources/bin/orca-ide | cut -d' ' -f1)" = 169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240
+          mkdir "$scratch/panel-data" "$scratch/panel-home"
+          python -B -E -s -X utf8 -m scripts.stage_orca --dest "$scratch/panel-test" --data "$scratch/panel-data" --python "$(command -v python)" > /dev/null
+          cp tests-orca/file-changes.panel.test.tsx "$scratch/panel-test/src/"
+          env -i PATH="$PATH" HOME="$scratch/panel-home" LANG=C.UTF-8 /opt/Orca/resources/bin/orca-ide \
+            plugin test "$scratch/panel-test" --json > orca-file-changes-panel-test.json
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron "$scratch/orca.deb" \
             > orca-dev-worker-receipt.json
@@ -110,6 +119,7 @@ jobs:
             orca-linux-desktop-panel-receipt.json
             orca-linux-folder-plugin-receipt.json
             orca-linux-file-changes-receipt.json
+            orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json
             orca-linux-claimed-stop-receipt.json
             orca-linux-reopen-receipt.json
