@@ -123,11 +123,11 @@ def result(rpc, method, arguments):
 
 
 @contextmanager
-def session(executable, signature, root, env):
+def session(executable, signature, root, env, *, workspace=None):
     if not _binary_still_selected(executable, signature):
         raise FixtureBlocked("binary_changed")
     process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
-                               cwd=root / "workspace", env=env, stdin=subprocess.PIPE,
+                               cwd=workspace if workspace is not None else root / "workspace", env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         rpc = Rpc(process, 7)

@@ -6,6 +6,7 @@ on:
       - .github/workflows/m11-windows-catalog.yml
       - scripts/probe_codex_thread_metadata.py
       - scripts/probe_codex_cold_fixture.py
+      - scripts/probe_codex_peer_review_fixture.py
       - scripts/verify_codex_persistent_fixture.py
       - dreaming_slp/native_probe.py
 permissions:
@@ -100,6 +101,16 @@ jobs:
             if ($code -ne 0 -or $coldFixture.classification -cne 'COLD_CODEX_LOOPBACK_FIXTURE_ONLY') {
               throw 'Cold loopback fixture continuity was not confirmed.'
             }
+            $phase = 'same-peer-review-loopback-fixture'
+            $raw = & python -B -m scripts.probe_codex_peer_review_fixture $exe --sha256 $exePin
+            $code = $LASTEXITCODE
+            $peerReview = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              fixture = $peerReview } |
+              ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-peer-review-fixture.json') -Encoding utf8
+            if ($code -ne 0 -or $peerReview.classification -cne 'CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY') {
+              throw 'Same-Peer review fixture was not confirmed.'
+            }
           } catch {
             throw "Pinned Windows catalog check failed at: $phase"
           } finally {
@@ -127,5 +138,13 @@ jobs:
         with:
           name: windows-codex-cold-loopback-fixture
           path: ${{ runner.temp }}/native-cold-fixture.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized same-Peer review fixture receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-same-peer-review-fixture
+          path: ${{ runner.temp }}/native-peer-review-fixture.json
           if-no-files-found: warn
           retention-days: 7

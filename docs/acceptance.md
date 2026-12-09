@@ -145,6 +145,16 @@ ephemeral threads in an unauthed, isolated profile. Exact revision
 No turn, saved conversation, account migration, or installed Windows
 acceptance was verified.
 
+On [the Windows Server x64 cold fixture](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48249834300),
+the exact pinned Codex binary quit, a new process read and reopened the same
+saved thread with its original work directory and completed turn, and then
+completed another turn on that thread. Both replies came from a loopback
+model stub, not a provider account. Exact revision
+`87b2196295a0285d9a0cb01f86a57cde3c911ab9`, artifact `16258492478`, ZIP SHA-256
+`1901949d8b2d799623d564f77f4bbac69357943255b150d7819eb25abacaeb1b`.
+This does not verify an account switch, an Orca UI workflow, or an end-user
+Windows installation.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held
