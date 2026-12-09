@@ -1,0 +1,43 @@
+from subprocess import CompletedProcess
+import unittest
+from unittest.mock import patch
+
+from scripts import probe_orca_linux_file_view as fixture
+from scripts.probe_orca_folder_file_view import TREE_ONLY
+
+
+RUN = "abcdef01-2345-4678-aaaa-123456abcdef"
+NEIGHBOR = "abcdef01-2345-4678-aaaa-654321abcdef"
+
+
+class LinuxFileViewAccessibilityTests(unittest.TestCase):
+    def test_exact_labels_require_scope_files_and_counts_without_neighbor(self):
+        nodes = ["File Changes", f"Run {RUN} · Task same-task · Lần giao 1",
+                 "Đã commit: 0 · Chưa commit: 2", "tệp chung SHAREDFILE.md", "dấu riêng ALPHAFILE.md"]
+
+        def result(names, committed=0):
+            return fixture.check_labels(names, RUN, NEIGHBOR, "ALPHAFILE", "BRAVOFILE", committed)
+
+        self.assertIsNone(result(nodes))
+        self.assertEqual(result(nodes, 2), "AT_SPI_SCOPE_LABELS_UNCONFIRMED")
+        for i in range(3):
+            self.assertEqual(result(nodes[:i] + nodes[i+1:]), "AT_SPI_SCOPE_LABELS_UNCONFIRMED")
+        self.assertEqual(result([*nodes, f"Run {NEIGHBOR} · Task same-task · Lần giao 1"]), "AT_SPI_FOREIGN_OR_ERROR")
+        self.assertEqual(result([*nodes, "missed BRAVOFILE.md"]), "AT_SPI_FOREIGN_OR_ERROR")
+        self.assertEqual(result([*nodes, "Chưa có worktree của Task."]), "AT_SPI_FOREIGN_OR_ERROR")
+        self.assertEqual(result([*nodes[:-1], "WRONGALPHAFILE.md"]), "AT_SPI_ROWS_UNCONFIRMED")
+
+    def test_reads_only_owned_window_and_never_claims_viewport(self):
+        opened = {"pluginKey": fixture.KEY, "kind": "panel", "panelId": "slp-control"}
+        env = {"DBUS_SESSION_BUS_ADDRESS": "private"}
+        with patch.object(fixture, "_rpc"), patch.object(fixture, "_ok", return_value=opened),              patch.object(fixture, "restore_fixture_window", return_value="123") as restore,              patch.object(fixture.subprocess, "run", return_value=CompletedProcess([], 0, b"AT_SPI_TREE_MATCHED\n")) as reader:
+            observe = fixture.observer("cli", env, 9, identity=lambda: True)
+            self.assertEqual(observe(0, RUN, NEIGHBOR, False), TREE_ONLY)
+            restore.assert_called_once_with(9, env)
+            args = reader.call_args.args[0]
+            self.assertEqual(args[-6:-3], ["9", RUN, NEIGHBOR])
+            reader.reset_mock()
+            self.assertEqual(observe(0, RUN, RUN, False), "AT_SPI_SCOPE_UNCONFIRMED")
+            restore.return_value = None
+            self.assertEqual(observe(0, RUN, NEIGHBOR, False), "AT_SPI_WINDOW_UNCONFIRMED")
+            reader.assert_not_called()

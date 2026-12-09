@@ -11,7 +11,6 @@ on:
       - scripts/probe_orca_folder_runbox.py
       - scripts/probe_orca_folder_file_view.py
       - scripts/probe_orca_linux_file_view.py
-      - scripts/orca-ocr-fixture.b64
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_x11_window.py
       - scripts/probe_orca_owned_window.py
@@ -84,7 +83,7 @@ jobs:
           chmod 0755 "$scratch"
           chmod 0644 "$scratch/orca.deb"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xauth openbox xdotool x11-utils tesseract-ocr tesseract-ocr-eng "$scratch/orca.deb"
+          sudo apt-get install -y -qq xvfb xauth openbox xdotool x11-utils dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 "$scratch/orca.deb"
           # Use the pinned package's real panel renderer with a mock host.
           # The test source is staged temporarily, never vendored into the plugin.
           test "$(sha256sum /opt/Orca/resources/bin/orca-ide | cut -d' ' -f1)" = 169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240

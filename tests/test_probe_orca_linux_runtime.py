@@ -156,7 +156,7 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                     after.assert_not_called()
                     launch.assert_called_once()
 
-    def test_file_view_requires_three_same_profile_reopens_and_a_raster_receipt(self):
+    def test_file_view_requires_three_same_profile_reopens_and_a_tree_receipt(self):
         from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
         absent = ("RUNTIME_UNREACHABLE", None)
         with TemporaryDirectory() as folder, patch.object(probe, "local_status", return_value=absent), \
@@ -180,8 +180,8 @@ class LinuxOrcaProbeTests(unittest.TestCase):
              redirect_stdout(io.StringIO()) as output:
             self.assertEqual(probe.main(), 0)
         row = json.loads(output.getvalue())
-        self.assertEqual(row["fileChanges"], "TWO_RUN_RENDERER_RASTER_WITH_DURABLE_SELECTION")
-        self.assertEqual(row["nativeGui"], "LIVE_PANEL_RENDERER_RASTER_NOT_OS_VIEWPORT")
+        self.assertEqual(row["fileChanges"], "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT")
+        self.assertEqual(row["nativeGui"], "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT")
         self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
         self.assertEqual(row["provider"], "NOT_RUN")
 

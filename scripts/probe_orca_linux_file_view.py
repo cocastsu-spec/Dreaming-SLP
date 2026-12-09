@@ -1,44 +1,155 @@
-"""Read only private Orca renderer PNGs from the disposable installed Linux probe."""
+"""Read the accessibility tree of the owned Linux Orca fixture, not its viewport."""
 from pathlib import Path
+import re
 import subprocess
+import sys
+import time
 
-from .probe_orca_folder_file_view import calibrate_file_ocr, pixel_result, press, take
+from .probe_orca_dev_worker import KEY, _ok, _rpc
+from .probe_orca_folder_file_view import MARKERS, TREE_ONLY
+from .probe_orca_x11_window import restore_fixture_window
+
+UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+VIEW_BUTTON = "Xem file thay đổi"
 
 
-def read_png(path, env):
-    exe = Path("/usr/bin/tesseract")
-    if not exe.is_file():
-        return "OCR_NOT_AVAILABLE", None
-    if path.is_symlink() or not path.is_file() or not 100 <= path.stat().st_size <= 4_000_000:
-        return "OCR_IMAGE_UNVERIFIED", None
+def check_labels(names, run, neighbor, own, foreign, committed):
+    names = set(names)  # Chromium can expose the same label on a Text node and its wrapper.
+    def matches(name, fixture):
+        return re.search(rf"\b{re.escape(fixture)}\.md$", name) is not None
+
+    if any(matches(name, foreign) or name.startswith(f"Run {neighbor} · Task ")
+           or re.match(r"Ch.a.*worktree c.a Task\.", name) for name in names):
+        return "AT_SPI_FOREIGN_OR_ERROR"
+    if not {"File Changes", f"Run {run} · Task same-task · Lần giao 1",
+            f"Đã commit: {committed} · Chưa commit: {2 - committed}"} <= names:
+        return "AT_SPI_SCOPE_LABELS_UNCONFIRMED"
+    if sum(matches(name, own) for name in names) != 1 or sum(
+            matches(name, "SHAREDFILE") for name in names) != 1:
+        return "AT_SPI_ROWS_UNCONFIRMED"
+    return None
+
+
+def descendants(root):
+    stack = [(root, 0)]
+    remaining = 2000
+    while stack:
+        node, depth = stack.pop()
+        remaining -= 1
+        count = node.get_child_count()
+        if remaining < 0 or depth > 45 or not 0 <= count <= 2000 or count + len(stack) > remaining:
+            raise ValueError("unbounded accessibility tree")
+        yield node
+        for index in range(count - 1, -1, -1):
+            child = node.get_child_at_index(index)
+            if child is not None:
+                stack.append((child, depth + 1))
+
+
+def read_tree(pid, run, neighbor, own, foreign, committed):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    if Atspi.init() not in (0, 1):
+        return "AT_SPI_NOT_AVAILABLE"
+
+    def app():
+        root = Atspi.get_desktop(0)
+        count = root.get_child_count()
+        if not 0 <= count <= 24:
+            return None
+        apps = []
+        for i in range(count):
+            child = root.get_child_at_index(i)
+            if child is not None and child.get_process_id() == pid and child.get_role() == Atspi.Role.APPLICATION:
+                apps.append(child)
+        return apps[0] if len(apps) == 1 else None
+
+    def live_tree():
+        application = app()
+        return list(descendants(application)) if application is not None else []
+
     try:
-        reply = subprocess.run([exe, path, "stdout", "-l", "eng", "--psm", "6"], env=env,
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=12, check=False)
-        if reply.returncode or len(reply.stdout) > 16000:
-            return "OCR_UNVERIFIED", None
-        return None, reply.stdout.decode("utf-8", errors="strict")
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        return "OCR_FAILED", None
+        state = "AT_SPI_APP_UNCONFIRMED"
+        for _ in range(12):
+            controls = [node for node in live_tree() if node.get_name() == VIEW_BUTTON
+                        and node.get_role() == Atspi.Role.PUSH_BUTTON
+                        and node.get_state_set().contains(Atspi.StateType.ENABLED)]
+            if len(controls) == 1:
+                action = controls[0].get_action_iface()
+                if action is None or app() is None:
+                    return "AT_SPI_ACTION_UNCONFIRMED"
+                count = action.get_n_actions()
+                if not 1 <= count <= 8:
+                    return "AT_SPI_ACTION_UNCONFIRMED"
+                actions = [i for i in range(count) if (action.get_action_name(i) or "").lower() in {"click", "press"}]
+                if len(actions) != 1 or not action.do_action(actions[0]):
+                    return "AT_SPI_ACTION_UNCONFIRMED"
+                break
+            if controls:
+                return "AT_SPI_CONTROL_AMBIGUOUS"
+            if app() is not None:
+                state = "AT_SPI_CONTROL_UNCONFIRMED"
+            time.sleep(.3)
+        else:
+            return state
+
+        for _ in range(13):
+            nodes = live_tree()
+            result = check_labels([node.get_name() or "" for node in nodes], run, neighbor, own, foreign, committed)
+            if result is None or result == "AT_SPI_FOREIGN_OR_ERROR":
+                return result or "AT_SPI_TREE_MATCHED"
+            time.sleep(.3)
+        return result
+    except (GLib.Error, ValueError, TypeError, AttributeError):
+        return "AT_SPI_OBSERVATION_FAILED"
 
 
-def observer(temp, env, prepare, capture, stage):
-    calibrated = False
-
-    def read(target, run, neighbor_run, committed):
-        nonlocal calibrated
-        if not calibrated:
-            failure = calibrate_file_ocr(temp, env, pixels=read_png) if stage == "b" else None
-            if failure is not None:
-                return failure
-            calibrated = True
-        suffix = stage + ("-committed" if committed else "")
-        issue, image = take(temp, prepare, capture, suffix, [press("Xem file thay đổi")])
-        if issue:
-            return issue
-        issue, ocr = read_png(image, env)
-        if issue:
-            return issue
-        return pixel_result(ocr, target, committed=committed, run=run, neighbor_run=neighbor_run,
-                            selection_bound=True)
-
+def observer(cli, env, pid, *, identity):
+    def read(target, run, neighbor, committed):
+        if (type(pid) is not int or pid < 1 or type(target) is not int or target not in (0, 1)
+                or type(committed) is not bool or run == neighbor
+                or any(type(value) is not str or not UUID.fullmatch(value) for value in (run, neighbor))
+                or not env.get("DBUS_SESSION_BUS_ADDRESS") or not identity()):
+            return "AT_SPI_SCOPE_UNCONFIRMED"
+        opened = _ok(_rpc(cli, env, "plugin", "open", KEY, "--panel", "slp-control"))
+        if (opened.get("pluginKey"), opened.get("kind"), opened.get("panelId")) != (KEY, "panel", "slp-control"):
+            return "AT_SPI_PLUGIN_OPEN_UNCONFIRMED"
+        window = restore_fixture_window(pid, env)
+        if window is None or not identity():
+            return "AT_SPI_WINDOW_UNCONFIRMED"
+        try:
+            reply = subprocess.run(["/usr/bin/python3", "-B", "-E", "-s", "-X", "utf8",
+                                    "-m", "scripts.probe_orca_linux_file_view",
+                                    str(pid), run, neighbor, MARKERS[target], MARKERS[1-target],
+                                    "2" if committed else "0"],
+                                   env=env, cwd=Path(__file__).resolve().parent.parent,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=24, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return "AT_SPI_READER_FAILED"
+        if not identity():
+            return "AT_SPI_SCOPE_CHANGED"
+        if reply.returncode or len(reply.stdout) > 64 or not reply.stdout.isascii():
+            return "AT_SPI_READER_FAILED"
+        result = reply.stdout.decode("ascii").strip()
+        if result == "AT_SPI_TREE_MATCHED":
+            return TREE_ONLY
+        return result if result in {
+            "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS",
+            "AT_SPI_ACTION_UNCONFIRMED", "AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_SCOPE_LABELS_UNCONFIRMED",
+            "AT_SPI_ROWS_UNCONFIRMED", "AT_SPI_OBSERVATION_FAILED", "AT_SPI_NOT_AVAILABLE",
+        } else "AT_SPI_READER_FAILED"
     return read
+
+
+def main():
+    pid, run, neighbor, own, foreign, count = sys.argv[1:]
+    try:
+        result = read_tree(int(pid), run, neighbor, own, foreign, int(count))
+    except (ImportError, ValueError):
+        result = "AT_SPI_NOT_AVAILABLE"
+    print(result)
+
+
+if __name__ == "__main__":
+    main()

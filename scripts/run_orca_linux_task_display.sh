@@ -15,4 +15,19 @@ for i in {1..20}; do
   if /usr/bin/xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then break; fi
   sleep .25
 done
-python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron "$mode" "$1"
+if [[ "$mode" == --folder-file-view ]]; then
+  # The accessibility bus exists only inside this one disposable display/profile run.
+  HOME="$2" /usr/bin/dbus-run-session -- bash -c '
+    set -euo pipefail
+    if /usr/bin/gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+      --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>" >/dev/null 2>&1; then
+      export DREAMING_SLP_CI_ATSPI=private
+    else
+      unset DREAMING_SLP_CI_ATSPI
+    fi
+    python -B -E -s -X utf8 \
+      -m scripts.probe_orca_linux_runtime --electron --folder-file-view "$1"
+  ' _ "$1"
+else
+  python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron "$mode" "$1"
+fi
