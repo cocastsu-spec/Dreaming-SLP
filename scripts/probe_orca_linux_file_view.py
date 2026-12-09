@@ -53,6 +53,10 @@ def check_labels(names, run, neighbor, own, foreign, committed):
     return None
 
 
+class TreeBounds(ValueError):
+    pass
+
+
 def descendants(root):
     stack = [(root, 0)]
     remaining = 2000
@@ -61,12 +65,30 @@ def descendants(root):
         remaining -= 1
         count = node.get_child_count()
         if remaining < 0 or depth > 45 or not 0 <= count <= 2000 or count + len(stack) > remaining:
-            raise ValueError("unbounded accessibility tree")
+            raise TreeBounds("unbounded accessibility tree")
         yield node
         for index in range(count - 1, -1, -1):
             child = node.get_child_at_index(index)
             if child is not None:
                 stack.append((child, depth + 1))
+
+
+def observe_labels(read_names, classify, *, transient, attempts, pause=time.sleep):
+    """Re-observe a changing tree after one action; never hold stale nodes."""
+    for attempt in range(attempts):
+        try:
+            result = classify(read_names())
+        except transient:
+            # Chromium can retire a node while AT-SPI is reading its name.
+            # Discard the entire partial observation rather than combining rows.
+            result = "AT_SPI_RESULT_TREE_UNAVAILABLE"
+        except TreeBounds:
+            return "AT_SPI_TREE_BOUNDS"
+        if result is None or result == "AT_SPI_FOREIGN_OR_ERROR":
+            return result
+        if attempt + 1 < attempts:
+            pause(.3)
+    return result
 
 
 def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=False):
@@ -123,16 +145,20 @@ def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=Fals
         else:
             return state
 
-        for _ in range(24 if peer_fallback else 13):
-            nodes = live_tree()
-            names = [node.get_name() or "" for node in nodes]
-            result = (check_peer_fallback(names,run,neighbor) if peer_fallback else
-                      check_labels(names,run,neighbor,own,foreign,committed))
-            if result is None or result == "AT_SPI_FOREIGN_OR_ERROR":
-                return result or ("AT_SPI_PEER_FALLBACK_MATCHED" if peer_fallback else "AT_SPI_TREE_MATCHED")
-            time.sleep(.3)
-        return result
-    except (GLib.Error, ValueError, TypeError, AttributeError):
+        def classify(names):
+            return (check_peer_fallback(names,run,neighbor) if peer_fallback else
+                    check_labels(names,run,neighbor,own,foreign,committed))
+
+        result = observe_labels(lambda: [node.get_name() or "" for node in live_tree()], classify,
+                                transient=GLib.Error, attempts=24 if peer_fallback else 13)
+        return result or ("AT_SPI_PEER_FALLBACK_MATCHED" if peer_fallback else "AT_SPI_TREE_MATCHED")
+    except GLib.Error:
+        # The exception may have occurred as the action was dispatched.
+        # Do not repeat it when that outcome is uncertain.
+        return "AT_SPI_ACTION_OR_CONTROL_UNAVAILABLE"
+    except TreeBounds:
+        return "AT_SPI_TREE_BOUNDS"
+    except (ValueError, TypeError, AttributeError):
         return "AT_SPI_OBSERVATION_FAILED"
 
 
@@ -169,6 +195,7 @@ def observer(cli, env, pid, *, identity, peer_fallback=False):
             "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS",
             "AT_SPI_ACTION_UNCONFIRMED", "AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_SCOPE_LABELS_UNCONFIRMED",
             "AT_SPI_ROWS_UNCONFIRMED", "AT_SPI_OBSERVATION_FAILED", "AT_SPI_NOT_AVAILABLE",
+            "AT_SPI_RESULT_TREE_UNAVAILABLE", "AT_SPI_ACTION_OR_CONTROL_UNAVAILABLE", "AT_SPI_TREE_BOUNDS",
             "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED", "AT_SPI_PEER_FALLBACK_STALE",
         } else "AT_SPI_READER_FAILED"
     return read

@@ -50,6 +50,31 @@ class LinuxFileViewAccessibilityTests(unittest.TestCase):
             self.assertEqual(fixture.check_peer_fallback([*exact,label],RUN,NEIGHBOR),
                              "AT_SPI_FOREIGN_OR_ERROR")
 
+    def test_post_action_read_reacquires_a_disappearing_tree_only(self):
+        class BorrowExpired(Exception):
+            pass
+
+        read = unittest.mock.Mock(side_effect=(BorrowExpired(), ["scoped fixture"]))
+        classify = unittest.mock.Mock(return_value=None)
+        pause = unittest.mock.Mock()
+        self.assertIsNone(fixture.observe_labels(read, classify, transient=BorrowExpired, attempts=3, pause=pause))
+        self.assertEqual(read.call_count, 2)
+        classify.assert_called_once_with(["scoped fixture"])
+        pause.assert_called_once_with(.3)
+
+        read = unittest.mock.Mock(side_effect=BorrowExpired)
+        self.assertEqual(fixture.observe_labels(read, classify, transient=BorrowExpired, attempts=3,
+                                               pause=lambda _: None), "AT_SPI_RESULT_TREE_UNAVAILABLE")
+        self.assertEqual(read.call_count, 3)
+
+        for problem in ("AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_TREE_BOUNDS"):
+            read = unittest.mock.Mock(return_value=["different fixture"])
+            if problem == "AT_SPI_TREE_BOUNDS":
+                read.side_effect = fixture.TreeBounds()
+            self.assertEqual(fixture.observe_labels(read, lambda _: problem, transient=BorrowExpired,
+                                                   attempts=3, pause=lambda _: None), problem)
+            read.assert_called_once()
+
     def test_reads_only_owned_window_and_never_claims_viewport(self):
         opened = {"pluginKey": fixture.KEY, "kind": "panel", "panelId": "slp-control"}
         env = {"DBUS_SESSION_BUS_ADDRESS": "private"}
