@@ -164,6 +164,20 @@ artifact `16259565205`, ZIP SHA-256
 The model replies were simulated on loopback. This is not evidence of the
 installed Orca workflow, live provider, or an account switch.
 
+[The scoped Peer activity fixture](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48252667216)
+observed idle, running and idle on real Codex via the authorized Supervisor
+while the logical task remained in progress. The model reply was simulated
+on loopback. Exact revision `a32750dd937c1e846eb32949eef24a4a658f2e1e`,
+artifact `16259925631`, ZIP SHA-256
+`d78d57904867dfb596f65a0408df42d43095a824d98bdab94c4a6d7bd49f6660`.
+This is not an Orca UI, provider sign-in, or Stop confirmation.
+
+The owner-scoped read separately checks the selected Run, store, sequence,
+Peer and attempt both before and after an optional host observation. It
+does not act as Supervisor, connect to a provider itself, or reveal native
+IDs. Without a trusted host observer it returns unavailable; this path is
+not yet a live observation in the installed Orca panel.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held

@@ -300,6 +300,9 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 principal, actor, run_id, body["taskId"], observe,
                 store_scope={key:body[key] for key in body if key != "taskId"})
         return Kernel(store).supervisor_overview(principal,run_id,body)
+    if action == "OwnerPeerActivity":
+        from .native_registry import NativeRegistry
+        return NativeRegistry(store, initialize=False).owner_activity(principal, run_id, body, host=native_activity_host)
     if action == "OwnerRunboxPreflight":
         from .runbox import inspect_host, RunboxError
         expected = body.get("storeInstance")
@@ -521,7 +524,7 @@ def main():
         stream = request.get("stream") if isinstance(request, dict) else None
         quota_view = isinstance(stream, str) and stream.startswith("quota/")
         existing_read = quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | {
-            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
+            "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerPeerActivity","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
                 return None
@@ -544,7 +547,7 @@ def main():
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else
-                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory"} else
+                      "RUN_STORE_UNAVAILABLE" if read_operation in {"OwnerCreateRun","RunCreationState","OwnerAttemptTimeline","OwnerSnapshot","OwnerPeerActivity","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory"} else
                       "SKILL_REGISTRY_UNAVAILABLE" if read_operation == "InspectTaskSkillPins" else
                       "MCP_STORE_UNAVAILABLE" if read_operation in {"McpPeerTools","McpRevokePeerTool"} else "WORKTREE_UNAVAILABLE")
             raise Rejected(reason) from None

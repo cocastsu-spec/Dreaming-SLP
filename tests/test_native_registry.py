@@ -159,6 +159,52 @@ class NativeRegistryTests(unittest.TestCase):
             activity=self.supervisor_request(observe)["nativeActivity"]
             self.assertEqual(activity,{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
 
+    def owner_activity_request(self, observer=None, *, subject="user", **changes):
+        from dreaming_slp.bridge import dispatch
+        view = Principal(subject,frozenset({"read@run/R"}))
+        query = self.store.snapshot(view,"run/R",include_instance=True)
+        body = {"taskId":"T","peer":"peer","attempt":1,**{key:query[key]
+                for key in ("generation","sequence","storeInstance")},**changes}
+        return dispatch(self.store, view, {"schemaVersion":1,"stream":"run/R",
+                        "operation":"OwnerPeerActivity","body":body},
+                        native_activity_host=None if observer is None else (self.host,observer))
+
+    def test_owner_observation_read_is_scoped_and_never_exports_native_identity(self):
+        from dreaming_slp.native_registry import NativeActivity
+        self.registry.bind(self.host,self.target)
+        no_observer = self.owner_activity_request()
+        self.assertEqual(no_observer["nativeActivity"], {"status":"UNAVAILABLE","stopProof":"NOT_TESTED"})
+        result = self.owner_activity_request(lambda target: NativeActivity(target,"running","reported_active"))
+        self.assertEqual(set(result),{"run","taskId","peer","attempt","generation","sequence","storeInstance",
+                                      "nativeActivity"})
+        self.assertEqual((result["run"],result["taskId"],result["peer"],result["attempt"]),("R","T","peer",1))
+        self.assertEqual(result["nativeActivity"], {"status":"running","activeTurn":"reported_active",
+                          "source":"TRUSTED_HOST_OBSERVATION","stopProof":"NOT_TESTED"})
+        for raw in ("'thread'", "'agent'", "'worktree'", "'codex'"):
+            self.assertNotIn(raw,str(result))
+        unknown = self.owner_activity_request(lambda target: NativeActivity(replace(target,thread="wrong"),
+                                                                           "idle","reported_none"))
+        self.assertEqual(unknown["nativeActivity"], no_observer["nativeActivity"])
+
+    def test_owner_activity_does_not_query_privileged_host_for_unverified_scope(self):
+        self.registry.bind(self.host,self.target)
+        def forbidden(_target):
+            self.fail("must not contact host")
+        for knobs, cause in (({"subject":"supervisor"},"SCOPE_DENIED"), ({"sequence":1},"STALE_ACTIVITY_TARGET"),
+                            ({"attempt":2},"STALE_ACTIVITY_TARGET"), ({"storeInstance":"0"*32},"STORE_INSTANCE_CHANGED"),
+                            ({"thread":"user-thread"},"VALIDATION")):
+            with self.subTest(knobs=knobs), self.assertRaisesRegex(Rejected,"^"+cause+"$"):
+                self.owner_activity_request(forbidden,**knobs)
+
+    def test_owner_activity_refuses_old_observation_after_run_changes(self):
+        from dreaming_slp.native_registry import NativeActivity
+        self.registry.bind(self.host,self.target)
+        def stop_while_reading(target):
+            self.send("lead","StopRun")
+            return NativeActivity(target,"running","reported_active")
+        with self.assertRaisesRegex(Rejected,"^STALE_ACTIVITY_TARGET$"):
+            self.owner_activity_request(stop_while_reading)
+
     def another_run(self):
         run="Neighbor"
         seq=0

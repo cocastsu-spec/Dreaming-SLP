@@ -55,8 +55,10 @@ class NativeActivity:
 
 
 class NativeRegistry:
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store=store
+        if not initialize:
+            return
         with store.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS native_targets(
                 run TEXT NOT NULL,task TEXT NOT NULL,host TEXT NOT NULL,adapter TEXT NOT NULL,agent TEXT NOT NULL,
@@ -187,6 +189,53 @@ class NativeRegistry:
             observed = None
         latest, current_instance, current = self._supervisor_pin(principal, host_actor, run, task, scope)
         return self._supervisor_result(latest,(instance,target),(current_instance,current),observed)
+
+    def owner_activity(self, principal, run, scope, *, host=None):
+        """Read an exact owner-selected Peer via optional trusted host observation.
+
+        Authority and selection are checked in coherent snapshots on both
+        sides of host I/O. No user request can supply a host or a native ID.
+        """
+        fields = {"taskId","peer","attempt","generation","sequence","storeInstance"}
+        if (type(scope) is not dict or set(scope) != fields or
+                any(type(scope[k]) is not str or not _ID.fullmatch(scope[k]) for k in ("taskId","peer")) or
+                any(type(scope[k]) is not int or not 1 <= scope[k] <= 2**53-1
+                    for k in ("attempt","generation","sequence")) or
+                type(scope["storeInstance"]) is not str or not re.fullmatch(r"[a-f0-9]{32}",scope["storeInstance"])):
+            raise Rejected("VALIDATION")
+        stream = "run/"+run
+
+        def pin():
+            with self.store.read_snapshot() as db:
+                row = self.store.snapshot(principal, stream, connection=db, include_instance=True, owner_only=True)
+                if row["storeInstance"] != scope["storeInstance"]:
+                    raise Rejected("STORE_INSTANCE_CHANGED")
+                task = row["state"].get("tasks",{}).get(scope["taskId"])
+                if ((row["generation"],row["sequence"]) != (scope["generation"],scope["sequence"]) or
+                        not task or (task.get("peer"),task.get("attempt")) != (scope["peer"],scope["attempt"])):
+                    raise Rejected("STALE_ACTIVITY_TARGET")
+                if host is None or task.get("status") not in {"IN_PROGRESS","REVIEWING"} or not task.get("binding"):
+                    return None
+                try:
+                    return self.target(host[0], run, scope["taskId"], connection=db)
+                except Rejected as exc:
+                    if str(exc) not in _UNRESOLVED:
+                        raise
+                    return None
+
+        target = pin()
+        reply = {**scope,"run":run,"nativeActivity":{"status":"UNAVAILABLE","stopProof":"NOT_TESTED"}}
+        if target is None:
+            return reply
+        try:
+            observed = host[1](target)
+        except Exception:
+            observed = None
+        current = pin()
+        if current == target and type(observed) is NativeActivity and observed.target == target:
+            reply["nativeActivity"] = {"status":observed.status,"activeTurn":observed.active_turn,
+                                       "source":"TRUSTED_HOST_OBSERVATION","stopProof":"NOT_TESTED"}
+        return reply
 
     def revision_target(self, actor, db, *, run, task_id, task, generation):
         """Resolve the previous native handle for a currently claimed revision.
