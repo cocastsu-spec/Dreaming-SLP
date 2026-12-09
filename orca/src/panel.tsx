@@ -55,7 +55,7 @@ type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
 const reducedMotion = atom(true)
 const peerActivityRead = atom<{selection: ReturnType<typeof summarizeRun>, rowId:string,
-  label: string} | null>(null)
+  label: string, checkedAt: number} | null>(null)
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 type LeadFocusOffer = {view: ReturnType<typeof summarizeRun>, token: string}
 const leadLaunchOffer = atom<LeadFocusOffer | null>(null)
@@ -466,11 +466,11 @@ function renderPeerActivity(row:ReturnType<typeof activityRows>[number], overvie
   const scope = peerActivityScope(row,overview)
   if (!scope) return null
   const current = read(peerActivityRead)
-  const last = current?.selection === overview && current.rowId === row.id ? current.label : ''
+  const last = current?.selection === overview && current.rowId === row.id ? current : null
   const labels:Record<string,string> = {RUNNING:'Runtime báo Peer đang chạy',
     IDLE:'Runtime báo Peer không có lượt đang chạy', UNAVAILABLE:'Chưa xác minh được trạng thái runtime'}
   return <Stack gap="sm">
-    {last ? <Text>{`Lần kiểm tra vừa thực hiện: ${labels[last]}`}</Text> : null}
+    {last ? <Text>{`Kiểm tra lúc ${new Date(last.checkedAt).toLocaleString('vi-VN')} (giờ máy): ${labels[last.label]}`}</Text> : null}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       const active = () => read(runOverview) === overview && read(selectedRun) === scope.run
       if (!active()) return
@@ -480,7 +480,7 @@ function renderPeerActivity(row:ReturnType<typeof activityRows>[number], overvie
         if (!active()) return
         const label = peerActivityObservation(reply,scope)
         if (!label) throw new Error('ACTIVITY_UNCONFIRMED')
-        set(peerActivityRead,{selection:overview,rowId:row.id,label})
+        set(peerActivityRead,{selection:overview,rowId:row.id,label,checkedAt:Date.now()})
       } catch (err) {
         if (!active()) return
         if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') {
@@ -488,7 +488,7 @@ function renderPeerActivity(row:ReturnType<typeof activityRows>[number], overvie
           set(status,'Kho dữ liệu đã đổi. Chọn lại Run trước khi kiểm tra Peer.')
           return
         }
-        set(peerActivityRead,{selection:overview,rowId:row.id,label:'UNAVAILABLE'})
+        set(peerActivityRead,{selection:overview,rowId:row.id,label:'UNAVAILABLE',checkedAt:Date.now()})
       }
     })}>Kiểm tra Peer đang chạy</Button>
   </Stack>

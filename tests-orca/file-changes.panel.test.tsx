@@ -97,6 +97,8 @@ test('manual Peer observation stays separate from durable status and resets on R
   const host = mockHost({requests:{
     'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
     'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[],
+    'dreaming.reducedMotion':{enabled:true},
+    'dreaming.setReducedMotion': ({enabled}) => ({enabled}),
     'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
     'dreaming.rememberOpenRun':({run,storeInstance})=>({run,storeInstance}),
     'dreaming.snapshot':({run})=>{
@@ -113,21 +115,26 @@ test('manual Peer observation stays separate from durable status and resets on R
     },
   }})
   const view=await mount(panel,{host})
-  const find = text => view.find({type:'Text',text})
-  const running='Lần kiểm tra vừa thực hiện: Runtime báo Peer đang chạy'
-  const unavailable='Lần kiểm tra vừa thực hiện: Chưa xác minh được trạng thái runtime'
+  const textEndingWith = ending => view.findAll({type:'Text'}).filter(row =>
+    row.text?.startsWith('Kiểm tra lúc ') && row.text.endsWith('(giờ máy): '+ending)).map(row=>row.text)
+  const running='Runtime báo Peer đang chạy'
+  const unavailable='Chưa xác minh được trạng thái runtime'
   try {
     await view.press({text:'run-a'})
-    assert.equal(find(running),null)
+    assert.deepEqual(textEndingWith(running),[])
     await view.press({text:'Kiểm tra Peer đang chạy'})
-    assert.ok(find(running))
+    const timeLabel = textEndingWith(running)
+    assert.equal(timeLabel.length,1)
+    await new Promise(resolve => setTimeout(resolve,1100))
+    await view.toggle({label:'Giảm chuyển động'})
+    assert.deepEqual(textEndingWith(running),timeLabel)
     await view.press({text:'run-b'})
-    assert.equal(find(running),null)
+    assert.deepEqual(textEndingWith(running),[])
     await view.press({text:'Kiểm tra Peer đang chạy'})
-    assert.ok(find(unavailable))
+    assert.equal(textEndingWith(unavailable).length,1)
     await view.press({text:'run-a'})
-    assert.equal(find(unavailable),null)
-    assert.equal(find(running),null)
+    assert.deepEqual(textEndingWith(unavailable),[])
+    assert.deepEqual(textEndingWith(running),[])
     assert.deepEqual(calls,['run-a','run-b'])
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
