@@ -8,6 +8,8 @@ on:
       - scripts/probe_browser_profiles.py
       - scripts/browser_profile_fixture.py
       - dreaming_slp/browser.py
+      - dreaming_slp/browser_form_permits.py
+      - dreaming_slp/browser_loopback_form.py
       - dreaming_slp/playwright_adapter.py
 permissions:
   contents: read

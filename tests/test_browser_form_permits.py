@@ -101,3 +101,22 @@ class BrowserFormPermitTests(unittest.TestCase):
         Kernel(self.store).command(actor,"R","StopRun",{"key":"stop","version":1,"generation":1,"payload":{}})
         with self.assertRaisesRegex(Rejected,"^FORM_RUN_NOT_OPEN$"):
             self.ledger.claim(self.peer,permit=permit,**self.scope)
+
+
+    def test_dispatch_rechecks_active_binding_and_never_calls_effect_twice(self):
+        permit = self.approve()["permitId"]
+        claim = self.ledger.claim(self.peer,permit=permit,**self.scope)
+        calls=[]
+        def send(native):
+            calls.append(native)
+            return sha256(b"committed").hexdigest()
+        args = {"profile_lease":self.profile_lease,"tab_lease":self.tab_lease,"send":send}
+        self.assertEqual(self.ledger._dispatch_once(self.peer,claim,**args)["status"],"confirmed")
+        with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+            self.ledger._dispatch_once(self.peer,claim,**args)
+        stale = self.ledger.approve(self.owner,key="another",expires=120,**self.scope)["permitId"]
+        claim = self.ledger.claim(self.peer,permit=stale,**self.scope)
+        self.backend.take_over(self.owner,profile_lease=self.profile_lease,tab_lease=self.tab_lease)
+        with self.assertRaisesRegex(Rejected,"^STALE_INPUT_LEASE$"):
+            self.ledger._dispatch_once(self.peer,claim,**args)
+        self.assertEqual(calls,["fixture-tab"])

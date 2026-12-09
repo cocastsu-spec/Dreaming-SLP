@@ -5,7 +5,7 @@ It reports booleans and package versions, not any profile IDs or page contents.
 """
 import argparse
 from contextlib import ExitStack, contextmanager
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from importlib.metadata import PackageNotFoundError, version
 from http.client import HTTPConnection
 import json
@@ -17,6 +17,8 @@ from threading import Thread
 from time import monotonic, sleep
 
 from dreaming_slp.browser import Browser, origin
+from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
@@ -28,7 +30,7 @@ _FLAGS = (
     "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
     "recordedControlTracksTakeover",
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
-    "unapprovedFormPostBlockedBeforeTarget",
+    "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -189,14 +191,43 @@ def _check_form_policy(adapter, actor, profile, tab, server):
     return False
 
 
-def exercise(config, root, url, flags, *, routes, server, other, adapter_type=PlaywrightBrowser):
+def _check_approved_form(adapter, actor, profile, tab, server):
+    policy = adapter.policy
+    run = "fixture-A"
+    owner = Principal("fixture-owner",frozenset(
+        {"CreateRun@run/"+run,"browser.form.approve@profile/"+profile,"browser.control@profile/"+profile}))
+    Kernel(policy.store).command(owner,run,"CreateRun",{"key":"fixture-create","version":0,"generation":1,
+        "payload":{"lead":"fixture-lead","supervisor":"fixture-supervisor","objective":"Local form fixture"}})
+    with policy.store.read_snapshot() as db:
+        instance = policy.store.instance(db)
+    value = "synthetic fixture only"
+    destination = f"http://127.0.0.1:{server.server_port}" + server.fixture_route.removesuffix("index.html")+"submit"
+    form = {"profile":profile,"lease":tab,"destination":destination,"instance":instance,
+            "body_digest":sha256(value.encode()).hexdigest()}
+    approved = adapter.approve_form(owner,key="fixture-submission",expires=int(policy.clock())+90,**form)
+    if approved.get("status")!="approved":
+        return False
+    before = server.post_hits
+    adapter.act(actor,profile=profile,lease=tab,action="fill",element="fixture-value",value=value)
+    submit = {"permit":approved["permitId"],"element":"fixture-submit",
+              "response_digest":sha256(b"fixture only").hexdigest(),**form}
+    if not _denied(lambda: adapter.submit_form(actor,**(submit|{"body_digest":"0"*64})),
+                   "FORM_PERMIT_UNAVAILABLE") or server.post_hits!=before:
+        return False
+    result = adapter.submit_form(actor,**submit)
+    return (result=={"permitId":approved["permitId"],"status":"confirmed"} and server.post_hits==before+1 and
+            _denied(lambda: adapter.submit_form(actor,**submit),"FORM_PERMIT_UNAVAILABLE") and
+            server.post_hits==before+1)
+
+
+def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     policy = Browser(Store(root / "fixture.sqlite"), root / "browser")
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
     profiles = [policy.create_profile(maker, host="fixture", allowed_origins=[origin(url)])
                 for _ in range(2)]
     owners = [Principal("fixture-" + mark, frozenset(
         {"browser.host@host/fixture"} | {f"browser.{action}@profile/{profile}"
-                                       for action in ("open", "route", "input")}))
+                                       for action in ("open", "route", "input", "form.dispatch")}))
               for mark, profile in zip(("A","B"), profiles, strict=True)]
     flags["distinctProfiles"] = len(set(profiles)) == 2
 
@@ -238,6 +269,9 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Pl
         leases = tabs(reopened)
         flags["persistenceAfterReopen"] = all_observe(reopened, leases, ("A","B"))
         flags["unapprovedFormPostBlockedBeforeTarget"] = _check_form_policy(
+            reopened,owners[0],profiles[0],leases[0],server) and _observe(
+                reopened,owners[1],profiles[1],leases[1],"B")
+        flags["approvedLoopbackFormSentOnce"] = _check_approved_form(
             reopened,owners[0],profiles[0],leases[0],server) and _observe(
                 reopened,owners[1],profiles[1],leases[1],"B")
         _check_takeover(reopened,owners[0],profiles[0],leases[0],flags)

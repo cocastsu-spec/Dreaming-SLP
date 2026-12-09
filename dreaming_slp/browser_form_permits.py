@@ -140,6 +140,39 @@ class BrowserFormPermits:
             return FormClaim(permit,token,profile["id"],actor.subject,tab["id"],expected_instance,
                              destination,body_digest)
 
+    def _dispatch_once(self,actor,claim,*,profile_lease,tab_lease,send):
+        """Trusted driver only. Validate and keep the input/Run fence through I/O.
+
+        The earlier claim is committed, so process loss never returns a permit
+        to the approved state. Nothing may reuse a claimed token after restart.
+        """
+        self.browser._auth(actor,"input",claim.profile)
+        self.browser._auth(actor,"form.dispatch",claim.profile)
+        if actor.subject!=claim.actor or not callable(send):
+            raise Rejected("SCOPE_DENIED")
+        with self.store.transaction() as db:
+            self._instance(db,claim.instance)
+            profile,tab,binding = self._binding(db,profile_lease,tab_lease,claim.target,claim.body_digest)
+            row = self._row(db,claim.permit,profile["id"],actor.subject,tab["id"])
+            if row["status"]!="claimed" or row["token"]!=claim.token or row["binding"]!=binding:
+                raise Rejected("FORM_PERMIT_UNAVAILABLE")
+            if row["expires"]<=int(self.browser.clock()):
+                raise Rejected("FORM_PERMIT_EXPIRED")
+            try:
+                receipt = send(tab["native_target"])
+                if receipt is not None:
+                    _digest(receipt)
+            except Exception:
+                receipt = None
+            return self._settle(db,claim,receipt)
+
+    @staticmethod
+    def _settle(db,claim,receipt_digest):
+        status = "confirmed" if receipt_digest is not None else "uncertain"
+        db.execute("UPDATE browser_form_permits SET status=?,outcome_digest=?,token=NULL WHERE id=?",
+                   (status,receipt_digest,claim.permit))
+        return {"permitId":claim.permit,"status":status}
+
     def finish(self,worker,claim,*,receipt_digest=None):
         if type(claim) is not FormClaim:
             raise Rejected("VALIDATION")
@@ -153,7 +186,4 @@ class BrowserFormPermits:
             row = self._row(db,claim.permit,claim.profile,claim.actor,claim.tab)
             if row["status"]!="claimed" or row["token"]!=claim.token:
                 raise Rejected("FORM_PERMIT_UNAVAILABLE")
-            status = "confirmed" if receipt_digest is not None else "uncertain"
-            db.execute("UPDATE browser_form_permits SET status=?,outcome_digest=?,token=NULL WHERE id=?",
-                       (status,receipt_digest,claim.permit))
-            return {"permitId":claim.permit,"status":status}
+            return self._settle(db,claim,receipt_digest)
