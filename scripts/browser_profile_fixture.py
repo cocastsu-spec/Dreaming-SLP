@@ -12,6 +12,12 @@ _PAGE = b"""<!doctype html>
 <p id="storage-state" role="status"></p>
 <button id="arm-a">Set fixture A</button>
 <button id="arm-b">Set fixture B</button>
+<form id="fixture-form">
+  <label for="fixture-value">Fixture value</label>
+  <input id="fixture-value" name="value">
+  <button id="fixture-submit" type="submit">Submit fixture</button>
+</form>
+<p id="form-state" role="status">Fixture form: idle</p>
 <script src="fixture.js" defer></script>
 """
 
@@ -36,6 +42,18 @@ for (const marker of allowed) {
     });
 }
 render();
+document.getElementById('fixture-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = document.getElementById('form-state');
+    status.textContent = 'Fixture form: pending';
+    try {
+        const body = document.getElementById('fixture-value').value;
+        const response = await fetch('submit', {method: 'POST', body});
+        status.textContent = response.ok ? 'Fixture form: reached target' : 'Fixture form: target error';
+    } catch (_) {
+        status.textContent = 'Fixture form: blocked';
+    }
+});
 """
 
 
@@ -63,6 +81,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, b"", "text/plain")
 
+    def do_POST(self):
+        host = f"127.0.0.1:{self.server.server_port}"
+        path = self.server.fixture_route.removesuffix("index.html") + "submit"
+        if self.headers.get_all("Host") != [host] or self.path != path:
+            self._send(404, b"", "text/plain")
+            return
+        self.server.post_hits += 1
+        length = self.headers.get_all("Content-Length")
+        expected = b"synthetic fixture only"
+        if length != [str(len(expected))] or self.rfile.read(len(expected)) != expected:
+            self._send(400,b"", "text/plain")
+            return
+        self._send(200,b"fixture only", "text/plain")
+
     def _send(self, status, body, content_type):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -70,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; frame-ancestors 'none'; "
+                         "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
                          "base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(body)
@@ -90,6 +122,7 @@ def create_server():
     server.fixture_redirects = {}
     server.page_hits = 0
     server.request_hits = 0
+    server.post_hits = 0
     return server
 
 

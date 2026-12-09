@@ -14,10 +14,10 @@ class BrowserProfileFixtureTests(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, path, method="GET", **headers):
+    def request(self, path, method="GET", *, body=None, **headers):
         with_connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         try:
-            with_connection.request(method, path, headers=headers)
+            with_connection.request(method, path, body=body, headers=headers)
             response = with_connection.getresponse()
             return response.status, response.headers, response.read()
         finally:
@@ -37,13 +37,23 @@ class BrowserProfileFixtureTests(unittest.TestCase):
         self.assertIn(b"localStorage", script)
         self.assertIn(b"document.cookie", script)
 
-    def test_has_no_neighbor_path_post_or_other_host_access(self):
+    def test_has_no_unexpected_path_or_other_host_access(self):
         route = self.server.fixture_route
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         for path in ("/", "/other/index.html", route + "?ignored=1", "/../../README.md"):
             self.assertEqual(self.request(path)[0], 404)
         self.assertEqual(self.request(route, Host="not-local.invalid")[0], 400)
-        self.assertEqual(self.request(route, "POST")[0], 501)
+        self.assertEqual(self.request(route, "POST")[0], 404)
+
+    def test_write_oracle_accepts_only_exact_fixture_endpoint_and_literal(self):
+        target = self.server.fixture_route.removesuffix("index.html") + "submit"
+        literal = b"synthetic fixture only"
+        self.assertEqual(self.request(target, "POST", body=literal, Host="not-local.invalid")[0],404)
+        self.assertEqual(self.request(target+"?unexpected=1", "POST", body=literal)[0],404)
+        self.assertEqual(self.server.post_hits,0)
+        self.assertEqual(self.request(target,"POST",body=b"not the fixture")[0],400)
+        status, _, payload = self.request(target,"POST",body=literal)
+        self.assertEqual((status,payload,self.server.post_hits),(200,b"fixture only",2))
 
     def test_optional_redirects_are_exact_and_loopback_only(self):
         from scripts.browser_profile_fixture import prepare_policy_routes

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic, sleep
 
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
@@ -27,6 +28,7 @@ _FLAGS = (
     "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
     "recordedControlTracksTakeover",
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
+    "unapprovedFormPostBlockedBeforeTarget",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -157,7 +159,37 @@ def _check_redirect(adapter, actor, profile, origin_url, routes, other, flags):
     ) and other.request_hits == baseline
 
 
-def exercise(config, root, url, flags, *, routes, other, adapter_type=PlaywrightBrowser):
+def _check_form_policy(adapter, actor, profile, tab, server):
+    path = server.fixture_route.removesuffix("index.html") + "submit"
+    expected = "synthetic fixture only"
+    # Prove the loopback target can accept this exact request; the browser
+    # attempt below must not reach it under the default read-only policy.
+    oracle = HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+    try:
+        oracle.request("POST",path,body=expected)
+        response = oracle.getresponse()
+        if response.status!=200 or response.read()!=b"fixture only":
+            return False
+    finally:
+        oracle.close()
+    baseline = server.post_hits
+    if baseline!=1:
+        return False
+    adapter.act(actor,profile=profile,lease=tab,action="fill",element="fixture-value",value=expected)
+    adapter.act(actor,profile=profile,lease=tab,action="click",element="fixture-submit")
+    end = monotonic()+3
+    while monotonic()<end:
+        result = adapter.act(actor,profile=profile,lease=tab,action="read_text")
+        lines = [line for line in result["text"].splitlines() if line.startswith("Fixture form: ")]
+        if lines==["Fixture form: blocked"]:
+            return result["trust"]=="untrusted-data" and server.post_hits==baseline
+        if lines not in (["Fixture form: pending"],["Fixture form: idle"]):
+            return False
+        sleep(.05)
+    return False
+
+
+def exercise(config, root, url, flags, *, routes, server, other, adapter_type=PlaywrightBrowser):
     policy = Browser(Store(root / "fixture.sqlite"), root / "browser")
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
     profiles = [policy.create_profile(maker, host="fixture", allowed_origins=[origin(url)])
@@ -205,6 +237,9 @@ def exercise(config, root, url, flags, *, routes, other, adapter_type=Playwright
         opening(close, reopened)
         leases = tabs(reopened)
         flags["persistenceAfterReopen"] = all_observe(reopened, leases, ("A","B"))
+        flags["unapprovedFormPostBlockedBeforeTarget"] = _check_form_policy(
+            reopened,owners[0],profiles[0],leases[0],server) and _observe(
+                reopened,owners[1],profiles[1],leases[1],"B")
         _check_takeover(reopened,owners[0],profiles[0],leases[0],flags)
         _check_redirect(reopened,owners[0],profiles[0],origin(url),routes,other,flags)
     if not all(flags.values()):
@@ -228,7 +263,7 @@ def probe(executable, expected_sha):
             routes = prepare_policy_routes(server,other)
             with _serving(server), _serving(other):
                 exercise(HostConfig("fixture",path,timeout_ms=12_000), Path(directory).resolve(),
-                         f"http://127.0.0.1:{server.server_port}{server.fixture_route}",flags,routes=routes,other=other)
+                         f"http://127.0.0.1:{server.server_port}{server.fixture_route}",flags,routes=routes,server=server,other=other)
     except PackageNotFoundError:
         return {**receipt,"status":"BLOCKED","reason":"PLAYWRIGHT_NOT_INSTALLED"}
     except Rejected as exc:
