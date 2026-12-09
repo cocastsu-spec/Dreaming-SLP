@@ -98,6 +98,16 @@ class PackagedGoalReadTests(unittest.TestCase):
                                "storeInstance": selected["storeInstance"], "key": "fixture-stop", "payload": {}},
                               grant="StopRun")
 
+            absent_selection = {"sequence": 1, "generation": 1, "storeInstance": "a" * 32}
+            self.assertEqual(stop(data, "A", absent_selection),
+                             {"ok": False, "error": "RUN_STORE_UNAVAILABLE"})
+            self.assertEqual(bridge(
+                data, "A", "OwnerStopPeer",
+                {"version": 1, "generation": 1, "storeInstance": "a" * 32, "key": "missing-peer",
+                 "payload": {"taskId": "job", "peer": "fixture", "attempt": 1}}, grant="StopPeer"),
+                {"ok": False, "error": "RUN_STORE_UNAVAILABLE"})
+            self.assertEqual(list(data.iterdir()), [])
+
             db = data / "dreaming-slp.sqlite"
             kernel = Kernel(Store(db))
             for run in ("A", "B"):
