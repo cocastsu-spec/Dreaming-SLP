@@ -209,8 +209,24 @@ public static class QuotaFixtureFocus {
             !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
             $inputNode.Current.IsOffscreen) { exit 16 }
     }
-    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported},
-                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale})) {
+    function Press-QuotaPreview {
+        $buttons = @(Find-Exact $preview $button)
+        if ($buttons.Count -ne 1 -or !$buttons[0].Current.IsEnabled) { exit 29 }
+        $target = $buttons[0]
+        # Keep Enter within the exact disposable window and focused button.
+        $target.SetFocus()
+        for ($focusWait=0; $focusWait -lt 10 -and !$target.Current.HasKeyboardFocus; $focusWait++) {
+            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 29 }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-Selection
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+            !$target.Current.IsEnabled -or !$target.Current.HasKeyboardFocus -or
+            $target.Current.IsOffscreen -or $target.Current.Name -cne $preview) { exit 29 }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    }
+    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30},
+                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31})) {
         Assert-Selection
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
@@ -234,7 +250,7 @@ public static class QuotaFixtureFocus {
         [System.Windows.Forms.SendKeys]::SendWait($check.Value)
         Assert-QuotaFocus $node
         if ($value.Current.Value -cne $check.Value) { exit 17 }
-        Press-Exact $preview
+        Press-QuotaPreview
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
             $texts = @(Read-GoalText)
@@ -256,7 +272,7 @@ public static class QuotaFixtureFocus {
             if ($wrong -ge 1) { exit 26 }
             if ($noAccount -ge 1 -and $reason -eq 0) { exit 27 }
             if ($reason -ge 1 -and $noAccount -eq 0) { exit 28 }
-            exit 18
+            exit $check.Missing
         }
     }
     [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED')

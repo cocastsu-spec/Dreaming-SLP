@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from dreaming_slp.cockpit import CockpitCandidate
 
@@ -94,3 +95,27 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     required.extend((proof.JUMP,*proof.STATUSES))
                 self.assertEqual(calls,required)
                 self.assertEqual((runtime/"quota-policy.json").exists(),scenario!="base")
+
+
+    def test_keyboard_quota_receipt_keeps_failures_distinct_and_requires_marker(self):
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            powershell = root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            env = {"SystemRoot": str(root)}
+            panel = {"pluginKey": proof.KEY, "kind": "panel", "panelId": "slp-control"}
+            cases = ((29, b"", "UIA_QUOTA_POLICY_PREVIEW_FOCUS_UNCONFIRMED"),
+                     (30, b"QUOTA_POLICY_UIA_MATCHED", "UIA_QUOTA_POLICY_SUPPORTED_RESULT_UNCONFIRMED"),
+                     (31, b"", "UIA_QUOTA_POLICY_UNSUPPORTED_RESULT_UNCONFIRMED"),
+                     (0, b"", "UIA_UNCONFIRMED"),
+                     (0, b"QUOTA_POLICY_UIA_MATCHED", None))
+            with patch.object(proof, "_rpc", return_value=(0, {"ok": True, "result": panel})), \
+                 patch.object(proof, "restore_fixture_window", return_value=123):
+                for code, stdout, expected in cases:
+                    with self.subTest(code=code, stdout=stdout), patch.object(
+                            proof.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=stdout)):
+                        self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER, proof.QUOTA_POLICY,
+                                                              1, identity=lambda: True), expected)
