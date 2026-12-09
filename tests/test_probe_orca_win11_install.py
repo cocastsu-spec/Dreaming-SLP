@@ -1,3 +1,6 @@
+from contextlib import redirect_stdout
+import io
+import json
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -72,3 +75,58 @@ class InstalledWindowsProbeTests(unittest.TestCase):
             setup.write_bytes(b"not the official setup")
             self.assertEqual(proof.probe(setup, temporary, {}), ("WINDOWS_11_ARM64_SETUP_MISMATCH", False))
             launch.assert_not_called()
+
+    def test_server_two_run_task_uses_server_installer_and_owned_reopen(self):
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            setup = temp / "orca-install-input" / proof.SERVER_PINS[0]
+            setup.parent.mkdir()
+            setup.touch()
+
+            def install(_command, **kwargs):
+                destination = kwargs["cwd"] / "Orca Install"
+                cli = destination / "resources" / "bin" / "orca.exe"
+                cli.parent.mkdir(parents=True)
+                for path in (cli, destination / "Orca.exe", destination / "Uninstall Orca.exe"):
+                    path.touch()
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(proof, "digest", side_effect=proof.SERVER_PINS[1:]) as pin, \
+                    patch.object(proof.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True), \
+                    patch.object(proof.subprocess, "run", side_effect=install), \
+                    patch.object(proof, "inspect_runtime", return_value=proof.FOLDER_TWO_TASK_PASS) as runtime:
+                result = proof.probe(setup, temp, {"GITHUB_SHA": "a"*40}, server_x64=True, two_runs=True)
+        self.assertEqual(result, (proof.SERVER_TWO_TASK_PASS, True))
+        self.assertEqual(pin.call_count, 3)
+        first = runtime.call_args.kwargs["worker"]
+        second = runtime.call_args.kwargs["reopen_worker"]
+        self.assertTrue(first.keywords["two_runs"])
+        self.assertTrue(first.keywords["folder_task"])
+        self.assertTrue(second.keywords["reopened"])
+        self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
+        self.assertTrue(runtime.call_args.kwargs["bind_desktop_pid"])
+
+    def test_server_task_receipt_cannot_be_used_as_windows_11_acceptance(self):
+        cases = ((proof.SERVER_TWO_TASK_PASS, 0), (proof.FOLDER_TWO_TASK_PASS, 2))
+        for observed, expected in cases:
+            with self.subTest(observed=observed), \
+                    patch("sys.argv", ["fixture", "--server-x64-two-run-task", "setup.exe"]), \
+                    patch.object(proof.sys, "platform", "win32"), \
+                    patch.object(proof.sys, "getwindowsversion", return_value=SimpleNamespace(
+                        major=10, product_type=3, build=26100), create=True), \
+                    patch.dict(proof.os.environ, {**proof.CI, "RUNNER_ARCH": "X64",
+                                                "RUNNER_TEMP": ".", "GITHUB_SHA": "a"*40}), \
+                    patch.object(proof, "machine_pair", return_value=(0, 0x8664)), \
+                    patch.object(proof, "probe", return_value=(observed, True)) as candidate, \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(proof.main(), expected)
+                self.assertTrue(candidate.call_args.kwargs["server_x64"])
+                self.assertTrue(candidate.call_args.kwargs["two_runs"])
+            receipt = json.loads(output.getvalue())
+            self.assertEqual(receipt["architecture"], "X64")
+            for label in ("humanPhysicalInput", "provider", "windows11X64Workstation", "windowsAcceptance"):
+                self.assertEqual(receipt[label], "NOT_RUN")
+            if expected == 0:
+                self.assertEqual(receipt["installedX64"], "WINDOWS_SERVER_ONLY")
+                self.assertEqual(receipt["taskHandoff"], "SCOPED_FORM_TO_LEAD_INBOX")
+                self.assertEqual(receipt["runRouting"], "TWO_RUN_NEIGHBOR_UNCHANGED")

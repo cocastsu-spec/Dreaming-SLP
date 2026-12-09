@@ -26,6 +26,7 @@ FOLDER_TWO_TASK_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OB
 FOLDER_TWO_STOP_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PREFIX = "WINDOWS_SERVER_2025_X64"
 SERVER_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
+SERVER_TWO_TASK_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"
 SERVER_PINS = (
     "orca-windows-setup.exe",
     "3b5ce75890158f4fcccddda3b2f9487f3bd2b621f4107fb98b52354273546b8d",
@@ -113,8 +114,8 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
-    if server_x64 and (task_form or folder_plugin or folder_task or two_runs):
-        raise ValueError("Only the normal folder smoke is supported on Server")
+    if server_x64 and (task_form or folder_plugin or folder_task or stop):
+        raise ValueError("Only the normal folder smoke and two-Run Task are supported on Server")
     setup_root = runner_temp / "orca-install-input"
     if (runner_temp.resolve(strict=True) != runner_temp or setup_root.resolve(strict=True) != setup_root
             or setup != setup_root / setup_name or setup.resolve(strict=True) != setup
@@ -152,13 +153,16 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             from .probe_orca_folder_task import REOPEN_READY
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop)
             reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
-        if folder_plugin or server_x64:
+        if folder_plugin or (server_x64 and not two_runs):
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
                                   worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task or two_runs, **reopen)
-        if outcome in (PASS,TASK_PASS,FOLDER_PASS,FOLDER_TASK_PASS,FOLDER_TWO_TASK_PASS,FOLDER_TWO_STOP_PASS,SERVER_PASS) and not _cleanup(temporary):
+        if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
+            outcome = SERVER_TWO_TASK_PASS
+        if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
+                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -180,39 +184,43 @@ def main():
     mode.add_argument("--folder-two-run-task", action="store_true")
     mode.add_argument("--folder-two-run-stop", action="store_true")
     mode.add_argument("--server-x64", action="store_true")
+    mode.add_argument("--server-x64-two-run-task", action="store_true")
     args = parser.parse_args()
+    server = args.server_x64 or args.server_x64_two_run_task
+    two_runs = args.folder_two_run_task or args.server_x64_two_run_task
     installed = False
-    prefix = SERVER_PREFIX if args.server_x64 else "WINDOWS_11_ARM64"
-    admitted = admitted_server if args.server_x64 else admitted_host
+    prefix = SERVER_PREFIX if server else "WINDOWS_11_ARM64"
+    admitted = admitted_server if server else admitted_host
     try:
         if sys.platform != "win32" or not admitted(os.environ, sys.getwindowsversion(), *machine_pair()):
             outcome = prefix + "_RUNNER_UNCONFIRMED"
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
-                                       folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=args.server_x64,
-                                       two_runs=args.folder_two_run_task, stop=args.folder_two_run_stop)
+                                       folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
+                                       two_runs=two_runs, stop=args.folder_two_run_stop)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
-    success = outcome == (SERVER_PASS if args.server_x64 else FOLDER_TWO_STOP_PASS if args.folder_two_run_stop
+    success = outcome == (SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
+                          else FOLDER_TWO_STOP_PASS if args.folder_two_run_stop
                           else FOLDER_TWO_TASK_PASS if args.folder_two_run_task
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
                           else FOLDER_PASS if args.folder_plugin else PASS)
     print(json.dumps({
-        "classification": outcome, "architecture": "X64" if args.server_x64 else "ARM64",
+        "classification": outcome, "architecture": "X64" if server else "ARM64",
         "candidate": candidate if installed and re.fullmatch(r"[a-f0-9]{40}", candidate) else None,
         "orcaVersion": "1.4.290", "cleanOrcaInstall": "CI_INSTALLER_VERIFIED" if installed else "NOT_VERIFIED",
         "nativeGui": ("LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
-                      else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or args.folder_two_run_task else "LIVE_PANEL_RENDER_ONLY")
+                      else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
-        "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS) else "NOT_RUN",
+        "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS) else "NOT_RUN",
-        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS) else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
+        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
-        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_task or args.folder_two_run_task or args.folder_two_run_stop or args.server_x64 else "DEV_PLUGIN") if success else "NOT_VERIFIED",
-        "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS) else "NOT_RUN",
-        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if outcome == SERVER_PASS else "NOT_RUN",
+        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
+        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2
