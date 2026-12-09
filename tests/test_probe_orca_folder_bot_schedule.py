@@ -35,7 +35,7 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
             result=proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,observe=lambda *args:observed.append(args))
             self.assertEqual(result,proof.PASS)
             self.assertEqual([(bot,phase) for bot,_,phase in observed],
-                             [(BOTS[0],"scheduled"),(BOTS[1],"neighbor")])
+                             [(BOTS[1],"neighbor"),(BOTS[0],"scheduled")])
             self.assertEqual(observed[0][1],observed[1][1])
             self.assertNotIn(observed[0][1],BOTS)
             self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,configure=configure,clock=clock,

@@ -134,7 +134,9 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
     if (after["runs"]!=[{"run":run,"epoch":1,"wakeOrigin":"schedule","phase":"OPEN"}] or
             after["consumed"]!=1 or after["runCount"]!=1 or history(b)!=before_b or tick(a,instant)!=empty):
         return "BOT_HISTORY_SCOPE_UNCONFIRMED"
-    for bot, stage in ((a,"scheduled"),(b,"neighbor")):
+    # Saving leaves A selected with a pre-tick view. Select B first to prove
+    # isolation, then reselect A and require the exact new history.
+    for bot, stage in ((b,"neighbor"),(a,"scheduled")):
         issue = observe(bot,run,stage)
         if issue:
             return stage.upper()+"_"+issue
