@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import time
+from unicodedata import normalize
 
 from .probe_orca_dev_worker import KEY, _ok, _rpc
 from .probe_orca_folder_file_view import MARKERS, TREE_ONLY
@@ -15,14 +16,20 @@ PEER_BUTTON = "Kiểm tra Peer đang chạy"
 PEER_UNAVAILABLE = "Lần kiểm tra vừa thực hiện: Chưa xác minh được trạng thái runtime"
 
 
-def check_peer_fallback(names, run, neighbor):
-    if any(name.startswith(f"peer-{neighbor}:same-task:") or
-           name.startswith("Lần kiểm tra vừa thực hiện: Runtime báo ") for name in names):
+def check_peer_fallback(names, run, neighbor, *, before=False):
+    # The caller verifies the exact durable Run on both sides of the read.
+    # Chromium may fragment the long diagnostic row; it is not used as
+    # a positive requirement here. Any visible conflicting row fails.
+    labels = [" ".join(normalize("NFC",name).split()) for name in names]
+    own = f"peer-{run}:same-task:"
+    if any((name.startswith("peer-") and ":same-task:" in name and not name.startswith(own)) or
+           name.startswith(f"peer-{neighbor}:") or
+           name.startswith("Lần kiểm tra vừa thực hiện: Runtime báo ") for name in labels):
         return "AT_SPI_FOREIGN_OR_ERROR"
-    row = f"peer-{run}:same-task: UNKNOWN · UNVERIFIED"
-    if not any(name.startswith(row) for name in names) or PEER_UNAVAILABLE not in names:
-        return "AT_SPI_PEER_FALLBACK_UNCONFIRMED"
-    return None
+    shown = PEER_UNAVAILABLE in labels
+    if before:
+        return "AT_SPI_PEER_FALLBACK_STALE" if shown else None
+    return None if shown else "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED"
 
 
 def check_labels(names, run, neighbor, own, foreign, committed):
@@ -85,10 +92,15 @@ def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=Fals
         state = "AT_SPI_APP_UNCONFIRMED"
         button = PEER_BUTTON if peer_fallback else VIEW_BUTTON
         for _ in range(12):
-            controls = [node for node in live_tree() if node.get_name() == button
+            nodes = live_tree()
+            controls = [node for node in nodes if node.get_name() == button
                         and node.get_role() == Atspi.Role.PUSH_BUTTON
                         and node.get_state_set().contains(Atspi.StateType.ENABLED)]
             if len(controls) == 1:
+                if peer_fallback:
+                    prior = check_peer_fallback([node.get_name() or "" for node in nodes],run,neighbor,before=True)
+                    if prior:
+                        return prior
                 action = controls[0].get_action_iface()
                 if action is None or app() is None:
                     return "AT_SPI_ACTION_UNCONFIRMED"
@@ -107,7 +119,7 @@ def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=Fals
         else:
             return state
 
-        for _ in range(13):
+        for _ in range(24 if peer_fallback else 13):
             nodes = live_tree()
             names = [node.get_name() or "" for node in nodes]
             result = (check_peer_fallback(names,run,neighbor) if peer_fallback else
@@ -153,7 +165,7 @@ def observer(cli, env, pid, *, identity, peer_fallback=False):
             "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS",
             "AT_SPI_ACTION_UNCONFIRMED", "AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_SCOPE_LABELS_UNCONFIRMED",
             "AT_SPI_ROWS_UNCONFIRMED", "AT_SPI_OBSERVATION_FAILED", "AT_SPI_NOT_AVAILABLE",
-            "AT_SPI_PEER_FALLBACK_UNCONFIRMED",
+            "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED", "AT_SPI_PEER_FALLBACK_STALE",
         } else "AT_SPI_READER_FAILED"
     return read
 

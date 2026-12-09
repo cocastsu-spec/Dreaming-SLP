@@ -468,7 +468,7 @@ function renderPeerActivity(row:ReturnType<typeof activityRows>[number], overvie
   const labels:Record<string,string> = {RUNNING:'Runtime báo Peer đang chạy',
     IDLE:'Runtime báo Peer không có lượt đang chạy', UNAVAILABLE:'Chưa xác minh được trạng thái runtime'}
   return <Stack gap="sm">
-    {last ? <Text>Lần kiểm tra vừa thực hiện: {labels[last]}</Text> : null}
+    {last ? <Text>{`Lần kiểm tra vừa thực hiện: ${labels[last]}`}</Text> : null}
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       const active = () => read(runOverview) === overview && read(selectedRun) === scope.run
       if (!active()) return

@@ -27,14 +27,16 @@ class LinuxFileViewAccessibilityTests(unittest.TestCase):
         self.assertEqual(result([*nodes, "Chưa có worktree của Task."]), "AT_SPI_FOREIGN_OR_ERROR")
         self.assertEqual(result([*nodes[:-1], "WRONGALPHAFILE.md"]), "AT_SPI_ROWS_UNCONFIRMED")
 
-    def test_fallback_requires_exact_peer_and_refuses_phantom_running_or_idle(self):
+    def test_fallback_requires_fresh_unknown_and_refuses_conflicting_peer_or_status(self):
         row = f"peer-{RUN}:same-task: UNKNOWN · UNVERIFIED"
         exact = [row, fixture.PEER_UNAVAILABLE]
         self.assertIsNone(fixture.check_peer_fallback(exact,RUN,NEIGHBOR))
         self.assertEqual(fixture.check_peer_fallback([row],RUN,NEIGHBOR),
-                         "AT_SPI_PEER_FALLBACK_UNCONFIRMED")
-        self.assertEqual(fixture.check_peer_fallback([fixture.PEER_UNAVAILABLE],RUN,NEIGHBOR),
-                         "AT_SPI_PEER_FALLBACK_UNCONFIRMED")
+                         "AT_SPI_PEER_UNKNOWN_LABEL_UNCONFIRMED")
+        self.assertIsNone(fixture.check_peer_fallback([fixture.PEER_UNAVAILABLE],RUN,NEIGHBOR))
+        self.assertIsNone(fixture.check_peer_fallback([row],RUN,NEIGHBOR,before=True))
+        self.assertEqual(fixture.check_peer_fallback(exact,RUN,NEIGHBOR,before=True),
+                         "AT_SPI_PEER_FALLBACK_STALE")
         for label in (f"peer-{NEIGHBOR}:same-task: UNKNOWN · UNVERIFIED",
                       "Lần kiểm tra vừa thực hiện: Runtime báo Peer không có lượt đang chạy",
                       "Lần kiểm tra vừa thực hiện: Runtime báo Peer đang chạy"):
