@@ -120,3 +120,12 @@ At [`dbd5e4c`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/dbd5e4c3ac85
 |---|---:|---|
 | Installed ARM64: single-Run Task inbox after startup | `16231418430` | `771a374ffb723278f53e87c07fdf487a6d1f86e7cbff7d824fdb92e56ae008b9` |
 | Installed ARM64: two-Run creation still pending at capture | `16232291924` | `eac90fcdc0b61b8a0ee1cc88d7ee13c187c4422ceb81b8875286356f39a6e98f` |
+
+## Windows Server 2025 x64: two-Run Task on the installed plugin
+
+The [pinned Server x64 job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48194484386/job/147930543539) at [`1db0e57`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/1db0e5762553ab991cae3d60971bdd3d2b79f9a3) verified the normal folder plugin after actual x64 setup. The independent snapshot verified that, after reopening Orca, one Task reached only Run B's assigned Lead with its original Vietnamese text and path. Run A and the index remained intact. This uses scripted controls and no running provider; it remains Server-only evidence, not Windows 11 x64 workstation acceptance. All eight installed workflow jobs passed at this commit, as did 707 Python and 119 Node checks in the [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48194484308).
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed Server x64: two-Run Task handoff | `16233276586` | `387b5116739e9499f32e55f59cb6a9d8a9642f47560818b6a75ac8d451ef10c4` |
+| Matching portable staging comparison | `16232937017` | `bb30cd5841d3452631a2568df7971ea0d36821fb40dbfd0197df895c8d8e04e5` |

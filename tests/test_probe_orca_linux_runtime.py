@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -101,3 +103,38 @@ class LinuxOrcaProbeTests(unittest.TestCase):
             self.assertNotIn("ORCA_USER_DATA",launched)
             self.assertEqual(worker.call_args.args[1]["ORCA_USER_DATA_PATH"],launched["ORCA_USER_DATA_PATH"])
             self.assertEqual(read.call_args_list[2].args[1]["ORCA_USER_DATA_PATH"],str(temp/"negative"/"profile"))
+
+    def test_normal_folder_probe_requires_disposable_linux_ci_and_separate_receipt(self):
+        arg = ["fixture", "fixture.deb", "--electron", "--folder-plugin"]
+        admitted = {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed), patch("sys.argv", arg), \
+                    patch.dict(probe.os.environ, admitted if allowed else {}, clear=True), \
+                    patch.object(probe, "probe", return_value=probe.FOLDER_PASS) as observe, \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(probe.main(), 0 if allowed else 2)
+            receipt = json.loads(output.getvalue())
+            self.assertEqual(observe.call_count, int(allowed))
+            if allowed:
+                self.assertTrue(observe.call_args.kwargs["desktop"])
+                self.assertTrue(observe.call_args.kwargs["electron"])
+                self.assertEqual(observe.call_args.kwargs["worker"].keywords["success"], probe.FOLDER_PASS)
+                self.assertEqual(receipt["candidate"], "a"*40)
+                self.assertEqual(receipt["pluginMode"], "INSTALLED_LOCAL_FOLDER")
+                self.assertEqual(receipt["pluginApproval"], "MISSING_AND_STALE_DENIED")
+            else:
+                self.assertIsNone(receipt["candidate"])
+                self.assertEqual(receipt["classification"], "LINUX_FOLDER_CI_UNCONFIRMED")
+            for field in ("taskInbox", "provider", "windowsAcceptance"):
+                self.assertEqual(receipt[field], "NOT_RUN")
+        for key in admitted:
+            self.assertFalse(probe.admitted_folder_ci({**admitted, key: "other"}), key)
+
+    def test_folder_probe_does_not_enable_dev_worker_or_accept_headless(self):
+        for extra in (["--worker"], ["--desktop-panel"], ["--file-changes"], ["--peer-stop"], ["--reopen-run"], []):
+            args = ["fixture", "fixture.deb", "--folder-plugin", *extra, *(["--electron"] if extra else [])]
+            with self.subTest(extra=extra), patch("sys.argv", args), patch.object(probe, "probe") as check:
+                with self.assertRaises(SystemExit) as raised:
+                    probe.main()
+                self.assertEqual(raised.exception.code, 2)
+                check.assert_not_called()

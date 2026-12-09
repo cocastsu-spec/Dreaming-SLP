@@ -1,4 +1,4 @@
-"""A pinned, isolated Linux Orca runtime probe. Never loads a plugin or pairs."""
+"""Observe pinned Linux Orca with isolated, disposable CI profiles."""
 import argparse
 import errno
 from functools import partial
@@ -23,6 +23,15 @@ CLI_SHA = "169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240"
 PORT = "6779"
 ELECTRON_SHA = "03100c52299d74c8f05a8f95338e24ffc65bcff36eb40776a00389fc2fc409af"
 INSTALL = Path("/opt/Orca")
+FOLDER_PASS = "LINUX_X64_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
+FOLDER_CI = {"CI": "true", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+             "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_REPOSITORY": "cocastsu-spec/Dreaming-SLP",
+             "GITHUB_REF": "refs/heads/dots/cross-platform"}
+
+
+def admitted_folder_ci(env):
+    return (all(env.get(key) == value for key, value in FOLDER_CI.items())
+            and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_SHA", "")) is not None)
 
 
 def digest(path):
@@ -179,7 +188,9 @@ def main():
     parser.add_argument("--electron",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
-    parser.add_argument("--desktop-panel",action="store_true")
+    panel_mode = parser.add_mutually_exclusive_group()
+    panel_mode.add_argument("--desktop-panel",action="store_true")
+    panel_mode.add_argument("--folder-plugin", action="store_true")
     parser.add_argument("--file-changes",action="store_true")
     stop_mode=parser.add_mutually_exclusive_group()
     stop_mode.add_argument("--peer-stop",action="store_true")
@@ -202,7 +213,15 @@ def main():
         parser.error("--task-inbox requires --run-snapshot")
     if option.run_snapshot and not (option.worker and option.electron):
         parser.error("--run-snapshot requires --worker and --electron")
-    if option.desktop_panel:
+    if option.folder_plugin and not (option.electron and not any(
+            (option.worker, option.run_snapshot, option.task_inbox, option.file_changes, stop_probe, option.reopen_run))):
+        parser.error("--folder-plugin requires --electron and a dedicated profile")
+    if option.folder_plugin:
+        from .probe_orca_desktop_panel import inspect_desktop_panel
+        from .probe_orca_folder_install import PASS as INSTALL_PASS, inspect_folder_install
+        worker = partial(inspect_desktop_panel, worker_probe=inspect_folder_install,
+                         worker_success=INSTALL_PASS, success=FOLDER_PASS)
+    elif option.desktop_panel:
         from .probe_orca_desktop_panel import inspect_desktop_panel
         worker = inspect_desktop_panel
     elif option.reopen_run:
@@ -223,9 +242,15 @@ def main():
         worker = partial(inspect_worker,configured=option.run_snapshot,task_inbox=option.task_inbox)
     else:
         worker = None
-    verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
-                    configured=option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,desktop=option.desktop_panel)
-    panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED"
+    desktop = option.desktop_panel or option.folder_plugin
+    if option.folder_plugin and not admitted_folder_ci(os.environ):
+        verdict = "LINUX_FOLDER_CI_UNCONFIRMED"
+    else:
+        verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
+                        configured=option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,
+                        desktop=desktop)
+    installed_folder = option.folder_plugin and verdict == FOLDER_PASS
+    panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED" or installed_folder
     inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
     snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
     file_changes_read = verdict == "LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED"
@@ -234,8 +259,11 @@ def main():
     reopened = verdict == "LOCAL_TEST_REOPEN_RUN_OBSERVED"
     worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read or reopened
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
-                      "runtimeMode":"DESKTOP" if option.desktop_panel else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
+                      "runtimeMode":"DESKTOP" if desktop else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
+                      "candidate":os.environ["GITHUB_SHA"] if installed_folder else None,
+                      "pluginMode":"INSTALLED_LOCAL_FOLDER" if installed_folder else "NOT_VERIFIED",
+                      "pluginApproval":"MISSING_AND_STALE_DENIED" if installed_folder else "NOT_RUN",
                       "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
                       "taskInbox":"DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
                       "fileChanges":"DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
@@ -244,7 +272,7 @@ def main():
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
                       "scheduleWake":"SAVED_TRIGGER_SINGLE_LOCAL_BOT_WAKE" if reopened else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
+    return 0 if installed_folder or verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",
                             "LINUX_DESKTOP_PANEL_OBSERVED","LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED",
                             "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED","LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED","LOCAL_TEST_REOPEN_RUN_OBSERVED"} else 2
