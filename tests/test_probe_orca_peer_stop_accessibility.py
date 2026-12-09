@@ -26,6 +26,8 @@ class OrcaPeerStopAccessibilityTest(unittest.TestCase):
                 (6,b"",True,"cancel","EXACT_CONFIRMATION_SCOPE_UNCONFIRMED"),
                 (11,b"",True,"cancel","PREEXISTING_STOP_DIALOG"),
                 (12,b"",True,"confirm","VISIBLE_DIALOG_SCOPE_UNCONFIRMED"),
+                (8,b"",True,"after","STOPPED_ROW_UNCONFIRMED"),
+                (13,b"",True,"after","STOPPED_ROW_HAS_STALE_CONTROL"),
             ):
                 with (self.subTest(mode=mode,code=code),patch.object(proof,"_rpc"),
                       patch.object(proof,"_ok",return_value=panel),
