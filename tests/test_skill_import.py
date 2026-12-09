@@ -96,6 +96,69 @@ class LocalSkillImportTests(unittest.TestCase):
                                   for p in root.rglob("*") if p.is_file()}, expected)
             self.assertFalse(root.exists())
 
+    def test_standalone_skill_git_import_and_reviewed_copy_at_deep_absolute_path(self):
+        def units(path):
+            return len(str(path).encode("utf-16-le")) // 2
+
+        reference = "references/" + "chapter-" + "q"*35 + ".md"
+        files = {"SKILL.md":f"# Local fixture\n\nSee ./{reference} for a harmless note.\n".encode(),
+                 reference:b"# Fixture reference\n\nRead only.\n"}
+        manifest = {**self.manifest,"id":"deep-doc","resources":list(files)}
+        short = self.root/"short"
+        short.mkdir()
+        deep = self.root/"deep"
+        while units(deep/reference) < 278:
+            deep /= "ordinary-component-with-no-special-flags"
+        self.assertGreater(units(deep/reference),260)
+
+        for name, raw in files.items():
+            path = short/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(raw)
+
+        env = {**os.environ,"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":str(self.root/"no-global-config")}
+        def git(*args):
+            reply = subprocess.run(["git","-c","core.longpaths=true","-c","core.autocrlf=false",
+                "-C",str(short),*args],cwd=self.root,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=15)
+            self.assertEqual(reply.returncode,0,"git-fixture-"+args[0])
+
+        git("init","-q","--template=")
+        git("add","--","SKILL.md",reference)
+        # Materialize from the exact staged Git inventory, not a second
+        # Python-generated deep source. No global Git settings are changed.
+        git("checkout-index","--all","--prefix="+deep.as_posix()+"/")
+        self.assertEqual({name:(deep/name).read_bytes() for name in files},files)
+
+        self.source = short
+        inspected = self.invoke(manifest)["result"]
+        self.assertEqual(inspected["resourceCount"],2)
+        self.source = deep
+        self.assertEqual(self.invoke(manifest)["result"],inspected)
+        digest = inspected["digest"]
+
+        author = Principal("author",frozenset({"skill.propose@skills/project"}))
+        reviewer = Principal("reviewer",frozenset({"skill.review@skills/project"}))
+        operator = Principal("operator",frozenset({"skill.promote@skills/project","skill.inspect@skills/project"}))
+        host = Principal("host",frozenset({"skill.pin@skills/project","skill.load@skills/project","skill.use@run/deep"}))
+        self.assertEqual(self.invoke(manifest,expected=digest)["result"]["status"],"REGISTERED_ONLY")
+        self.assertEqual(self.registry.catalog(operator,"project"),[])
+        with self.assertRaisesRegex(Rejected,"SKILL_NOT_INSTALLED"):
+            self.registry.pin(host,"project","deep","deep-doc",runtime="codex")
+        candidate = self.registry.propose(author,"project","deep-doc",digest,suite_digest="1"*64,objective="Harmless file fixture")
+        self.registry.review(reviewer,"project",candidate,suite_digest="1"*64,result_digest="2"*64,
+                             candidate_digest=digest,baseline_digest=None,passed=True)
+        self.registry.promote(operator,"project",candidate)
+        pin = self.registry.pin(host,"project","deep","deep-doc",runtime="codex")
+        self.assertEqual(pin.digest,digest)
+        for scratch in (self.root,deep):
+            with self.registry.stage_document_skill(host,pin,scratch=scratch) as staged:
+                self.assertEqual(staged.binding.digest,digest)
+                materialized = staged.entry.parent
+                if scratch==deep:
+                    self.assertGreater(units(materialized/reference),260)
+                self.assertEqual({name:(materialized/name).read_bytes() for name in files},files)
+            self.assertFalse(materialized.exists())
+
     def test_rejects_linked_and_non_document_resource(self):
         (self.source / "template.md").unlink()
         try:
