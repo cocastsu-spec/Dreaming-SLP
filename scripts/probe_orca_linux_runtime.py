@@ -381,7 +381,7 @@ def main():
                       "runRouting":"TWO_RUN_NEIGHBOR_UNCHANGED" if installed_task or installed_stop else "NOT_RUN",
                       "runStop":"CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if installed_stop else "NOT_RUN",
                       "runboxSetup":"EXACT_REPOSITORY_BOUND_AFTER_WORKER_RESTART" if installed_runbox or installed_files else "NOT_RUN",
-                      "fileChanges":"TWO_RUN_RENDERER_RASTER" if installed_files else "DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
+                      "fileChanges":"TWO_RUN_RENDERER_RASTER_WITH_DURABLE_SELECTION" if installed_files else "DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",

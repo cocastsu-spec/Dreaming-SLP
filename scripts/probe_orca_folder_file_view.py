@@ -27,7 +27,7 @@ MARKERS = ("ALPHAFILE", "BRAVOFILE")
 COMMON = "SHAREDFILE"
 
 
-def pixel_result(text, target, *, committed=False, run=None, neighbor_run=None):
+def pixel_result(text, target, *, committed=False, run=None, neighbor_run=None, selection_bound=False):
     """Return only bounded classifications, never actual recognized text."""
     if target not in (0, 1) or type(text) is not str or len(text) > 16000:
         return "OCR_OUTPUT_UNVERIFIED"
@@ -41,8 +41,18 @@ def pixel_result(text, target, *, committed=False, run=None, neighbor_run=None):
                    for value in (run, neighbor_run)) or run == neighbor_run:
             return "RUN_SCOPE_UNCONFIRMED"
         normalized = re.sub(r"\s*-\s*", "-", " ".join(lines))
-        scope = rf"\bRUN {re.escape(run.upper())}\s*[^\w]*\s*TASK SAME-TASK\s*[^\w]*\s*L.N GIAO 1\b"
-        if not re.search(scope, normalized) or re.search(
+        task = r"\bTASK SAME-TASK\s*[^\w]*\s*L.N GIAO 1\b"
+        if selection_bound:
+            # The persisted selection is independently checked immediately before and
+            # after the live observation. Do not claim that OCR read its exact UUID.
+            visible_ids = re.findall(
+                r"\bRUN ([A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12})\s*[^\w]*\s*TASK\b",
+                normalized)
+            if any(value != run.upper() for value in visible_ids):
+                return "CONFLICTING_RUN_SCOPE"
+            if len(re.findall(task, normalized)) != 1:
+                return "TASK_ATTEMPT_UNCONFIRMED"
+        elif not re.search(rf"\bRUN {re.escape(run.upper())}\s*[^\w]*\s*{task}", normalized) or re.search(
                 rf"\bRUN {re.escape(neighbor_run.upper())}\s*[^\w]*\s*TASK\b", normalized):
             return "RUN_SCOPE_UNCONFIRMED"
     elif not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
@@ -254,7 +264,11 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         def read_view(name, committed):
             label = name.upper().replace("-", "_")
             if accessible is not None:
+                if not selected(profile, runs, seeded, target):
+                    return "FILE_VIEW_" + label + "_SELECTION_CHANGED"
                 issue = accessible(target, runs[target], runs[other], committed)
+                if not selected(profile, runs, seeded, target):
+                    return "FILE_VIEW_" + label + "_SELECTION_CHANGED"
                 if issue == TREE_ONLY:
                     handoff["accessibility_tree_only"] = True
                     return None

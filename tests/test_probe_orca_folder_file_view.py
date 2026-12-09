@@ -50,6 +50,22 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                          "NEIGHBOR_MARKER_VISIBLE")
 
 
+    def test_durably_selected_compact_raster_requires_exact_task_and_witness_files(self):
+        run = "abcdef01-2345-4678-aaaa-123456abcdef"
+        neighbor = "abcdef01-2345-4678-aaaa-654321abcdef"
+        other = "abcdef01-2345-4678-aaaa-010101010101"
+        scope = "Run [unreadable] · Task same-task · Lần giao 1"
+        text = fixture(0).replace(probe.OBJECTIVES[0], scope)
+        def observed(value):
+            return probe.pixel_result(value, 0, run=run, neighbor_run=neighbor, selection_bound=True)
+        self.assertIsNone(observed(text))
+        for wrong in (neighbor, other):
+            self.assertEqual(observed(text.replace("[unreadable]", wrong)), "CONFLICTING_RUN_SCOPE")
+        self.assertEqual(observed(text.replace("giao 1", "giao 2")), "TASK_ATTEMPT_UNCONFIRMED")
+        self.assertEqual(observed(text + scope), "TASK_ATTEMPT_UNCONFIRMED")
+        self.assertEqual(observed(text.replace("ALPHAFILE.md", "")), "ROWS_UNVERIFIED")
+        self.assertEqual(observed(text + probe.MARKERS[1]), "NEIGHBOR_MARKER_VISIBLE")
+
     def test_calibration_preserves_the_failed_positive_check(self):
         for text, outcome in [(fixture(1), None), ("", "OCR_CALIBRATION_NO_FIXTURE_TOKENS"),
                               (fixture(1).replace("COMMIT: 2", ""), "OCR_CALIBRATION_COUNTS_UNVERIFIED")]:
@@ -115,6 +131,12 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                                  "FILE_VIEW_B_UIA_NEIGHBOR_VISIBLE")
                 accessible.assert_called_once_with(1, ids[1], ids[0], False)
                 self.assertEqual(selected_run[0], ids[1])
+                def changed_selection(*_):
+                    selected_run[0] = ids[0]
+                self.assertEqual(probe.inspect_reopened_file_view(
+                    temp, env, prepare=lambda: True, capture=capture, handoff=handoff,
+                    stage="b", accessible=changed_selection), "FILE_VIEW_B_SELECTION_CHANGED")
+                selected_run[0] = ids[1]
                 self.assertTrue(all(actions is None for _, actions in captures))
                 captures.clear()
                 for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:

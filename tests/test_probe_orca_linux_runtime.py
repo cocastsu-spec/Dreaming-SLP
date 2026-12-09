@@ -180,7 +180,7 @@ class LinuxOrcaProbeTests(unittest.TestCase):
              redirect_stdout(io.StringIO()) as output:
             self.assertEqual(probe.main(), 0)
         row = json.loads(output.getvalue())
-        self.assertEqual(row["fileChanges"], "TWO_RUN_RENDERER_RASTER")
+        self.assertEqual(row["fileChanges"], "TWO_RUN_RENDERER_RASTER_WITH_DURABLE_SELECTION")
         self.assertEqual(row["nativeGui"], "LIVE_PANEL_RENDERER_RASTER_NOT_OS_VIEWPORT")
         self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
         self.assertEqual(row["provider"], "NOT_RUN")

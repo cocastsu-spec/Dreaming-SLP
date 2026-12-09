@@ -38,6 +38,7 @@ def observer(temp, env, prepare, capture, stage):
         issue, ocr = read_png(image, env)
         if issue:
             return issue
-        return pixel_result(ocr, target, committed=committed, run=run, neighbor_run=neighbor_run)
+        return pixel_result(ocr, target, committed=committed, run=run, neighbor_run=neighbor_run,
+                            selection_bound=True)
 
     return read
