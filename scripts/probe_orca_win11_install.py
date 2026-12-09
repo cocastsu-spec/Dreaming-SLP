@@ -122,8 +122,10 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
         if reopened:
             if native_stop is not None:
                 from .probe_orca_folder_native_stop import inspect_installed_peer_stop
-                return inspect_installed_peer_stop(native_stop,temp,env,handoff,prepare=prepare,
-                                                   capture=partial(capture_live,cli,env),python=Path(sys.executable).resolve(strict=True))
+                from .probe_orca_peer_stop_accessibility import observe_peer_stop
+                ui = partial(observe_peer_stop,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
+                return inspect_installed_peer_stop(native_stop,temp,env,handoff,ui=ui,
+                                                   python=Path(sys.executable).resolve(strict=True))
             outcome = inspect_reopened_task(cli, env, temp, candidate=candidate, prepare=prepare, handoff=handoff, stop=stop)
             if stop:
                 return FOLDER_TWO_STOP_PASS if outcome == STOP_PASS else outcome
@@ -269,7 +271,7 @@ def main():
         "nativeGui": ("LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if args.folder_runbox
                       else "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if file_tree_only
                       else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if files_observed
-                      else "LIVE_PANEL_SCRIPTED_PEER_STOP" if native_stop is not None
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_PEER_STOP" if native_stop is not None
                       else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",

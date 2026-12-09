@@ -1,0 +1,83 @@
+param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+$uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or
+    $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Mode -cnotin @('cancel','confirm','after')) { exit 3 }
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$handle = [IntPtr]::new($WindowHandle)
+function Decode($encoded) {
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+}
+$selectedSuffix = Decode 'ICjEkWFuZyB4ZW0p'
+$question = (Decode 'ROG7q25nIHJpw6puZyBQZWVyIGZpeHR1cmUtcGVlciBj4bunYSBUYXNrIGZpeHR1cmUtdGFzayB0cm9uZyBSdW4g') +
+    $Run + (Decode 'LCBs4bqnbiBnaWFvIDE/')
+$confirm = Decode 'WMOhYyBuaOG6rW4gZOG7q25nIFBlZXI='
+$cancel = Decode 'SOG7p3k='
+$stopped = Decode 'Zml4dHVyZS1wZWVyOmZpeHR1cmUtdGFzazogU1RPUFBFRCDCtyBVTlZFUklGSUVE'
+$button = [Windows.Automation.ControlType]::Button
+$label = [Windows.Automation.ControlType]::Text
+function Find-Exact($name, $type) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    if ($null -eq $root -or $root.Current.ProcessId -ne $OwnerId -or
+        $root.Current.NativeWindowHandle -ne $WindowHandle -or $root.Current.IsOffscreen) { exit 3 }
+    $condition = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
+    $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+}
+function Assert-Selection {
+    if (@(Find-Exact ($Run + $selectedSuffix) $button).Count -ne 1 -or
+        @(Find-Exact ($Neighbor + $selectedSuffix) $button).Count -ne 0) { exit 4 }
+}
+function Invoke-Unique($name, $failure, [bool]$requiresQuestion) {
+    for ($i = 0; $i -lt 16; $i++) {
+        Assert-Selection
+        $items = @(Find-Exact $name $button)
+        if ($items.Count -gt 1) { exit $failure }
+        if ($items.Count -eq 1 -and $items[0].Current.IsEnabled) {
+            $invoke = $null
+            if ($requiresQuestion -and @(Find-Exact $question $label).Count -ne 1) { exit 6 }
+            if (!$items[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit $failure }
+            $invoke.Invoke()
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    exit $failure
+}
+for ($i = 0; $i -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $button).Count -eq 0; $i++) {
+    Start-Sleep -Milliseconds 250
+}
+Assert-Selection
+# Reopen the existing exact selection once, forcing a fresh bridge snapshot.
+Invoke-Unique ($Run + $selectedSuffix) 4 $false
+if ($Mode -ceq 'after') {
+    for ($i = 0; $i -lt 24; $i++) {
+        Assert-Selection
+        if (@(Find-Exact $stopped $label).Count -eq 1 -and
+            @(Find-Exact 'Stop Peer' $button).Count -eq 0 -and @(Find-Exact $question $label).Count -eq 0) {
+            [Console]::WriteLine('STOP_AFTER_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    exit 8
+}
+if (@(Find-Exact $question $label).Count -ne 0) { exit 6 }
+Invoke-Unique 'Stop Peer' 5 $false
+# Invoke is asynchronous. The confirmation is found in a fresh owned tree.
+for ($i = 0; $i -lt 20 -and @(Find-Exact $question $label).Count -eq 0; $i++) {
+    Assert-Selection
+    Start-Sleep -Milliseconds 250
+}
+if (@(Find-Exact $question $label).Count -ne 1) { exit 6 }
+if ($Mode -ceq 'cancel') { Invoke-Unique $cancel 7 $true } else { Invoke-Unique $confirm 7 $true }
+for ($i = 0; $i -lt 20; $i++) {
+    Assert-Selection
+    if (@(Find-Exact $question $label).Count -eq 0) {
+        [Console]::WriteLine('STOP_DIALOG_UIA_MATCHED')
+        exit 0
+    }
+    Start-Sleep -Milliseconds 250
+}
+exit 9

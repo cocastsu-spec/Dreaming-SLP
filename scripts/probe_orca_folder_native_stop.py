@@ -9,23 +9,13 @@ from .check_panel_task_proof import UUID
 from .probe_codex_cold_fixture import FixtureBlocked
 from .probe_codex_peer_stop_fixture import TASK, exercise, until
 from .probe_orca_folder_task import selection_readback
-from .probe_orca_panel_task import shot_issue
 from .probe_orca_run_snapshot import _owner_snapshot
 
 PIN = "ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7"
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_CODEX_PEER_STOP_LOOPBACK"
 
 
-def cases(run):
-    # React's key is not a testId in this installed panel. Press the
-    # already-selected Run's actual label; that loads its fresh snapshot.
-    origin = [{"press":{"text":f"{run} (đang xem)"}},{"press":{"text":"Stop Peer"}}]
-    return (origin + [{"press":{"text":"Hủy"}}],
-            origin + [{"press":{"text":"Xác nhận dừng Peer"}}],
-            origin)
-
-
-def inspect_installed_peer_stop(executable, temp, env, handoff, *, prepare, capture, python):
+def inspect_installed_peer_stop(executable, temp, env, handoff, *, ui, python):
     stage, issue = "PIN", None
     try:
         pin, digest = _pinned_binary(executable,PIN)
@@ -52,26 +42,23 @@ def inspect_installed_peer_stop(executable, temp, env, handoff, *, prepare, capt
         root = temp/"private-native-stop-fixture"
         root.mkdir()
         store = Store(data/"dreaming-slp.sqlite",initialize=False,expected_instance=baseline["storeInstance"])
-        cancel, confirm, repeat = cases(run)
-
-        def action(name, steps):
-            if prepare() is not True or not selected():
-                return "WINDOW_OR_SCOPE_UNCONFIRMED"
-            image = temp/f"private-peer-stop-{name}.png"
-            return shot_issue(capture(image,steps),image,len(steps))
+        def action(mode):
+            if not selected():
+                return "SCOPE_UNCONFIRMED"
+            return ui(run,neighbor,mode)
 
         def request_stop():
             nonlocal issue
             before, unaffected = snapshot(run), snapshot(neighbor)
-            issue = action("cancel",cancel)
+            issue = action("cancel")
             if issue:
                 issue = "CANCEL_"+issue
                 return False
             if snapshot(run)!=before or snapshot(neighbor)!=unaffected:
                 issue = "CANCEL_MUTATED_SCOPE"
                 return False
-            issue = action("confirm",confirm)
-            if issue not in (None,"REQUESTS_PENDING"):
+            issue = action("confirm")
+            if issue:
                 issue = "CONFIRM_"+issue
                 return False
             if not until(lambda:snapshot(run)["state"]["tasks"][TASK]["status"]=="STOPPING",6):
@@ -86,11 +73,9 @@ def inspect_installed_peer_stop(executable, temp, env, handoff, *, prepare, capt
             if before["state"]["tasks"][TASK]["status"]!="STOPPED":
                 issue = "STOPPED_NOT_OBSERVED"
                 return False
-            # The installed panel no longer offers this control for a stopped
-            # Peer. First prove the exact visible Run button reloaded its state.
-            issue = action("after",repeat)
-            if issue!="ACTION_2_CONTROL_NOT_FOUND":
-                issue = "POST_STOP_CONTROL_"+(issue or "STILL_PRESENT")
+            issue = action("after")
+            if issue:
+                issue = "POST_STOP_"+issue
                 return False
             issue = None
             return snapshot(run)==before and snapshot(neighbor)==unaffected and selected()

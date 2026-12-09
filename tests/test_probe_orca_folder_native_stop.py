@@ -22,13 +22,14 @@ class OrcaInstalledPeerStopTest(unittest.TestCase):
                            "neighbor_baseline":deepcopy(rows[OTHER])}
                 calls = []
 
-                def capture(_path, actions):
-                    calls.append(actions)
+                def ui(run, neighbor, mode):
+                    self.assertEqual((run,neighbor),(RUN,OTHER))
+                    calls.append(mode)
                     if len(calls)==1 and cancel_mutates:
                         rows[RUN]["state"]["unexpected"] = True
                     if len(calls)==2:
                         rows[RUN]["state"]["tasks"][proof.TASK]["status"] = "STOPPING"
-                    return "ACTION_2_CONTROL_NOT_FOUND" if len(calls)==3 else None
+                    return None
 
                 def exercise(_exe,_digest,_root,report,*,installed):
                     _, run, neighbor, request_stop, read_stopped = installed
@@ -43,16 +44,8 @@ class OrcaInstalledPeerStopTest(unittest.TestCase):
                 with (patch.object(proof,"_pinned_binary",return_value=("matched",None)),
                       patch.object(proof,"selection_readback",return_value="RUN_PREFERENCE_MATCHED"),
                       patch.object(proof,"_owner_snapshot",side_effect=lambda _d,_s,_e,key,**kw:deepcopy(rows[key])),
-                      patch.object(proof,"Store"), patch.object(proof,"exercise",side_effect=exercise),
-                      patch.object(proof,"shot_issue",side_effect=lambda reply,*_:reply)):
+                      patch.object(proof,"Store"), patch.object(proof,"exercise",side_effect=exercise)):
                     outcome = proof.inspect_installed_peer_stop(temp/"codex.exe",temp,
-                        {"ORCA_USER_DATA_PATH":str(profile)},handoff,prepare=lambda:True,
-                        capture=capture,python=Path("python"))
+                        {"ORCA_USER_DATA_PATH":str(profile)},handoff,ui=ui,python=Path("python"))
                 self.assertEqual(outcome,"INSTALLED_PEER_STOP_CANCEL_MUTATED_SCOPE" if cancel_mutates else proof.PASS)
-                self.assertEqual(len(calls),1 if cancel_mutates else 3)
-                for actions in calls:
-                    self.assertEqual(actions[0],{"press":{"text":f"{RUN} (đang xem)"}})
-                    self.assertEqual(actions[1],{"press":{"text":"Stop Peer"}})
-                self.assertEqual(calls[0][-1],{"press":{"text":"Hủy"}})
-                if not cancel_mutates:
-                    self.assertEqual(calls[1][-1],{"press":{"text":"Xác nhận dừng Peer"}})
+                self.assertEqual(calls,["cancel"] if cancel_mutates else ["cancel","confirm","after"])
