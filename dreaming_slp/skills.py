@@ -238,31 +238,53 @@ class SkillRegistry:
                    (scope, skill, action, actor.subject, digest, canonical(detail)))
 
     @staticmethod
-    def _artifact(db, scope, digest, skill=None):
+    def _artifact(db, scope, digest, skill=None, *, verify_revoked=False):
         row = db.execute("""SELECT skill,version,revoked,
             CASE WHEN length(CAST(manifest AS BLOB)) <= 131072 THEN manifest END AS manifest
             FROM skill_versions WHERE scope=? AND digest=?""", (scope,digest)).fetchone()
-        if row is None or (skill is not None and row["skill"] != skill):
+        if row is None:
             raise Rejected("SKILL_PACKAGE_MISSING")
-        if row["revoked"]:
+        actual_skill, version, revoked, raw_manifest = row
+        if skill is not None and actual_skill != skill:
+            raise Rejected("SKILL_PACKAGE_MISSING")
+        if revoked and not verify_revoked:
             raise Rejected("SKILL_REVOKED")
         sizes = db.execute("""SELECT count(*),coalesce(sum(size),0),coalesce(max(bad),0) FROM (
             SELECT length(content) AS size, CASE WHEN typeof(content)!='blob' OR
                 length(CAST(path AS BLOB))>960 THEN 1 ELSE 0 END AS bad
             FROM skill_files WHERE scope=? AND digest=? LIMIT ?)""",(scope,digest,_MAX_FILES+1)).fetchone()
-        if row["manifest"] is None or sizes[0] > _MAX_FILES or sizes[1] > _MAX_BYTES or sizes[2]:
+        if raw_manifest is None or sizes[0] > _MAX_FILES or sizes[1] > _MAX_BYTES or sizes[2]:
             raise Rejected("SKILL_INTEGRITY")
-        files = {r["path"]: r["content"] for r in
-                 db.execute("SELECT path,content FROM skill_files WHERE scope=? AND digest=?", (scope, digest))}
+        files = dict(db.execute("SELECT path,content FROM skill_files WHERE scope=? AND digest=?", (scope, digest)))
         try:
-            manifest = _manifest(json.loads(row["manifest"]))
-            if manifest["id"] != row["skill"] or manifest["version"] != row["version"]:
+            manifest = _manifest(json.loads(raw_manifest))
+            if manifest["id"] != actual_skill or manifest["version"] != version:
                 raise Rejected("SKILL_INTEGRITY")
             if _hash_package(manifest, _files(manifest, files)) != digest:
                 raise Rejected("SKILL_INTEGRITY")
         except (Rejected, ValueError, TypeError):
             raise Rejected("SKILL_INTEGRITY") from None
         return manifest, files
+
+    @staticmethod
+    def audit_stored_packages(db):
+        """Verify bytes in a private checkpoint copy without granting load authority."""
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('skill_versions','skill_files')")}
+        if not tables:
+            return 0
+        if len(tables) != 2 or db.execute(
+            "SELECT 1 FROM skill_files f LEFT JOIN skill_versions v "
+            "ON v.scope=f.scope AND v.digest=f.digest WHERE v.digest IS NULL LIMIT 1"
+        ).fetchone():
+            raise Rejected("SKILL_INTEGRITY")
+        checked = 0
+        for scope, skill, digest in db.execute("SELECT scope,skill,digest FROM skill_versions"):
+            # Recalled packages remain non-loadable; checking their bytes does
+            # not change revocation, active versions, or existing Run bindings.
+            SkillRegistry._artifact(db, _name(scope), _digest(digest), _name(skill), verify_revoked=True)
+            checked += 1
+        return checked
 
     def _graph(self, db, scope, digest, skill=None):
         artifacts = {}

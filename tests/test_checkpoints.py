@@ -1,6 +1,7 @@
 from contextlib import closing
 from errno import ENOSPC
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -299,6 +300,57 @@ class CheckpointTests(unittest.TestCase):
         with Store(unknown_dest).transaction() as db:
             restored = dict(db.execute("SELECT scope,revoked FROM skill_versions WHERE digest=?", (digest,)))
             self.assertEqual(restored, {"project": 1, "other": 1})
+
+    def test_checkpoint_verifies_skill_bytes_even_with_valid_outer_database_checksum(self):
+        from dreaming_slp.skills import SkillRegistry, package_digest
+
+        catalog = SkillRegistry(self.store)
+        curator = Principal("catalog", frozenset({"skill.register@skills/project", "skill.revoke@skills/project"}))
+        files = {"SKILL.md": b"original synthetic instructions"}
+        manifest = {"id": "guide", "version": "1.0.0", "source": "synthetic", "entry": "SKILL.md",
+                    "resources": ["SKILL.md"], "runtimes": ["codex"], "dependencies": {},
+                    "requires": [], "trust": "reviewed-source", "license": "MIT"}
+        digest = package_digest(manifest, files)
+        catalog.register(curator, "project", manifest, files, expected_digest=digest)
+        original = self.store.path.read_bytes()
+        self.checkpoints.capture(self.actor, "clean")
+        dest = self.root / "clean-restored.sqlite"
+        result = self.checkpoints.restore(self.actor, "clean", destination=dest)
+        self.assertEqual((result["artifactsVerified"], result["skillPackagesVerified"]), (0, 1))
+        with closing(sqlite3.connect(dest)) as db:
+            self.assertEqual(db.execute("SELECT content FROM skill_files WHERE digest=?", (digest,)).fetchone(),
+                             (files["SKILL.md"],))
+
+        for name, sql in (("changed", "UPDATE skill_files SET content=zeroblob(length(content)) WHERE digest=?"),
+                          ("missing", "DELETE FROM skill_files WHERE digest=?")):
+            with self.subTest(name=name):
+                self.checkpoints.capture(self.actor, name)
+                snapshot = self.root / "backups" / name / "state.sqlite"
+                with closing(sqlite3.connect(snapshot)) as copy, copy:
+                    copy.execute(sql, (digest,))
+                raw = snapshot.read_bytes()
+                marker = snapshot.with_name("manifest.json")
+                metadata = json.loads(marker.read_bytes())
+                metadata.update(sha256=sha256(raw).hexdigest(), size=len(raw))
+                marker.write_text(json.dumps(metadata), encoding="utf-8")
+                refused = self.root / (name + "-restored.sqlite")
+                for verb in (self.checkpoints.rehearse, self.checkpoints.restore):
+                    with self.assertRaisesRegex(Rejected, "^CHECKPOINT_SKILL_INTEGRITY$"):
+                        verb(self.actor, name, destination=refused)
+                    self.assertFalse(refused.exists())
+        self.assertEqual(self.store.path.read_bytes(), original)
+        catalog.revoke(curator, "project", "guide", digest, reason="synthetic recall")
+        self.checkpoints.capture(self.actor, "revoked")
+        dest = self.root / "revoked-restored.sqlite"
+        self.assertEqual(self.checkpoints.restore(self.actor, "revoked", destination=dest)["skillPackagesVerified"], 1)
+        with closing(sqlite3.connect(dest)) as db:
+            self.assertEqual(db.execute("SELECT revoked FROM skill_versions WHERE digest=?", (digest,)).fetchone(), (1,))
+
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM skill_files WHERE digest=?", (digest,))
+        with self.assertRaisesRegex(Rejected, "^CHECKPOINT_SKILL_INTEGRITY$"):
+            self.checkpoints.capture(self.actor, "incomplete-source")
+        self.assertFalse((self.root / "backups" / "incomplete-source" / "manifest.json").exists())
 
     def test_restore_pauses_schedules_and_fences_copied_claims(self):
         from dreaming_slp.automation import Automation, Daily

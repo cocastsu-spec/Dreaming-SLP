@@ -149,9 +149,14 @@ def _private_create(path, flags):
 
 def _audit(db):
     try:
-        return audit_stored_artifacts(db)
+        artifacts = audit_stored_artifacts(db)
     except sqlite3.DatabaseError as exc:
         raise Rejected("CHECKPOINT_ARTIFACT_INTEGRITY") from exc
+    try:
+        packages = SkillRegistry.audit_stored_packages(db)
+    except (Rejected, sqlite3.DatabaseError, RecursionError) as exc:
+        raise Rejected("CHECKPOINT_SKILL_INTEGRITY") from exc
+    return artifacts, packages
 
 
 class Checkpoints:
@@ -251,7 +256,7 @@ class Checkpoints:
                     verify.execute("PRAGMA user_version").fetchone()[0]!=manifest["schema"]):
                     raise Rejected("CHECKPOINT_INVALID")
             with closing(sqlite3.connect(staged)) as audit:
-                audited = _audit(audit)
+                audited, skill_packages = _audit(audit)
             staged_store = Store(staged)
             staged_store.rotate_restored_instance(actor)
             restored = Memory(staged_store)
@@ -290,7 +295,7 @@ class Checkpoints:
                         raise Rejected("ATOMIC_INSTALL_UNAVAILABLE") from exc
         return {"checkpoint":name,"status":"restored" if publish else "rehearsed",
                 **({"published":False} if not publish else {}),
-                "sourceUnchanged":True,"artifactsVerified":audited,
+                "sourceUnchanged":True,"artifactsVerified":audited,"skillPackagesVerified":skill_packages,
                 "schedulesPaused":triggers["schedule"],"webhooksPaused":triggers["webhook"],
                 "localSubscriptionsPaused":triggers["local_event"],
                 "effectsNeedingReview":uncertain,"nativeTargetsNeedingReview":native_targets,
