@@ -183,6 +183,15 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     $stale = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogUXVhbiBzw6F0IGPFqSBob+G6t2MgY2jGsGEgeMOhYyBtaW5oIHTDoGkga2hv4bqjbg=='
     $unsupported = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogS2jDtG5nIGPDsyBtb2RlbCBuw6B5'
     $none = Decode 'S2jDtG5nIGPDsyB0w6BpIGtob+G6o24gxJHhu6cgxJFp4buBdSBraeG7h24gdOG6oWkgdGjhu51pIMSRaeG7g20ga2nhu4NtIHRyYS4='
+    $knownPolicyBlocks = @{
+        19=(Decode 'SG9zdCBjaMawYSBj4bqldSBow6xuaCBjaMOtbmggc8OhY2ggdMOgaSBraG/huqNuLg==')
+        20=(Decode 'S2jDtG5nIMSR4buNYyDEkcaw4bujYyBjaMOtbmggc8OhY2ggcmnDqm5nIGPhu6dhIGhvc3Qu')
+        21=(Decode 'S2jDtG5nIMSR4buNYyDEkcaw4bujYyBxdW90YSDEkcOjIGzGsHUu')
+        22=(Decode 'Q2jDrW5oIHPDoWNoIMSRw6MgbMawdSBraMO0bmcgaOG7o3AgbOG7hy4=')
+        23=(Decode 'Q2jGsGEgxJHhu41jIMSRxrDhu6NjIGNow61uaCBzw6FjaC4=')
+        24=(Decode 'WcOqdSBj4bqndSBjaMawYSB4w6FjIG5o4bqtbi4gVOG6o2kgbOG6oWkgdHLGsOG7m2Mga2hpIHRoYW8gdMOhYyBs4bqhaS4=')
+    }
+    $selectedPrefix = Decode 'xq91IHRpw6puIHThuqFpIHRo4budaSDEkWnhu4NtIGtp4buDbSB0cmE6'
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
     Add-Type -AssemblyName System.Windows.Forms
@@ -229,12 +238,26 @@ public static class QuotaFixtureFocus {
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
             $texts = @(Read-GoalText)
-            $matchesExpected = (Text-Count $check.Expected $texts) -eq 1 -and
-                (Text-Count $check.Other $texts) -eq 0 -and (Text-Count $none $texts) -eq 1
+            if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
+            $reason = Text-Count $check.Expected $texts
+            $wrong = Text-Count $check.Other $texts
+            $noAccount = Text-Count $none $texts
+            # Matching UIA text may be repeated by Chromium wrapper nodes.
+            # Accept duplicate copies of the same exact text, not another reason.
+            $matchesExpected = $reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1
             if ($matchesExpected) { break }
             Start-Sleep -Milliseconds 250
         } while ($budget.Elapsed.TotalSeconds -lt 10)
-        if (!$matchesExpected -or $value.Current.Value -cne $check.Value) { exit 18 }
+        if ($value.Current.Value -cne $check.Value) { exit 17 }
+        if (!$matchesExpected) {
+            foreach ($code in $knownPolicyBlocks.Keys) {
+                if ((Text-Count $knownPolicyBlocks[$code] $texts) -ge 1) { exit $code }
+            }
+            if ($wrong -ge 1) { exit 26 }
+            if ($noAccount -ge 1 -and $reason -eq 0) { exit 27 }
+            if ($reason -ge 1 -and $noAccount -eq 0) { exit 28 }
+            exit 18
+        }
     }
     [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED')
     exit 0
