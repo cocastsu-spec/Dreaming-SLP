@@ -209,24 +209,35 @@ public static class QuotaFixtureFocus {
             !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
             $inputNode.Current.IsOffscreen) { exit 16 }
     }
-    function Press-QuotaPreview {
-        # The button is disabled during the panel's update. Wait for the
-        # typed model to reach the panel before trying to move keyboard focus.
+    function Press-QuotaPreview($phase, $oldReason, $edit, $expectedModel) {
+        # On the second valid model, the old model's button is already
+        # enabled. Wait for the panel to clear the prior result, not just
+        # the host edit control to optimistically echo the typed model.
         $target = $null
+        $waitingForClear = $false
         for ($readyWait=0; $readyWait -lt 16; $readyWait++) {
             Assert-Selection
             $buttons = @(Find-Exact $preview $button)
             if ($buttons.Count -gt 1) { exit 32 }
             if ($buttons.Count -eq 1 -and $buttons[0].Current.IsEnabled) {
-                $target = $buttons[0]
-                break
+                if ($phase -ceq 'UNSUPPORTED') {
+                    $labelsBeforePress = @(Read-GoalText)
+                    $waitingForClear = (Text-Count $oldReason $labelsBeforePress) -ge 1 -or
+                        (Text-Count $none $labelsBeforePress) -ge 1
+                }
+                if (!$waitingForClear) {
+                    $target = $buttons[0]
+                    break
+                }
             }
             Start-Sleep -Milliseconds 250
         }
         if ($null -eq $target) {
+            if ($waitingForClear) { exit 36 }
             if ($buttons.Count -eq 0) { exit 32 }
             exit 33
         }
+        if ($edit.Current.Value -cne $expectedModel) { exit 17 }
         if ($target.Current.IsOffscreen) {
             $scroll = $null
             if ($target.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
@@ -279,7 +290,7 @@ public static class QuotaFixtureFocus {
         Assert-QuotaFocus $node
         if ($value.Current.Value -cne $check.Value) { exit 17 }
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_EDITED")
-        $target = Press-QuotaPreview
+        $target = Press-QuotaPreview $check.Phase $check.Other $value $check.Value
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
         $busySeen = $false
         $budget = [Diagnostics.Stopwatch]::StartNew()
