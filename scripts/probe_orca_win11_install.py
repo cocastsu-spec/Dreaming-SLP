@@ -314,7 +314,7 @@ def main():
         "peerRuntimeFallback": "DISPLAYED_UNAVAILABLE_NO_OBSERVER" if files_observed else "NOT_RUN",
         "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
         "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
-        "botSchedule": "ONE_WAKE_AND_EXACT_PANEL_HISTORY" if outcome==SERVER_BOT_PASS else "NOT_RUN",
+        "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "goalProgress": "FOUR_EXACT_SEQUENCED_FIXTURE_STATES" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "peerStop": "EXACT_TARGET_INTERRUPTED_SIBLING_COMPLETED" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
         "peerStopAdapter": "TRUSTED_LOOPBACK_FIXTURE_ONLY" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",

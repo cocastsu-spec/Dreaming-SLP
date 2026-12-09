@@ -1,5 +1,5 @@
 """Read the scoped history of one scheduled Bot in installed Orca."""
-from datetime import datetime, timezone
+import base64
 import json
 from pathlib import Path
 import sqlite3
@@ -21,6 +21,7 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_SCHEDULE"
 TRIGGER = "slp-ci-schedule-only"
 NAMES = ("Synthetic scheduled Bot A","Synthetic adjacent Bot B")
 DEFAULT_BUDGET = 1
+DAILY = Daily("UTC",9,0,"coalesce")
 
 
 def indexed_bots(profile):
@@ -63,10 +64,10 @@ def setup_bots(_cli, env, temp, *, prepare, capture, handoff):
     return READY
 
 
-def exercise(store, bots, directory, data, env, *, observe):
+def exercise(store, bots, directory, data, env, *, configure, observe, clock=time.time):
     runtime = LocalRuntime(store.path)
     a,b = bots
-    human = Principal("human",frozenset({"bot.read@bot/"+a,"bot.read@bot/"+b,"bot.manage@bot/"+a}))
+    human = Principal("human",frozenset({"bot.read@bot/"+a,"bot.read@bot/"+b,"bot.manage@bot/"+a,"read@trigger/"+TRIGGER}))
     def history(bot):
         return runtime.bots.history(human,bot,panel_summary=True)
     with store.read_snapshot() as db:
@@ -80,14 +81,37 @@ def exercise(store, bots, directory, data, env, *, observe):
     before_a,before_b = history(a),history(b)
     if any(row["consumed"]!=0 or row["runCount"]!=0 for row in (before_a,before_b)):
         return "BOT_INITIAL_HISTORY_UNCONFIRMED"
-    now = int(time.time())
-    hour = (datetime.fromtimestamp(now,timezone.utc).hour+6)%24
-    daily = Daily("UTC",hour,15,"skip")
-    plan = runtime.automation.plan_bot_schedule(human,a,TRIGGER,daily,now=now)
-    if runtime.automation.plan_bot_schedule(human,a,TRIGGER,daily,now=now,expected_plan=plan["plan"])!={
-            "status":"SAVED","triggerId":TRIGGER} or history(a)!=before_a or history(b)!=before_b:
-        return "BOT_SCHEDULE_SAVE_UNCONFIRMED"
+    def trigger():
+        return runtime.automation.trigger_status(human,TRIGGER,owner_only=True)
+    try:
+        trigger()
+    except Rejected as exc:
+        if str(exc) != "NOT_FOUND":
+            raise
+    else:
+        return "BOT_SCHEDULE_NOT_FRESH"
+    now = int(clock())
+    plan = runtime.automation.plan_bot_schedule(human,a,TRIGGER,DAILY,now=now)
+    # Avoid an ambiguous preview during a clock boundary. Do not save anything
+    # unless the displayed local/UTC pairs can be compared exactly.
     instant = plan["ticks"][0]["instant"]
+    if instant-now < 180:
+        return "BOT_SCHEDULE_PREVIEW_BOUNDARY"
+    issue = configure(a,plan,now)
+    if issue:
+        return "BOT_SCHEDULE_"+issue
+    status = trigger()
+    with store.read_snapshot() as db:
+        row = db.execute("SELECT rule FROM automation_triggers WHERE id=?", (TRIGGER,)).fetchone()
+        if row is None or json.loads(row["rule"])!=vars(DAILY):
+            return "BOT_SCHEDULE_RULE_UNCONFIRMED"
+    due = runtime.automation.inspect_due(human,TRIGGER,a,now=instant)
+    if (status["targetBot"]!=a or status["kind"]!="schedule" or status["generation"]!=1 or
+            status["enabled"] is not True or not now<=status["cursor"]<instant or
+            due["missed"]!=DAILY.missed or due["selected"]!=[
+                {"instant":instant,"local":plan["ticks"][0]["local"]}] or
+            history(a)!=before_a or history(b)!=before_b):
+        return "BOT_SCHEDULE_SAVE_UNCONFIRMED"
     def tick(bot,time_at,expected_code=0):
         script = directory/"runtime"/"scripts"/"run_local_schedule.py"
         result = subprocess.run([sys.executable,"-B","-E","-s","-X","utf8",str(script),"--data",str(data),
@@ -125,15 +149,19 @@ def inspect_bots(temp,env,handoff,*,ui):
                 bots!=handoff["bots"] or len(bots)!=2):
             return "INSTALLED_BOT_REOPEN_UNCONFIRMED"
         data = profile/"dreaming-slp-runtime-v1"
-        outcome = exercise(Store(data/"dreaming-slp.sqlite",initialize=False),bots,temp/"folder-install-plugin",data,env,observe=ui)
+        outcome = exercise(Store(data/"dreaming-slp.sqlite",initialize=False),bots,temp/"folder-install-plugin",data,env,configure=lambda bot,plan,_now:ui(bot,"none","configure",ticks=plan["ticks"]),observe=ui)
         return outcome if outcome==PASS else "INSTALLED_"+outcome
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
         return "INSTALLED_BOT_FIXTURE_FAILED"
 
 
-def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("scheduled","neighbor"):
+def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor"):
         return "UIA_SCOPE_UNCONFIRMED"
+    pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
+    if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
+        return "UIA_SCOPE_UNCONFIRMED"
+    encoded = [base64.b64encode(pair.encode()).decode("ascii") for pair in pairs]
     root = Path(env.get("SystemRoot",""))
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
     if not root.is_absolute() or not powershell.is_file() or not identity():
@@ -146,7 +174,7 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity):
         return "UIA_WINDOW_UNCONFIRMED"
     try:
         reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
-            Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),bot,run,stage],
+            Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),bot,run,stage,*encoded],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
     except subprocess.TimeoutExpired:
         return "UIA_TIMEOUT"
@@ -155,4 +183,5 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity):
     if reply.returncode==0 and reply.stdout.strip()==b"BOT_UIA_MATCHED":
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
-            8:"UIA_TEXT_LIMIT"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
+            10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

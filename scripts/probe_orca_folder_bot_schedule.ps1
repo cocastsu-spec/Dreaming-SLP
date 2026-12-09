@@ -1,7 +1,8 @@
-param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$Stage)
+param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$Stage,
+      [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('scheduled','neighbor')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -46,6 +47,21 @@ function Text-Count($expected) {
     }
     return $matched
 }
+function Invoke-Button($node, $failure) {
+    $invoke = $null
+    if (!$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit $failure }
+    $invoke.Invoke()
+}
+function Find-ReadyButton($name, $failure) {
+    for ($attempt=0; $attempt -lt 20; $attempt++) {
+        if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
+        $items = @(Find-Exact $name $button)
+        if ($items.Count -gt 1) { exit $failure }
+        if ($items.Count -eq 1 -and $items[0].Current.IsEnabled) { return $items[0] }
+        Start-Sleep -Milliseconds 250
+    }
+    exit $failure
+}
 $node = $null
 for ($attempt=0; $attempt -lt 24; $attempt++) {
     $items = @(Find-Exact $Bot $button)
@@ -54,9 +70,46 @@ for ($attempt=0; $attempt -lt 24; $attempt++) {
     Start-Sleep -Milliseconds 250
 }
 if ($null -eq $node -or (Text-Count $expectedProfile) -ne 0) { exit 4 }
-$invoke = $null
-if (!$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 4 }
-$invoke.Invoke()
+Invoke-Button $node 4
+if ($Stage -ceq 'configure') {
+    $trigger = 'slp-ci-schedule-only'
+    $field = Decode 'TcOjIGzhu4tjaCBkdXkgbmjhuqV0'
+    $previewAction = Decode 'WGVtIHRyxrDhu5tjIDMgbOG6p24gY2jhuqF5'
+    $previewState = Decode 'xJDDoyB4ZW0gdHLGsOG7m2MgbOG7i2NoLCBjaMawYSBsxrB1Lg=='
+    $saveAction = Decode 'TMawdSBs4buLY2ggxJHDoyB4ZW0gdHLGsOG7m2M='
+    $saveState = Decode 'xJDDoyBsxrB1IGzhu4tjaCBjaG8gQm90Lg=='
+    $pauseAction = (Decode 'VOG6oW0gZOG7q25nIGzhu4tjaCA=') + $trigger
+    $editType = [Windows.Automation.ControlType]::Edit
+    $edit = $null
+    for ($attempt=0; $attempt -lt 20; $attempt++) {
+        $fields = @(Find-Exact $field $editType)
+        if ($fields.Count -gt 1) { exit 9 }
+        if ((Text-Count $expectedProfile) -eq 1 -and $fields.Count -eq 1 -and $fields[0].Current.IsEnabled) {
+            $edit = $fields[0]
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($null -eq $edit -or @(Find-Exact $saveAction $button).Count -ne 0 -or
+        @(Find-Exact $pauseAction $button).Count -ne 0) { exit 9 }
+    $value = $null
+    if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
+        $value.Current.IsReadOnly -or $value.Current.Value -cne '') { exit 9 }
+    $value.SetValue($trigger)
+    Invoke-Button (Find-ReadyButton $previewAction 10) 10
+    $pairs = @((Decode $First), (Decode $Second), (Decode $Third))
+    if (@($pairs | Select-Object -Unique).Count -ne 3 -or
+        @($pairs | Where-Object { $_ -cnotmatch '^\d{4}-\d{2}-\d{2}T09:00:00\+00:00 \u00b7 UTC: \d{4}-\d{2}-\d{2}T09:00:00\+00:00$' }).Count -ne 0) { exit 10 }
+    $save = Find-ReadyButton $saveAction 10
+    if ((Text-Count $previewState) -ne 1 -or (Text-Count $pairs[0]) -ne 1 -or
+        (Text-Count $pairs[1]) -ne 1 -or (Text-Count $pairs[2]) -ne 1 -or
+        @(Find-Exact $pauseAction $button).Count -ne 0) { exit 10 }
+    Invoke-Button $save 11
+    $null = Find-ReadyButton $pauseAction 11
+    if ((Text-Count $saveState) -ne 1 -or @(Find-Exact $saveAction $button).Count -ne 0) { exit 11 }
+    [Console]::WriteLine('BOT_UIA_MATCHED')
+    exit 0
+}
 for ($attempt=0; $attempt -lt 20; $attempt++) {
     if ((Text-Count $expectedProfile) -eq 1 -and (Text-Count $expectedBudget) -eq 1 -and
         (Text-Count $expectedWake) -eq $expectedCount) {

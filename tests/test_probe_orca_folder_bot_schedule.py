@@ -22,17 +22,27 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
             for bot, name in zip(BOTS,proof.NAMES):
                 runtime.bots.create(proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),bot,name,budget=1)
             observed=[]
-            result=proof.exercise(store,BOTS,package,data,os.environ,observe=lambda *args:observed.append(args))
+            clock=lambda: 1_700_000_000
+            def configure(bot,plan,now):
+                result=runtime.automation.plan_bot_schedule(
+                    proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),
+                    bot,proof.TRIGGER,proof.DAILY,now=now,expected_plan=plan["plan"])
+                self.assertEqual(result,{"status":"SAVED","triggerId":proof.TRIGGER})
+            declined=proof.exercise(store,BOTS,package,data,os.environ,clock=clock,
+                                    configure=lambda *_:"UIA_PREVIEW_UNCONFIRMED",
+                                    observe=lambda *_:self.fail("unverified schedule"))
+            self.assertEqual(declined,"BOT_SCHEDULE_UIA_PREVIEW_UNCONFIRMED")
+            result=proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,observe=lambda *args:observed.append(args))
             self.assertEqual(result,proof.PASS)
             self.assertEqual([(bot,phase) for bot,_,phase in observed],
                              [(BOTS[0],"scheduled"),(BOTS[1],"neighbor")])
             self.assertEqual(observed[0][1],observed[1][1])
             self.assertNotIn(observed[0][1],BOTS)
-            self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,
+            self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,configure=configure,clock=clock,
                                             observe=lambda *_:self.fail("wrong Bot order")),
                              "BOT_PROFILE_OBJECTIVE_UNCONFIRMED")
             with store.transaction() as db:
                 db.execute("UPDATE bot_profiles SET budget=2 WHERE id=?", (BOTS[1],))
-            self.assertEqual(proof.exercise(store,BOTS,package,data,os.environ,
+            self.assertEqual(proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,
                                             observe=lambda *_:self.fail("wrong budget")),
                              "BOT_PROFILE_BUDGET_UNCONFIRMED")
