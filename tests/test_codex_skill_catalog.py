@@ -55,6 +55,18 @@ class CodexSkillCatalogTests(TestCase):
         self.assertNotEqual(self.fixtures[0][-1], self.fixtures[1][-1])
         self.assertEqual(self.rpc.calls, ["initialize", "initialized", "account/read", "skills/list", "skills/list"])
 
+    def test_deep_standalone_catalog_rechecks_exact_path_and_reviewed_reference(self):
+        registry = SkillRegistry(Store(self.root/"second.sqlite"))
+        baseline = catalog._prepare(registry,self.root,"baseline",0)
+        deep = catalog._prepare(registry,self.root,"deep",1,deep=True)
+        self.assertLess(catalog._units(baseline[1]),260)
+        self.assertGreater(catalog._units(deep[1]),260)
+        rpc = FakeRpc([baseline,deep],home=self.root)
+        catalog._observe(rpc,self.root,[baseline,deep],VERSION)
+        (deep[1].parent/"sample.txt").unlink()
+        with self.assertRaises((ProbeError,OSError)):
+            catalog._observe(rpc,self.root,[baseline,deep],VERSION)
+
     def test_mismatch_in_version_or_home_never_lists_skills(self):
         for attr, bad, error in (("version", "0.172.0", "version_unconfirmed"),
                                  ("home", self.root / "different", "profile_unconfirmed")):

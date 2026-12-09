@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/m11-windows-catalog.yml
       - scripts/probe_codex_thread_metadata.py
+      - scripts/probe_codex_skill_catalog.py
       - scripts/probe_codex_cold_fixture.py
       - scripts/probe_codex_peer_review_fixture.py
       - scripts/probe_codex_peer_activity_fixture.py
@@ -86,6 +87,17 @@ jobs:
             $productType = & python -I -c "import sys; print(sys.getwindowsversion().product_type)"
             if ($LASTEXITCODE -ne 0 -or $productType -ne '3' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
               throw 'Disposable Windows Server runner required.'
+            }
+            $phase = 'deep-skill-catalog'
+            $raw = & python -B -m scripts.probe_codex_skill_catalog $exe --expected-version $version --expected-sha $exePin --deep-fixture
+            $code = $LASTEXITCODE
+            $deep = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              catalog = $deep } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-deep-skill-catalog.json') -Encoding utf8
+            if ($code -ne 0 -or $deep.discovery -cne 'verified' -or $deep.deepSkillPath -cne 'OVER_260_UTF16_UNITS' -or
+                $deep.nativeTurn -cne 'NOT_RUN' -or $deep.installedAcceptance -cne 'NOT_RUN') {
+              throw 'Deep sourced skill catalog not verified.'
             }
             $phase = 'ephemeral-thread-metadata'
             $raw = & python -B -m scripts.probe_codex_thread_metadata $exe --version $version --sha256 $exePin
@@ -192,5 +204,13 @@ jobs:
         with:
           name: windows-codex-scoped-peer-stop-fixture
           path: ${{ runner.temp }}/native-peer-stop-fixture.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized deep standalone skill discovery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-deep-skill-catalog
+          path: ${{ runner.temp }}/native-deep-skill-catalog.json
           if-no-files-found: warn
           retention-days: 7

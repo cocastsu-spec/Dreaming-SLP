@@ -26,12 +26,24 @@ def _actor(name, *actions, run=None):
     return Principal(name, frozenset(grants))
 
 
-def _prepare(registry, root, label, index):
-    project = root / label
+def _units(path):
+    return len(str(path).encode("utf-16-le")) // 2
+
+
+def _entry(project):
+    return project / ".agents" / "skills" / _SKILL / "SKILL.md"
+
+
+def _prepare(registry, root, label, index, *, deep=False):
+    workspace_base = root
+    if deep:
+        while _units(_entry(workspace_base / label)) < 278:
+            workspace_base /= "standalone-skill-parent-long"
+    project = workspace_base / label
     # An isolated repository marker is sufficient for this provider's
     # discovery boundary. No user Git config or repository is consulted.
     (project / ".git").mkdir(parents=True)
-    destination = project / ".agents" / "skills" / _SKILL
+    destination = _entry(project).parent
     destination.mkdir(parents=True)
     manifest = {"id": _SKILL, "version": f"1.{index}.0", "source": "local:disposable-fixture",
                 "entry": _RESOURCES[0], "resources": list(_RESOURCES), "runtimes": ["codex"],
@@ -109,7 +121,7 @@ def _observe(rpc, isolated_home, fixtures, expected_version):
         raise ProbeError("neighbor_control_unconfirmed")
 
 
-def probe(executable, *, expected_version, expected_sha):
+def probe(executable, *, expected_version, expected_sha, deep_fixture=False):
     if (not isinstance(expected_version,str) or not re.fullmatch(_VERSION,expected_version)
             or not isinstance(expected_sha,str) or not re.fullmatch(r"[a-f0-9]{64}",expected_sha)):
         raise ProbeError("invalid_pin")
@@ -124,7 +136,10 @@ def probe(executable, *, expected_version, expected_sha):
         for name in ("home", "codex", "runtime", "tmp"):
             (root / name).mkdir(mode=0o700)
         registry = SkillRegistry(Store(root / "fixture.sqlite"))
-        fixtures = [_prepare(registry, root, label, i) for i, label in enumerate(("primary", "neighbor"))]
+        fixtures = [_prepare(registry, root, label, i, deep=deep_fixture and i==1)
+                    for i, label in enumerate(("primary", "neighbor"))]
+        if deep_fixture and not (_units(fixtures[0][1]) < 260 < _units(fixtures[1][1])):
+            raise ProbeError("path_depth_unconfirmed")
         config = 'cli_auth_credentials_store = "file"\n' + "".join(
             f"[projects.{json.dumps(str(fixture[0]), ensure_ascii=False)}]\n"
             "trust_level = 'trusted'\n" for fixture in fixtures)
@@ -159,9 +174,11 @@ def main():
     parser.add_argument("codex", help="Absolute path of the trusted, pinned Codex executable")
     parser.add_argument("--expected-version",required=True)
     parser.add_argument("--expected-sha",required=True)
+    parser.add_argument("--deep-fixture",action="store_true")
     args = parser.parse_args()
     try:
-        probe(args.codex,expected_version=args.expected_version,expected_sha=args.expected_sha)
+        probe(args.codex,expected_version=args.expected_version,expected_sha=args.expected_sha,
+              deep_fixture=args.deep_fixture)
         status = "verified"
     except ProbeError as err:
         status = str(err)
@@ -169,7 +186,10 @@ def main():
         status = "unavailable"
     print(json.dumps({"classification": "NATIVE_DISCOVERY_ONLY",
                       "expectedVersion": args.expected_version if re.fullmatch(_VERSION,args.expected_version) else None,
-                      "discovery": status, "providerAuth": "NOT_TESTED", "threadStart": "NOT_RUN", "nativeTurn": "NOT_RUN",
+                      "discovery": status,
+                      "deepSkillPath": ("OVER_260_UTF16_UNITS" if status=="verified" else "UNVERIFIED")
+                                       if args.deep_fixture else "NOT_RUN",
+                      "providerAuth": "NOT_TESTED", "threadStart": "NOT_RUN", "nativeTurn": "NOT_RUN",
                       "installedAcceptance": "NOT_RUN"}, sort_keys=True))
     return int(status != "verified")
 
