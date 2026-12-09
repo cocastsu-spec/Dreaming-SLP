@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from dreaming_slp.automation import Daily
+from dreaming_slp.automation import Daily, OwnedTarget
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
 from .check_panel_task_proof import UUID
@@ -140,7 +140,44 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
         issue = observe(bot,run,stage)
         if issue:
             return stage.upper()+"_"+issue
-    return PASS if history(a)==after and history(b)==before_b else "BOT_PANEL_READ_MUTATED"
+    if history(a)!=after or history(b)!=before_b:
+        return "BOT_PANEL_READ_MUTATED"
+
+    # Hold a real durable claim before Run commit. The exact same claim is
+    # presented after Pause and after reopening the SQLite runtime.
+    next_tick = plan["ticks"][1]["instant"]
+    target = OwnedTarget(human.subject,a,"schedule",status["generation"])
+    worker = Principal("installed-schedule-fixture",frozenset(
+        {f"{verb}@trigger/{TRIGGER}" for verb in ("collect","claim","read","dispatch")} |
+        {"wake@bot/"+a,"bot.wake@bot/"+a}))
+    collected = runtime.automation.collect_due(worker,TRIGGER,now=next_tick,expected_target=target)
+    claim = runtime.automation.claim(worker,TRIGGER,now=next_tick,expected_target=target)
+    if claim is None or claim.generation!=1 or len(collected["occurrences"])!=1:
+        return "BOT_PAUSE_CLAIM_UNCONFIRMED"
+    receipt = runtime.automation.occurrence(worker,TRIGGER,claim.event_key)
+    if (receipt["status"]!="claimed" or receipt["instant"]!=next_tick or receipt["runId"] is not None or
+            history(a)!=after or history(b)!=before_b):
+        return "BOT_PAUSE_CLAIM_SCOPE_UNCONFIRMED"
+    issue = observe(a,run,"pause")
+    if issue:
+        return "PAUSE_"+issue
+    paused = trigger()
+    if (paused["enabled"] is not False or paused["generation"]!=2 or paused["cursor"]<next_tick or
+            paused["targetBot"]!=a):
+        return "BOT_PAUSE_GENERATION_UNCONFIRMED"
+    reopened = LocalRuntime(store.path)
+    try:
+        reopened.deliver_wake(worker,claim,now=next_tick+1,expected_target=target)
+    except Rejected as exc:
+        if str(exc)!="STALE_GENERATION":
+            return "BOT_PAUSE_WRONG_DISPATCH_VERDICT"
+    else:
+        return "BOT_PAUSE_STALE_DISPATCH_ACCEPTED"
+    suppressed = reopened.automation.occurrence(worker,TRIGGER,claim.event_key)
+    if (suppressed["status"]!="suppressed" or suppressed["suppressReason"]!="generation-fenced" or
+            suppressed["runId"] is not None or history(a)!=after or history(b)!=before_b):
+        return "BOT_PAUSE_HISTORY_UNCONFIRMED"
+    return PASS
 
 
 def inspect_bots(temp,env,handoff,*,ui):
@@ -158,7 +195,7 @@ def inspect_bots(temp,env,handoff,*,ui):
 
 
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor"):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause"):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
@@ -186,4 +223,4 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
             8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
-            10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -32,10 +32,18 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                                     configure=lambda *_:"UIA_PREVIEW_UNCONFIRMED",
                                     observe=lambda *_:self.fail("unverified schedule"))
             self.assertEqual(declined,"BOT_SCHEDULE_UIA_PREVIEW_UNCONFIRMED")
-            result=proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,observe=lambda *args:observed.append(args))
+            def observe(bot,run,stage):
+                observed.append((bot,run,stage))
+                if stage=="pause":
+                    self.assertEqual(bot,BOTS[0])
+                    human=proof.Principal("human",frozenset({"bot.manage@bot/"+bot}))
+                    result=runtime.automation.set_bot_schedule_enabled(
+                        human,bot,proof.TRIGGER,False,now=clock(),expected_generation=1)
+                    self.assertEqual(result,{"triggerId":proof.TRIGGER,"generation":2,"enabled":False})
+            result=proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,observe=observe)
             self.assertEqual(result,proof.PASS)
             self.assertEqual([(bot,phase) for bot,_,phase in observed],
-                             [(BOTS[1],"neighbor"),(BOTS[0],"scheduled")])
+                             [(BOTS[1],"neighbor"),(BOTS[0],"scheduled"),(BOTS[0],"pause")])
             self.assertEqual(observed[0][1],observed[1][1])
             self.assertNotIn(observed[0][1],BOTS)
             self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,configure=configure,clock=clock,

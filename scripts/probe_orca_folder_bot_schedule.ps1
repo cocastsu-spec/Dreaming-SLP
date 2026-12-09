@@ -2,7 +2,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -61,6 +61,29 @@ function Find-ReadyButton($name, $failure) {
         Start-Sleep -Milliseconds 250
     }
     exit $failure
+}
+if ($Stage -ceq 'pause') {
+    $trigger = 'slp-ci-schedule-only'
+    $pause = (Decode 'VOG6oW0gZOG7q25nIGzhu4tjaCA=') + $trigger
+    $resume = (Decode 'QuG6rXQgbOG7i2NoIA==') + $trigger
+    $pausedText = $trigger + (Decode 'IMK3IFVUQyDCtyBM4buLY2ggxJFhbmcgdOG6oW0gZOG7q25n')
+    $summary = (Decode 'WGVtIHTDs20gdOG6r3QgUnVuIA==') + $Run + (Decode 'IMK3IFJ1biDEkWFuZyBt4buf')
+    $summaryText = $Run + (Decode 'IMK3IFJ1biDEkWFuZyBt4bufIMK3IEzGsOG7o3QgxJHDoW5oIHRo4bupYyAx')
+    if ((Text-Count $expectedProfile) -ne 1 -or (Text-Count $expectedWake) -ne 1 -or
+        (Text-Count $pausedText) -ne 0 -or (Text-Count $summaryText) -ne 0) { exit 12 }
+    Invoke-Button (Find-ReadyButton $pause 12) 12
+    $null = Find-ReadyButton $resume 12
+    if ((Text-Count $pausedText) -ne 1 -or (Text-Count $expectedWake) -ne 1) { exit 12 }
+    Invoke-Button (Find-ReadyButton $summary 13) 13
+    for ($attempt=0; $attempt -lt 20; $attempt++) {
+        if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
+        if ((Text-Count $summaryText) -eq 1) {
+            [Console]::WriteLine('BOT_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    exit 13
 }
 $node = $null
 for ($attempt=0; $attempt -lt 24; $attempt++) {
