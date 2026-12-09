@@ -44,7 +44,9 @@ def stage(destination, data, python):
             target.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(src, target)
             manifest[relative] = sha256(target.read_bytes()).hexdigest()
-        (plugin / "package-sha256.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        # Preserve exact UTF-8/LF bytes on every host for reproducible ZIPs.
+        inventory = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        (plugin / "package-sha256.json").write_bytes(inventory)
         # Refuse replacement and keep private runtime configuration outside public source.
         destination.mkdir()
         try:
