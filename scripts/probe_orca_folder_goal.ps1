@@ -194,8 +194,9 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     $selectedPrefix = Decode 'xq91IHRpw6puIHThuqFpIHRo4budaSDEkWnhu4NtIGtp4buDbSB0cmE6'
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
-    Add-Type -AssemblyName System.Windows.Forms, WindowsBase
-    Add-Type -TypeDefinition @'
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, WindowsBase
+        Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class QuotaFixtureFocus {
@@ -208,32 +209,38 @@ public static class QuotaFixtureFocus {
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Point { public int X, Y; }
+    private struct Point {
+        public int X, Y;
+        public Point(int x, int y) { X = x; Y = y; }
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct MouseInput {
         public int X, Y;
         public uint Data, Flags, Time;
         public UIntPtr Extra;
+        public MouseInput(uint flags) {
+            X = 0; Y = 0; Data = 0; Time = 0; Extra = UIntPtr.Zero; Flags = flags;
+        }
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Input {
         public uint Type; // INPUT_MOUSE has the largest member of the native union.
         public MouseInput Mouse;
+        public Input(uint flags) { Type = 0; Mouse = new MouseInput(flags); }
     }
 
     public static bool ClickOwnedPoint(IntPtr owner, int x, int y) {
-        Point at;
+        Point at = new Point(0, 0);
         if (GetForegroundWindow() != owner || !GetCursorPos(out at) || at.X != x || at.Y != y)
             return false;
         if (GetAncestor(WindowFromPoint(at), 2) != owner) // GA_ROOT
             return false;
-        var pair = new Input[2];
-        pair[0].Mouse.Flags = 0x0002; // left down
-        pair[1].Mouse.Flags = 0x0004; // left up
+        var pair = new Input[] { new Input(0x0002), new Input(0x0004) }; // left down/up
         return SendInput(2, pair, Marshal.SizeOf(typeof(Input))) == 2;
     }
 }
 '@
+    } catch { exit 39 }
     function Assert-QuotaFocus($inputNode) {
         Assert-Selection
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
@@ -295,24 +302,28 @@ public static class QuotaFixtureFocus {
         # The Orca Button is a native DOM click target. Prove the cursor
         # intersects this exact accessible button (or one of its text leaves),
         # then enqueue one mouse click, never a fallback or an action replay.
-        $point = [Windows.Point]::new()
-        if (!$target.TryGetClickablePoint([ref]$point)) { exit 37 }
-        $x = [int]$point.X
-        $y = [int]$point.Y
-        Assert-Selection
-        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-            ![QuotaFixtureFocus]::SetCursorPos($x,$y)) { exit 37 }
-        $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
-        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-        $same = $false
-        for ($depth=0; $depth -lt 5 -and $null -ne $hit; $depth++) {
-            if ([Windows.Automation.Automation]::Compare($target,$hit)) { $same = $true; break }
-            $hit = $walker.GetParent($hit)
-        }
-        if (!$same -or $target.Current.Name -cne $preview -or
-            !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { exit 37 }
-        Assert-Selection
-        if (![QuotaFixtureFocus]::ClickOwnedPoint($handle,$x,$y)) { exit 38 }
+        try {
+            $point = [Windows.Point]::new(0.0,0.0)
+            if (!$target.TryGetClickablePoint([ref]$point)) { exit 37 }
+            $x = [int]$point.X
+            $y = [int]$point.Y
+            Assert-Selection
+            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+                ![QuotaFixtureFocus]::SetCursorPos($x,$y)) { exit 37 }
+            $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
+            $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+            $same = $false
+            for ($depth=0; $depth -lt 5 -and $null -ne $hit; $depth++) {
+                if ([Windows.Automation.Automation]::Compare($target,$hit)) { $same = $true; break }
+                $hit = $walker.GetParent($hit)
+            }
+            if (!$same -or $target.Current.Name -cne $preview -or
+                !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { exit 37 }
+            Assert-Selection
+        } catch { exit 37 }
+        try {
+            if (![QuotaFixtureFocus]::ClickOwnedPoint($handle,$x,$y)) { exit 38 }
+        } catch { exit 38 }
         return $target
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; Phase='SUPPORTED'},
