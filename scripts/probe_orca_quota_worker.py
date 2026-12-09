@@ -9,6 +9,7 @@ from .probe_orca_dev_worker import inspect_worker
 from .probe_orca_run_snapshot import _result
 
 PASS = "LOCAL_DEV_QUOTA_POLICY_PREVIEWS_OBSERVED"
+WINDOWS_PASS = "WINDOWS_DEV_QUOTA_POLICY_PREVIEWS_OBSERVED"
 METHOD = "dreaming.quotaPolicyPreview"
 ALIAS = "fixture-stale-quota"
 ACCOUNT = "fixture-only-account"
@@ -25,7 +26,7 @@ def _quota_state(store):
         return [tuple(row) for row in db.execute("SELECT * FROM cockpit_quota_view ORDER BY viewer,alias")]
 
 
-def _observe(call, _directory, _temp, _env, _repository, *, store, policy, original):
+def _observe(call, _directory, _temp, _env, _repository, *, store, policy, original, python=None):
     try:
         baseline = _quota_state(store)
         if len(baseline) != 1:
@@ -49,7 +50,7 @@ def _observe(call, _directory, _temp, _env, _repository, *, store, policy, origi
         return "QUOTA_WORKER_RESPONSE_UNCONFIRMED"
 
 
-def inspect_quota_worker(cli, env, temp):
+def inspect_quota_worker(cli, env, temp, *, windows=False):
     profile = temp / "primary" / "profile"
     try:
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
@@ -67,5 +68,11 @@ def inspect_quota_worker(cli, env, temp):
             windows=(QuotaWindow("hourly", 17, None),), _account_id=ACCOUNT), now=AT + 1, started_ns=1)
     except (OSError, Rejected, sqlite3.Error):
         return "QUOTA_FIXTURE_SETUP_FAILED"
-    return inspect_worker(cli, env, temp, configured=True,
-                          observer=partial(_observe, store=store, policy=policy, original=original))
+    if windows:
+        from .probe_orca_windows_worker import inspect_windows_worker
+        worker = inspect_windows_worker
+    else:
+        worker = inspect_worker
+    result = worker(cli, env, temp, configured=True,
+                    observer=partial(_observe, store=store, policy=policy, original=original))
+    return WINDOWS_PASS if windows and result == PASS else result

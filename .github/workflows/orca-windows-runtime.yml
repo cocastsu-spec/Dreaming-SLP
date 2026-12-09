@@ -6,6 +6,7 @@ on:
       - .github/workflows/orca-windows-runtime.yml
       - scripts/probe_orca_windows_runtime.py
       - scripts/probe_orca_windows_worker.py
+      - scripts/probe_orca_quota_worker.py
       - scripts/probe_orca_dev_worker.py
       - scripts/probe_orca_run_snapshot.py
       - scripts/probe_orca_desktop_panel.py
@@ -82,6 +83,9 @@ jobs:
               $phase = 'TASK_INBOX_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --run-snapshot --task-inbox $payload > (Join-Path $repo 'orca-windows-run-snapshot-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'run snapshot probe' }
+              $phase = 'QUOTA_PREVIEW_PROBE'
+              python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --worker --quota-preview $payload > (Join-Path $repo 'orca-windows-quota-worker-receipt.json')
+              if ($LASTEXITCODE -ne 0) { throw 'quota worker probe' }
               $phase = 'PORTABLE_DESKTOP_PANEL_PROBE'
               python -B -E -s -X utf8 -m scripts.probe_orca_windows_runtime --desktop-panel $payload > (Join-Path $repo 'orca-windows-desktop-panel-receipt.json')
               if ($LASTEXITCODE -ne 0) { throw 'portable desktop panel probe' }
@@ -115,6 +119,7 @@ jobs:
             orca-windows-portable-receipt.json
             orca-windows-worker-receipt.json
             orca-windows-run-snapshot-receipt.json
+            orca-windows-quota-worker-receipt.json
             orca-windows-desktop-panel-receipt.json
             orca-windows-file-changes-receipt.json
             orca-windows-peer-stop-receipt.json

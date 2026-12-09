@@ -175,6 +175,7 @@ def probe(root, *, worker=None, live_desktop=False):
         return {
             "WINDOWS_PORTABLE_RUNTIME_OBSERVED":"WINDOWS_RUNTIME_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_DEV_WORKER_OBSERVED":"WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED",
+            "WINDOWS_DEV_QUOTA_POLICY_PREVIEWS_OBSERVED":"WINDOWS_QUOTA_PREVIEW_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED":"WINDOWS_RUN_SNAPSHOT_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_TEST_TASK_INBOX_OBSERVED":"WINDOWS_TASK_INBOX_OBSERVED_CLEANUP_BLOCKED",
             "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED":"WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",
@@ -191,6 +192,7 @@ def main():
     parser.add_argument("--worker",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
+    parser.add_argument("--quota-preview",action="store_true")
     parser.add_argument("--desktop-panel",action="store_true")
     parser.add_argument("--file-changes",action="store_true")
     stop_mode=parser.add_mutually_exclusive_group()
@@ -211,7 +213,13 @@ def main():
         parser.error("--task-inbox requires --run-snapshot")
     if args.run_snapshot and not args.worker:
         parser.error("--run-snapshot requires --worker")
-    if args.desktop_panel:
+    if args.quota_preview and (not args.worker or args.run_snapshot):
+        parser.error("--quota-preview requires --worker and a dedicated profile")
+    from .probe_orca_quota_worker import WINDOWS_PASS
+    if args.quota_preview:
+        from .probe_orca_quota_worker import inspect_quota_worker
+        worker = partial(inspect_quota_worker, windows=True)
+    elif args.desktop_panel:
         from .probe_orca_windows_worker import inspect_windows_worker
         from .probe_orca_desktop_panel import inspect_desktop_panel
         worker = partial(inspect_desktop_panel,worker_probe=inspect_windows_worker,
@@ -240,7 +248,8 @@ def main():
     peer_stop = verdict in ("WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED","WINDOWS_PEER_STOP_OBSERVED_CLEANUP_BLOCKED")
     claimed_stop = verdict in ("WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED","WINDOWS_CLAIMED_PEER_STOP_OBSERVED_CLEANUP_BLOCKED")
     reopened = verdict in ("WINDOWS_TEST_REOPEN_RUN_OBSERVED","WINDOWS_REOPEN_RUN_OBSERVED_CLEANUP_BLOCKED")
-    observed = rendered or snapshot or file_changes or peer_stop or claimed_stop or reopened or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
+    quota_read = verdict == WINDOWS_PASS
+    observed = quota_read or rendered or snapshot or file_changes or peer_stop or claimed_stop or reopened or verdict in ("WINDOWS_DEV_WORKER_OBSERVED","WINDOWS_WORKER_OBSERVED_CLEANUP_BLOCKED")
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"artifact":"EXTRACTED_SETUP_PAYLOAD",
                       "runtimeMode":"PORTABLE_DESKTOP" if args.desktop_panel else "ELECTRON_SERVER",
                       "nativeGui":"LIVE_PANEL_RENDER_ONLY" if rendered else "NOT_RUN",
@@ -251,8 +260,9 @@ def main():
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
                       "scheduleWake":"SAVED_TRIGGER_SINGLE_LOCAL_BOT_WAKE" if reopened else "NOT_RUN",
+                      "quotaPolicyPreview":"TWO_EXACT_CACHE_ONLY_DECISIONS" if quota_read else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
+    return 0 if quota_read or verdict in {"WINDOWS_PORTABLE_RUNTIME_OBSERVED","WINDOWS_DEV_WORKER_OBSERVED",
                             "WINDOWS_TEST_RUN_SNAPSHOT_OBSERVED","WINDOWS_TEST_TASK_INBOX_OBSERVED",
                             "WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED","WINDOWS_TEST_ISOLATED_FILE_CHANGES_OBSERVED",
                             "WINDOWS_TEST_UNSENT_PEER_STOP_OBSERVED","WINDOWS_TEST_CLAIMED_PEER_STOP_OBSERVED","WINDOWS_TEST_REOPEN_RUN_OBSERVED"} else 2

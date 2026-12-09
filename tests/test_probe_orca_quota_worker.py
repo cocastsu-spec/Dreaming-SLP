@@ -12,7 +12,7 @@ from scripts.probe_orca_dev_worker import KEY
 
 class QuotaWorkerProbeTests(unittest.TestCase):
     def test_seed_real_cache_and_require_exact_read_only_worker_receipts(self):
-        for mode, expected in (("exact", probe.PASS),
+        for mode, expected in (("exact", probe.PASS), ("windows", probe.WINDOWS_PASS),
                                ("wrong", "QUOTA_UNSUPPORTED_PREVIEW_UNCONFIRMED"),
                                ("changed", "QUOTA_FIXTURE_CHANGED")):
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:
@@ -40,10 +40,15 @@ class QuotaWorkerProbeTests(unittest.TestCase):
                             policy.write_bytes(b"[]")
                         return 0, {"ok": True, "result": {"pluginKey": KEY, "name": name, "result": result}}
 
-                    return observer(call, temp / "stage", temp, env, None)
+                    return observer(call, temp / "stage", temp, env, None,
+                                    **({"python": Path(sys.executable)} if mode == "windows" else {}))
 
-                with patch.object(probe, "inspect_worker", side_effect=worker):
-                    self.assertEqual(probe.inspect_quota_worker("fixture", env, temp), expected)
+                from scripts import probe_orca_windows_worker
+                target, attribute = ((probe_orca_windows_worker, "inspect_windows_worker") if mode == "windows"
+                                     else (probe, "inspect_worker"))
+                with patch.object(target, attribute, side_effect=worker):
+                    self.assertEqual(probe.inspect_quota_worker("fixture", env, temp, windows=mode == "windows"),
+                                     expected)
                 self.assertEqual(calls, [(probe.METHOD, model) for model, _ in
                                          (probe.CASES[:1] if mode == "changed" else probe.CASES)])
 
