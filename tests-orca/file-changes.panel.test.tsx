@@ -132,3 +132,42 @@ test('manual Peer observation stays separate from durable status and resets on R
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+
+test('one Jump click uses only the selected Run token and never treats workspace ACK as pane focus', async () => {
+  const calls = []
+  const token = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+  const target = run => ({run,generation:1,storeInstance})
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.rememberOpenRun':({run,storeInstance})=>({run,storeInstance}),
+    'dreaming.snapshot':snapshot,
+    'dreaming.leadFocusStatus':scope=>{
+      assert.deepEqual(scope,target(scope.run))
+      calls.push(['prepare',scope.run])
+      return scope.run==='run-b' ? {status:'BOUND',token} : {status:'HOST_UNCONFIGURED'}
+    },
+    'dreaming.focusLead':scope=>{
+      assert.deepEqual(scope,{...target('run-b'),token})
+      calls.push(['focus',scope.run])
+      return {status:'WORKSPACE_CONFIRMED',exactPaneReadback:'NOT_AVAILABLE'}
+    },
+  }})
+  const view = await mount(panel,{host})
+  try {
+    await view.press({text:'run-a'})
+    assert.ok(view.find({type:'Button',text:'Mở cửa sổ Lead'}))
+    assert.equal(view.find({type:'Button',text:'Kiểm tra cửa sổ Lead'}),null)
+    await view.press({text:'Mở cửa sổ Lead'})
+    assert.deepEqual(calls,[['prepare','run-a']])
+    assert.ok(view.find({type:'Text',text:'Chưa cấu hình nguồn xác minh cửa sổ Lead của host.'}))
+    await view.press({text:'run-b'})
+    await view.press({text:'Mở cửa sổ Lead'})
+    assert.deepEqual(calls,[['prepare','run-a'],['prepare','run-b'],['focus','run-b']])
+    assert.ok(view.find({type:'Text',
+      text:'Orca đã báo mở đúng workspace của Lead; chưa xác minh được ô đang nhận bàn phím.'}))
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

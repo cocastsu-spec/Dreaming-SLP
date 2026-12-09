@@ -57,7 +57,6 @@ const peerActivityRead = atom<{selection: ReturnType<typeof summarizeRun>, rowId
   label: string} | null>(null)
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 type LeadFocusOffer = {view: ReturnType<typeof summarizeRun>, token: string}
-const leadFocusOffer = atom<LeadFocusOffer | null>(null)
 const leadLaunchOffer = atom<LeadFocusOffer | null>(null)
 const leadFocusLabels: Record<string,string> = {
   HOST_UNCONFIGURED:'Chưa cấu hình nguồn xác minh cửa sổ Lead của host.',
@@ -269,7 +268,6 @@ function clearRunSelection() {
   set(roleProblem,'')
   set(taskRecoveryBlocked,false)
   set(stopPeerDraft,null)
-  set(leadFocusOffer,null)
   set(lastRunReceipt, null)
   set(offlineRun, null)
   set(selectedRun, null)
@@ -304,7 +302,6 @@ async function selectRun(run: string, expectedInstance?: string) {
   set(runPreferenceNotice,'')
   set(stopRunDraft,null)
   set(stopPeerDraft,null)
-  set(leadFocusOffer,null)
   set(peerToolsRevision, read(peerToolsRevision) + 1)
   set(attemptViewRevision, read(attemptViewRevision) + 1)
   set(worktreeViewRevision, read(worktreeViewRevision) + 1)
@@ -824,25 +821,17 @@ function renderLeadFocus(view: ReturnType<typeof summarizeRun>) {
   if (view.status !== 'OPEN' || !view.storeInstance) return null
   const scope = {run:view.runId,generation:view.generation,storeInstance:view.storeInstance}
   const active = () => read(runOverview) === view && read(selectedRun) === view.runId
-  const offer = read(leadFocusOffer)
-  return <Row gap="sm">
-    <Button disabled={read(busy)} onPress={() => void act(async () => {
-      if (!active()) return
-      set(leadFocusOffer,null)
-      const reply = await plugin.request('dreaming.leadFocusStatus',scope)
-      if (!active()) return
-      if (reply?.status === 'BOUND' && /^[a-f0-9-]{36}$/.test(reply.token)) {
-        set(leadFocusOffer,{view,token:reply.token})
-        set(status,'Đã tìm được cửa sổ Lead của Run này. Chưa chuyển cửa sổ.')
-      } else set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
-    })}>Kiểm tra cửa sổ Lead</Button>
-    {offer?.view === view ? <Button disabled={read(busy)} onPress={() => void act(async () => {
-      if (!active() || read(leadFocusOffer) !== offer) return
-      set(leadFocusOffer,null)
-      const reply = await plugin.request('dreaming.focusLead',{...scope,token:offer.token})
-      if (active()) set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
-    })}>Mở cửa sổ Lead</Button> : null}
-  </Row>
+  return <Button disabled={read(busy)} onPress={() => void act(async () => {
+    if (!active()) return
+    const offer = await plugin.request('dreaming.leadFocusStatus',scope)
+    if (!active()) return
+    if (offer?.status !== 'BOUND' || !/^[a-f0-9-]{36}$/.test(offer.token)) {
+      set(status,leadFocusLabels[offer?.status] ?? leadFocusLabels.UNVERIFIED)
+      return
+    }
+    const reply = await plugin.request('dreaming.focusLead',{...scope,token:offer.token})
+    if (active()) set(status,leadFocusLabels[reply?.status] ?? leadFocusLabels.UNVERIFIED)
+  })}>Mở cửa sổ Lead</Button>
 }
 
 function renderRunStop() {

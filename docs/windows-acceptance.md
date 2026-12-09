@@ -556,7 +556,9 @@ foreign controls issue no launch or focus call. Keep raw identifiers and
 status metadata private; do not open or distribute authentication metadata.
 
 In the installed candidate with two disposable active Leads, start from
-Lead A's window and click Jump for Lead B once. Observe the actual focused
+Lead A's window, select Run B, and click **Mở cửa sổ Lead** once. The
+button checks the current target and consumes its offer within this click;
+a missing or stale offer must not send a focus request. Observe the actual focused
 pane and keyboard focus independently. Reopen with B's old session replaced
 and confirm a stale control cannot focus the replacement. A successful
 vendor ACK plus matching active workspace is still not a readback of the
