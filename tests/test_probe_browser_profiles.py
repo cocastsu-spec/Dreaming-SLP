@@ -59,6 +59,25 @@ class BrowserProfileProbeTests(unittest.TestCase):
         self.assertTrue(browser_probe._read_browser_receipt(path,record,run,digest))
         self.assertFalse(browser_probe._read_browser_receipt(path,record,"other-run",digest))
 
+    def test_isolated_worktree_children_and_exact_second_run(self):
+        root = self.binary.parent
+        runtime, owner, first = browser_probe._scheduled_fixture(root/"overlap.sqlite")
+        second = browser_probe._independent_run(runtime)
+        read = Principal("fixture-owner",frozenset({"read@run/"+second}))
+        self.assertEqual(runtime.store.snapshot(read,"run/"+second)["state"]["lead"],"fixture-B")
+        self.assertNotEqual(first,second)
+        self.assertEqual(runtime.bots.history(owner,"fixture-B")["runs"],[])
+        observe = Mock(side_effect=(True,True,True,True))
+        self.assertTrue(browser_probe._isolated_worktree_children(root,(first,second),observe,observe))
+        self.assertEqual(observe.call_count,4)
+
+    def test_missing_browser_readback_blocks_overlap_proof(self):
+        root = self.binary.parent
+        observe = Mock(side_effect=(True,False))
+        self.assertFalse(browser_probe._isolated_worktree_children(
+            root,("fixture-A","fixture-B"),observe,observe))
+        self.assertEqual(observe.call_count,2)
+
     def test_readback_requires_both_independent_markers(self):
         adapter = Mock()
         for lines, trust, expected in (

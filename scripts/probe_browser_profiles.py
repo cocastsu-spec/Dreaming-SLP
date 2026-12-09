@@ -9,6 +9,7 @@ from hashlib import file_digest, sha256
 from importlib.metadata import PackageNotFoundError, version
 from http.client import HTTPConnection
 import json
+import os
 from multiprocessing import get_context
 from pathlib import Path
 import re
@@ -19,10 +20,12 @@ from time import monotonic, sleep
 from dreaming_slp.automation import Daily
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
+from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
+from .probe_orca_worktree_changes import SHARED, _git, create_repo
 
 
 _FLAGS = (
@@ -33,6 +36,7 @@ _FLAGS = (
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
+    "openBrowserProfilesWithIsolatedRunboxChildren",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
@@ -40,6 +44,7 @@ _FAILURES = {
     "BROWSER_DRIVER_EXIT_UNCONFIRMED",
     "BROWSER_ACTION_UNCONFIRMED", "ROUTE_FAILED", "UNBOUND_BROWSER_REQUEST",
     "PROFILE_ISOLATION_UNVERIFIED", "INVALID_BROWSER_HOST_CONFIG", "BROWSER_BOT_SCOPE_UNCONFIRMED",
+    "BROWSER_RUNBOX_SCOPE_UNCONFIRMED",
 }
 _NONCE = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -246,6 +251,50 @@ def _scheduled_fixture(path):
     return runtime,owner,run
 
 
+def _independent_run(runtime):
+    run = "fixture-B-run"
+    owner = Principal("fixture-owner",frozenset({"CreateRun@run/"+run}))
+    runtime.kernel.command(owner,run,"CreateRun",{"key":"browser-fixture","version":0,"generation":1,
+                           "payload":{"lead":"fixture-B","supervisor":"fixture-review","objective":"Independent local Run"}})
+    return run
+
+
+def _isolated_worktree_children(root, runs, before, still_open):
+    fixture = root / "worktree-fixture"
+    fixture.mkdir()
+    env = {key:value for key,value in os.environ.items() if not key.upper().startswith("GIT_")}
+    repo = create_repo(fixture,env)
+    base = _git(repo,env,"rev-parse","HEAD").decode("ascii").strip()
+    box = Runbox(repo,root / "runbox",max_active=2)
+    first, second = (box.allocate(run,base,reuse=False) for run in runs)
+    script = ("from pathlib import Path; from os import environ; from sys import argv; "
+              "p=Path(argv[1]); p.write_bytes(argv[2].encode('ascii')); "
+              "(Path(environ['DREAMING_SLP_DATA_DIR'])/'marker').write_bytes(p.read_bytes()); "
+              "print(p.read_text(encoding='ascii'))")
+    # Both browser profiles stay open while each real isolated child edits
+    # the same relative path. Re-observe both cookie and storage after each.
+    if first == second or not before():
+        return False
+    for run, marker in zip(runs,("local-A","local-B"),strict=True):
+        result = box.run_python(run,["-I","-c",script,SHARED,marker],timeout=20)
+        if result.returncode != 0 or result.stdout.strip() != marker or not still_open():
+            return False
+    if ((repo/SHARED).read_bytes() != b"base\n" or
+            _git(repo,env,"status","--porcelain") != b""):
+        return False
+    for run, work, marker in zip(runs,(first,second),(b"local-A",b"local-B"),strict=True):
+        changes = box.changes(run)
+        if (changes["base"] != base or changes["head"] != base or changes["committed"] or
+                changes["pending"] != [{"path":SHARED,"index":" ","workingTree":"M"}] or
+                (work/SHARED).read_bytes() != marker or
+                (work.parent/"data"/"marker").read_bytes() != marker):
+            return False
+        (work/SHARED).write_bytes(b"base\n")
+        if box.release_worktree(run)["status"] != "released":
+            return False
+    return still_open()
+
+
 def _record_browser_receipt(runtime,run,digest):
     scope = "bot/fixture-A"
     source = "form-fixture"
@@ -270,6 +319,7 @@ def _read_browser_receipt(path,record,run,digest):
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
+    runs = (run,_independent_run(runtime))
     policy = Browser(runtime.store, root / "browser")
     receipt_record = receipt_digest = None
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
@@ -287,8 +337,8 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
             stack.callback(adapter.close_profile, actor, profile=profile)
 
     def tabs(adapter):
-        return [adapter.open_tab(actor, profile=profile, run=run if mark=="A" else "fixture-B", url=url)
-                for actor, profile, mark in zip(owners,profiles,("A","B"),strict=True)]
+        return [adapter.open_tab(actor, profile=profile, run=key, url=url)
+                for actor, profile, key in zip(owners,profiles,runs,strict=True)]
 
     def all_observe(adapter, leases, expected):
         return all(_observe(adapter, actor, profile, lease, mark)
@@ -306,6 +356,11 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         except Rejected as exc:
             flags["crossProfileDenied"] = str(exc) == "SCOPE_DENIED"
         flags["newTabsIsolated"] = all_observe(adapter, tabs(adapter), ("A","B"))
+        observed = lambda: all_observe(adapter,first,("A","B"))
+        try:
+            flags["openBrowserProfilesWithIsolatedRunboxChildren"] = _isolated_worktree_children(root,runs,observed,observed)
+        except RunboxError:
+            raise Rejected("BROWSER_RUNBOX_SCOPE_UNCONFIRMED") from None
         flags["crossProcessProfileBusy"] = (
             _contender_is_denied(root,config,owners[0],profiles[0]) and all_observe(adapter,first,("A","B"))
         )
