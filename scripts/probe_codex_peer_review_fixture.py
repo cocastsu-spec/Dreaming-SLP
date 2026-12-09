@@ -1,16 +1,18 @@
 """Run a review correction through Dreaming-SLP and a pinned Codex with fake local model replies."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.native_probe import ProbeError, _pinned_binary
 from dreaming_slp.runbox import Runbox, RunboxError
-from dreaming_slp.store import Principal, Rejected, Store
+from dreaming_slp.store import Principal, Rejected, Store, canonical
 from scripts.probe_codex_cold_fixture import FixtureBlocked, configure, loopback, observe, result, scope_from, session, turn
 
 RUN, TASK, PEER, BOX = "fixture-run", "fixture-task", "fixture-peer", "fixture-box"
@@ -76,8 +78,8 @@ def worktree(root, env):
 
 
 def execute_review(path, signature, root, env, workspace, report):
-    store = Store(root/"peer-review.sqlite")
-    prepare(store)
+    store = Store(root/"dreaming-slp.sqlite")
+    prepare(store,owner="human")
     scope, prior = {}, ""
     host = host_principal()
     report["stage"] = "initial-peer-launch"
@@ -131,6 +133,63 @@ def execute_review(path, signature, root, env, workspace, report):
     return True
 
 
+def owner_goal(store, env):
+    root = Path(__file__).resolve().parents[1]
+    worker = root/"scripts"/"probe_codex_peer_worker.mjs"
+    owner = Principal("human",frozenset({"read@run/"+RUN}))
+    state = store.snapshot(owner,"run/"+RUN,include_instance=True,owner_only=True)
+    exact = {"run":RUN,**{k:state[k] for k in ("sequence","generation","storeInstance")}}
+    receipt = subprocess.run(["node",str(worker),sys.executable,str(store.path.parent),"goal"],
+        cwd=root,env=env,input=canonical(exact)+"\n",capture_output=True,encoding="utf-8",timeout=10,check=True)
+    envelope = json.loads(receipt.stdout)
+    row = envelope.get("reply") if type(envelope) is dict else None
+    if (type(row) is not dict or any(row.get(k)!=v for k,v in exact.items())
+            or (row.get("taskCount"),row.get("acceptedTaskCount"),row.get("uncertainEffectCount"))!=(1,1,0)):
+        raise FixtureBlocked("goal_scope")
+    return row
+
+
+def verify_and_close(store, env, report):
+    """A provider turn and Task acceptance still do not complete a Run."""
+    candidate = sha256(canonical({TASK:{"attempt":2,"digest":SECOND}}).encode()).hexdigest()
+    proof = {"candidate":candidate,"checks":{"integration":True},"evidence":["fixture-native-history-and-clean-base"]}
+
+    def goal(status, gate):
+        row = owner_goal(store,env)
+        return row.get("status")==status and row.get("gates")==[{"id":"integration","status":gate}]
+
+    def reject(actor, operation, payload, reason):
+        before = snapshot(store)
+        try:
+            send(store,actor,operation,payload)
+        except Rejected as error:
+            return str(error)==reason and snapshot(store)==before
+        return False
+
+    report["stage"] = "accepted-task-not-completed"
+    if (not goal("NEEDS_VERIFICATION","NOT_VERIFIED") or
+            not reject("lead","CompleteRun",{"candidate":candidate},"RUN_VERIFICATION_REQUIRED") or
+            not reject("lead","VerifyRun",proof,"INDEPENDENT_VERIFIER_REQUIRED") or
+            not reject("reviewer","VerifyRun",{**proof,"candidate":"0"*64},"CANDIDATE_MISMATCH")):
+        return False
+    report["stage"] = "failing-integration-gate"
+    send(store,"reviewer","VerifyRun",{**proof,"checks":{"integration":False},"evidence":["fixture-negative-control"]})
+    if not goal("VERIFICATION_FAILED","FAIL") or not reject(
+            "lead","CompleteRun",{"candidate":candidate},"RUN_VERIFICATION_REQUIRED"):
+        return False
+    report["stage"] = "independent-verification"
+    send(store,"reviewer","VerifyRun",proof)
+    if not goal("READY_FOR_LEAD","PASS"):
+        return False
+    if not reject("reviewer","CompleteRun",{"candidate":candidate},"SCOPE_DENIED"):
+        return False
+    report["stage"] = "completed-owner-readback"
+    send(store,"lead","CompleteRun",{"candidate":candidate})
+    store = Store(store.path)
+    return goal("COMPLETED","PASS") and snapshot(store)["state"]["completed"] is True
+
+
+
 def inspect(executable, sha):
     report = {"classification":"CODEX_SAME_PEER_REVIEW_UNCONFIRMED", "stage":"executable-pin",
               "model":"LOOPBACK_FIXTURE_ONLY", "installedAcceptance":"NOT_RUN", "productionProvider":"NOT_RUN",
@@ -152,10 +211,14 @@ def inspect(executable, sha):
             report["stage"] = "fixture-receipts"
             if server.fixture_calls != 2 or server.fixture_rejected or git("rev-parse","HEAD") != base or git("status","--porcelain"):
                 return report
+            if not verify_and_close(Store(root/"dreaming-slp.sqlite"),env,report):
+                return report
     except (OSError, ValueError, ProbeError, FixtureBlocked, Rejected, RunboxError, subprocess.SubprocessError):
         return report
     return {**report,"classification":"CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY","stage":"verified",
-            "samePeer":True,"sameThread":True,"sameWorktree":True,"acceptedAttempt":2,"fixtureTurns":2}
+            "samePeer":True,"sameThread":True,"sameWorktree":True,"acceptedAttempt":2,"fixtureTurns":2,
+            "goalProgress":["NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED"],
+            "ownerGoalStatus":"ACTUAL_WORKER_ROUTE","independentRunVerification":True}
 
 
 def main():

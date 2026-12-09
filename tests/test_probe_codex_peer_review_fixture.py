@@ -48,7 +48,7 @@ class CodexPeerReviewFixtureTests(unittest.TestCase):
                     self.assertEqual(proof.execute_review(root/"codex",None,root,env,workspace,report), not replacement)
                 self.assertEqual(git("rev-parse","HEAD"), base)
                 self.assertEqual(git("status","--porcelain"), "")
-                row = proof.snapshot(proof.Store(root/"peer-review.sqlite"))["state"]["tasks"][proof.TASK]
+                row = proof.snapshot(proof.Store(root/"dreaming-slp.sqlite"))["state"]["tasks"][proof.TASK]
                 self.assertEqual(row["peer"], proof.PEER)
                 self.assertEqual(row["worktree"], proof.BOX)
                 if replacement:
@@ -60,3 +60,22 @@ class CodexPeerReviewFixtureTests(unittest.TestCase):
                     self.assertEqual(turns,[0,1])
                     self.assertEqual((row["status"],row["attempt"],row["binding"]["thread"]),
                                      ("ACCEPTED",2,"fixture-thread"))
+
+    def test_accepted_peer_output_cannot_close_run_without_independent_verification(self):
+        with TemporaryDirectory(prefix="Vòng kiểm ") as tmp:
+            root = Path(tmp).resolve()
+            env = proof.configure(root,41200)
+            store = proof.Store(root/"dreaming-slp.sqlite")
+            proof.prepare(store,owner="human")
+            proof.send(store,"worker","ConfirmNativeBinding",{"taskId":proof.TASK,"peer":proof.PEER,
+                "worktree":proof.BOX,"provider":"codex","thread":"private-first-thread","attempt":1})
+            proof.request_correction(store)
+            proof.send(store,"worker","ConfirmNativeBinding",{"taskId":proof.TASK,"peer":proof.PEER,
+                "worktree":proof.BOX,"provider":"codex","thread":"private-first-thread","attempt":2})
+            proof.finish_correction(store)
+            result = proof.owner_goal(store,env)
+            self.assertEqual(result["status"],"NEEDS_VERIFICATION")
+            self.assertNotIn("private-first-thread",str(result))
+            report = {}
+            self.assertTrue(proof.verify_and_close(store,env,report),report)
+            self.assertEqual(proof.owner_goal(proof.Store(store.path),env)["status"],"COMPLETED")

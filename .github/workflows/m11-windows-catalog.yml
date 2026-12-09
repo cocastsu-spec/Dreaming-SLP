@@ -139,8 +139,10 @@ jobs:
             [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
               fixture = $peerReview } |
               ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-peer-review-fixture.json') -Encoding utf8
-            if ($code -ne 0 -or $peerReview.classification -cne 'CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY') {
-              throw 'Same-Peer review fixture was not confirmed.'
+            if ($code -ne 0 -or $peerReview.classification -cne 'CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY' -or
+                $peerReview.ownerGoalStatus -cne 'ACTUAL_WORKER_ROUTE' -or -not $peerReview.independentRunVerification -or
+                ($peerReview.goalProgress -join ',') -cne 'NEEDS_VERIFICATION,VERIFICATION_FAILED,READY_FOR_LEAD,COMPLETED') {
+              throw 'Same-Peer review and verified Run closure fixture was not confirmed.'
             }
             $phase = 'scoped-peer-activity-loopback'
             $raw = & python -B -m scripts.probe_codex_peer_activity_fixture $exe --sha256 $exePin
