@@ -138,3 +138,13 @@ At [`95f9673`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/95f9673c5d5d
 |---|---:|---|
 | Installed Linux x64: normal folder and live panel, inside the Electron receipt bundle | `16233109030` | `0055c8b30d791e99c96a7fbd33e6be985750ed34878ae71b439fa579e3fea173` |
 | Matching portable staging comparison | `16233374305` | `5a402e7bc26b3ddff99c6f1b4a6abd14ab5296cfc032b1b1fb1dac7de36bbdcc` |
+
+## File Changes isolation through the Orca worker
+
+At [`46be093`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/46be093c93845779f276ed2da10c33c5aac4e3c3), the [Linux Orca workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48199132131) and [Windows portable Orca workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48199132101) verified two synthetic Runs with distinct worktrees that edit the same tracked path. Run A's commit left Run B's pending edits unchanged, and the base checkout stayed clean. Stale selection and the wrong Run were refused. These use the development plugin IPC, not the installed panel's rendered File Changes list. [Portable checks](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48199132215) passed 710 Python and 119 Node checks, zero skips.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Linux configured File Changes worker | `16235740979` | `fe9ef43cb509bbef665453013bc30107eef553c34d0c9110f642b85d5ad30940` |
+| Windows portable configured File Changes worker | `16234993493` | `e7f945bd3c3b706bb29634a748caa1631912ff0ee03853f02e2ffa844e93008a` |
+| Matching portable staging comparison | `16234444831` | `189502148533a96ef97b4587429485292050daeceae5e6637bfa637c19eddc7f` |

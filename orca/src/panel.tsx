@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -29,6 +29,8 @@ const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
 const pythonSetup = atom<'hidden' | 'first-run' | 'restart-needed'>('hidden')
 const pythonDraft = atom('')
+const runboxSetup = atom<'hidden' | 'first-run' | 'restart-needed'>('hidden')
+const runboxDraft = atom('')
 const validPythonPath = (path: string) => path.length <= 4096 && path === path.trim() &&
   !/[\u0000-\u001f\u007f]/.test(path) && /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) &&
   /(?:^|[\\/])python(?:3(?:\.[0-9]{1,3})?t?)?(?:\.exe)?$/i.test(path)
@@ -402,6 +404,12 @@ async function refresh() {
     set(pythonSetup,'hidden')
     set(pythonDraft,'')
   }
+  if (result.backend === 'protocol-ready') {
+    const value = await settings.get('runboxRepository').catch(() => null)
+    set(runboxSetup, value === '' ? 'first-run' : read(runboxSetup) === 'restart-needed' ? 'restart-needed' : 'hidden')
+  } else {
+    set(runboxSetup,'hidden')
+  }
   let available: string[]
   try {
     available = await plugin.request('dreaming.runs', {})
@@ -468,6 +476,28 @@ export default function Panel() {
       })}>Dùng Python này</Button>
     </Stack> : read(pythonSetup) === 'restart-needed' ?
       <Text>Cấu hình Python đã có. Khởi động lại worker, hoặc kiểm tra Local Python executable trong cài đặt plugin.</Text> : null}
+    {read(runboxSetup) === 'first-run' ? <Stack gap="sm">
+      <Text>Chọn kho Git cục bộ cho worktree và danh sách file thay đổi. Mỗi Run giữ phần việc riêng.</Text>
+      <Input label="Đường dẫn kho Git cho Runbox" value={read(runboxDraft)}
+        onChange={value => { if (!read(busy) && value.length <= 4096) set(runboxDraft,value) }} />
+      <Button disabled={read(busy) || !runboxRepositoryPath(read(runboxDraft))} onPress={() => void act(async () => {
+        const outcome = await saveInitialRunboxRepository(read(runboxDraft), {
+          read: () => settings.get('runboxRepository'),
+          write: (path: string) => settings.set('runboxRepository',path),
+        })
+        set(runboxDraft,'')
+        if (outcome === 'SAVED') {
+          set(runboxSetup,'restart-needed')
+          set(status,'Đã lưu đường dẫn kho Git. Khởi động lại worker để kiểm tra kho.')
+        } else if (outcome === 'UNCHANGED') {
+          set(runboxSetup,'hidden')
+          set(status,'Kho Git đã được đặt trong cài đặt plugin. Không ghi đè.')
+        } else {
+          set(status,'Chưa xác minh được cài đặt kho Git.')
+        }
+      })}>Dùng kho Git này</Button>
+    </Stack> : read(runboxSetup) === 'restart-needed' ?
+      <Text>Đã lưu đường dẫn kho Git. Chưa xác minh kho; hãy khởi động lại worker.</Text> : null}
     {offline ? <Stack gap="sm">
       <Text>Không xác minh được trạng thái Run {offline.runId}. Chỉ xem bản ghi trước đó.</Text>
       <Text>{new Date(offline.observedAt).toLocaleString()} · Sự kiện #{offline.sequence} · {offline.accepted}/{offline.tasks} Task đã nghiệm thu</Text>

@@ -4,6 +4,8 @@ on:
     branches: [dots/cross-platform]
     paths:
       - .github/workflows/orca-win11-install.yml
+      - orca/src/activity.mjs
+      - orca/src/panel.tsx
       - scripts/probe_orca_win11_install.py
       - scripts/probe_orca_windows_runtime.py
       - scripts/probe_orca_windows_worker.py

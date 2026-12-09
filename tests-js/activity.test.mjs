@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  goalStatusScope, loadAttemptTimeline, loadFileChanges, loadGoalStatus, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  goalStatusScope, loadAttemptTimeline, loadFileChanges, loadGoalStatus, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const OWN_STORE = '1'.repeat(32);
 
@@ -539,3 +539,31 @@ test('Task draft counts Unicode code points and never freezes invalid text', asy
   drafts = editDraft(drafts,'A','path','\u0085');
   assert.deepEqual(draftFor(freezeDraft(drafts,'A','12345678-1234-1234-1234-123456789abc'),'A').pending.paths,[]);
 });
+
+test('first-run Runbox setup accepts literal local roots and refuses nonlocal or ambiguous paths', () => {
+  for (const path of [String.raw`D:\Kho thử\Dự án`, '/home/test/Kho thử']) {
+    assert.equal(runboxRepositoryPath(path), true)
+  }
+  for (const path of ['', '/', 'D:/', 'D:relative', String.raw`\\server\share`,
+    '//server/share', '/a/../b', '/a/./b', ' /tmp/repo', '/tmp/repo\n', '/tmp/\0repo', '/'+'a'.repeat(4096), null]) {
+    assert.equal(runboxRepositoryPath(path), false)
+  }
+})
+
+test('first-run Runbox setup reads back exactly and does not rewrite an existing or unavailable setting', async () => {
+  const path = '/tmp/Kho thử'
+  for (const [before, readback, expected, writes] of [
+    ['',path,'SAVED',[path]], ['',null,'UNVERIFIED',[path]],
+    ['/other',path,'UNCHANGED',[]], [null,path,'UNCHANGED',[]],
+  ]) {
+    let reads = 0
+    const saved = []
+    assert.equal(await saveInitialRunboxRepository(path, {read: async () => reads++ ? readback : before,
+                     write: async value => { saved.push(value) }}), expected)
+    assert.deepEqual(saved,writes)
+    assert.equal(reads,writes.length ? 2 : 1)
+  }
+  assert.equal(await saveInitialRunboxRepository('relative', {
+    read: async () => assert.fail('invalid path read a setting'), write: async () => assert.fail('invalid path written'),
+  }), 'INVALID')
+})

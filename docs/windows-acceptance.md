@@ -779,3 +779,7 @@ bound to the project in the same durable local Orca launch acknowledgment.
 An inventory item with a matching workspace ID but a different project is
 not the assigned Lead. A pane record without the original acknowledgment is
 not actionable. The panel still receives no workspace, project or terminal ID.
+
+### First-time Runbox repository setup
+
+After the Python bridge responds, Dreaming-SLP offers **Đường dẫn kho Git cho Runbox** if the plugin has no saved Runbox repository. Enter the full local path to the exact repository you intend to use, choose **Dùng kho Git này**, and restart the plugin worker. A saved path is not evidence that the worker accepted the repository or that any worktrees exist. The worker still validates the on-disk path and keeps each Run's worktree scope separate. Inspect or change an existing repository through Orca's plugin Settings; the first-run control does not intentionally replace an existing setting.

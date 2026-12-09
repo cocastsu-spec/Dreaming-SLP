@@ -8,6 +8,20 @@ function verifiedInstance(id) { return typeof id === 'string' && /^[a-f0-9]{32}$
 
 function validSequence(x) { return Number.isSafeInteger(x) && x >= 0; }
 
+export function runboxRepositoryPath(path) {
+  return typeof path === 'string' && path.length <= 4096 && path === path.trim() &&
+    !/[\u0000-\u001f\u007f]/.test(path) &&
+    /^(?:[a-z]:[\\/][^\\/]|\/(?!\/)[^/])/i.test(path) &&
+    !path.split(/[\\/]/).some(part => part === '.' || part === '..');
+}
+
+export async function saveInitialRunboxRepository(path, {read, write}) {
+  if (!runboxRepositoryPath(path)) return 'INVALID';
+  if (await read() !== '') return 'UNCHANGED';
+  await write(path);
+  return await read() === path ? 'SAVED' : 'UNVERIFIED';
+}
+
 export function start(runId) {
   return {runId, cursor: 0, live: false, gap: false, gapThrough: 0, agents: new Map()};
 }
