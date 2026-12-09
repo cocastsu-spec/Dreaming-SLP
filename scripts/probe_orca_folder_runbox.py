@@ -75,15 +75,32 @@ def inspect_runbox_setup(cli, env, temp, *, prepare, capture):
         if (dto.get("pluginKey") != KEY or plugin.get("pluginKey") != KEY
                 or plugin.get("isDev") is not False or plugin.get("hasWorker") is not True):
             return "RUNBOX_SETUP_RESTART_UNCONFIRMED"
+        if prepare() is not True:
+            return "RUNBOX_SETUP_RESTART_WINDOW_UNCONFIRMED"
+        # An action-free capture can show the existing panel without
+        # calling the replacement worker. Refresh sends a read-only request.
         image = temp / "private-runbox-restart.png"
-        if not _panel_result(capture(image, None), image):
-            return "RUNBOX_SETUP_RESTART_PANEL_UNCONFIRMED"
+        issue = shot_issue(capture(image, [{"press": {"text": "Tải lại"}}]), image, 1)
+        if issue == "REQUESTS_PENDING":
+            readback_image = temp / "private-runbox-restart-readback.png"
+            if not _panel_result(capture(readback_image, None), readback_image):
+                return "RUNBOX_SETUP_RESTART_REQUESTS_PENDING"
+        elif issue:
+            return "RUNBOX_SETUP_RESTART_" + issue
 
         phase = "BINDING"
-        if (not canonical_dir(data) or not canonical_dir(bound) or any(bound.iterdir())
-                or runs_at(profile) or plugin_data(profile, "settings.json") != expected
-                or _git(repo, env, "rev-parse", "HEAD") != base or _git(repo, env, "status", "--porcelain")):
+        if not canonical_dir(data):
+            return "RUNBOX_SETUP_RUNTIME_DIRECTORY_UNCONFIRMED"
+        try:
+            canonical_bound = canonical_dir(bound)
+        except FileNotFoundError:
+            return "RUNBOX_SETUP_BINDING_ABSENT_AFTER_REFRESH"
+        if not canonical_bound or any(bound.iterdir()):
             return "RUNBOX_SETUP_BINDING_UNCONFIRMED"
+        if runs_at(profile) or plugin_data(profile, "settings.json") != expected:
+            return "RUNBOX_SETUP_PROFILE_CHANGED"
+        if _git(repo, env, "rev-parse", "HEAD") != base or _git(repo, env, "status", "--porcelain"):
+            return "RUNBOX_SETUP_FIXTURE_GIT_CHANGED"
         return PASS
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         return "RUNBOX_SETUP_" + phase + "_FAILED"

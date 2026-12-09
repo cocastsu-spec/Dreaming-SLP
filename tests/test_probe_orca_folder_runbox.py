@@ -17,7 +17,9 @@ class InstalledRunboxProbeTests(unittest.TestCase):
             ("pending", probe.PASS, 1, 1),
             ("already configured", "RUNBOX_SETUP_SETTINGS_UNCONFIRMED", 0, 0),
             ("wrong saved path", "RUNBOX_SETUP_SETTINGS_READBACK_MISMATCH", 1, 0),
-            ("wrong binding", "RUNBOX_SETUP_BINDING_FAILED", 1, 1),
+            ("wrong binding", "RUNBOX_SETUP_BINDING_ABSENT_AFTER_REFRESH", 1, 1),
+            ("no activation", "RUNBOX_SETUP_BINDING_ABSENT_AFTER_REFRESH", 1, 1),
+            ("restart refresh failed", "RUNBOX_SETUP_RESTART_ACTION_1_CONTROL_NOT_FOUND", 1, 1),
         ):
             with self.subTest(mode=mode), TemporaryDirectory() as folder:
                 temp = Path(folder).resolve()
@@ -31,8 +33,14 @@ class InstalledRunboxProbeTests(unittest.TestCase):
                 env = {**os.environ, "ORCA_USER_DATA_PATH": str(profile)}
                 repo = temp / "Kho Git thử" / "repo"
 
-                def capture(_image, actions):
-                    if actions:
+                def capture(image, actions):
+                    if image.name == "private-runbox-restart.png":
+                        self.assertEqual(actions, [{"press": {"text": "Tải lại"}}])
+                        if mode not in {"no activation", "restart refresh failed"}:
+                            key = str(repo).lower() if os.name == "nt" else str(repo)
+                            digest = "0" * 64 if mode == "wrong binding" else sha256(key.encode("utf-8")).hexdigest()
+                            (profile / "dreaming-slp-runtime-v1" / ("runbox-" + digest)).mkdir()
+                    elif actions:
                         self.assertEqual(actions, [
                             {"press": {"text": "Tải lại"}},
                             {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
@@ -44,21 +52,22 @@ class InstalledRunboxProbeTests(unittest.TestCase):
 
                 def restart(*args):
                     self.assertEqual(args, ("cli", env, "plugin", "restart", probe.KEY))
-                    key = str(repo).lower() if os.name == "nt" else str(repo)
-                    digest = sha256(key.encode("utf-8")).hexdigest()
-                    if mode == "wrong binding":
-                        digest = "0" * 64
-                    (profile / "dreaming-slp-runtime-v1" / ("runbox-" + digest)).mkdir(parents=True)
+                    (profile / "dreaming-slp-runtime-v1").mkdir()
                     return 0, {"ok": True, "result": {"pluginKey": probe.KEY,
                             "plugin": {"pluginKey": probe.KEY, "isDev": False, "hasWorker": True}}}
+
+                def verdict(reply, image, count):
+                    if mode == "restart refresh failed" and count == 1:
+                        return "ACTION_1_CONTROL_NOT_FOUND"
+                    return "REQUESTS_PENDING" if mode == "pending" else None
 
                 shoot = Mock(side_effect=capture)
                 with patch.object(probe, "_rpc", side_effect=restart) as rpc, \
                         patch.object(probe, "_panel_result", return_value=True), \
-                        patch.object(probe, "shot_issue", return_value="REQUESTS_PENDING" if mode == "pending" else None):
+                        patch.object(probe, "shot_issue", side_effect=verdict):
                     observed = probe.inspect_runbox_setup("cli", env, temp, prepare=lambda: True, capture=shoot)
                 self.assertEqual(observed, expected)
-                self.assertEqual(sum(bool(call.args[1]) for call in shoot.call_args_list), saves)
+                self.assertEqual(sum(bool(call.args[1]) and len(call.args[1]) == 3 for call in shoot.call_args_list), saves)
                 self.assertEqual(rpc.call_count, restarts)
                 if saves:
                     self.assertEqual(probe._git(repo, env, "status", "--porcelain"), b"")
