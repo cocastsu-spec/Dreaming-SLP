@@ -1,5 +1,24 @@
-param([Parameter(Mandatory = $true)][string]$Image)
+param([Parameter(Mandatory = $true)][string]$Image, [switch]$Calibrate)
 $ErrorActionPreference = 'Stop'
+if ($Calibrate) {
+  # Only this separate test image, never repaint the live capture.
+  Add-Type -AssemblyName System.Drawing
+  $canvas = [Drawing.Bitmap]::new(560, 188)
+  $painter = [Drawing.Graphics]::FromImage($canvas)
+  $font = [Drawing.Font]::new('Segoe UI', 14)
+  try {
+    $painter.Clear([Drawing.Color]::White)
+    $lines = @('Dreaming-SLP', 'BRAVOTASK', 'File Changes', 'Da commit: 0   Chua commit: 2', 'SHAREDFILE.md', 'BRAVOFILE.md')
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+      $painter.DrawString($lines[$i], $font, [Drawing.Brushes]::Black, 16, (6 + 29 * $i))
+    }
+    $canvas.Save($Image, [Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    $font.Dispose()
+    $painter.Dispose()
+    $canvas.Dispose()
+  }
+}
 # Stock Windows PowerShell bridges IAsyncOperation without installing an OCR package.
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
@@ -33,7 +52,7 @@ try {
     # Output only synthetic tokens and count-label lines, never a full transcription.
     foreach ($line in $result.Lines) {
       $text = $line.Text.ToUpperInvariant()
-      if ($text -match 'ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
+      if ($text -match 'DREAMING|ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
         [Console]::WriteLine(($text -replace '[^A-Z0-9.: ]', ' '))
       }
     }

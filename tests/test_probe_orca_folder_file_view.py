@@ -20,6 +20,9 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 text = fixture(i)
                 self.assertTrue(probe.pixel_matches(text, i))
                 self.assertFalse(probe.pixel_matches(text, 1 - i))
+                self.assertEqual(probe.pixel_result("", i), "NO_FIXTURE_TOKENS")
+                self.assertEqual(probe.pixel_result("DREAMING SLP", i), "RUN_HEADING_UNVERIFIED_SHELL_SEEN")
+                self.assertEqual(probe.pixel_result("FILE CHANGES", i), "RUN_HEADING_UNVERIFIED_LIST_SEEN")
                 self.assertEqual(probe.pixel_result(text.replace("File Changes", ""), i), "LIST_HEADING_UNVERIFIED")
                 self.assertEqual(probe.pixel_result(text.replace("COMMIT: 2", ""), i), "COUNTS_UNVERIFIED")
                 self.assertEqual(probe.pixel_result(text + probe.MARKERS[1-i], i), "NEIGHBOR_MARKER_VISIBLE")
@@ -73,11 +76,11 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                     patch.object(probe, "shot_issue", return_value=None):
                 forged = {**handoff, "base": "0" * 40}
                 self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
-                                 capture=capture, handoff=forged, stage="b", pixels=pixels), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
+                                 capture=capture, handoff=forged, stage="b", pixels=pixels, calibrate=lambda *_: None), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
                 self.assertEqual(captures, [])
                 for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:
                     self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
-                                     capture=capture, handoff=handoff, stage=stage, pixels=pixels), outcome)
+                                     capture=capture, handoff=handoff, stage=stage, pixels=pixels, calibrate=lambda *_: None), outcome)
             self.assertIsNone(captures[0][1])
             self.assertEqual([actions[0]["press"]["text"] for _, actions in captures if actions], [
                 "Xem file thay đổi", "run-a", "Xem file thay đổi", "Xem file thay đổi", "run-b", "Xem file thay đổi"])

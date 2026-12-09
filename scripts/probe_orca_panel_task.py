@@ -19,9 +19,10 @@ EXPECTED = {
 }
 
 
-def capture_live(cli, env, out, actions=None):
+def capture_live(cli, env, out, actions=None, *, readable=False):
     opts = () if actions is None else ("--act", json.dumps(actions, ensure_ascii=True))
-    return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out), *opts)
+    view = ("--width", "560", "--theme", "light") if readable else ()
+    return _rpc(cli, env, "plugin", "shot", KEY, "--panel", "slp-control", "--out", str(out), *view, *opts)
 
 
 def action_rejection(error):

@@ -34,6 +34,12 @@ def pixel_result(text, target, *, committed=False):
     if any(re.search(rf"\b{MARKERS[1-target]}\b", line) for line in lines):
         return "NEIGHBOR_MARKER_VISIBLE"
     if not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
+        if not lines:
+            return "NO_FIXTURE_TOKENS"
+        if any(re.search(r"\bFILE\s+CHANGES\b", line) for line in lines):
+            return "RUN_HEADING_UNVERIFIED_LIST_SEEN"
+        if any(re.search(r"\bDREAMING\b", line) for line in lines):
+            return "RUN_HEADING_UNVERIFIED_SHELL_SEEN"
         return "RUN_HEADING_UNVERIFIED"
     if not any(re.search(r"\bFILE\s+CHANGES\b", line) for line in lines):
         return "LIST_HEADING_UNVERIFIED"
@@ -55,13 +61,14 @@ def pixel_matches(text, target, *, committed=False):
     return pixel_result(text, target, committed=committed) is None
 
 
-def _pixels(image, env):
+def _pixels(image, env, *, calibrate=False):
     system = Path(env.get("SystemRoot", ""))
     exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = Path(__file__).resolve().with_name("probe_orca_file_pixels.ps1")
     if not system.is_absolute() or not exe.is_file():
         return "PIXEL_READER_NOT_AVAILABLE", None
-    result = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image)],
+    mode = ["-Calibrate"] if calibrate else []
+    result = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image), *mode],
                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=27, check=False)
     if result.returncode != 0:
         return {3:"OCR_LANGUAGE_UNAVAILABLE",4:"OCR_IMAGE_TOO_LARGE"}.get(result.returncode, "OCR_FAILED"), None
@@ -162,7 +169,17 @@ def selected(profile, runs, seeded, target):
                 {"run": runs[target], "storeInstance": seeded[target]["storeInstance"]})
 
 
-def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels):
+def calibrate_file_ocr(temp, env):
+    issue, text = _pixels(temp / "private-file-view-ocr-calibration.png", env, calibrate=True)
+    if issue:
+        return "OCR_CALIBRATION_" + issue
+    if pixel_matches(text, 1) and not pixel_matches(text, 0):
+        return None
+    return "OCR_CALIBRATION_TOKENS_UNVERIFIED"
+
+
+def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels,
+                               calibrate=calibrate_file_ocr):
     phase = "REOPEN"
     try:
         profile = temp / "primary" / "profile"
@@ -196,6 +213,9 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
         phase = "PIXELS"
+        if stage == "b" and (issue := calibrate(temp, env)):
+            return "FILE_VIEW_" + issue
+
         def read_view(name, committed):
             issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
             label = name.upper().replace("-", "_")

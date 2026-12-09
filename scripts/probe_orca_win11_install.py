@@ -97,7 +97,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
             from .probe_orca_folder_file_view import PASS as FILES_OBSERVED, REOPEN_READY, inspect_reopened_file_view, seed_file_view
             if reopened:
                 outcome = inspect_reopened_file_view(temp, env, prepare=prepare,
-                                                     capture=partial(capture_live, cli, env), handoff=handoff, stage=file_phase)
+                                                     capture=partial(capture_live, cli, env, readable=True), handoff=handoff, stage=file_phase)
                 return FILE_VIEW_PASS if outcome == FILES_OBSERVED else outcome
             binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
