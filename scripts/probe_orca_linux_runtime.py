@@ -294,6 +294,7 @@ def main():
     parser.add_argument("--electron",action="store_true")
     parser.add_argument("--run-snapshot",action="store_true")
     parser.add_argument("--task-inbox",action="store_true")
+    parser.add_argument("--quota-preview",action="store_true")
     panel_mode = parser.add_mutually_exclusive_group()
     panel_mode.add_argument("--desktop-panel",action="store_true")
     panel_mode.add_argument("--folder-plugin", action="store_true")
@@ -327,9 +328,17 @@ def main():
     if normal_folder and not (option.electron and not any(
             (option.worker, option.run_snapshot, option.task_inbox, option.file_changes, stop_probe, option.reopen_run))):
         parser.error("--folder-plugin requires --electron and a dedicated profile")
+    if option.quota_preview and not (option.electron and option.worker and not any(
+            (option.run_snapshot, option.task_inbox, option.desktop_panel, normal_folder,
+             option.file_changes, stop_probe, option.reopen_run))):
+        parser.error("--quota-preview requires --worker --electron and a dedicated profile")
+    from .probe_orca_quota_worker import PASS as QUOTA_PASS
     reopen = None
     extra_reopens = ()
-    if option.folder_file_view:
+    if option.quota_preview:
+        from .probe_orca_quota_worker import inspect_quota_worker
+        worker = inspect_quota_worker
+    elif option.folder_file_view:
         worker, reopen, extra_reopens = installed_file_view(os.environ.get("GITHUB_SHA", ""))
     elif option.folder_two_run_task or option.folder_two_run_stop:
         worker, reopen = installed_task_check(os.environ.get("GITHUB_SHA", ""), stop=option.folder_two_run_stop)
@@ -366,7 +375,7 @@ def main():
         verdict = "LINUX_FOLDER_CI_UNCONFIRMED"
     else:
         verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
-                        configured=option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,
+                        configured=option.quota_preview or option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,
                         desktop=desktop,reopen=reopen,additional_reopens=extra_reopens,accessibility=option.folder_file_view)
     installed_task = option.folder_two_run_task and verdict == FOLDER_TASK_PASS
     installed_stop = option.folder_two_run_stop and verdict == FOLDER_STOP_PASS
@@ -380,7 +389,8 @@ def main():
     peer_stop_read = verdict == "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED"
     claimed_stop_read = verdict == "LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED"
     reopened = verdict == "LOCAL_TEST_REOPEN_RUN_OBSERVED"
-    worker_read = verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read or reopened
+    quota_read = verdict == QUOTA_PASS
+    worker_read = quota_read or verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read or reopened
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_SCRIPTED_TWO_RUN_TASK" if installed_task else "LIVE_PANEL_SCRIPTED_TWO_RUN_STOP" if installed_stop else
                                   "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if installed_files else "LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if installed_runbox else "LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
                       "runtimeMode":"DESKTOP" if desktop else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
@@ -401,8 +411,9 @@ def main():
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
                       "scheduleWake":"SAVED_TRIGGER_SINGLE_LOCAL_BOT_WAKE" if reopened else "NOT_RUN",
+                      "quotaPolicyPreview":"TWO_EXACT_CACHE_ONLY_DECISIONS" if quota_read else "NOT_RUN",
                       "providerCancellation":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}))
-    return 0 if installed_folder or verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
+    return 0 if installed_folder or quota_read or verdict in {"LOCAL_HEADLESS_RUNTIME_OBSERVED","LOCAL_DEV_WORKER_OBSERVED",
                             "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED","LOCAL_TEST_TASK_INBOX_OBSERVED",
                             "LINUX_DESKTOP_PANEL_OBSERVED","LOCAL_TEST_ISOLATED_FILE_CHANGES_OBSERVED",
                             "LOCAL_TEST_UNSENT_PEER_STOP_OBSERVED","LOCAL_TEST_CLAIMED_PEER_STOP_OBSERVED","LOCAL_TEST_REOPEN_RUN_OBSERVED"} else 2

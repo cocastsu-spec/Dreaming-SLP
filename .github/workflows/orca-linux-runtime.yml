@@ -6,6 +6,7 @@ on:
       - .github/workflows/orca-linux-runtime.yml
       - scripts/probe_orca_linux_runtime.py
       - scripts/probe_orca_dev_worker.py
+      - scripts/probe_orca_quota_worker.py
       - scripts/probe_orca_desktop_panel.py
       - scripts/probe_orca_folder_install.py
       - scripts/probe_orca_folder_runbox.py
@@ -99,6 +100,9 @@ jobs:
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --run-snapshot --task-inbox "$scratch/orca.deb" \
             > orca-run-snapshot-receipt.json
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --worker --electron --quota-preview "$scratch/orca.deb" \
+            > orca-linux-quota-worker-receipt.json
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --desktop-panel "$scratch/orca.deb" \
             > orca-linux-desktop-panel-receipt.json
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
@@ -136,6 +140,7 @@ jobs:
           path: |
             orca-dev-worker-receipt.json
             orca-run-snapshot-receipt.json
+            orca-linux-quota-worker-receipt.json
             orca-linux-desktop-panel-receipt.json
             orca-linux-folder-plugin-receipt.json
             orca-linux-folder-two-run-task-receipt.json
