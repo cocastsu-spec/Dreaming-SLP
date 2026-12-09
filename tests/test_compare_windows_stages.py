@@ -83,3 +83,19 @@ class WindowsStageComparison(unittest.TestCase):
             drift["package"][key] = "f"*64
             with self.subTest(pin=key), self.assertRaisesRegex(ValueError,"^STAGE_OFFLINE_PIN_MISMATCH$"):
                 compare(regular,drift,self.commit,**opts)
+
+    def test_preview_hash_matches_both_windows_paths_and_independent_reference(self):
+        short, unicode = self.receipt("DEFAULT"), self.receipt("EXPLICIT")
+        expected = "d"*64
+        with self.assertRaisesRegex(ValueError,"^STAGE_PREVIEW_SHA_MISMATCH$"):
+            compare(short,unicode,self.commit,expected_preview_sha=expected)
+        for source in (short,unicode):
+            source["evidence"]["previewExport"] = "PASS"
+            source["package"]["previewZipSha256"] = expected
+        result = compare(short,unicode,self.commit,expected_preview_sha=expected)
+        self.assertIs(result["previewZipMatchesReference"],True)
+        self.assertEqual(result["package"]["previewZipSha256"],expected)
+        self.assertEqual(result["cleanOrcaInstall"],"NOT_RUN")
+        unicode["package"]["previewZipSha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError,"^STAGE_PREVIEW_SHA_MISMATCH$"):
+            compare(short,unicode,self.commit,expected_preview_sha=expected)

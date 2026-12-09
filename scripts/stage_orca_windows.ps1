@@ -166,6 +166,7 @@ $receipt = [ordered]@{
         sourceArchive = 'NOT_RUN'
         extractedSource = 'NOT_RUN'
         packageStage = 'NOT_RUN'
+        previewExport = 'NOT_RUN'
         manifestAndFiles = 'NOT_RUN'
         orcaOfflineValidate = 'NOT_RUN'
         packagedBridge = 'NOT_RUN'
@@ -326,6 +327,24 @@ try {
     $phase = 'manifestAndFiles'
     $receipt.package = Confirm-Manifest $plugin
     $receipt.evidence.manifestAndFiles = 'PASS'
+
+    $phase = 'previewExport'
+    Push-Location -LiteralPath $candidateSource
+    try {
+        $previewZip = Join-Path $temporary 'verified-preview.zip'
+        $preview = Invoke-Tool $pythonExe @('-B','-E','-s','-X','utf8','-m','scripts.export_orca_preview',
+                                          '--stage',$plugin,'--output',$previewZip)
+        $bundle = $preview.Text | ConvertFrom-Json
+        if ($preview.Code -ne 0 -or $bundle.classification -cne 'STAGED_PREVIEW_ONLY' -or
+            $bundle.installedAcceptance -cne 'NOT_RUN' -or
+            $bundle.files -ne ($receipt.package.verifiedFileCount + 1) -or
+            $bundle.zipSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+            (Get-FileHash -LiteralPath $previewZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $bundle.zipSha256) {
+            throw 'The staged preview archive was not verified.'
+        }
+        $receipt.package.previewZipSha256 = $bundle.zipSha256
+        $receipt.evidence.previewExport = 'PASS'
+    } finally { Pop-Location }
 
     if ($null -ne $orcaExe) {
         $phase = 'orcaOfflineValidate'

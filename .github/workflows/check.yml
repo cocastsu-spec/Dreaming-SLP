@@ -187,7 +187,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          preview_root=$(mktemp -d "$RUNNER_TEMP/slp-preview.XXXXXX")
+          mkdir "$preview_root/private"
+          python -B -E -s -m scripts.stage_orca --dest "$preview_root/plugin" --data "$preview_root/private" >/dev/null
+          python -B -E -s -m scripts.export_orca_preview --stage "$preview_root/plugin" \
+            --output "$preview_root/preview.zip" > "$preview_root/receipt.json"
+          preview_sha=$(sha256sum "$preview_root/preview.zip" | cut -d' ' -f1)
           python -m scripts.compare_windows_stages --candidate "$GITHUB_SHA" \
+            --expected-preview-sha "$preview_sha" \
             --default "$RUNNER_TEMP/slp-stages/slp-windows-stage-default/slp-windows-default.json" \
             --unicode "$RUNNER_TEMP/slp-stages/slp-windows-stage-unicode/slp-windows-unicode.json" \
             > "$RUNNER_TEMP/slp-windows-path-parity.json"
