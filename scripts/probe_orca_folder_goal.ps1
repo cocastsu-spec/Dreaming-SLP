@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
     $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100 -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -134,6 +134,48 @@ if ($Status -cin @('MOTION_TOGGLE','MOTION_REFRESH')) {
         Start-Sleep -Milliseconds 250
     } while ($budget.Elapsed.TotalSeconds -lt 10)
     exit 13
+}
+if ($Status -ceq 'QUOTA_CACHED_AGE') {
+    $quotaButton = Decode 'xJDhu41jIGzhuqFpIHF1b3RhIMSRw6MgbMawdQ=='
+    $quotaAlias = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YSDCtyBDb2NrcGl0IMK3IEThu68gbGnhu4d1IMSRw6MgY8Wp'
+    $ageStart = Decode 'UXVhbnPDoXRsw7pjMjAyMy0xMS0xNFQyMjoxMzoyMC4wMDBawrc='
+    $ageEnd = Decode 'Z2nDonl0csaw4bubY2toacSR4buNYw=='
+    $pattern = '^' + [regex]::Escape($ageStart) + '([0-9]{1,12})' + [regex]::Escape($ageEnd) + '$'
+    function Read-QuotaAge {
+        Assert-Selection
+        $texts = @(Read-GoalText)
+        if ((Text-Count $quotaAlias $texts) -ne 1) { return -1 }
+        $ages = @()
+        foreach ($i in 0..($texts.Count-1)) {
+            $joined = ''
+            for ($j=$i; $j -lt $texts.Count -and $j -lt $i+8; $j++) {
+                $joined += [regex]::Replace($texts[$j],'\s+','')
+                if ($joined.Length -gt 120) { break }
+                if ($joined -cmatch $pattern) { $ages += [long]$Matches[1]; break }
+            }
+        }
+        $distinct = @($ages | Select-Object -Unique)
+        if ($distinct.Count -ne 1) { return -1 }
+        $nowAge = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1700000000
+        if ($distinct[0] -lt $nowAge-45 -or $distinct[0] -gt $nowAge) { return -1 }
+        return $distinct[0]
+    }
+    for ($read=0; $read -lt 2; $read++) {
+        Press-Exact $quotaButton
+        $budget = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $age = Read-QuotaAge
+            if ($age -ge 0 -and ($read -eq 0 -or $age -gt $first)) { break }
+            Start-Sleep -Milliseconds 250
+        } while ($budget.Elapsed.TotalSeconds -lt 10)
+        if ($age -lt 0 -or ($read -eq 1 -and $age -le $first)) { exit 14 }
+        if ($read -eq 0) {
+            $first = $age
+            Start-Sleep -Milliseconds 1300
+        }
+    }
+    [Console]::WriteLine('QUOTA_UIA_MATCHED')
+    exit 0
 }
 if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {
     $jump = Decode 'TeG7nyBj4butYSBz4buVIExlYWQ='

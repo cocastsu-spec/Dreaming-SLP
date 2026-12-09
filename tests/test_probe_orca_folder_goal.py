@@ -35,8 +35,9 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(store.snapshot(read,"run/"+RUN)["state"]["completed"],failed is None)
 
     def test_installed_motion_requires_exact_profile_persistence_before_goal_checks(self):
-        for type_changed, expected in ((False,proof.PASS),(True,"MOTION_TOGGLE_STORAGE_UNCONFIRMED")):
-            with self.subTest(type_changed=type_changed), TemporaryDirectory() as tmp:
+        for scenario, expected in (("ok",proof.PASS),("wrong-type","MOTION_TOGGLE_STORAGE_UNCONFIRMED"),
+                                   ("quota-write","INSTALLED_QUOTA_READ_MUTATED_STATE")):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as tmp:
                 temp = Path(tmp).resolve()
                 profile = temp/"primary"/"profile"
                 runtime = profile/"dreaming-slp-runtime-v1"
@@ -59,11 +60,18 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     self.assertEqual((run,neighbor),(RUN,OTHER))
                     calls.append(status)
                     if status==proof.MOTION[0]:
-                        value = "false" if type_changed else False
+                        value = "false" if scenario=="wrong-type" else False
                         storage.write_text(json.dumps({**data,proof.MOTION_KEY:value}),encoding="utf-8")
+                    if scenario=="quota-write" and status==proof.QUOTA:
+                        with store.transaction() as db:
+                            db.execute("UPDATE cockpit_quota_view SET observed_at=observed_at+1")
                     return None
                 outcome = proof.inspect_installed_goal(temp,{"ORCA_USER_DATA_PATH":str(profile)},
                     {"run":RUN,"neighbor":OTHER,"baseline":snapshots[0],"neighbor_baseline":snapshots[1]},ui=ui)
                 self.assertEqual(outcome,expected)
-                self.assertEqual(calls,list(proof.MOTION[:1]) if type_changed
-                                 else [*proof.MOTION,proof.JUMP,*proof.STATUSES])
+                required = list(proof.MOTION) if scenario=="quota-write" else list(proof.MOTION[:1])
+                if scenario=="quota-write":
+                    required.append(proof.QUOTA)
+                if scenario=="ok":
+                    required = [*proof.MOTION,proof.QUOTA,proof.JUMP,*proof.STATUSES]
+                self.assertEqual(calls,required)
