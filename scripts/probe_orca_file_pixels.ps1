@@ -30,9 +30,32 @@ try {
   $bitmap = Wait-Result ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)) ([Windows.Graphics.Imaging.SoftwareBitmap])
   try {
     $result = Wait-Result ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    # WinRT logical lines can split two count labels on the same visual row.
+    # Sort by the word rectangles before emitting the bounded fixture readback.
+    $words = @(
+      foreach ($line in $result.Lines) {
+        foreach ($word in $line.Words) {
+          $box = $word.BoundingRect
+          if ($box.Width -gt 0 -and $box.Height -gt 0) {
+            [pscustomobject]@{ X = $box.X; Center = $box.Y + $box.Height / 2; Height = $box.Height; Text = $word.Text }
+          }
+        }
+      }
+    )
+    if ($words.Count -gt 1000) { exit 5 }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($word in ($words | Sort-Object -Property Center,X)) {
+      $row = $null
+      if ($rows.Count -gt 0) { $row = $rows[$rows.Count - 1] }
+      if ($null -eq $row -or ($word.Center - $row.Center) -gt [Math]::Min($word.Height, $row.Height) * 0.45) {
+        $row = [pscustomobject]@{ Center = $word.Center; Height = $word.Height; Words = [System.Collections.Generic.List[object]]::new() }
+        $rows.Add($row)
+      }
+      $row.Words.Add($word)
+    }
     # Output only synthetic tokens and count-label lines, never a full transcription.
-    foreach ($line in $result.Lines) {
-      $text = $line.Text.ToUpperInvariant()
+    foreach ($row in $rows) {
+      $text = (($row.Words | Sort-Object -Property X | ForEach-Object { $_.Text }) -join ' ').ToUpperInvariant()
       if ($text -match 'DREAMING|ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
         [Console]::WriteLine(($text -replace '[^A-Z0-9.: ]', ' '))
       }

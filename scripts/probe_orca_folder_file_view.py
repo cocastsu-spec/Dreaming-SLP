@@ -76,7 +76,7 @@ def _pixels(image, env):
     except OSError:
         return "OCR_PROCESS_START_FAILED", None
     if result.returncode != 0:
-        return {3:"OCR_LANGUAGE_UNAVAILABLE",4:"OCR_IMAGE_TOO_LARGE"}.get(result.returncode, "OCR_FAILED"), None
+        return {3:"OCR_LANGUAGE_UNAVAILABLE",4:"OCR_IMAGE_TOO_LARGE",5:"OCR_OUTPUT_UNVERIFIED"}.get(result.returncode, "OCR_FAILED"), None
     if len(result.stdout) > 16000 or not result.stdout.isascii():
         return "OCR_OUTPUT_UNVERIFIED", None
     return None, result.stdout.decode("ascii")
@@ -194,9 +194,11 @@ def calibrate_file_ocr(temp, env):
     issue, text = _pixels(path, env)
     if issue:
         return "OCR_CALIBRATION_" + issue
-    if pixel_matches(text, 1) and not pixel_matches(text, 0):
-        return None
-    return "OCR_CALIBRATION_TOKENS_UNVERIFIED"
+    if issue := pixel_result(text, 1):
+        return "OCR_CALIBRATION_" + issue
+    if pixel_matches(text, 0):
+        return "OCR_CALIBRATION_SWAPPED_CONTROL_UNVERIFIED"
+    return None
 
 
 def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels,
@@ -234,8 +236,7 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
         phase = "CALIBRATION"
-        if stage == "b" and (issue := calibrate(temp, env)):
-            return "FILE_VIEW_" + issue
+        calibration_issue = calibrate(temp, env) if stage == "b" else None
 
         phase = "LIVE_CAPTURE"
 
@@ -252,8 +253,14 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
             if pixel_matches(text, other, committed=committed):
                 return "FILE_VIEW_" + label + "_SWAPPED_CONTROL_UNVERIFIED"
             return None
-        if issue := read_view(stage, False):
-            return issue
+        read_issue = read_view(stage, False)
+        if calibration_issue:
+            # A calibration failure is never a pass. One real capture gives
+            # separate evidence without changing Run selection or commit state.
+            return "FILE_VIEW_" + calibration_issue + "__" + (
+                read_issue.removeprefix("FILE_VIEW_") if read_issue else "LIVE_READ_MATCHED")
+        if read_issue:
+            return read_issue
         if stage == "a":
             _commit(paths[0], env)
             head = _git(paths[0], env, "rev-parse", "HEAD")

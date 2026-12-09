@@ -36,6 +36,13 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 self.assertFalse(probe.pixel_matches(fixture(i, True), i))
 
 
+    def test_calibration_preserves_the_failed_positive_check(self):
+        for text, outcome in [(fixture(1), None), ("", "OCR_CALIBRATION_NO_FIXTURE_TOKENS"),
+                              (fixture(1).replace("COMMIT: 2", ""), "OCR_CALIBRATION_COUNTS_UNVERIFIED")]:
+            with self.subTest(outcome=outcome), TemporaryDirectory() as folder:
+                with patch.object(probe, "_pixels", return_value=(None, text)):
+                    self.assertEqual(probe.calibrate_file_ocr(Path(folder), {}), outcome)
+
     def test_reopen_checks_fixture_and_does_not_refresh_inside_live_actions(self):
         with TemporaryDirectory() as folder:
             temp = Path(folder).resolve()
@@ -78,6 +85,15 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
                                  capture=capture, handoff=forged, stage="b", pixels=pixels, calibrate=lambda *_: None), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
                 self.assertEqual(captures, [])
+                expected_diagnostic = "FILE_VIEW_OCR_CALIBRATION_COUNTS_UNVERIFIED__B_COUNTS_UNVERIFIED"
+                self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                 capture=capture, handoff=handoff, stage="b",
+                                 pixels=lambda *_: (None, fixture(1).replace("COMMIT: 2", "")),
+                                 calibrate=lambda *_: "OCR_CALIBRATION_COUNTS_UNVERIFIED"), expected_diagnostic)
+                self.assertEqual(selected_run[0], ids[1])
+                self.assertEqual([actions[0]["press"]["text"] for _, actions in captures if actions],
+                                 ["Xem file thay đổi"])
+                captures.clear()
                 for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:
                     self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
                                      capture=capture, handoff=handoff, stage=stage, pixels=pixels, calibrate=lambda *_: None), outcome)
