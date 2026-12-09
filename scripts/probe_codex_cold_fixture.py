@@ -75,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
         if index == 0 and gate is not None:
             arrived, release = gate
             arrived.set()
-            if not release.wait(20):
+            if not release.wait(getattr(self.server, "fixture_gate_timeout", 20)):
                 self.server.fixture_rejected = True
                 return self.reject()
             if getattr(self.server, "drop_released_fixture", False):

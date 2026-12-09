@@ -7,6 +7,7 @@ on:
       - orca/src/activity.mjs
       - orca/src/panel.tsx
       - scripts/probe_orca_win11_install.py
+      - scripts/probe_orca_folder_native_stop.py
       - scripts/probe_orca_windows_runtime.py
       - scripts/probe_orca_windows_worker.py
       - scripts/probe_orca_desktop_panel.py
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task, server-x64-folder-file-view]
+        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task, server-x64-folder-file-view, server-x64-native-peer-stop]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +58,27 @@ jobs:
           $setup = Join-Path $inputDirectory $asset
           curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $setup "https://github.com/stablyai/orca/releases/download/v1.4.290/$asset"
           if ($LASTEXITCODE -ne 0) { throw 'Pinned setup download failed.' }
+          $codexExe = Join-Path $inputDirectory 'codex-fixture.exe'
+          if ($env:FIXTURE_CHECK -ceq 'server-x64-native-peer-stop') {
+            $codexArchive = Join-Path $inputDirectory 'codex.zip'
+            $codexZipPin = 'ed468a3dd2e32167bfe9b15908bd7d1ca1644ea6ba75dea033cd0aafc535b664'
+            $codexExePin = 'ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7'
+            curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $codexArchive "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-pc-windows-msvc.exe.zip"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $codexArchive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $codexZipPin) {
+              throw 'Pinned Codex fixture archive did not match.'
+            }
+            $codexZip = [System.IO.Compression.ZipFile]::OpenRead($codexArchive)
+            try {
+              $files = @($codexZip.Entries | Where-Object { $_.Name -cin @('codex.exe','codex-x86_64-pc-windows-msvc.exe') })
+              if ($files.Count -ne 1 -or $files[0].Length -le 0 -or $files[0].Length -gt 512MB) { throw 'Unexpected Codex executable entry.' }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($files[0], $codexExe, $false)
+            } finally {
+              $codexZip.Dispose()
+            }
+            if ((Get-FileHash -LiteralPath $codexExe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $codexExePin) {
+              throw 'Pinned Codex fixture executable did not match.'
+            }
+          }
           # The worker checks a canonical stage: a Windows checkout can have CRLF,
           # so run only after verifying the archive and its extracted Git blobs.
           $repo = (Get-Location).Path
@@ -84,6 +106,7 @@ jobs:
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64') { $mode = @('--server-x64') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-two-run-task') { $mode = @('--server-x64-two-run-task') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-file-view') { $mode = @('--server-x64-folder-file-view') }
+            elseif ($env:FIXTURE_CHECK -ceq 'server-x64-native-peer-stop') { $mode = @('--server-x64-native-peer-stop', $codexExe) }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
             python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-installed-receipt.json')
             $code = $LASTEXITCODE
@@ -94,6 +117,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.check == 'server-x64-folder-file-view' && 'orca-winserver-x64-install-folder-file-view' || matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
+          name: ${{ matrix.check == 'server-x64-native-peer-stop' && 'orca-winserver-x64-installed-peer-stop-loopback' || matrix.check == 'server-x64-folder-file-view' && 'orca-winserver-x64-install-folder-file-view' || matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
           path: orca-installed-receipt.json
           if-no-files-found: ignore

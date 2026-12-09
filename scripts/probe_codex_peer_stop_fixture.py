@@ -11,13 +11,14 @@ from threading import Event
 import time
 
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch, NativeTargetStop
+from dreaming_slp.kernel import Kernel
 from dreaming_slp.native_probe import ProbeError, _pinned_binary
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Principal, Rejected, Store
 from scripts.probe_codex_cold_fixture import (
     FIXTURE_INPUTS, FixtureBlocked, configure, loopback, observe, result, scope_from, session,
 )
-from scripts.probe_codex_peer_review_fixture import ADAPTER, BOX, HOST, PEER, RUN, TASK, host_principal, prepare, send, worktree
+from scripts.probe_codex_peer_review_fixture import ADAPTER, BOX, HOST, PEER, RUN, TASK, host_principal, prepare, worktree
 
 SIBLING = ("fixture-other-task", "fixture-other-peer", "fixture-other-box")
 
@@ -78,10 +79,10 @@ def stop_peer_route(store, env, task, peer):
     return receipt
 
 
-def stop_exact_peer(target, effect, generation, rpc, workspace, scope, turn_id, close_application):
+def stop_exact_peer(target, effect, generation, rpc, workspace, scope, turn_id, close_application, *, run=RUN):
     if (target.run,target.task,target.peer,target.worktree,target.thread,target.attempt,
         target.host,target.adapter,target.provider,target.agent) != (
-            RUN,TASK,PEER,BOX,scope["thread_id"],1,HOST,ADAPTER,"codex",PEER):
+            run,TASK,PEER,BOX,scope["thread_id"],1,HOST,ADAPTER,"codex",PEER):
         raise FixtureBlocked("stop_target")
     if not match_phase(rpc,workspace,scope,"active"):
         raise FixtureBlocked("stop_target_not_active")
@@ -94,20 +95,48 @@ def stop_exact_peer(target, effect, generation, rpc, workspace, scope, turn_id, 
     return NativeTargetStop(effect,generation,target,True)
 
 
-def exercise(exe, digest, root, report):
-    store = Store(root/"dreaming-slp.sqlite")
-    prepare(store,owner="human")
+def exercise(exe, digest, root, report, *, installed=None):
+    runner, neighbor, request_stop, read_stopped = RUN, RUN, None, None
+    if installed is None:
+        store = Store(root/"dreaming-slp.sqlite")
+        prepare(store,owner="human")
+    else:
+        store, runner, neighbor, request_stop, read_stopped = installed
+        if runner == neighbor:
+            raise FixtureBlocked("run_identity")
     task_b, peer_b, box_b = SIBLING
-    send(store,"lead","AddTask",{"taskId":task_b,"criteria":["check"],
-                                "contract":{"goal":"fixture","scope":"local","output":"fixture"}})
-    send(store,"lead","Assign",{"taskId":task_b,"peer":peer_b,"reviewer":"reviewer","worktree":box_b})
-    dispatcher = Dispatcher(store)
     host = host_principal()
-    host = Principal(host.subject,host.grants | {"native.stop@run/"+RUN,"ConfirmPeerStop@run/"+RUN})
+    run_grants = {grant.split("@",1)[0] for grant in host.grants if grant.endswith("@run/"+RUN)}
+    grants = {f"{action}@run/{run}" for run in (runner,neighbor)
+              for action in run_grants | {"native.stop","ConfirmPeerStop"}}
+    host = Principal(host.subject,frozenset(grants | {"native.host@host/"+HOST}))
+    dispatcher = Dispatcher(store)
+
+    def assign(run, task, peer, box):
+        for action, payload in (
+            ("AddTask",{"taskId":task,"criteria":["check"],
+                        "contract":{"goal":"fixture","scope":"local","output":"fixture"}}),
+            ("Assign",{"taskId":task,"peer":peer,"reviewer":"reviewer","worktree":box}),
+        ):
+            snap = store.snapshot(host,"run/"+run)
+            lead = Principal(snap["state"]["lead"],frozenset({action+"@run/"+run}))
+            Kernel(store).command(lead,run,action,{"key":str(snap["sequence"]),"version":snap["sequence"],
+                                                 "generation":snap["generation"],"payload":payload})
+
+    if installed is not None:
+        for run in (runner,neighbor):
+            snap = store.snapshot(host,"run/"+run)
+            if (snap["sequence"]!=1 or snap["generation"]!=1 or snap["state"]["createdBy"]!="human" or
+                    snap["state"]["tasks"] or snap["state"]["stopped"] or snap["state"]["completed"]):
+                raise FixtureBlocked("installed_run_baseline")
+        assign(runner,TASK,PEER,BOX)
+    assign(neighbor,task_b,peer_b,box_b)
     with loopback() as model_a, loopback() as model_b, ExitStack() as sibling, ExitStack() as primary:
         arrived_a, release_a, arrived_b, release_b = Event(),Event(),Event(),Event()
         model_a.first_reply_gate = (arrived_a,release_a)
         model_a.drop_released_fixture = True
+        if installed is not None:
+            model_a.fixture_gate_timeout = model_b.fixture_gate_timeout = 75
         model_b.first_reply_gate = (arrived_b,release_b)
         root_a, root_b = root/"a", root/"b"
         root_a.mkdir()
@@ -118,14 +147,14 @@ def exercise(exe, digest, root, report):
         report["stage"] = "fixture-app-servers"
         rpc_a = primary.enter_context(session(exe,digest,root_a,env_a,workspace=path_a))
         rpc_b = sibling.enter_context(session(exe,digest,root_b,env_b,workspace=path_b))
-        binds = {TASK:(PEER,BOX,rpc_a,path_a),task_b:(peer_b,box_b,rpc_b,path_b)}
+        binds = {TASK:(runner,PEER,BOX,rpc_a,path_a),task_b:(neighbor,peer_b,box_b,rpc_b,path_b)}
         scopes = {}
 
         def launch(req):
             task = req["taskId"]
-            peer, box, rpc, path = binds[task]
+            run, peer, box, rpc, path = binds[task]
             if (req["operation"],req["run"],req["peer"],req["worktree"],req["attempt"]) != (
-                    "launch",RUN,peer,box,1) or task in scopes:
+                    "launch",run,peer,box,1) or task in scopes:
                 raise FixtureBlocked("launch_target")
             scopes[task] = scope_from(result(rpc,"thread/start",{
                 "cwd":str(path),"ephemeral":False,"sandbox":"read-only","approvalPolicy":"never"}),path)
@@ -133,8 +162,8 @@ def exercise(exe, digest, root, report):
 
         try:
             report["stage"] = "two-peer-bindings"
-            for _ in binds:
-                if dispatcher.launch_once(host,RUN,launch)["status"]!="applied":
+            for run in (runner,neighbor):
+                if dispatcher.launch_once(host,run,launch)["status"]!="applied":
                     return False
             a, b = scopes[TASK], scopes[task_b]
             if a["thread_id"]==b["thread_id"] or path_a==path_b:
@@ -146,17 +175,28 @@ def exercise(exe, digest, root, report):
             if not match_phase(rpc_a,path_a,a,"active") or not match_phase(rpc_b,path_b,b,"active"):
                 return False
             report["stage"] = "owner-stop-intent"
-            if stop_peer_route(store,env_a,TASK,PEER).get("status")!="STOPPING":
+            target_before = store.snapshot(host,"run/"+runner)
+            neighbor_before = store.snapshot(host,"run/"+neighbor)
+            if request_stop is None:
+                if stop_peer_route(store,env_a,TASK,PEER).get("status")!="STOPPING":
+                    return False
+            elif not request_stop():
                 return False
-            before = store.snapshot(host,"run/"+RUN)["state"]["tasks"][task_b]
+            requested = store.snapshot(host,"run/"+runner)
+            if (requested["sequence"]!=target_before["sequence"]+1 or requested["generation"]!=target_before["generation"]
+                    or requested["state"]["tasks"][TASK]["status"]!="STOPPING" or requested["state"]["stopped"]):
+                return False
             report["stage"] = "target-interrupt-and-process-exit"
             def stop(target,effect,generation):
-                return stop_exact_peer(target,effect,generation,rpc_a,path_a,a,turn_a,primary.close)
-            if dispatcher.stop_registered_peer_once(host,RUN,stop)["status"]!="applied":
+                return stop_exact_peer(target,effect,generation,rpc_a,path_a,a,turn_a,primary.close,run=runner)
+            if dispatcher.stop_registered_peer_once(host,runner,stop)["status"]!="applied":
                 return False
             report["stage"] = "sibling-remains-active"
-            state = store.snapshot(host,"run/"+RUN)["state"]
-            if (state["tasks"][TASK]["status"]!="STOPPED" or state["tasks"][task_b]!=before or state["stopped"]
+            state = store.snapshot(host,"run/"+runner)["state"]
+            sibling_now = store.snapshot(host,"run/"+neighbor)
+            sibling_unchanged = (sibling_now==neighbor_before if neighbor!=runner else
+                                 sibling_now["state"]["tasks"][task_b]==neighbor_before["state"]["tasks"][task_b])
+            if (state["tasks"][TASK]["status"]!="STOPPED" or not sibling_unchanged or state["stopped"]
                     or not match_phase(rpc_b,path_b,b,"active")):
                 return False
             report["stage"] = "sibling-completes-original-turn"
@@ -164,8 +204,12 @@ def exercise(exe, digest, root, report):
             if not until(lambda: observe(rpc_b,path_b,b,turn_b),10):
                 return False
             report["stage"] = "repeat-stop-no-op"
-            if (stop_peer_route(store,env_b,TASK,PEER).get("status")!="STOPPED"
-                    or dispatcher.stop_registered_peer_once(host,RUN,lambda *_: None)["status"]!="idle"):
+            if read_stopped is None:
+                if stop_peer_route(store,env_b,TASK,PEER).get("status")!="STOPPED":
+                    return False
+            elif not read_stopped():
+                return False
+            if dispatcher.stop_registered_peer_once(host,runner,lambda *_: None)["status"]!="idle":
                 return False
         finally:
             release_a.set()
