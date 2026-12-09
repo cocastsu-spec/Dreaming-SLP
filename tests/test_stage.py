@@ -47,6 +47,14 @@ class StageTests(unittest.TestCase):
             self.assertEqual(info["mode"], "staged_not_installed")
             manifest = json.loads((plugin / "package-sha256.json").read_text(encoding="utf-8"))
             self.assertIn("worker/lead-focus.mjs", manifest)
+            self.assertIn("runtime/dreaming_slp/browser_form_permits.py", manifest)
+            self.assertIn("runtime/dreaming_slp/browser_loopback_form.py", manifest)
+            opt_in = subprocess.run([sys.executable,"-B","-E","-s","-c",
+                "from dreaming_slp.browser_loopback_form import LoopbackFormBrowser; "
+                "from dreaming_slp.runtime import LocalRuntime; "
+                "print(LoopbackFormBrowser.__name__)"],
+                cwd=plugin/"runtime",capture_output=True,check=True)
+            self.assertEqual(opt_in.stdout.strip(),b"LoopbackFormBrowser")
             self.assertEqual(set(manifest) | {"package-sha256.json"},
                              {p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if p.is_file()})
             self.assertTrue(all(sha256((plugin / p).read_bytes()).hexdigest() == checksum

@@ -7,6 +7,9 @@ on:
       - orca/src/activity.mjs
       - orca/src/panel.tsx
       - scripts/probe_orca_win11_install.py
+      - scripts/stage_orca.py
+      - scripts/probe_orca_dev_worker.py
+      - scripts/probe_orca_run_snapshot.py
       - scripts/probe_orca_folder_native_stop.py
       - scripts/probe_orca_peer_stop_accessibility.*
       - scripts/probe_orca_windows_runtime.py

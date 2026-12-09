@@ -8,9 +8,9 @@ import subprocess
 from .verify_worker_install import _snapshot
 
 PYTHON = "/usr/bin/python3"
-CONFIGURED_STAGE_SHA = "5d794916e1dae98f344edb3c7d1739b18bbe3ccbc0fc0ca415a0dd4a52caee24"
-CONFIGURED_CONTENT_SHA = "40f98b87aaa12c8f9e90427551dd7eaaa18094f28eff750f8cc3be3d40c8d618"
-CONFIGURED_TYPES_SHA = "fcc74eb8aa5a80b11e78e0b981b56a0ee52f24c625a3293418d4aacad3aaf8d6"
+CONFIGURED_STAGE_SHA = "5c9b9509e3f4a5494682c1e6258770467a88f03832a69d708b629763359c3bde"
+CONFIGURED_CONTENT_SHA = "6e0fc8c8756f07d8762f99ea88d1801045b13b86eb853296ce8d9d45b1041810"
+CONFIGURED_TYPES_SHA = "f7dd88fb9afe04c57a961304663812556d7e32353899e86edb79d8277f44491c"
 OBJECTIVE = "Kiểm tra hồ sơ Run riêng trên CI"
 _KEY = "local.slp-control"
 _RUN = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")

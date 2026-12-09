@@ -6,6 +6,7 @@ on:
       - .github/workflows/browser-windows-component.yml
       - requirements/windows-browser-ci.txt
       - scripts/probe_browser_profiles.py
+      - scripts/stage_orca.py
       - scripts/browser_profile_fixture.py
       - dreaming_slp/browser.py
       - dreaming_slp/browser_form_permits.py
@@ -76,7 +77,32 @@ jobs:
             New-Item -ItemType Directory -Path $scratch | Out-Null
             $env:TEMP = $scratch
             $env:TMP = $scratch
-            $raw = & python -B -E -s -X utf8 -m scripts.probe_browser_profiles --browser-executable $exe.FullName --expected-browser-sha $fingerprint
+            $package = Join-Path $scratch 'staged package'
+            $data = Join-Path $scratch 'staging data'
+            $source = Join-Path $scratch 'exact checkout'
+            $archive = Join-Path $scratch 'source.tar'
+            New-Item -ItemType Directory -Path $data,$source | Out-Null
+            & git -c core.autocrlf=false -c core.eol=lf --no-replace-objects archive --format=tar --output $archive $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'source archive' }
+            & tar.exe -xf $archive -C $source
+            if ($LASTEXITCODE -ne 0) { throw 'source extraction' }
+            $null = & python -B -E -s -X utf8 (Join-Path $source 'scripts/stage_orca.py') --dest $package --data $data
+            if ($LASTEXITCODE -ne 0) { throw 'stage package' }
+            $runtime = Join-Path $package 'runtime'
+            $codeText = @'
+          import pathlib, runpy, sys
+          runtime, source, *argv = sys.argv[1:]
+          sys.path[:0] = [runtime, source]
+          import dreaming_slp.browser_loopback_form as form
+          from scripts.probe_orca_dev_worker import STAGE_SHA
+          from scripts.verify_worker_install import _snapshot
+          runtime = pathlib.Path(runtime).resolve(strict=True)
+          if pathlib.Path(form.__file__).resolve().parent.parent != runtime or _snapshot(runtime.parent)[1] != STAGE_SHA:
+              sys.exit(90)
+          sys.argv = ['scripts.probe_browser_profiles', *argv]
+          runpy.run_module('scripts.probe_browser_profiles', run_name='__main__', alter_sys=True)
+          '@
+            $raw = & python -I -B -X utf8 -c $codeText $runtime $source --browser-executable $exe.FullName --expected-browser-sha $fingerprint
             $code = $LASTEXITCODE
             $result = ($raw -join "`n") | ConvertFrom-Json
             if ($result.mode -cne 'LOCAL_BROWSER_COMPONENT' -or $result.installedAcceptance -cne 'NOT_RUN' -or
@@ -85,6 +111,7 @@ jobs:
               throw 'receipt'
             }
             $summary.proof = $result
+            $summary.runtimeSource = 'STAGED_PLUGIN'
             if ($code -ne 0 -or $result.status -cne 'PASS') { throw 'fixture' }
             $summary.status = 'PASS'
           } catch {

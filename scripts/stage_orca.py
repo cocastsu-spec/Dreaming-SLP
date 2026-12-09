@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST_TOOLS = ('read_local_quota.py', 'run_local_schedule.py')
 PLUGIN_FILES = ("orca-plugin.json", "worker/main.mjs", "worker/paseo-native.mjs",
                 "worker/lead-focus.mjs", "worker/lead-workspace.mjs", "worker/lead-launch-adapter.mjs", "worker/lead-launch-readback.mjs", "src/panel.tsx", "src/activity.mjs", "src/task-draft.mjs")
-RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bot_handoff.py", "bots.py", "bridge.py", "browser.py", "checkpoint_admin.py", "checkpoints.py", "cockpit.py", "connectors.py", "dispatch.py", "effects.py",
+RUNTIME_FILES = ("__init__.py", "a2a.py", "accounts.py", "acp.py", "automation.py", "bot_handoff.py", "bots.py", "bridge.py", "browser.py",
+                 "browser_form_permits.py", "browser_loopback_form.py", "checkpoint_admin.py", "checkpoints.py", "cockpit.py", "connectors.py", "dispatch.py", "effects.py",
                  "evaluation.py", "file_identity.py", "kernel.py", "legacy.py", "mcp.py", "memory.py", "memory_admin.py", "migration.py", "model_catalog.py", "native_probe.py", "native_registry.py", "orca_launches.py", "paseo.py", "playwright_adapter.py", "plugins.py",
                  "providers.py", "quota_preview.py", "remote.py", "role_profiles.py", "runbox.py", "runtime.py", "skill_import.py", "skills.py", "store.py", "t3_transport.py", "worktree_changes.py")
 
