@@ -24,6 +24,8 @@ class OrcaPeerStopAccessibilityTest(unittest.TestCase):
                 (0,b"STOP_AFTER_UIA_MATCHED",True,"after",None),
                 (0,b"STOP_AFTER_UIA_MATCHED",False,"after","OWNED_WINDOW_UNCONFIRMED"),
                 (6,b"",True,"cancel","EXACT_CONFIRMATION_SCOPE_UNCONFIRMED"),
+                (11,b"",True,"cancel","PREEXISTING_STOP_DIALOG"),
+                (12,b"",True,"confirm","VISIBLE_DIALOG_SCOPE_UNCONFIRMED"),
             ):
                 with (self.subTest(mode=mode,code=code),patch.object(proof,"_rpc"),
                       patch.object(proof,"_ok",return_value=panel),

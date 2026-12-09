@@ -31,6 +31,31 @@ function Find-Exact($name, $type) {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
     $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
 }
+function Question-Count {
+    $exact = @(Find-Exact $question $label).Count
+    if ($exact -ne 0) { return $exact }
+    # Electron can expose interpolated text as consecutive text leaves.
+    # The exact sentence is still required, including Peer, Task, Run and attempt.
+    if ($root.Current.ProcessId -ne $OwnerId -or $root.Current.NativeWindowHandle -ne $WindowHandle -or
+        $root.Current.IsOffscreen) { exit 3 }
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, $label)
+    $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+    if ($nodes.Count -gt 512) { exit 10 }
+    $wanted = [regex]::Replace($question,'\s+','')
+    $pending = ''
+    $matched = 0
+    foreach ($node in $nodes) {
+        $name = [regex]::Replace($node.Current.Name,'\s+','')
+        if ($name.Length -eq 0) { continue }
+        if ($name.Length -gt $wanted.Length) { $pending = ''; continue }
+        $next = $pending + $name
+        if (!$wanted.StartsWith($next,[StringComparison]::Ordinal)) { $next = $name }
+        if ($next -ceq $wanted) { $matched++; $pending = ''; continue }
+        $pending = if ($wanted.StartsWith($next,[StringComparison]::Ordinal)) { $next } else { '' }
+    }
+    return $matched
+}
 function Assert-Selection {
     if (@(Find-Exact ($Run + $selectedSuffix) $button).Count -ne 1 -or
         @(Find-Exact ($Neighbor + $selectedSuffix) $button).Count -ne 0) { exit 4 }
@@ -42,7 +67,7 @@ function Invoke-Unique($name, $failure, [bool]$requiresQuestion, $phase) {
         if ($items.Count -gt 1) { exit $failure }
         if ($items.Count -eq 1 -and $items[0].Current.IsEnabled) {
             $invoke = $null
-            if ($requiresQuestion -and @(Find-Exact $question $label).Count -ne 1) { exit 6 }
+            if ($requiresQuestion -and (Question-Count) -ne 1) { exit 6 }
             if (!$items[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit $failure }
             Phase $phase
             $invoke.Invoke()
@@ -64,7 +89,7 @@ if ($Mode -ceq 'after') {
     for ($i = 0; $i -lt 24; $i++) {
         Assert-Selection
         if (@(Find-Exact $stopped $label).Count -eq 1 -and
-            @(Find-Exact 'Stop Peer' $button).Count -eq 0 -and @(Find-Exact $question $label).Count -eq 0) {
+            @(Find-Exact 'Stop Peer' $button).Count -eq 0 -and (Question-Count) -eq 0) {
             [Console]::WriteLine('STOP_AFTER_UIA_MATCHED')
             exit 0
         }
@@ -72,21 +97,24 @@ if ($Mode -ceq 'after') {
     }
     exit 8
 }
-if (@(Find-Exact $question $label).Count -ne 0) { exit 6 }
+if ((Question-Count) -ne 0 -or @(Find-Exact $confirm $button).Count -ne 0) { exit 11 }
 Phase 'STOP_CONTROL'
 Invoke-Unique 'Stop Peer' 5 $false 'INVOKE_STOP'
 # Invoke is asynchronous. The confirmation is found in a fresh owned tree.
 Phase 'CONFIRMATION_QUESTION'
-for ($i = 0; $i -lt 20 -and @(Find-Exact $question $label).Count -eq 0; $i++) {
+for ($i = 0; $i -lt 20 -and (Question-Count) -eq 0; $i++) {
     Assert-Selection
     Start-Sleep -Milliseconds 250
 }
-if (@(Find-Exact $question $label).Count -ne 1) { exit 6 }
+if ((Question-Count) -ne 1) {
+    if (@(Find-Exact $confirm $button).Count -eq 1) { exit 12 }
+    exit 6
+}
 if ($Mode -ceq 'cancel') { Invoke-Unique $cancel 7 $true 'INVOKE_DIALOG' } else { Invoke-Unique $confirm 7 $true 'INVOKE_DIALOG' }
 Phase 'DIALOG_CLOSED'
 for ($i = 0; $i -lt 20; $i++) {
     Assert-Selection
-    if (@(Find-Exact $question $label).Count -eq 0) {
+    if (@(Find-Exact $confirm $button).Count -eq 0 -and (Question-Count) -eq 0) {
         [Console]::WriteLine('STOP_DIALOG_UIA_MATCHED')
         exit 0
     }
