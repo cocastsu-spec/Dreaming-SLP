@@ -8,6 +8,7 @@ on:
       - scripts/probe_codex_cold_fixture.py
       - scripts/probe_codex_peer_review_fixture.py
       - scripts/probe_codex_peer_activity_fixture.py
+      - scripts/probe_codex_peer_worker.mjs
       - scripts/verify_codex_persistent_fixture.py
       - dreaming_slp/native_probe.py
 permissions:
@@ -23,6 +24,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Verify the official binary and observe an empty-profile catalog
         shell: pwsh
         run: |
@@ -119,7 +123,9 @@ jobs:
             [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
               fixture = $peerActivity } |
               ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-peer-activity-fixture.json') -Encoding utf8
-            if ($code -ne 0 -or $peerActivity.classification -cne 'CODEX_SCOPED_PEER_ACTIVITY_LOOPBACK_ONLY') {
+            if ($code -ne 0 -or $peerActivity.classification -cne 'CODEX_SCOPED_PEER_ACTIVITY_LOOPBACK_ONLY' -or
+                $peerActivity.orcaWorkerRoute -cne 'TRUSTED_OBSERVER_FIXTURE_ONLY' -or
+                $peerActivity.packagedObserver -cne 'NOT_CONFIGURED') {
               throw 'Scoped Peer activity fixture was not confirmed.'
             }
           } catch {

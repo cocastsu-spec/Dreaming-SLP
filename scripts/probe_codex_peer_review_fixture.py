@@ -34,8 +34,8 @@ def send(store, actor, action, payload, *, create=False):
                                  {"version":sequence, "generation":1, "key":str(sequence), "payload":payload})
 
 
-def prepare(store):
-    send(store, "owner", "CreateRun", {"lead":"lead", "supervisor":"supervisor", "objective":"local review fixture"},
+def prepare(store, *, owner="owner"):
+    send(store, owner, "CreateRun", {"lead":"lead", "supervisor":"supervisor", "objective":"local review fixture"},
          create=True)
     send(store, "lead", "AddTask", {"taskId":TASK, "criteria":["check"],
                                     "contract":{"goal":"fixture","scope":"local","output":"fixture"}})

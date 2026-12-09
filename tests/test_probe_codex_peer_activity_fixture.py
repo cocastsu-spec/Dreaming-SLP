@@ -44,3 +44,28 @@ class CodexPeerActivityFixtureTests(unittest.TestCase):
                                  "UNAVAILABLE")
             self.assertEqual(store.snapshot(host,"run/"+proof.RUN),before)
             self.assertEqual(before["state"]["tasks"][proof.TASK]["status"],"IN_PROGRESS")
+
+    def test_orca_worker_route_reads_scoped_activity_through_trusted_fixture(self):
+        with TemporaryDirectory(prefix="Dreaming SLP worker ") as tmp:
+            root = Path(tmp).resolve()
+            env = proof.configure(root, 1)
+            store = Store(root / "dreaming-slp.sqlite")
+            proof.prepare(store, owner="human")
+            dispatcher = Dispatcher(store)
+            scope = {"thread_id":"private-fixture-thread","session_id":"private-fixture-session"}
+            host = proof.host_principal()
+            self.assertEqual(dispatcher.launch_once(host,proof.RUN,lambda req: NativeLaunch(
+                req["effectId"],proof.PEER,proof.BOX,"codex",scope["thread_id"],True,proof.HOST,
+                proof.ADAPTER,proof.PEER))["status"],"applied")
+            before = store.snapshot(host,"run/"+proof.RUN)
+            for raw, held, expected in (("idle",False,"idle"),("active",True,"running"),("idle",False,"idle")):
+                with self.subTest(raw=raw), patch.object(proof,"result",return_value={"thread":{
+                    "id":scope["thread_id"],"sessionId":scope["session_id"],
+                    "ephemeral":False,"cwd":str(root),"status":{"type":raw}}}) as read:
+                    observation = proof.read_worker_activity(dispatcher,object(),root,scope,env,held_turn=held)
+                    self.assertEqual(observation["status"],expected)
+                    self.assertEqual(observation["source"],"TRUSTED_HOST_OBSERVATION")
+                    self.assertEqual(observation["stopProof"],"NOT_TESTED")
+                    self.assertNotIn("private-fixture",str(observation))
+                    read.assert_called_once()
+            self.assertEqual(store.snapshot(host,"run/"+proof.RUN),before)
