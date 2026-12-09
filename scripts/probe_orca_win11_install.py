@@ -15,6 +15,7 @@ from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, diges
                                          local_status, profile_env)
 from .probe_orca_windows_worker import inspect_windows_worker
 from .probe_orca_folder_native_stop import PASS as SERVER_NATIVE_STOP_PASS
+from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS
 
 SETUP_SHA = "263727b65e69852362df45578bc44b3e0179b9170a4eee888acbf3c003a36d02"
 CLI_SHA = "a86c55affb8e390f3a5434c0d9fa40b06e4df1087757cc63cdf77284f413a26e"
@@ -82,7 +83,7 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None):
+def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -120,6 +121,10 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
         from .probe_orca_folder_task import REOPEN_READY, STOP_PASS, inspect_folder_task, inspect_reopened_task
 
         if reopened:
+            if goal:
+                from .probe_orca_folder_goal import inspect_installed_goal, observe_goal_ui
+                ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
+                return inspect_installed_goal(temp,env,handoff,ui=ui)
             if native_stop is not None:
                 from .probe_orca_folder_native_stop import inspect_installed_peer_stop
                 from .probe_orca_peer_stop_accessibility import observe_peer_stop
@@ -144,13 +149,15 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
 
 
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
-          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None):
-    two_runs = two_runs or stop or native_stop is not None
+          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False):
+    two_runs = two_runs or stop or goal or native_stop is not None
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
     if server_x64 and (task_form or folder_plugin or folder_task or stop or runbox or (two_runs and file_view)):
         raise ValueError("Unsupported Windows Server probe mode")
+    if goal and not server_x64:
+        raise ValueError("Unsupported goal probe host")
     setup_root = runner_temp / "orca-install-input"
     if native_stop is not None and (not server_x64 or native_stop!=setup_root/"codex-fixture.exe"
                                     or native_stop.resolve(strict=True)!=native_stop):
@@ -196,7 +203,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:
             from .probe_orca_folder_task import REOPEN_READY
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop)
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop, goal=goal)
             reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
         if folder_plugin or (server_x64 and not two_runs and not file_view):
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
@@ -209,7 +216,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         if server_x64 and file_view:
             outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -236,9 +243,11 @@ def main():
     mode.add_argument("--server-x64-two-run-task", action="store_true")
     mode.add_argument("--server-x64-folder-file-view", action="store_true")
     mode.add_argument("--server-x64-native-peer-stop", type=Path)
+    mode.add_argument("--server-x64-folder-goal", action="store_true")
     args = parser.parse_args()
     native_stop = args.server_x64_native_peer_stop
-    server = native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
+    goal = args.server_x64_folder_goal
+    server = goal or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
     file_view = args.folder_file_view or args.server_x64_folder_file_view
     two_runs = args.folder_two_run_task or args.server_x64_two_run_task
     installed = False
@@ -250,11 +259,11 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop)
+                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
-    success = outcome == (SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
+    success = outcome == (SERVER_GOAL_PASS if goal else SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
                           else FOLDER_TWO_STOP_PASS if args.folder_two_run_stop
                           else FOLDER_TWO_TASK_PASS if args.folder_two_run_task
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
@@ -271,24 +280,26 @@ def main():
         "nativeGui": ("LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if args.folder_runbox
                       else "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if file_tree_only
                       else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if files_observed
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_GOAL_PROGRESS" if goal
                       else "LIVE_PANEL_OS_ACCESSIBILITY_PEER_STOP" if native_stop is not None
                       else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS) else "NOT_RUN",
-        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS) else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
+        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if files_observed or outcome == RUNBOX_PASS else "NOT_RUN",
         "fileChanges": "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if file_tree_only else
                        "TWO_RUN_FILE_LIST_ACCESSIBILITY" if files_observed else "NOT_RUN",
         "peerRuntimeFallback": "DISPLAYED_UNAVAILABLE_NO_OBSERVER" if files_observed else "NOT_RUN",
         "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
-        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, RUNBOX_PASS) else "NOT_RUN",
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, RUNBOX_PASS) else "NOT_RUN",
+        "goalProgress": "FOUR_EXACT_SEQUENCED_FIXTURE_STATES" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "peerStop": "EXACT_TARGET_INTERRUPTED_SIBLING_COMPLETED" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
         "peerStopAdapter": "TRUSTED_LOOPBACK_FIXTURE_ONLY" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
-        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS) else "NOT_RUN",
+        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2

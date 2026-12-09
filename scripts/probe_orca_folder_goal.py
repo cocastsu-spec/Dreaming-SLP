@@ -1,0 +1,131 @@
+"""Check installed Orca Goal Status against a disposable two-Run fixture."""
+from hashlib import sha256
+from pathlib import Path
+import sqlite3
+import subprocess
+
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal, Rejected, Store, canonical
+from .check_panel_task_proof import UUID
+from .probe_orca_dev_worker import KEY, _ok, _rpc
+from .probe_orca_folder_task import selection_readback
+from .probe_orca_owned_window import restore_fixture_window
+
+PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
+TASK = "goal-fixture-task"
+PEER = "goal-fixture-peer"
+DIGEST = "3"*64
+STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED")
+
+
+def exercise(store, run, neighbor, observe):
+    owner = Principal("human",frozenset({"read@run/"+key for key in (run,neighbor)}))
+    def view(key):
+        return store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)
+    initial, unrelated = view(run), view(neighbor)
+    if any(row["sequence"]!=1 or row["generation"]!=1 or row["state"]["tasks"] or
+           row["state"]["stopped"] or row["state"]["completed"] for row in (initial,unrelated)):
+        return "INITIAL_STATE_UNCONFIRMED"
+    lead = initial["state"]["lead"]
+    kernel = Kernel(store)
+
+    def apply(actor, action, payload):
+        snap = view(run)
+        return kernel.command(Principal(actor,frozenset({action+"@run/"+run})),run,action,
+            {"version":snap["sequence"],"generation":snap["generation"],"key":f"fixture-{snap['sequence']}",
+             "payload":payload})
+    def observed(stage, gate):
+        current = view(run)
+        actual = kernel.goal_progress(owner,run,selection={k:current[k] for k in ("sequence","generation","storeInstance")})
+        if (actual["status"]!=stage or actual["gates"]!=[{"id":"integration","status":gate}]
+                or actual["acceptedTaskCount"]!=1 or view(neighbor)!=unrelated):
+            return stage+"_STORE_UNCONFIRMED"
+        result = observe(run,neighbor,stage,current["sequence"])
+        if result is not None:
+            return stage+"_"+result
+        if view(run)!=current or view(neighbor)!=unrelated:
+            return stage+"_READ_MUTATED_SCOPE"
+        return None
+
+    apply(lead,"AddTask",{"taskId":TASK,"criteria":["check"],"contract":{
+        "goal":"fixture","scope":"local","output":"check"}})
+    apply(lead,"Assign",{"taskId":TASK,"peer":PEER,"reviewer":"fixture-reviewer","worktree":"fixture-box"})
+    item = {"taskId":TASK,"attempt":1}
+    apply("fixture-worker","ConfirmNativeBinding",{**item,"peer":PEER,"worktree":"fixture-box",
+        "provider":"fixture","thread":"fixture-goal-thread"})
+    item["digest"] = DIGEST
+    apply(PEER,"Handback",{**item,"evidence":["fixture"]})
+    apply("fixture-reviewer","Review",{**item,"checks":{"check":True}})
+    apply(lead,"AcceptTask",item)
+    issue = observed(STATUSES[0],"NOT_VERIFIED")
+    if issue:
+        return issue
+    candidate = sha256(canonical({TASK:{"attempt":1,"digest":DIGEST}}).encode()).hexdigest()
+    proof = {"candidate":candidate,"evidence":["synthetic-panel-proof"]}
+    apply("fixture-reviewer","VerifyRun",{**proof,"checks":{"integration":False}})
+    issue = observed(STATUSES[1],"FAIL")
+    if issue:
+        return issue
+    apply("fixture-reviewer","VerifyRun",{**proof,"checks":{"integration":True}})
+    issue = observed(STATUSES[2],"PASS")
+    if issue:
+        return issue
+    apply(lead,"CompleteRun",{"candidate":candidate})
+    return observed(STATUSES[3],"PASS") or PASS
+
+
+def inspect_installed_goal(temp, env, handoff, *, ui):
+    try:
+        profile = temp/"primary"/"profile"
+        run, neighbor = handoff["run"], handoff["neighbor"]
+        if (not all(isinstance(key,str) and UUID.fullmatch(key) for key in (run,neighbor)) or run==neighbor
+                or env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile):
+            return "INSTALLED_GOAL_SCOPE_UNCONFIRMED"
+        expected = handoff["baseline"]["storeInstance"]
+        def selected():
+            return selection_readback(profile,run,expected,neighbor=neighbor)=="RUN_PREFERENCE_MATCHED"
+        if not selected():
+            return "INSTALLED_GOAL_SELECTION_UNCONFIRMED"
+        store = Store(profile/"dreaming-slp-runtime-v1"/"dreaming-slp.sqlite",initialize=False,expected_instance=expected)
+        for key, name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
+            owner = Principal("human",frozenset({"read@run/"+key}))
+            if store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
+                return "INSTALLED_GOAL_BASELINE_UNCONFIRMED"
+        def observe(*args):
+            if not selected():
+                return "SELECTION_UNCONFIRMED"
+            result = ui(*args)
+            return result if selected() else "SELECTION_CHANGED"
+        answer = exercise(store,run,neighbor,observe)
+        return answer if answer==PASS else "INSTALLED_GOAL_"+answer
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
+        return "INSTALLED_GOAL_FIXTURE_FAILED"
+
+
+def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
+    if (type(pid) is not int or pid<1 or status not in STATUSES or type(sequence) is not int or
+            not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
+                                                       for key in (run,neighbor))):
+        return "UIA_SCOPE_UNCONFIRMED"
+    root = Path(env.get("SystemRoot",""))
+    powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not root.is_absolute() or not powershell.is_file() or not identity():
+        return "UIA_UNAVAILABLE"
+    opened = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
+    if (opened.get("pluginKey"),opened.get("kind"),opened.get("panelId"))!=(KEY,"panel","slp-control"):
+        return "PANEL_OPEN_UNCONFIRMED"
+    hwnd = restore_fixture_window(pid)
+    if not hwnd or not identity():
+        return "WINDOW_IDENTITY_UNCONFIRMED"
+    try:
+        reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
+            Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),run,neighbor,status,str(sequence)],
+            env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
+    except subprocess.TimeoutExpired:
+        return "UIA_TIMEOUT"
+    if not identity():
+        return "WINDOW_IDENTITY_UNCONFIRMED"
+    if reply.returncode==0 and reply.stdout.strip()==b"GOAL_UIA_MATCHED":
+        return None
+    return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
+            6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT"}.get(reply.returncode,"UIA_UNCONFIRMED")
