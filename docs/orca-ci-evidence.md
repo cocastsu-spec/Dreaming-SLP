@@ -4,6 +4,22 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### Verified preview archive to installed folder
+
+At [`0118a0e`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/0118a0ebfbb62434ce220d904029040657e1a923), clean Orca 1.4.290 CI profiles installed a normal local folder built solely from verified preview ZIP bytes. Each recorded `VERIFIED_ZIP_TO_LOCAL_FOLDER` and rejected installation with missing or stale approval before approving the exact folder. The folder plugin panel was observed on all three platforms; this was not a native provider test or a claim that Orca installs directly from ZIP.
+
+| CI host | Workflow run | Artifact ID | Receipt ZIP SHA-256 |
+|---|---|---:|---|
+| Windows Server 2025 x64 | [Installed Orca](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48380808454) | 16324035471 | `3834b29462d559c966c5973853834a4aa52c74023e1697981b4ca452b9a6e0c6` |
+| Windows 11 ARM64 | [Installed Orca](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48380808454) | 16323384216 | `303f4a1395527792a2ae93acee4d1c7f70e626bafff61882d8fc2f681fd769e9` |
+| Linux x64 | [Installed Orca Electron](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48380808570) | 16322514969 | `610b5dc01b6f68fb53c3ca17743d1298fce92fc7b660a96929b8980fab5a32ce` |
+
+The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48380808489) passed 786 Python and 124 Node checks, with no skips. Its Windows parity receipt (artifact `16323179911`, receipt ZIP SHA-256 `4cf238c35c11650dbc3eb14c7c77576cb9415f16475dd15cb7f39b413078863c`) records 55 payload files plus the manifest and the same preview ZIP SHA-256 across Linux and both Windows paths: `cf934f2c39821336800db21c438032cb7098e7b7aac9d5d423ecac024d50777f`.
+
+The installed Windows matrix passed 15 of 16 jobs. The separate unsupported-model UI check did not confirm the displayed result and did not attempt ZIP installation. Windows 11 x64, native provider sessions, and the 89 full product acceptance rows remain unverified.
+
+### Other scoped CI evidence
+
 | Evidence | Verified result | Exact receipt |
 |---|---|---|
 | Windows Server 2025 x64: installed Lead jump default guard | One click on the selected Run reported that the host had no configured Lead window authority and did not change either Run. The same installed job then observed all four Goal Status states. This checks the stock guard; native pane and keyboard focus were not run. | [`1c6c55d` installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48330492554), artifact `16300540205`, ZIP SHA-256 `80057bdc4c87756187aa724e4f17b4ab9fd3583852566ed7399b7a4e1cca44b5` |
