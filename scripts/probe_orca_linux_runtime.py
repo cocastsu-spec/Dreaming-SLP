@@ -387,6 +387,7 @@ def main():
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
                       "candidate":os.environ["GITHUB_SHA"] if installed_folder else None,
                       "pluginMode":"INSTALLED_LOCAL_FOLDER" if installed_folder else "NOT_VERIFIED",
+                      "previewArchiveInstall":"VERIFIED_ZIP_TO_LOCAL_FOLDER" if installed_folder else "NOT_RUN",
                       "pluginApproval":"MISSING_AND_STALE_DENIED" if installed_folder else "NOT_RUN",
                       "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
                       "taskInbox":"SCOPED_FORM_TO_LEAD_INBOX" if installed_task else "DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",

@@ -15,7 +15,7 @@ from .verify_worker_install import (StageVerificationError, _CHECKSUMS, _EXPECT,
 _ARCHIVE_LIMIT = _TOTAL_LIMIT + 64 * 1024
 
 
-def verify(path, expected_sha256):
+def _verified_archive(path, expected_sha256):
     if not isinstance(expected_sha256,str) or not _SHA.fullmatch(expected_sha256):
         raise StageVerificationError("EXPECTED_ZIP_SHA_INVALID")
     path = Path(path)
@@ -49,8 +49,12 @@ def verify(path, expected_sha256):
         files = {entry.filename:archive.read(entry) for entry in entries}
     stage_sha = _validate_inventory(files)
     _manifest(files["orca-plugin.json"])
-    return {"classification":"VERIFIED_STAGED_PREVIEW_ONLY","files":len(files),"stageSha256":stage_sha,
-            "zipSha256":digest,"installedAcceptance":"NOT_RUN"}
+    return files, {"classification":"VERIFIED_STAGED_PREVIEW_ONLY","files":len(files),"stageSha256":stage_sha,
+                   "zipSha256":digest,"installedAcceptance":"NOT_RUN"}
+
+
+def verify(path, expected_sha256):
+    return _verified_archive(path,expected_sha256)[1]
 
 
 def main():

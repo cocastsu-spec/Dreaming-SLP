@@ -332,6 +332,9 @@ def main():
                        "TWO_RUN_FILE_LIST_ACCESSIBILITY" if files_observed else "NOT_RUN",
         "peerRuntimeFallback": "DISPLAYED_UNAVAILABLE_NO_OBSERVER" if files_observed else "NOT_RUN",
         "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "previewArchiveInstall": ("VERIFIED_ZIP_TO_LOCAL_FOLDER" if success and
+                                   (args.folder_plugin or args.folder_runbox or file_view or args.folder_task or
+                                    two_runs or args.folder_two_run_stop or server) else "NOT_RUN"),
         "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
         "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botSchedulePause": "CLAIM_FENCED_OLD_RUN_STILL_OPEN" if outcome==SERVER_BOT_PASS else "NOT_RUN",

@@ -51,3 +51,23 @@ class FolderInstallProbeTests(unittest.TestCase):
                 self.assertEqual(calls,[()] if foreign else [(),("--approve",fingerprint[:-1]+"0"),("--approve",fingerprint)])
                 self.assertFalse(probe.valid_installed({**installed,"isDev":True},content))
                 self.assertFalse(probe.valid_installed({**installed,"source":{"kind":"git","contentHash":content}},content))
+
+
+    def test_tampered_preview_never_reaches_orca_install(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            profile = root/"primary"/"profile"
+            profile.mkdir(parents=True)
+            real_export = probe.export
+
+            def tamper(stage, archive):
+                result = real_export(stage,archive)
+                with archive.open("ab") as handle:
+                    handle.write(b"changed after export")
+                return result
+
+            with patch.object(probe,"export",side_effect=tamper),patch.object(probe,"_rpc") as rpc:
+                result = probe.inspect_folder_install("pinned",{"ORCA_USER_DATA_PATH":str(profile)},root)
+            self.assertEqual(result,"FOLDER_INSTALL_PREVIEW_FAILED")
+            rpc.assert_not_called()
+            self.assertFalse((root/"folder-install-plugin").exists())

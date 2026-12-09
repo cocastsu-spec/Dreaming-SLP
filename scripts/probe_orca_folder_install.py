@@ -3,6 +3,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
+
+from .export_orca_preview import export
+from .verify_orca_preview import _verified_archive
 
 from .probe_orca_dev_worker import (CAPABILITIES, KEY, STAGE_SHA, _approved_asset, _bundled_inventory,
                                     _fingerprint, _ok, _rpc)
@@ -45,6 +50,27 @@ def valid_installed(row, content):
             and panels[0].get("id") == "slp-control")
 
 
+def _stage_verified_preview(temp, folder, data):
+    # This is disposable CI, not a general archive installer. Only bytes
+    # already checked against the package allowlist reach the owned folder.
+    with TemporaryDirectory(prefix="preview-roundtrip-",dir=temp) as scratch:
+        root = Path(scratch).resolve(strict=True)
+        source, archive = root/"stage", root/"preview.zip"
+        stage(source,data,Path(sys.executable).resolve(strict=True))
+        receipt = export(source,archive)
+        files, verified = _verified_archive(archive,receipt["zipSha256"])
+        if verified["stageSha256"]!=STAGE_SHA or receipt["stageSha256"]!=STAGE_SHA:
+            raise StageVerificationError("PREVIEW_STAGE_PIN_MISMATCH")
+        folder.mkdir()
+        for relative, content in files.items():
+            target = folder/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with target.open("xb") as handle:
+                handle.write(content)
+        if _snapshot(folder)[1]!=STAGE_SHA:
+            raise StageVerificationError("PREVIEW_FOLDER_PIN_MISMATCH")
+
+
 def inspect_folder_install(cli, env, temp):
     phase = "PROFILE"
     try:
@@ -53,7 +79,9 @@ def inspect_folder_install(cli, env, temp):
             return "FOLDER_INSTALL_PROFILE_UNCONFIRMED"
         data, folder = temp / "folder-install-data", temp / "folder-install-plugin"
         data.mkdir()
-        stage(folder, data, Path(sys.executable).resolve(strict=True))
+        phase = "PREVIEW"
+        _stage_verified_preview(temp,folder,data)
+        phase = "PROFILE"
         stock = _stock_reference(cli, env)
 
         def inventory():
@@ -104,5 +132,5 @@ def inspect_folder_install(cli, env, temp):
                 or not _bundled_inventory(others,stock) or not exact_content()):
             return "FOLDER_INSTALL_INVENTORY_UNCONFIRMED"
         return PASS
-    except (OSError, TypeError, ValueError, AttributeError, subprocess.SubprocessError, StageVerificationError):
+    except (OSError, TypeError, ValueError, AttributeError, subprocess.SubprocessError, StageVerificationError, BadZipFile):
         return "FOLDER_INSTALL_" + phase + "_FAILED"
