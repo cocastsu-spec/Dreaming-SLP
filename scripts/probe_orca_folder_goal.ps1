@@ -183,16 +183,48 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     $stale = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogUXVhbiBzw6F0IGPFqSBob+G6t2MgY2jGsGEgeMOhYyBtaW5oIHTDoGkga2hv4bqjbg=='
     $unsupported = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogS2jDtG5nIGPDsyBtb2RlbCBuw6B5'
     $none = Decode 'S2jDtG5nIGPDsyB0w6BpIGtob+G6o24gxJHhu6cgxJFp4buBdSBraeG7h24gdOG6oWkgdGjhu51pIMSRaeG7g20ga2nhu4NtIHRyYS4='
+    # Chromium's UIA ValuePattern is useful for readback, but setting it
+    # need not dispatch keyboard input to a controlled React field.
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class QuotaFixtureFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+'@
+    function Assert-QuotaFocus($inputNode) {
+        Assert-Selection
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+            !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
+            $inputNode.Current.IsOffscreen) { exit 16 }
+    }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale})) {
         Assert-Selection
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
+        $node = $inputs[0]
         $value = $null
-        if (!$inputs[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
-            $value.Current.IsReadOnly) { exit 15 }
-        $value.SetValue($check.Value)
-        if ($value.Current.Value -cne $check.Value) { exit 15 }
+        if (!$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
+            $value.Current.IsReadOnly -or $check.Value -cnotin @('supported-fixture-model','unsupported-fixture-model')) { exit 15 }
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) {
+            Assert-Selection
+            if (![QuotaFixtureFocus]::SetForegroundWindow($handle)) { exit 16 }
+        }
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 16 }
+        $node.SetFocus()
+        for ($focusWait=0; $focusWait -lt 10 -and !$node.Current.HasKeyboardFocus; $focusWait++) {
+            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 16 }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-QuotaFocus $node
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        Assert-QuotaFocus $node
+        [System.Windows.Forms.SendKeys]::SendWait($check.Value)
+        Assert-QuotaFocus $node
+        if ($value.Current.Value -cne $check.Value) { exit 17 }
         Press-Exact $preview
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
@@ -202,7 +234,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             if ($matchesExpected) { break }
             Start-Sleep -Milliseconds 250
         } while ($budget.Elapsed.TotalSeconds -lt 10)
-        if (!$matchesExpected -or $value.Current.Value -cne $check.Value) { exit 15 }
+        if (!$matchesExpected -or $value.Current.Value -cne $check.Value) { exit 18 }
     }
     [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED')
     exit 0
