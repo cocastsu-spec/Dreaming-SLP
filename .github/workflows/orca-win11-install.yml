@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task]
+        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task, server-x64-folder-file-view]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +83,7 @@ jobs:
             elseif ($env:FIXTURE_CHECK -ceq 'folder-two-run-stop') { $mode = @('--folder-two-run-stop') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64') { $mode = @('--server-x64') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-two-run-task') { $mode = @('--server-x64-two-run-task') }
+            elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-file-view') { $mode = @('--server-x64-folder-file-view') }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
             python -B -E -s -X utf8 -m scripts.probe_orca_win11_install @mode $setup > (Join-Path $repo 'orca-installed-receipt.json')
             $code = $LASTEXITCODE
@@ -93,6 +94,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
+          name: ${{ matrix.check == 'server-x64-folder-file-view' && 'orca-winserver-x64-install-folder-file-view' || matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
           path: orca-installed-receipt.json
           if-no-files-found: ignore

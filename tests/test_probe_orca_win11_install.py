@@ -106,6 +106,72 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
         self.assertTrue(runtime.call_args.kwargs["bind_desktop_pid"])
 
+    def test_server_file_view_uses_server_installer_and_all_three_owned_reopens(self):
+        from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
+
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            setup = temp / "orca-install-input" / proof.SERVER_PINS[0]
+            setup.parent.mkdir()
+            setup.touch()
+
+            def install(_command, **kwargs):
+                destination = kwargs["cwd"] / "Orca Install"
+                cli = destination / "resources" / "bin" / "orca.exe"
+                cli.parent.mkdir(parents=True)
+                for path in (cli, destination / "Orca.exe", destination / "Uninstall Orca.exe"):
+                    path.touch()
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(proof, "digest", side_effect=proof.SERVER_PINS[1:]) as pin, \
+                    patch.object(proof.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True), \
+                    patch.object(proof.subprocess, "run", side_effect=install), \
+                    patch.object(proof, "inspect_runtime", return_value=proof.FILE_VIEW_PASS) as runtime:
+                result = proof.probe(setup, temp, {"GITHUB_SHA": "a"*40}, server_x64=True, file_view=True)
+        self.assertEqual(result, (proof.SERVER_FILE_VIEW_PASS, True))
+        self.assertEqual(pin.call_count, 3)
+        args = runtime.call_args.kwargs
+        self.assertTrue(args["bind_desktop_pid"])
+        self.assertIs(args["worker"].func, proof.task_desktop)
+        self.assertTrue(args["worker"].keywords["file_view"])
+        self.assertEqual(args["reopen_after"], REOPEN_READY)
+        self.assertEqual([phase for phase, _ in args["additional_reopens"]], [A_READY, B_COMMIT_READY])
+        for worker in [args["reopen_worker"], *(worker for _, worker in args["additional_reopens"])]:
+            self.assertTrue(worker.keywords["reopened"])
+            self.assertIs(worker.keywords["handoff"], args["worker"].keywords["handoff"])
+
+    def test_server_file_receipt_never_accepts_arm_or_unverified_install(self):
+        cases = (
+            (proof.SERVER_FILE_VIEW_PASS, True, "TWO_RUN_FILE_LIST_ACCESSIBILITY"),
+            (proof.SERVER_FILE_TREE_PASS, True, "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT"),
+            (proof.FILE_VIEW_PASS, True, "NOT_RUN"),
+            (proof.SERVER_FILE_VIEW_PASS, False, "NOT_RUN"),
+        )
+        for observed, installed, expected in cases:
+            with self.subTest(observed=observed, installed=installed), \
+                    patch("sys.argv", ["fixture", "--server-x64-folder-file-view", "setup.exe"]), \
+                    patch.object(proof.sys, "platform", "win32"), \
+                    patch.object(proof.sys, "getwindowsversion", return_value=SimpleNamespace(
+                        major=10, product_type=3, build=26100), create=True), \
+                    patch.dict(proof.os.environ, {**proof.CI, "RUNNER_ARCH": "X64",
+                                                "RUNNER_TEMP": ".", "GITHUB_SHA": "a"*40}), \
+                    patch.object(proof, "machine_pair", return_value=(0, 0x8664)), \
+                    patch.object(proof, "probe", return_value=(observed, installed)) as candidate, \
+                    redirect_stdout(io.StringIO()) as output:
+                success = expected != "NOT_RUN"
+                self.assertEqual(proof.main(), 0 if success else 2)
+                self.assertTrue(candidate.call_args.kwargs["server_x64"])
+                self.assertTrue(candidate.call_args.kwargs["file_view"])
+            receipt = json.loads(output.getvalue())
+            self.assertEqual(receipt["architecture"], "X64")
+            self.assertEqual(receipt["fileChanges"], expected)
+            for key, label in (("installedX64", "WINDOWS_SERVER_ONLY"),
+                               ("desktopReopen", "EXACT_PROFILE_REOPENED"),
+                               ("runboxSetup", "EXACT_REPOSITORY_BOUND_AFTER_RESTART")):
+                self.assertEqual(receipt[key], label if success else "NOT_RUN")
+            for label in ("humanPhysicalInput", "provider", "windows11X64Workstation", "windowsAcceptance"):
+                self.assertEqual(receipt[label], "NOT_RUN")
+
     def test_file_tree_receipt_does_not_claim_viewport_or_windows_acceptance(self):
         with patch("sys.argv", ["fixture", "--folder-file-view", "setup.exe"]), \
              patch.object(proof.sys, "platform", "win32"), \

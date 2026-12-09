@@ -26,8 +26,11 @@ FOLDER_TWO_TASK_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OB
 RUNBOX_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_RUNBOX_BOUND"
 FILE_VIEW_PASS = "WINDOWS_11_ARM64_INSTALLED_ACCESSIBLE_TWO_RUN_FILE_CHANGES"
 FILE_TREE_PASS = "WINDOWS_11_ARM64_INSTALLED_ACCESSIBILITY_TREE_TWO_RUN_FILE_CHANGES"
-FOLDER_TWO_STOP_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PREFIX = "WINDOWS_SERVER_2025_X64"
+SERVER_FILE_VIEW_PASS = SERVER_PREFIX + "_INSTALLED_ACCESSIBLE_TWO_RUN_FILE_CHANGES"
+SERVER_FILE_TREE_PASS = SERVER_PREFIX + "_INSTALLED_ACCESSIBILITY_TREE_TWO_RUN_FILE_CHANGES"
+SERVER_FILES = {FILE_VIEW_PASS: SERVER_FILE_VIEW_PASS, FILE_TREE_PASS: SERVER_FILE_TREE_PASS}
+FOLDER_TWO_STOP_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
 SERVER_TWO_TASK_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"
 SERVER_PINS = (
@@ -138,8 +141,8 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
-    if server_x64 and (task_form or folder_plugin or folder_task or stop or runbox or file_view):
-        raise ValueError("Only the normal folder smoke and two-Run Task are supported on Server")
+    if server_x64 and (task_form or folder_plugin or folder_task or stop or runbox or (two_runs and file_view)):
+        raise ValueError("Unsupported Windows Server probe mode")
     setup_root = runner_temp / "orca-install-input"
     if (runner_temp.resolve(strict=True) != runner_temp or setup_root.resolve(strict=True) != setup_root
             or setup != setup_root / setup_name or setup.resolve(strict=True) != setup
@@ -184,7 +187,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             from .probe_orca_folder_task import REOPEN_READY
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop)
             reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
-        if folder_plugin or (server_x64 and not two_runs):
+        if folder_plugin or (server_x64 and not two_runs and not file_view):
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
@@ -192,8 +195,10 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
                                   worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task or two_runs or runbox or file_view, **reopen)
         if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
             outcome = SERVER_TWO_TASK_PASS
+        if server_x64 and file_view:
+            outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -218,8 +223,10 @@ def main():
     mode.add_argument("--folder-two-run-stop", action="store_true")
     mode.add_argument("--server-x64", action="store_true")
     mode.add_argument("--server-x64-two-run-task", action="store_true")
+    mode.add_argument("--server-x64-folder-file-view", action="store_true")
     args = parser.parse_args()
-    server = args.server_x64 or args.server_x64_two_run_task
+    server = args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
+    file_view = args.folder_file_view or args.server_x64_folder_file_view
     two_runs = args.folder_two_run_task or args.server_x64_two_run_task
     installed = False
     prefix = SERVER_PREFIX if server else "WINDOWS_11_ARM64"
@@ -230,7 +237,7 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=args.folder_file_view)
+                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
@@ -240,29 +247,31 @@ def main():
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
                           else FOLDER_PASS if args.folder_plugin else RUNBOX_PASS if args.folder_runbox
                           else PASS)
-    if args.folder_file_view:
-        success = outcome in (FILE_VIEW_PASS, FILE_TREE_PASS)
+    if file_view:
+        success = installed and outcome in (SERVER_FILES.values() if server else SERVER_FILES)
+    files_observed = file_view and success
+    file_tree_only = files_observed and outcome in (FILE_TREE_PASS, SERVER_FILE_TREE_PASS)
     print(json.dumps({
         "classification": outcome, "architecture": "X64" if server else "ARM64",
         "candidate": candidate if installed and re.fullmatch(r"[a-f0-9]{40}", candidate) else None,
         "orcaVersion": "1.4.290", "cleanOrcaInstall": "CI_INSTALLER_VERIFIED" if installed else "NOT_VERIFIED",
         "nativeGui": ("LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if args.folder_runbox
-                      else "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if outcome == FILE_TREE_PASS
-                      else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if args.folder_file_view
+                      else "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if file_tree_only
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if files_observed
                       else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, FILE_VIEW_PASS, FILE_TREE_PASS) else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
-        "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if outcome in (RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS) else "NOT_RUN",
-        "fileChanges": "TWO_RUN_FILE_LIST_ACCESSIBILITY" if outcome == FILE_VIEW_PASS else
-                       "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if outcome == FILE_TREE_PASS else "NOT_RUN",
-        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or args.folder_file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
-        "pluginApproval": "MISSING_AND_STALE_DENIED" if outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS) else "NOT_RUN",
-        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
+        "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if files_observed or outcome == RUNBOX_PASS else "NOT_RUN",
+        "fileChanges": "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if file_tree_only else
+                       "TWO_RUN_FILE_LIST_ACCESSIBILITY" if files_observed else "NOT_RUN",
+        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS) else "NOT_RUN",
+        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2
