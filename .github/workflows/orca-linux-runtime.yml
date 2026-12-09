@@ -113,10 +113,13 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
-          mkdir "$scratch/wm-home"
+          mkdir "$scratch/wm-home" "$scratch/wm-stop-home"
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
             > orca-linux-folder-two-run-task-receipt.json
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-stop-home" stop \
+            > orca-linux-folder-two-run-stop-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -127,6 +130,7 @@ jobs:
             orca-linux-desktop-panel-receipt.json
             orca-linux-folder-plugin-receipt.json
             orca-linux-folder-two-run-task-receipt.json
+            orca-linux-folder-two-run-stop-receipt.json
             orca-linux-file-changes-receipt.json
             orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json

@@ -142,7 +142,8 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                      absent, first, absent, first, first, old_after_close, second, absent, second, second]), \
                  patch.object(probe.subprocess, "Popen", side_effect=[
                      Mock(pid=9, poll=Mock(return_value=None)), Mock(pid=10, poll=Mock(return_value=None))]) as launch, \
-                 patch.object(probe.os, "killpg", create=True) as stop:
+                 patch.object(probe.os, "killpg", create=True) as stop, \
+                 patch.object(probe.signal, "SIGKILL", 9, create=True):
                 worker = Mock(return_value="FIRST_OBSERVED")
                 after = Mock(return_value=probe.FOLDER_TASK_PASS)
                 self.assertEqual(probe.inspect_runtime("fixture", Path(folder), "/fixture/node", worker, displayed,
@@ -168,6 +169,30 @@ class LinuxOrcaProbeTests(unittest.TestCase):
         self.assertEqual(row["desktopReopen"], "EXACT_PROFILE_REOPENED")
         self.assertEqual(row["runRouting"], "TWO_RUN_NEIGHBOR_UNCHANGED")
         self.assertEqual(row["provider"], "NOT_RUN")
+        self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
+
+    def test_installed_stop_recognizes_only_the_cancel_and_confirm_proof(self):
+        from scripts import probe_orca_folder_task as fixture
+        for observed, expected in [(fixture.STOP_PASS, probe.FOLDER_STOP_PASS),
+                                   (fixture.PASS, fixture.PASS),
+                                   ("FOLDER_STOP_NEIGHBOR_CHANGED_AFTER", "FOLDER_STOP_NEIGHBOR_CHANGED_AFTER")]:
+            with self.subTest(observed=observed), patch.object(fixture, "inspect_reopened_task", return_value=observed) as inspect, \
+                 patch.object(probe, "local_status", return_value=("RUNTIME_REACHABLE", ("local", 42))):
+                _, (_, follow_up) = probe.installed_task_check("a"*40, stop=True)
+                self.assertEqual(follow_up("orca", {}, Path("/fixture")), expected)
+                self.assertTrue(inspect.call_args.kwargs["stop"])
+
+    def test_stop_receipt_never_claims_native_cancellation(self):
+        args = ["fixture", "fixture.deb", "--electron", "--folder-two-run-stop"]
+        admitted = {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}
+        with patch("sys.argv", args), patch.dict(probe.os.environ, admitted, clear=True), \
+             patch.object(probe, "probe", return_value=probe.FOLDER_STOP_PASS), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(probe.main(), 0)
+        row = json.loads(output.getvalue())
+        self.assertEqual(row["runStop"], "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH")
+        self.assertEqual(row["runRouting"], "TWO_RUN_NEIGHBOR_UNCHANGED")
+        self.assertEqual(row["taskInbox"], "NOT_RUN")
+        self.assertEqual(row["providerCancellation"], "NOT_RUN")
         self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
 
     def test_folder_probe_does_not_enable_dev_worker_or_accept_headless(self):
