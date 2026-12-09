@@ -1,0 +1,248 @@
+"""Exercise a pinned real App Server with private history and loopback-only model replies."""
+import argparse
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Lock, Thread
+import time
+
+from dreaming_slp.native_probe import ProbeError, Rpc, _AGENT, _binary_still_selected, _pinned_binary
+from scripts.verify_codex_persistent_fixture import fixture_persistent_readback
+
+PINNED_VERSION = "0.173.0"
+FIXTURE_INPUTS = ("Acknowledge fixture one in text.", "Acknowledge fixture two in text.")
+
+
+class FixtureBlocked(Exception):
+    pass
+
+
+def fixture_sse(index):
+    response_id = f"local-fixture-response-{index}"
+    events = [
+        {"type": "response.created", "response": {"id": response_id}},
+        {"type": "response.output_item.done", "item": {
+            "id": f"local-fixture-message-{index}", "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": f"Local fixture reply {index}."}],
+        }},
+        {"type": "response.completed", "response": {"id": response_id, "usage": {
+            "input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+            "input_tokens_details": None, "output_tokens_details": None,
+        }}},
+    ]
+    return "".join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events).encode("ascii")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def setup(self):
+        self.request.settimeout(3)
+        super().setup()
+
+    def do_GET(self):
+        if self.path != "/v1/models":
+            return self.reject()
+        self.send_payload(b'{"object":"list","data":[{"id":"fixture-model","object":"model"}]}', "application/json")
+
+    def reject(self):
+        self.send_response(400)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        if self.path != "/v1/responses" or not re.fullmatch(r"[0-9]{1,7}", length) or not 1 <= int(length) <= 512_000:
+            return self.reject()
+        try:
+            data = json.loads(self.rfile.read(int(length)))
+        except (ValueError, UnicodeError, OSError):
+            return self.reject()
+        with self.server.fixture_lock:
+            index = self.server.fixture_calls
+            if (index >= len(FIXTURE_INPUTS) or type(data) is not dict or data.get("model") != "fixture-model"
+                    or FIXTURE_INPUTS[index] not in json.dumps(data.get("input"))):
+                self.server.fixture_rejected = True
+                return self.reject()
+            self.server.fixture_calls += 1
+        self.send_payload(fixture_sse(index + 1), "text/event-stream")
+
+    def send_payload(self, content, mime):
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+@contextmanager
+def loopback():
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.fixture_lock = Lock()
+        server.fixture_calls = 0
+        server.fixture_rejected = False
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            worker.join(3)
+
+
+def configure(root, port):
+    for name in ("home", "codex", "tmp", "workspace", "ipc"):
+        (root / name).mkdir(mode=0o700)
+    base_url = f"http://127.0.0.1:{port}/v1"
+    (root / "codex" / "config.toml").write_text(
+        'model = "fixture-model"\nmodel_provider = "local_fixture"\nsandbox_mode = "read-only"\n'
+        'approval_policy = "never"\ncli_auth_credentials_store = "file"\n'
+        '[model_providers.local_fixture]\nname = "Local fixture"\n'
+        f'base_url = "{base_url}"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n',
+        encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "WINDIR", "SYSTEMROOT", "LANG"}}
+    env.update(HOME=str(root / "home"), USERPROFILE=str(root / "home"), CODEX_HOME=str(root / "codex"),
+               XDG_CONFIG_HOME=str(root / "home"), XDG_DATA_HOME=str(root / "home"),
+               XDG_CACHE_HOME=str(root / "tmp"), XDG_RUNTIME_DIR=str(root / "ipc"),
+               TEMP=str(root / "tmp"), TMP=str(root / "tmp"), TMPDIR=str(root / "tmp"),
+               OPENAI_BASE_URL=base_url, CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG="1")
+    return env
+
+
+def result(rpc, method, arguments):
+    payload = rpc.request(method, arguments).get("result")
+    if type(payload) is not dict:
+        raise FixtureBlocked(method)
+    return payload
+
+
+@contextmanager
+def session(executable, signature, root, env):
+    if not _binary_still_selected(executable, signature):
+        raise FixtureBlocked("binary_changed")
+    process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
+                               cwd=root / "workspace", env=env, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        rpc = Rpc(process, 7)
+        hello = result(rpc, "initialize", {"clientInfo":{"name":"dreaming_slp_probe","version":"0.1.0"}})
+        agent = hello.get("userAgent")
+        match = _AGENT.match(agent) if isinstance(agent, str) else None
+        if not match or match[1] != PINNED_VERSION or hello.get("codexHome") != str(root / "codex"):
+            raise FixtureBlocked("session_identity")
+        rpc.notify("initialized")
+        account = result(rpc, "account/read", {"refreshToken":False})
+        if "account" not in account or account["account"] is not None or account.get("userId") is not None:
+            raise FixtureBlocked("nonempty_account")
+        yield rpc
+        process.stdin.close()
+        process.wait(timeout=12)
+        if process.returncode != 0 or not _binary_still_selected(executable, signature):
+            raise FixtureBlocked("cold_process_not_verified")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        process.stdin.close()
+        process.stdout.close()
+
+
+def scope_from(payload, workspace):
+    thread = payload.get("thread")
+    if (type(thread) is not dict or thread.get("ephemeral") is not False
+            or thread.get("cwd") != str(workspace)
+            or not all(type(thread.get(k)) is str and re.fullmatch(r"[A-Za-z0-9_-]{1,120}",thread[k])
+                       for k in ("id", "sessionId"))):
+        raise FixtureBlocked("persistent_identity")
+    return {"thread_id":thread["id"], "session_id":thread["sessionId"]}
+
+
+def observe(rpc, workspace, scope, prior):
+    return fixture_persistent_readback(rpc, workspace, **scope, prior_turn_id=prior) == "fixture_history_matched"
+
+
+def turn(rpc, workspace, scope, index):
+    message = {"type":"text", "text":FIXTURE_INPUTS[index], "text_elements":[]}
+    payload = result(rpc, "turn/start", {"threadId":scope["thread_id"], "input":[message]})
+    row = payload.get("turn")
+    turn_id = row.get("id") if type(row) is dict else None
+    if type(turn_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",turn_id):
+        raise FixtureBlocked("turn_identity")
+    deadline = time.monotonic()+15
+    while time.monotonic() < deadline:
+        if observe(rpc, workspace, scope, turn_id):
+            return turn_id
+        time.sleep(.25)
+    raise FixtureBlocked("completion_unconfirmed")
+
+
+def inspect(executable, sha):
+    report = {"classification":"COLD_CODEX_FIXTURE_UNCONFIRMED", "stage":"executable-pin",
+              "model":"LOOPBACK_FIXTURE_ONLY", "providerAuth":"NOT_TESTED", "installedAcceptance":"NOT_RUN",
+              "productionResume":"NOT_RUN", "accountSwitch":"NOT_RUN"}
+    if type(sha) is not str or not re.fullmatch(r"[a-f0-9]{64}", sha):
+        return report
+    path = Path(executable)
+    if not path.is_absolute():
+        return report
+    pin, signature = _pinned_binary(path, sha)
+    if pin != "matched":
+        return report
+    report["stage"] = "loopback"
+    try:
+        with loopback() as server, TemporaryDirectory(prefix="dslp-codex-cold-") as tmp:
+            root = Path(tmp).resolve(strict=True)
+            env = configure(root, server.server_address[1])
+            workspace = root / "workspace"
+            report["stage"] = "first-process"
+            with session(path, signature, root, env) as rpc:
+                scope = scope_from(result(rpc, "thread/start", {"cwd":str(workspace), "ephemeral":False,
+                                                                "sandbox":"read-only", "approvalPolicy":"never"}), workspace)
+                report["stage"] = "first-fixture-turn"
+                prior = turn(rpc, workspace, scope, 0)
+                report["stage"] = "first-process-exit"
+            report["stage"] = "cold-readback"
+            with session(path, signature, root, env) as rpc:
+                if not observe(rpc, workspace, scope, prior):
+                    return report
+                report["stage"] = "cold-resume"
+                resumed = scope_from(result(rpc, "thread/resume", {"threadId":scope["thread_id"], "excludeTurns":True}),
+                                     workspace)
+                if resumed != scope:
+                    return report
+                report["stage"] = "second-fixture-turn"
+                later = turn(rpc, workspace, scope, 1)
+                if later == prior or not observe(rpc, workspace, scope, prior):
+                    return report
+                report["stage"] = "second-process-exit"
+            report["stage"] = "loopback-receipts"
+            if server.fixture_calls != 2 or server.fixture_rejected:
+                return report
+    except (OSError, ValueError, FixtureBlocked, ProbeError, subprocess.SubprocessError):
+        return report
+    return {**report, "classification":"COLD_CODEX_LOOPBACK_FIXTURE_ONLY", "stage":"verified",
+            "sameThread":True, "sameWorkspace":True, "priorTurnFound":True, "fixtureTurns":2}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable")
+    parser.add_argument("--sha256", required=True)
+    args = parser.parse_args()
+    report = inspect(args.executable, args.sha256)
+    print(json.dumps(report, sort_keys=True))
+    return 0 if report["classification"] == "COLD_CODEX_LOOPBACK_FIXTURE_ONLY" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

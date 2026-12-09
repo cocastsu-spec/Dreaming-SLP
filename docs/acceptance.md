@@ -137,6 +137,14 @@ interrupted prior turn, and unexpected items fail the check. No account,
 native session or user history was queried, no turn was started, and no
 product acceptance row changed.
 
+On [Windows Server x64 CI](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48248153721),
+the pinned Codex 0.173.0 binary started and read back two distinct empty
+ephemeral threads in an unauthed, isolated profile. Exact revision
+`4cc59d4010d13c3c8117566aa08315d688f08c01`, artifact `16257357073`, ZIP SHA-256
+`974acd44e08b72e336ce56b135438edc2f2f8ec124edb0a3d00c27d200b815f1`.
+No turn, saved conversation, account migration, or installed Windows
+acceptance was verified.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held
