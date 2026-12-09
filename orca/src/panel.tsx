@@ -451,15 +451,27 @@ async function refreshPendingBot() {
 }
 export function setup() { void act(refresh) }
 
+function renderRunButtons() {
+  return read(runs).map(run => <Button key={run} disabled={read(busy)} onPress={() => void act(async () => {
+    await openAndRememberRun(run)
+  })}>{run}{run === read(selectedRun) ? ' (đang xem)' : ''}</Button>)
+}
+
 export default function Panel() {
   const overview = read(runOverview)
+  const fileView = renderSelectedWorktreeChanges(overview)
+  if (fileView) return <Stack gap="md">
+    <Heading>Dreaming-SLP</Heading>
+    {fileView}
+    {read(runPreferenceNotice) ? <Text>{read(runPreferenceNotice)}</Text> : null}
+    {renderRunButtons()}
+  </Stack>
   const offline = read(offlineRun)
   const mode = read(activityFilter)
   const visibleActivity = filterActivityRows(read(activity),overview,mode)
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
-    {renderSelectedWorktreeChanges(overview)}
     {read(pythonSetup) === 'first-run' ? <Stack gap="sm">
       <Text>Chọn tệp Python 3.12+ mà bạn tin cậy. Orca sẽ chạy tệp này sau khi worker khởi động lại.</Text>
       <Input label="Đường dẫn Python cục bộ" value={read(pythonDraft)}
@@ -583,9 +595,7 @@ export default function Panel() {
       <Button disabled={read(busy)} onPress={() => void act(refresh)}>Tải lại</Button>
     </Row>
     {read(runPreferenceNotice) ? <Text>{read(runPreferenceNotice)}</Text> : null}
-    {read(runs).map(run => <Button key={run} disabled={read(busy)} onPress={() => void act(async () => {
-      await openAndRememberRun(run)
-    })}>{run}{run === read(selectedRun) ? ' (đang xem)' : ''}</Button>)}
+    {renderRunButtons()}
     {renderRunOverview()}
     {renderRunStop()}
     {renderRoleProfiles()}
@@ -954,44 +964,7 @@ function renderRunOverview() {
         if (report && active()) set(peerTools,report)
       })}>Xem quyền MCP đã lưu</Button> : null}
       {renderPeerTools(view.runId,row.taskId)}
-      <Button disabled={read(busy)} onPress={() => void act(async () => {
-        const selected = read(runOverview)
-        if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
-            selected.generation !== view.generation || !view.storeInstance ||
-            selected.storeInstance !== view.storeInstance || read(selectedRun) !== view.runId) return
-        const revision = read(worktreeViewRevision) + 1
-        set(worktreeChanges,null)
-        set(worktreePage,0)
-        set(worktreeViewRevision,revision)
-        const active = () => read(worktreeViewRevision) === revision && read(selectedRun) === view.runId
-        try {
-          const result = await loadFileChanges({
-            active,
-            observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId,
-              sequence:view.sequence,generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}),
-            confirm: async () => {
-              const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
-              const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
-              const task = confirmed.taskRows.find(t => t.taskId === row.taskId)
-              if (!task || confirmed.sequence !== view.sequence || confirmed.generation !== view.generation ||
-                  task.attempt !== row.attempt || confirmed.storeInstance !== view.storeInstance) return null
-              return {run:confirmed.runId,taskId:task.taskId,sequence:confirmed.sequence,
-                storeInstance:confirmed.storeInstance,
-                generation:confirmed.generation,attempt:task.attempt}
-            },
-          })
-          if (result && active()) set(worktreeChanges,result)
-        } catch (error) {
-          if (!active()) return
-          set(status,error instanceof Error && ['STORE_INSTANCE_CHANGED','STALE_WORKTREE_READ'].includes(error.message)
-            ? 'Dữ liệu của Run đã đổi. Tải lại trước khi đọc file.'
-            : error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
-            ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
-            : error instanceof Error && error.message === 'CHANGE_LIST_LIMIT'
-            ? 'Danh sách thay đổi vượt giới hạn. Không hiển thị danh sách thiếu.'
-            : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
-        }
-      })}>Xem file thay đổi</Button>
+      <Button disabled={read(busy)} onPress={() => void act(() => readTaskFileChanges(view,row))}>Xem file thay đổi</Button>
       {view.storeInstance && row.attempt > 0 ? renderRetention({run:view.runId,taskId:row.taskId,sequence:view.sequence,
         generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}, view) : null}
       {row.attempt > 0 ? renderAttemptTimeline(view.runId,row.taskId,row.attempt) : null}
@@ -1045,6 +1018,46 @@ function renderPeerTools(run: string, taskId: string) {
   </Stack>
 }
 
+async function readTaskFileChanges(view: ReturnType<typeof summarizeRun>,
+                                  row: ReturnType<typeof summarizeRun>['taskRows'][number]) {
+  const selected = read(runOverview)
+  if (selected?.runId !== view.runId || selected.sequence !== view.sequence ||
+      selected.generation !== view.generation || !view.storeInstance ||
+      selected.storeInstance !== view.storeInstance || read(selectedRun) !== view.runId) return
+  const revision = read(worktreeViewRevision) + 1
+  set(worktreePage,0)
+  set(worktreeViewRevision,revision)
+  const active = () => read(worktreeViewRevision) === revision && read(selectedRun) === view.runId
+  try {
+    const result = await loadFileChanges({
+      active,
+      observe: () => plugin.request('dreaming.worktreeChanges',{run:view.runId,taskId:row.taskId,
+        sequence:view.sequence,generation:view.generation,attempt:row.attempt,storeInstance:view.storeInstance}),
+      confirm: async () => {
+        const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
+        const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
+        const task = confirmed.taskRows.find(t => t.taskId === row.taskId)
+        if (!task || confirmed.sequence !== view.sequence || confirmed.generation !== view.generation ||
+            task.attempt !== row.attempt || confirmed.storeInstance !== view.storeInstance) return null
+        return {run:confirmed.runId,taskId:task.taskId,sequence:confirmed.sequence,
+          storeInstance:confirmed.storeInstance,
+          generation:confirmed.generation,attempt:task.attempt}
+      },
+    })
+    if (active()) set(worktreeChanges,result)
+  } catch (error) {
+    if (!active()) return
+    set(worktreeChanges,null)
+    set(status,error instanceof Error && ['STORE_INSTANCE_CHANGED','STALE_WORKTREE_READ'].includes(error.message)
+      ? 'Dữ liệu của Run đã đổi. Tải lại trước khi đọc file.'
+      : error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
+      ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
+      : error instanceof Error && error.message === 'CHANGE_LIST_LIMIT'
+      ? 'Danh sách thay đổi vượt giới hạn. Không hiển thị danh sách thiếu.'
+      : 'Chưa đọc được worktree của Task. Kiểm tra cấu hình host rồi thử lại.')
+  }
+}
+
 function renderSelectedWorktreeChanges(view: ReturnType<typeof summarizeRun> | null) {
   const current = read(worktreeChanges)
   if (!current || !view?.storeInstance || read(selectedRun) !== view.runId) return null
@@ -1065,7 +1078,8 @@ function renderSelectedWorktreeChanges(view: ReturnType<typeof summarizeRun> | n
     <Heading>File Changes</Heading>
     <Text>{`Run ${scope.run} · Task ${scope.taskId} · Lần giao ${scope.attempt}`}</Text>
     <Text>{`Đã commit: ${current.committed.length} · Chưa commit: ${current.pending.length}`}</Text>
-    <Text>Danh sách tại lần đọc Git. Bấm xem lại để cập nhật.</Text>
+    <Text>{read(busy) ? 'Đang xử lý. Danh sách bên dưới là lần đọc gần nhất.' :
+      'Danh sách tại lần đọc Git. Bấm xem lại để cập nhật.'}</Text>
     {page.committed.map(row => <Text key={'commit:'+row.path}>{`${row.status} · ${row.path}`}</Text>)}
     {page.pending.map(row => <Text key={'pending:'+row.path}>{
       `${row.index.trim() || '–'} / ${row.workingTree.trim() || '–'} · ${row.path}`}</Text>)}
@@ -1074,6 +1088,15 @@ function renderSelectedWorktreeChanges(view: ReturnType<typeof summarizeRun> | n
       <Text>Trang {page.page + 1}/{page.pages}</Text>
       <Button disabled={read(busy) || page.page + 1 === page.pages} onPress={() => navigate(page.page + 1)}>Trang sau</Button>
     </Row> : null}
+    <Row gap="sm">
+      <Button disabled={read(busy)} onPress={() => void act(() => readTaskFileChanges(view,row))}>Xem file thay đổi</Button>
+      <Button disabled={read(busy)} onPress={() => {
+        if (read(worktreeViewRevision) !== revision) return
+        set(worktreeViewRevision,revision + 1)
+        set(worktreeChanges,null)
+        set(worktreePage,0)
+      }}>Về tổng quan Run</Button>
+    </Row>
   </Stack>
 }
 

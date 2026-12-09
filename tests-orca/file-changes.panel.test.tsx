@@ -74,12 +74,20 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
   try {
     hidden()
     await show(0)
+    assert.equal(view.find({ type: 'Input', label: 'Mục tiêu Run' }), null)
+    await view.press({ text: 'Xem file thay đổi' })
+    assert.ok(find(pendingMarker(files[0])))
+    await view.press({ text: 'Về tổng quan Run' })
+    hidden()
+    assert.ok(view.find({ type: 'Input', label: 'Mục tiêu Run' }))
+    await view.press({ text: 'Xem file thay đổi' })
+    assert.ok(find(pendingMarker(files[0])))
     await show(1)
     await show(0)
     aCommitted = true
     await show(1)
     await show(0)
-    assert.deepEqual(reads, ['run-a', 'run-b', 'run-a', 'run-b', 'run-a'])
+    assert.deepEqual(reads, ['run-a', 'run-a', 'run-a', 'run-b', 'run-a', 'run-b', 'run-a'])
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
