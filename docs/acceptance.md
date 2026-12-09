@@ -189,6 +189,14 @@ callback must already have authority over the actual provider binding. A
 renderer request, saved setting or environment string cannot configure it.
 The packaged default still has no observer.
 
+In the [installed Linux Orca fixture](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48258504014),
+the genuine Peer button exposed a fresh unavailable message after a same-profile
+reopen with no observer configured. Exact revision
+`b3d545b975b7346cba56b279e98a36fc8fc43559`, artifact `16262421925`, ZIP SHA-256
+`a51d60beabe89495b28ba50e001f04c8c5b65aad6560e65d30b56cbe263dae54`.
+This is an accessibility-tree check of a truthful fallback, not an on-screen
+geometry check or live runtime evidence.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held

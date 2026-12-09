@@ -36,8 +36,8 @@ class FileAccessibilityTests(TestCase):
                 args = ("orca", {"SystemRoot": str(path)}, 45, 1, run_id, neighbor_id, True)
                 self.assertEqual(probe.observe_file_view(*args, identity=identity), "UIA_SCOPE_UNCONFIRMED")
                 self.assertIsNone(probe.observe_file_view(*args, identity=lambda: True))
-                self.assertEqual(run.call_args.args[0][-8:], ["91", "45", run_id, neighbor_id, "BRAVOFILE", "ALPHAFILE", "2",
-                                                               "Xem file thay đổi"])
+                self.assertEqual(run.call_args.args[0][-9:], ["91", "45", run_id, neighbor_id, "BRAVOFILE", "ALPHAFILE", "2",
+                                                               "Xem file thay đổi", "Files"])
                 run.return_value = subprocess.CompletedProcess([], 0, b"FILE_VIEW_UIA_TREE_ONLY\n", b"")
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), probe.TREE_ONLY)
                 run.return_value = subprocess.CompletedProcess([], 0, b"unverified receipt", b"")
@@ -48,6 +48,16 @@ class FileAccessibilityTests(TestCase):
                                   (13, "UIA_RESULT_SCROLL_FAILED")]:
                     run.return_value = subprocess.CompletedProcess([], rc, b"unverified receipt", b"")
                     self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), issue)
+                run.return_value = subprocess.CompletedProcess([], 0, b"PEER_FALLBACK_UIA_MATCHED\n", b"")
+                self.assertIsNone(probe.observe_file_view(*args, identity=lambda: True, peer_fallback=True))
+                self.assertEqual(run.call_args.args[0][-2:], ["Kiểm tra Peer đang chạy", "PeerFallback"])
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_FAILED")
+                run.return_value = subprocess.CompletedProcess([], 0, b"FILE_VIEW_UIA_MATCHED\n", b"")
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True, peer_fallback=True),
+                                 "UIA_PEER_FALLBACK_UNCONFIRMED")
+                run.return_value = subprocess.CompletedProcess([], 15)
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True, peer_fallback=True),
+                                 "UIA_PEER_FALLBACK_STALE")
                 run.reset_mock()
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: False), "UIA_SCOPE_UNCONFIRMED")
                 run.assert_not_called()

@@ -185,6 +185,7 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         receipt = json.loads(output.getvalue())
         self.assertEqual(receipt["nativeGui"], "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT")
         self.assertEqual(receipt["fileChanges"], "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT")
+        self.assertEqual(receipt["peerRuntimeFallback"], "DISPLAYED_UNAVAILABLE_NO_OBSERVER")
         self.assertEqual(receipt["windowsAcceptance"], "NOT_RUN")
 
     def test_server_task_receipt_cannot_be_used_as_windows_11_acceptance(self):

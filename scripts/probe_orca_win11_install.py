@@ -106,9 +106,10 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
                                      identity=lambda: local_status(cli, env) == ready)
                 outcome = inspect_reopened_file_view(
                     temp, env, prepare=prepare, capture=partial(capture_live, cli, env),
-                    handoff=handoff, stage=file_phase, accessible=accessible)
+                    handoff=handoff, stage=file_phase, accessible=accessible,
+                    before_read=partial(accessible,peer_fallback=True) if file_phase == "b" else None)
                 return {FILES_OBSERVED: FILE_VIEW_PASS, TREE_PASS: FILE_TREE_PASS}.get(outcome, outcome)
-            binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff))
+            binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff, bind_activity_fixture=True))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
         return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
                                      worker_success=REOPEN_READY if file_view else BOUND,
@@ -269,6 +270,7 @@ def main():
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if files_observed or outcome == RUNBOX_PASS else "NOT_RUN",
         "fileChanges": "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if file_tree_only else
                        "TWO_RUN_FILE_LIST_ACCESSIBILITY" if files_observed else "NOT_RUN",
+        "peerRuntimeFallback": "DISPLAYED_UNAVAILABLE_NO_OBSERVER" if files_observed else "NOT_RUN",
         "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
         "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS) else "NOT_RUN",
         "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",

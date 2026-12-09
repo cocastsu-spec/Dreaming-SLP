@@ -1,11 +1,15 @@
 param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$NeighborRun, [string]$Own,
-      [string]$Neighbor, [int]$Committed, [string]$Button)
+      [string]$Neighbor, [int]$Committed, [string]$Button, [string]$Mode = "Files")
 $ErrorActionPreference = 'Stop'
+$peerButton = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('S2nhu4NtIHRyYSBQZWVyIMSRYW5nIGNo4bqheQ=='))
+$peerUnavailable = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBDaMawYSB4w6FjIG1pbmggxJHGsOG7o2MgdHLhuqFuZyB0aMOhaSBydW50aW1l'))
+$peerForbiddenPrefix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBSdW50aW1lIGLDoW8g'))
+$expectedButton = if ($Mode -ceq 'PeerFallback') { $peerButton } else { 'Xem file thay ' + [char]0x0111 + [char]0x1ED5 + 'i' }
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Committed -notin (0, 2) -or
     $Run -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
     $NeighborRun -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or $Run -ceq $NeighborRun -or
     $Own -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or $Neighbor -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or
-    $Own -ceq $Neighbor -or $Button -cne ('Xem file thay ' + [char]0x0111 + [char]0x1ED5 + 'i')) { exit 3 }
+    $Own -ceq $Neighbor -or $Mode -cnotin @('Files','PeerFallback') -or $Button -cne $expectedButton) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -49,6 +53,21 @@ function Scroll-ResultToView($heading, $buttonNode) {
 $buttonType = [Windows.Automation.ControlType]::Button
 $labels = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+function Test-PeerFallback([bool]$before) {
+    Assert-FixtureWindow
+    $rows = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels)
+    if ($rows.Count -gt 3000) { return 14 }
+    $seen = $false
+    foreach ($node in $rows) {
+        $name = $node.Current.Name
+        if ($name.StartsWith($peerForbiddenPrefix,[StringComparison]::Ordinal) -or
+            $name.StartsWith(('peer-' + $NeighborRun + ':'),[StringComparison]::Ordinal)) { return 10 }
+        if ($name -ceq $peerUnavailable) { $seen = $true }
+    }
+    if ($before -and $seen) { return 15 }
+    if ($before -or $seen) { return 0 }
+    return 14
+}
 $buttonNode = $null
 for ($attempt = 0; $attempt -lt 12; $attempt++) {
     Assert-FixtureWindow
@@ -67,7 +86,24 @@ Assert-FixtureWindow
 $invoke = $null
 if (!$buttonNode.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { exit 5 }
 Assert-FixtureWindow
+if ($Mode -ceq 'PeerFallback') {
+    $baseline = Test-PeerFallback $true
+    if ($baseline -ne 0) { exit $baseline }
+}
 $invoke.Invoke()
+if ($Mode -ceq 'PeerFallback') {
+    for ($attempt = 0; $attempt -lt 18; $attempt++) {
+        $status = Test-PeerFallback $false
+        if ($status -eq 0) {
+            Assert-FixtureWindow
+            [Console]::WriteLine('PEER_FALLBACK_UIA_MATCHED')
+            exit 0
+        }
+        if ($status -ne 14) { exit $status }
+        Start-Sleep -Milliseconds 350
+    }
+    exit 14
+}
 $status = 7
 $scopeText = '^Run ' + $Run + '\s+.\s+Task same-task\s+.\s+L.n giao 1$'
 $neighborScope = '^Run ' + $NeighborRun + '\s+.\s+Task same-task\b'
