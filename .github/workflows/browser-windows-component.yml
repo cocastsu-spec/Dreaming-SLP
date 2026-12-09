@@ -1,0 +1,98 @@
+name: Local browser component on Windows Server x64
+on:
+  push:
+    branches: [dots/cross-platform]
+    paths:
+      - .github/workflows/browser-windows-component.yml
+      - requirements/windows-browser-ci.txt
+      - scripts/probe_browser_profiles.py
+      - scripts/browser_profile_fixture.py
+      - dreaming_slp/browser.py
+      - dreaming_slp/playwright_adapter.py
+permissions:
+  contents: read
+jobs:
+  windows-browser-component:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install only pinned browser driver wheels
+        run: >-
+          python -m pip install --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements/windows-browser-ci.txt
+      - name: Test two disposable browser profiles against loopback fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:RUNNER_TEMP 'slp-windows-browser-component.json'
+          $summary = [ordered]@{
+            candidate = $env:GITHUB_SHA
+            classification = 'WINDOWS_SERVER_X64_BROWSER_COMPONENT_ONLY'
+            installedOrca = 'NOT_RUN'
+            windows11X64Workstation = 'NOT_RUN'
+            realAccount = 'NOT_RUN'
+            status = 'BLOCKED'
+          }
+          $phase = 'HOST_UNCONFIRMED'
+          try {
+            if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+                $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:ImageOS -cne 'win25') {
+              throw 'host'
+            }
+            $phase = 'SIGNED_BROWSER_UNCONFIRMED'
+            $installed = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+              Where-Object { $_ } |
+              ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+              Select-Object -First 1
+            if (!$installed) { throw 'browser' }
+            $exe = Get-Item -LiteralPath $installed
+            if ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'browser' }
+            $signed = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+            if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notmatch '(^|, )CN=Google LLC(,|$)') {
+              throw 'signature'
+            }
+            $version = $exe.VersionInfo.ProductVersion
+            if ($version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'version' }
+            $fingerprint = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $summary.browser = 'GOOGLE_CHROME_RUNNER_IMAGE'
+            $summary.browserVersion = $version
+            $summary.browserSha256 = $fingerprint
+            $summary.browserSignature = 'GOOGLE_VALID'
+            $phase = 'LOCAL_PROBE_UNCONFIRMED'
+            $canonical = & python -I -X utf8 -c "from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))" $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0 -or $canonical -isnot [string] -or $canonical -notmatch '^[A-Za-z]:[\\/]' -or
+                $canonical -match '[\r\n]') { throw 'temp' }
+            $scratch = Join-Path $canonical ('slp-browser-' + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $scratch | Out-Null
+            $env:TEMP = $scratch
+            $env:TMP = $scratch
+            $raw = & python -B -E -s -X utf8 -m scripts.probe_browser_profiles --browser-executable $exe.FullName --expected-browser-sha $fingerprint
+            $code = $LASTEXITCODE
+            $result = ($raw -join "`n") | ConvertFrom-Json
+            if ($result.mode -cne 'LOCAL_BROWSER_COMPONENT' -or $result.installedAcceptance -cne 'NOT_RUN' -or
+                $result.chromiumSandboxRequested -ne $true -or
+                (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fingerprint) {
+              throw 'receipt'
+            }
+            $summary.proof = $result
+            if ($code -ne 0 -or $result.status -cne 'PASS') { throw 'fixture' }
+            $summary.status = 'PASS'
+          } catch {
+            $summary.reason = $phase
+          } finally {
+            $summary | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $target -Encoding utf8
+          }
+          if ($summary.status -cne 'PASS') { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slp-windows-browser-component
+          path: ${{ runner.temp }}/slp-windows-browser-component.json
+          if-no-files-found: error
