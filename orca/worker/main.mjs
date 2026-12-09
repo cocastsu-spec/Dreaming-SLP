@@ -414,7 +414,7 @@ export function orcaHostReadiness(orca) {
   return report;
 }
 
-export function register(orca, cfg, {readLeadAuthority} = {}) {
+export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {}) {
   // Only trusted in-process host composition can supply this callback. The
   // packaged default has no authority source and never accepts one from UI/env.
   const leadController = typeof readLeadAuthority === 'function' ?
@@ -888,10 +888,48 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
           !['attempt','generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
           !validStoreInstance(input.storeInstance) || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
       const {run,...scope}=input;
-      const result=await bridge(cfg,run,'OwnerPeerActivity',scope,ctx.signal);
+      const request=Object.freeze({run,...scope});
+      async function ownerRead() {
+        const view=await bridge(cfg,run,'OwnerPeerActivity',scope,ctx.signal);
+        checkContext(ctx);
+        if (peerActivityObservation(view,request) === null) throw new Error('INVALID_BRIDGE_RESPONSE');
+        return view;
+      }
+      const base=await ownerRead();
+      // As for Lead authority, only trusted in-process composition can provide
+      // this observer. It cannot be selected by a setting or panel argument.
+      if (typeof readPeerObservation !== 'function') return base;
+      const snapshot=await ownerStoreSnapshot(run,{storeInstance:scope.storeInstance},ctx.signal);
       checkContext(ctx);
-      if (peerActivityObservation(result,input) === null) throw new Error('INVALID_BRIDGE_RESPONSE');
-      return result;
+      if (snapshot.sequence!==scope.sequence || snapshot.generation!==scope.generation)
+        throw new Error('STALE_ACTIVITY_TARGET');
+      const task=Object.hasOwn(snapshot.state.tasks,scope.taskId) ? snapshot.state.tasks[scope.taskId] : null;
+      if (!task || task.attempt!==scope.attempt || task.peer!==scope.peer)
+        throw new Error('STALE_ACTIVITY_TARGET');
+      if (snapshot.state.stopped || snapshot.state.completed ||
+          !['IN_PROGRESS','REVIEWING'].includes(task.status) || !task.binding) return base;
+      let observation=null, timer;
+      const abort=new AbortController();
+      const cancel=()=>abort.abort();
+      ctx.signal?.addEventListener('abort',cancel,{once:true});
+      if (ctx.signal?.aborted) cancel();
+      try {
+        observation=await Promise.race([
+          Promise.resolve().then(()=>abort.signal.aborted ? null : readPeerObservation(request,{signal:abort.signal})),
+          new Promise(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null)},5000)}),
+        ]);
+      } catch {
+        // A failed observer cannot establish stopped, running or idle.
+      } finally {
+        clearTimeout(timer);
+        ctx.signal?.removeEventListener('abort',cancel);
+      }
+      const current=await ownerRead();
+      const label=peerActivityObservation(observation,request);
+      if (label!=='RUNNING' && label!=='IDLE') return current;
+      return {...request,nativeActivity:{status:label==='RUNNING' ? 'running' : 'idle',
+        activeTurn:label==='RUNNING' ? 'reported_active' : 'reported_none',
+        source:'TRUSTED_HOST_OBSERVATION',stopProof:'NOT_TESTED'}};
     }),
     orca.panels.handle('dreaming.supervisorHistory', async (input,ctx) => {
       checkContext(ctx);

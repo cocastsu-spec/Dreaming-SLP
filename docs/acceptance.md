@@ -181,6 +181,14 @@ Peer check displays its latest scoped read separately from the durable task
 state. Its renderer fixture verifies switching Runs discards the old result;
 an unconfigured host displays unavailable, never idle.
 
+An explicitly composed trusted worker may provide an in-process
+`readPeerObservation(scope, {signal})` callback. The worker verifies the
+owner and exact live assignment before the call, then checks the unchanged
+Run and store again before sharing a bounded running or idle result. The
+callback must already have authority over the actual provider binding. A
+renderer request, saved setting or environment string cannot configure it.
+The packaged default still has no observer.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held

@@ -1760,3 +1760,71 @@ print(digest)
   assert.ok(!JSON.stringify(tested).includes('fixture document'));
 
 });
+
+test('trusted Peer observer uses owner-selected scope and discards replies after store replacement', async t => {
+  const data = await mkdtemp(join(tmpdir(),'SLP Peer observer-'));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const python=process.env.TEST_PYTHON ?? execFileSync('python',['-c','import sys;print(sys.executable)'],
+    {encoding:'utf8'}).trim();
+  const fixture = source => execFileSync(python,['-B','-c',source,data],{encoding:'utf8',timeout:15000}).trim();
+  const storeInstance=fixture(`
+import sys
+from pathlib import Path
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal,Store
+store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
+for run,owner in (('owned','human'),('foreign','other')):
+    for version, actor, action, payload in (
+        (0,owner,'CreateRun',dict(objective='test',lead='lead',supervisor='sup')),
+        (1,'lead','AddTask',dict(taskId='T',criteria=['test'],contract=dict(goal='x',scope='x',output='x'))),
+        (2,'lead','Assign',dict(taskId='T',peer='peer',reviewer='review',worktree='box-'+run)),
+        (3,'worker','ConfirmNativeBinding',dict(taskId='T',peer='peer',worktree='box-'+run,provider='fixture',
+                                              thread='fixture-thread-'+run,attempt=1)),
+    ):
+        Kernel(store).command(Principal(actor,frozenset({action+'@run/'+run})),run,action,
+             dict(version=version,generation=1,key=str(version),payload=payload))
+with store.read_snapshot() as db:
+    print(store.instance(db))
+`);
+  const open=options=>{
+    const routes=new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+      storage:{get:key=>key==='portable.runs.v1'?['owned','foreign']:null}},
+      {python,data,source:process.cwd()},options);
+    return (body,ctx={panel:{surface:'panel',contributionId:'slp-control'}})=>
+      routes.get('dreaming.peerActivity')(body,ctx);
+  };
+  const scope={run:'owned',taskId:'T',peer:'peer',attempt:1,generation:1,sequence:4,storeInstance};
+  const runtime={status:'running',activeTurn:'reported_active',source:'TRUSTED_HOST_OBSERVATION',stopProof:'NOT_TESTED'};
+  const unknown={status:'UNAVAILABLE',stopProof:'NOT_TESTED'};
+  const calls=[];
+  let mode='running';
+  const observe=async (input,{signal})=>{
+    assert.deepEqual(input,scope);
+    assert.equal(Object.isFrozen(input),true);
+    assert.equal(signal.aborted,false);
+    calls.push(mode);
+    if(mode==='rotate'){
+      fixture(`
+import sys
+from pathlib import Path
+from dreaming_slp.store import Principal,Store
+Store(Path(sys.argv[1])/'dreaming-slp.sqlite').rotate_restored_instance(
+    Principal('restore',frozenset({'checkpoint.restore@system'})))
+`);
+    }
+    return {...input,nativeActivity:mode==='private' ? {...runtime,thread:'private-thread'} : runtime};
+  };
+  assert.deepEqual((await open()(scope)).nativeActivity,unknown);
+  const request=open({readPeerObservation:observe});
+  await assert.rejects(request({...scope,run:'foreign'}),/SCOPE_DENIED/);
+  await assert.rejects(request({...scope,sequence:3}),/STALE_ACTIVITY_TARGET/);
+  await assert.rejects(request({...scope,observer:'override'}),/SCOPE_DENIED/);
+  assert.equal(calls.length,0);
+  assert.deepEqual((await request(scope)).nativeActivity,runtime);
+  mode='private';
+  assert.deepEqual((await request(scope)).nativeActivity,unknown);
+  mode='rotate';
+  await assert.rejects(request(scope),/STORE_INSTANCE_CHANGED/);
+  assert.deepEqual(calls,['running','private','rotate']);
+});
