@@ -11,6 +11,18 @@ from .probe_orca_x11_window import restore_fixture_window
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 VIEW_BUTTON = "Xem file thay đổi"
+PEER_BUTTON = "Kiểm tra Peer đang chạy"
+PEER_UNAVAILABLE = "Lần kiểm tra vừa thực hiện: Chưa xác minh được trạng thái runtime"
+
+
+def check_peer_fallback(names, run, neighbor):
+    if any(name.startswith(f"peer-{neighbor}:same-task:") or
+           name.startswith("Lần kiểm tra vừa thực hiện: Runtime báo ") for name in names):
+        return "AT_SPI_FOREIGN_OR_ERROR"
+    row = f"peer-{run}:same-task: UNKNOWN · UNVERIFIED"
+    if not any(name.startswith(row) for name in names) or PEER_UNAVAILABLE not in names:
+        return "AT_SPI_PEER_FALLBACK_UNCONFIRMED"
+    return None
 
 
 def check_labels(names, run, neighbor, own, foreign, committed):
@@ -46,7 +58,7 @@ def descendants(root):
                 stack.append((child, depth + 1))
 
 
-def read_tree(pid, run, neighbor, own, foreign, committed):
+def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -71,8 +83,9 @@ def read_tree(pid, run, neighbor, own, foreign, committed):
 
     try:
         state = "AT_SPI_APP_UNCONFIRMED"
+        button = PEER_BUTTON if peer_fallback else VIEW_BUTTON
         for _ in range(12):
-            controls = [node for node in live_tree() if node.get_name() == VIEW_BUTTON
+            controls = [node for node in live_tree() if node.get_name() == button
                         and node.get_role() == Atspi.Role.PUSH_BUTTON
                         and node.get_state_set().contains(Atspi.StateType.ENABLED)]
             if len(controls) == 1:
@@ -96,16 +109,18 @@ def read_tree(pid, run, neighbor, own, foreign, committed):
 
         for _ in range(13):
             nodes = live_tree()
-            result = check_labels([node.get_name() or "" for node in nodes], run, neighbor, own, foreign, committed)
+            names = [node.get_name() or "" for node in nodes]
+            result = (check_peer_fallback(names,run,neighbor) if peer_fallback else
+                      check_labels(names,run,neighbor,own,foreign,committed))
             if result is None or result == "AT_SPI_FOREIGN_OR_ERROR":
-                return result or "AT_SPI_TREE_MATCHED"
+                return result or ("AT_SPI_PEER_FALLBACK_MATCHED" if peer_fallback else "AT_SPI_TREE_MATCHED")
             time.sleep(.3)
         return result
     except (GLib.Error, ValueError, TypeError, AttributeError):
         return "AT_SPI_OBSERVATION_FAILED"
 
 
-def observer(cli, env, pid, *, identity):
+def observer(cli, env, pid, *, identity, peer_fallback=False):
     def read(target, run, neighbor, committed):
         if (type(pid) is not int or pid < 1 or type(target) is not int or target not in (0, 1)
                 or type(committed) is not bool or run == neighbor
@@ -122,7 +137,7 @@ def observer(cli, env, pid, *, identity):
             reply = subprocess.run(["/usr/bin/python3", "-B", "-E", "-s", "-X", "utf8",
                                     "-m", "scripts.probe_orca_linux_file_view",
                                     str(pid), run, neighbor, MARKERS[target], MARKERS[1-target],
-                                    "2" if committed else "0"],
+                                    "peer-fallback" if peer_fallback else "2" if committed else "0"],
                                    env=env, cwd=Path(__file__).resolve().parent.parent,
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=24, check=False)
         except (OSError, subprocess.SubprocessError):
@@ -132,12 +147,13 @@ def observer(cli, env, pid, *, identity):
         if reply.returncode or len(reply.stdout) > 64 or not reply.stdout.isascii():
             return "AT_SPI_READER_FAILED"
         result = reply.stdout.decode("ascii").strip()
-        if result == "AT_SPI_TREE_MATCHED":
-            return TREE_ONLY
+        if result == ("AT_SPI_PEER_FALLBACK_MATCHED" if peer_fallback else "AT_SPI_TREE_MATCHED"):
+            return None if peer_fallback else TREE_ONLY
         return result if result in {
             "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS",
             "AT_SPI_ACTION_UNCONFIRMED", "AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_SCOPE_LABELS_UNCONFIRMED",
             "AT_SPI_ROWS_UNCONFIRMED", "AT_SPI_OBSERVATION_FAILED", "AT_SPI_NOT_AVAILABLE",
+            "AT_SPI_PEER_FALLBACK_UNCONFIRMED",
         } else "AT_SPI_READER_FAILED"
     return read
 
@@ -145,7 +161,9 @@ def observer(cli, env, pid, *, identity):
 def main():
     pid, run, neighbor, own, foreign, count = sys.argv[1:]
     try:
-        result = read_tree(int(pid), run, neighbor, own, foreign, int(count))
+        peer_fallback = count == "peer-fallback"
+        result = read_tree(int(pid), run, neighbor, own, foreign, 0 if peer_fallback else int(count),
+                           peer_fallback=peer_fallback)
     except (ImportError, ValueError):
         result = "AT_SPI_NOT_AVAILABLE"
     print(result)

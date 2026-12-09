@@ -8,7 +8,7 @@ import sys
 
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.runbox import Runbox, RunboxError
-from dreaming_slp.store import Rejected, Store
+from dreaming_slp.store import Principal, Rejected, Store
 
 from .probe_orca_desktop_panel import _panel_result
 from .probe_orca_folder_task import plugin_data, runs_at, selection_readback
@@ -103,7 +103,7 @@ def _pixels(image, env):
     return None, result.stdout.decode("ascii")
 
 
-def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff):
+def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_activity_fixture=False):
     phase = "BASE"
     try:
         profile = temp / "primary" / "profile"
@@ -157,10 +157,20 @@ def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff):
             path = box.allocate(handle, base)
             (path / shared_path).write_bytes(f"fixture-{i}\n".encode())
             (path / ("dấu riêng " + MARKERS[i] + ".md")).write_bytes(b"fixture\n")
-            _task(Kernel(Store(data / "dreaming-slp.sqlite", initialize=False)), run, handle)
+            kernel = Kernel(Store(data / "dreaming-slp.sqlite", initialize=False))
+            _task(kernel, run, handle)
+            if bind_activity_fixture:
+                # Mark a synthetic assignment in progress. This fixture never
+                # starts a provider process or configures an observer.
+                actor = Principal("fixture-worker", frozenset({"ConfirmNativeBinding@run/"+run}))
+                kernel.command(actor, run, "ConfirmNativeBinding", {
+                    "version":3, "generation":1, "key":"fixture-peer-binding",
+                    "payload":{"taskId":"same-task","peer":"peer-"+run,"worktree":handle,
+                               "provider":"fixture","thread":"fixture-thread-"+str(i),"attempt":1},
+                })
             current = _owner_snapshot(directory, data, env, run, python=python)
             if (current["storeInstance"] != baseline[i]["storeInstance"]
-                    or current["sequence"] != 3 or current["generation"] != 1
+                    or current["sequence"] != (4 if bind_activity_fixture else 3) or current["generation"] != 1
                     or current["state"].get("objective") != OBJECTIVES[i]
                     or set(current["state"].get("tasks", {})) != {"same-task"}):
                 return "FILE_VIEW_TASK_BINDING_UNCONFIRMED"
@@ -223,7 +233,7 @@ def calibrate_file_ocr(temp, env, *, pixels=None):
 
 
 def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels,
-                               calibrate=calibrate_file_ocr, accessible=None):
+                               calibrate=calibrate_file_ocr, accessible=None, before_read=None):
     phase = "REOPEN"
     try:
         profile = temp / "primary" / "profile"
@@ -256,6 +266,13 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         warmup = temp / ("private-file-view-reopen-" + stage + ".png")
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
+        phase = "PREFLIGHT"
+        if before_read is not None:
+            issue = before_read(target, runs[target], runs[other], False)
+            if issue:
+                return "FILE_VIEW_" + issue
+            if not selected(profile, runs, seeded, target):
+                return "FILE_VIEW_PREFLIGHT_SELECTION_CHANGED"
         phase = "CALIBRATION"
         calibration_issue = calibrate(temp, env) if stage == "b" and accessible is None else None
 

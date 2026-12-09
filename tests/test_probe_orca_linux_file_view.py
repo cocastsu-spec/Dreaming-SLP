@@ -27,6 +27,20 @@ class LinuxFileViewAccessibilityTests(unittest.TestCase):
         self.assertEqual(result([*nodes, "Chưa có worktree của Task."]), "AT_SPI_FOREIGN_OR_ERROR")
         self.assertEqual(result([*nodes[:-1], "WRONGALPHAFILE.md"]), "AT_SPI_ROWS_UNCONFIRMED")
 
+    def test_fallback_requires_exact_peer_and_refuses_phantom_running_or_idle(self):
+        row = f"peer-{RUN}:same-task: UNKNOWN · UNVERIFIED"
+        exact = [row, fixture.PEER_UNAVAILABLE]
+        self.assertIsNone(fixture.check_peer_fallback(exact,RUN,NEIGHBOR))
+        self.assertEqual(fixture.check_peer_fallback([row],RUN,NEIGHBOR),
+                         "AT_SPI_PEER_FALLBACK_UNCONFIRMED")
+        self.assertEqual(fixture.check_peer_fallback([fixture.PEER_UNAVAILABLE],RUN,NEIGHBOR),
+                         "AT_SPI_PEER_FALLBACK_UNCONFIRMED")
+        for label in (f"peer-{NEIGHBOR}:same-task: UNKNOWN · UNVERIFIED",
+                      "Lần kiểm tra vừa thực hiện: Runtime báo Peer không có lượt đang chạy",
+                      "Lần kiểm tra vừa thực hiện: Runtime báo Peer đang chạy"):
+            self.assertEqual(fixture.check_peer_fallback([*exact,label],RUN,NEIGHBOR),
+                             "AT_SPI_FOREIGN_OR_ERROR")
+
     def test_reads_only_owned_window_and_never_claims_viewport(self):
         opened = {"pluginKey": fixture.KEY, "kind": "panel", "panelId": "slp-control"}
         env = {"DBUS_SESSION_BUS_ADDRESS": "private"}

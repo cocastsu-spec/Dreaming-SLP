@@ -111,6 +111,13 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                     patch.object(probe, "_owner_snapshot", side_effect=lambda _d, _data, _env, run, **_: seeded[ids.index(run)]), \
                     patch.object(probe, "_panel_result", return_value=True), \
                     patch.object(probe, "shot_issue", return_value=None):
+                before_read = unittest.mock.Mock(return_value="AT_SPI_PEER_FALLBACK_UNCONFIRMED")
+                self.assertEqual(probe.inspect_reopened_file_view(
+                    temp, env, prepare=lambda: True, capture=capture, handoff=handoff, stage="b",
+                    before_read=before_read), "FILE_VIEW_AT_SPI_PEER_FALLBACK_UNCONFIRMED")
+                before_read.assert_called_once_with(1,ids[1],ids[0],False)
+                self.assertTrue(all(actions is None for _, actions in captures))
+                captures.clear()
                 forged = {**handoff, "base": "0" * 40}
                 self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
                                  capture=capture, handoff=forged, stage="b", pixels=pixels, calibrate=lambda *_: None), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")

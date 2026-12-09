@@ -180,6 +180,7 @@ class LinuxOrcaProbeTests(unittest.TestCase):
              redirect_stdout(io.StringIO()) as output:
             self.assertEqual(probe.main(), 0)
         row = json.loads(output.getvalue())
+        self.assertEqual(row["peerRuntimeFallback"], "DISPLAYED_UNAVAILABLE_NO_OBSERVER")
         self.assertEqual(row["fileChanges"], "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT")
         self.assertEqual(row["nativeGui"], "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT")
         self.assertEqual(row["windowsAcceptance"], "NOT_RUN")

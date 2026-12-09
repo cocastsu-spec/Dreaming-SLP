@@ -244,7 +244,7 @@ def installed_file_view(candidate):
     handoff = {}
 
     def initial(cli, env, temp):
-        bind = partial(inspect_runbox_setup, after_binding=partial(seed_file_view, handoff=handoff))
+        bind = partial(inspect_runbox_setup, after_binding=partial(seed_file_view, handoff=handoff, bind_activity_fixture=True))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=fixture_window_prepare(cli, env),
                          after_python=bind)
         return inspect_desktop_panel(cli, env, temp, worker_probe=worker, worker_success=REOPEN_READY,
@@ -257,7 +257,9 @@ def installed_file_view(candidate):
         result = inspect_reopened_file_view(
             temp, env, prepare=fixture_window_prepare(cli, env), capture=partial(capture_live, cli, env),
             handoff=handoff, stage=stage, accessible=observer(
-                cli, env, state[1][1], identity=lambda: local_status(cli, env) == state))
+                cli, env, state[1][1], identity=lambda: local_status(cli, env) == state),
+            before_read=observer(cli, env, state[1][1], identity=lambda: local_status(cli, env) == state,
+                                 peer_fallback=True) if stage == "b" else None)
         return FOLDER_FILES_PASS if result == TREE_PASS else result
 
     return initial, (REOPEN_READY, partial(after, stage="b")), (
@@ -393,6 +395,7 @@ def main():
                       "runStop":"CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if installed_stop else "NOT_RUN",
                       "runboxSetup":"EXACT_REPOSITORY_BOUND_AFTER_WORKER_RESTART" if installed_runbox or installed_files else "NOT_RUN",
                       "fileChanges":"TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if installed_files else "DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
+                      "peerRuntimeFallback":"DISPLAYED_UNAVAILABLE_NO_OBSERVER" if installed_files else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",
                       "goalStatus":"COMMITTED_PROGRESS_AND_SELECTION_FENCES" if reopened else "NOT_RUN",
