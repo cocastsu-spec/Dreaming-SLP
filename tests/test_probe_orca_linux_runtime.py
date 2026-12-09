@@ -130,6 +130,46 @@ class LinuxOrcaProbeTests(unittest.TestCase):
         for key in admitted:
             self.assertFalse(probe.admitted_folder_ci({**admitted, key: "other"}), key)
 
+    def test_reopen_uses_same_profile_and_waits_for_old_ipc_to_disappear(self):
+        absent = ("RUNTIME_UNREACHABLE", None)
+        first = ("RUNTIME_REACHABLE", ("local-first", 9))
+        second = ("RUNTIME_REACHABLE", ("local-second", 10))
+        displayed = {"DISPLAY": ":99", "XAUTHORITY": "fixture"}
+        for old_after_close, expected in [(absent, probe.FOLDER_TASK_PASS),
+                                          (first, "DESKTOP_REOPEN_BASELINE_UNCONFIRMED")]:
+            with self.subTest(expected=expected), TemporaryDirectory() as folder, \
+                 patch.object(probe, "local_status", side_effect=[
+                     absent, first, absent, first, first, old_after_close, second, absent, second, second]), \
+                 patch.object(probe.subprocess, "Popen", side_effect=[
+                     Mock(pid=9, poll=Mock(return_value=None)), Mock(pid=10, poll=Mock(return_value=None))]) as launch, \
+                 patch.object(probe.os, "killpg", create=True) as stop:
+                worker = Mock(return_value="FIRST_OBSERVED")
+                after = Mock(return_value=probe.FOLDER_TASK_PASS)
+                self.assertEqual(probe.inspect_runtime("fixture", Path(folder), "/fixture/node", worker, displayed,
+                                                       desktop="Orca", reopen=("FIRST_OBSERVED", after)), expected)
+                if expected == probe.FOLDER_TASK_PASS:
+                    self.assertEqual(worker.call_args.args, after.call_args.args)
+                    self.assertEqual(launch.call_args_list[0].args, launch.call_args_list[1].args)
+                    self.assertEqual([call.args[0] for call in stop.call_args_list], [9, 10])
+                else:
+                    after.assert_not_called()
+                    launch.assert_called_once()
+
+    def test_task_receipt_keeps_native_provider_and_windows_unverified(self):
+        args = ["fixture", "fixture.deb", "--electron", "--folder-two-run-task"]
+        admitted = {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}
+        with patch("sys.argv", args), patch.dict(probe.os.environ, admitted, clear=True), \
+             patch.object(probe, "probe", return_value=probe.FOLDER_TASK_PASS) as observe, \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(probe.main(), 0)
+        self.assertTrue(observe.call_args.kwargs["desktop"])
+        self.assertIsNotNone(observe.call_args.kwargs["reopen"])
+        row = json.loads(output.getvalue())
+        self.assertEqual(row["desktopReopen"], "EXACT_PROFILE_REOPENED")
+        self.assertEqual(row["runRouting"], "TWO_RUN_NEIGHBOR_UNCHANGED")
+        self.assertEqual(row["provider"], "NOT_RUN")
+        self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
+
     def test_folder_probe_does_not_enable_dev_worker_or_accept_headless(self):
         for extra in (["--worker"], ["--desktop-panel"], ["--file-changes"], ["--peer-stop"], ["--reopen-run"], []):
             args = ["fixture", "fixture.deb", "--folder-plugin", *extra, *(["--electron"] if extra else [])]

@@ -8,6 +8,10 @@ on:
       - scripts/probe_orca_dev_worker.py
       - scripts/probe_orca_desktop_panel.py
       - scripts/probe_orca_folder_install.py
+      - scripts/probe_orca_folder_task.py
+      - scripts/probe_orca_x11_window.py
+      - scripts/probe_orca_owned_window.py
+      - scripts/run_orca_linux_task_display.sh
       - scripts/probe_orca_worktree_changes.py
       - scripts/probe_orca_peer_stop.py
       - scripts/probe_orca_reopen.py
@@ -76,7 +80,7 @@ jobs:
           chmod 0755 "$scratch"
           chmod 0644 "$scratch/orca.deb"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xauth "$scratch/orca.deb"
+          sudo apt-get install -y -qq xvfb xauth openbox xdotool x11-utils "$scratch/orca.deb"
           # Use the pinned package's real panel renderer with a mock host.
           # The test source is staged temporarily, never vendored into the plugin.
           test "$(sha256sum /opt/Orca/resources/bin/orca-ide | cut -d' ' -f1)" = 169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240
@@ -109,6 +113,10 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
+          mkdir "$scratch/wm-home"
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
+            > orca-linux-folder-two-run-task-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -118,6 +126,7 @@ jobs:
             orca-run-snapshot-receipt.json
             orca-linux-desktop-panel-receipt.json
             orca-linux-folder-plugin-receipt.json
+            orca-linux-folder-two-run-task-receipt.json
             orca-linux-file-changes-receipt.json
             orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json

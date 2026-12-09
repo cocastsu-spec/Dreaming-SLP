@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Invoked only under xvfb-run; no shared desktop or home is used by the WM.
+set -euo pipefail
+HOME="$2" /usr/bin/openbox > "$2/private-wm.log" 2>&1 &
+wm=$!
+trap 'kill "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true' EXIT
+for i in {1..20}; do
+  if /usr/bin/xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then break; fi
+  sleep .25
+done
+python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-two-run-task "$1"
