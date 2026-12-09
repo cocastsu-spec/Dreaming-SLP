@@ -34,11 +34,13 @@ def profile_env(root, parent):
 
 
 def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_pid=False,
-                    reopen_worker=None, reopen_after=None):
+                    reopen_worker=None, reopen_after=None, additional_reopens=()):
     if bind_desktop_pid and (desktop is None or worker is None):
         raise ValueError("An owned desktop and worker are required")
     if reopen_worker is not None and (not bind_desktop_pid or not reopen_after):
         raise ValueError("Reopen requires a pinned desktop and first-phase result")
+    if additional_reopens and (reopen_worker is None or len(additional_reopens) > 2):
+        raise ValueError("Additional reopen phases require an exact owned profile")
     env = profile_env(temp/"primary",parent)
     sibling = profile_env(temp/"negative",parent)
     system = Path(env.get("SystemRoot",""))
@@ -115,15 +117,19 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                     except (OSError,subprocess.TimeoutExpired):
                         raise OwnedProcessNotStopped() from None
 
-    first = owned_session(worker, "private-start.log")
-    if reopen_worker is None or first != reopen_after:
-        return first
-    try:
-        if len(phase_pid) != 1 or local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
-            return "WINDOWS_REOPEN_NOT_ISOLATED"
-    except subprocess.TimeoutExpired:
-        return "WINDOWS_REOPEN_BASELINE_TIMEOUT"
-    return owned_session(reopen_worker, "private-reopen.log", old_pid=phase_pid[0])
+    outcome = owned_session(worker, "private-start.log")
+    if reopen_worker is None:
+        return outcome
+    for i, (expected, callback) in enumerate(((reopen_after, reopen_worker), *additional_reopens), 1):
+        if outcome != expected:
+            break
+        try:
+            if len(phase_pid) != i or local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
+                return "WINDOWS_REOPEN_NOT_ISOLATED"
+        except subprocess.TimeoutExpired:
+            return "WINDOWS_REOPEN_BASELINE_TIMEOUT"
+        outcome = owned_session(callback, f"private-reopen-{i}.log", old_pid=phase_pid[-1])
+    return outcome
 
 
 def _cleanup(temporary):

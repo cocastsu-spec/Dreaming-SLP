@@ -10,13 +10,15 @@ from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Rejected, Store
 
 from .probe_orca_desktop_panel import _panel_result
-from .probe_orca_folder_task import runs_at, selection_readback
+from .probe_orca_folder_task import plugin_data, runs_at, selection_readback
 from .probe_orca_panel_task import shot_issue
 from .probe_orca_run_snapshot import _owner_snapshot
 from .probe_orca_worktree_changes import SHARED, _commit, _git, _task
 
 PASS = "CI_NORMAL_PLUGIN_RENDERED_TWO_RUN_FILE_CHANGES"
 REOPEN_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_READY_FOR_REOPEN"
+A_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_A_SELECTED"
+B_COMMIT_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_B_SELECTED_AFTER_A_COMMIT"
 OBJECTIVES = ("ALPHAMEMO", "BRAVOTASK")
 MARKERS = ("ALPHAFILE", "BRAVOFILE")
 COMMON = "SHAREDFILE"
@@ -140,7 +142,15 @@ def press(text):
     return {"press": {"text": text}}
 
 
-def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, pixels=_pixels):
+def selected(profile, runs, seeded, target):
+    saved = plugin_data(profile, "storage.json")
+    return (saved is not None and saved.get("portable.runs.v1") == runs
+            and saved.get("portable.run-create.v1") is None
+            and saved.get("portable.last-open-run.v1") ==
+                {"run": runs[target], "storeInstance": seeded[target]["storeInstance"]})
+
+
+def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, pixels=_pixels):
     phase = "REOPEN"
     try:
         profile = temp / "primary" / "profile"
@@ -149,12 +159,17 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, pixels=_
         python = Path(sys.executable).resolve(strict=True)
         repo, root, runs, paths = (handoff[key] for key in ("repo", "root", "runs", "paths"))
         base, seeded, statuses, heads = (handoff[key] for key in ("base", "seeded", "statuses", "heads"))
+        if stage not in ("b", "a", "b-after"):
+            return "FILE_VIEW_REOPEN_STAGE_UNCONFIRMED"
+        target = 0 if stage == "a" else 1
+        other = 1 - target
+        expected_statuses = [b"", statuses[1]] if stage == "b-after" else statuses
+        expected_heads = [handoff["committed_head"], heads[1]] if stage == "b-after" else heads
         if (env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile
                 or repo != temp / "Kho Git thử" / "repo" or repo.resolve(strict=True) != repo
                 or root.parent != data or root.resolve(strict=True) != root
                 or sorted(runs_at(profile, cap=3)) != sorted(runs)
-                or selection_readback(profile, runs[1], seeded[1]["storeInstance"], neighbor=runs[0])
-                != "RUN_PREFERENCE_MATCHED"):
+                or not selected(profile, runs, seeded, target)):
             return "FILE_VIEW_REOPEN_SCOPE_UNCONFIRMED"
         box = Runbox(repo, root)
         if (paths != [root / ("pixels-" + str(i)) / "work" for i in range(2)]
@@ -162,34 +177,46 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, pixels=_
                 or _git(repo, env, "status", "--porcelain")
                 or _git(repo, env, "rev-parse", "HEAD").decode().strip() != base
                 or [_owner_snapshot(directory, data, env, run, python=python) for run in runs] != seeded
-                or not all(statuses) or [_git(path, env, "status", "--porcelain") for path in paths] != statuses
-                or [_git(path, env, "rev-parse", "HEAD") for path in paths] != heads):
+                or not all(statuses) or [_git(path, env, "status", "--porcelain") for path in paths] != expected_statuses
+                or [_git(path, env, "rev-parse", "HEAD") for path in paths] != expected_heads):
             return "FILE_VIEW_REOPEN_FIXTURE_CHANGED"
-        warmup = temp / "private-file-view-reopen.png"
+        warmup = temp / ("private-file-view-reopen-" + stage + ".png")
         if prepare() is not True or not _panel_result(capture(warmup, None), warmup):
             return "FILE_VIEW_REOPEN_PANEL_NOT_READY"
         phase = "PIXELS"
-        # Each shot restores panel atoms; explicit navigation is repeated inside the shot.
-        a, b = [press(run) for run in runs]
-        reads = press("Xem file thay đổi")
-        tests = [
-            ("a", 0, [a, reads], False),
-            ("b", 1, [a, reads, b, reads], False),
-            ("return", 0, [a, reads, b, reads, a, reads], False),
-            ("b-after", 1, [a, b, reads], False),
-            ("a-after", 0, [a, reads], True),
-        ]
-        for index, (name, target, actions, committed) in enumerate(tests):
-            if index == 3:
-                _commit(paths[0], env)
-            issue, image = take(temp, prepare, capture, name, actions)
+        def read_view(name, committed):
+            issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
+            label = name.upper().replace("-", "_")
             if issue:
-                return "FILE_VIEW_" + name.upper() + "_" + issue
+                return "FILE_VIEW_" + label + "_" + issue
             issue, text = pixels(image, env)
             if issue:
-                return "FILE_VIEW_" + issue
-            if not pixel_matches(text, target, committed=committed) or pixel_matches(text, 1-target, committed=committed):
-                return "FILE_VIEW_" + name.upper() + "_ROWS_UNVERIFIED"
+                return "FILE_VIEW_" + label + "_" + issue
+            if not pixel_matches(text, target, committed=committed) or pixel_matches(text, other, committed=committed):
+                return "FILE_VIEW_" + label + "_ROWS_UNVERIFIED"
+            return None
+        if issue := read_view(stage, False):
+            return issue
+        if stage == "a":
+            _commit(paths[0], env)
+            head = _git(paths[0], env, "rev-parse", "HEAD")
+            if head == heads[0] or _git(paths[0], env, "status", "--porcelain"):
+                return "FILE_VIEW_A_COMMIT_UNCONFIRMED"
+            handoff["committed_head"] = head
+            if issue := read_view("a-after", True):
+                return issue
+        if stage != "b-after":
+            phase = "SWITCH"
+            issue, _ = take(temp, prepare, capture, "select-" + str(other), [press(runs[other])])
+            if issue not in {None, "REQUESTS_PENDING"}:
+                return "FILE_VIEW_SWITCH_" + issue
+            if issue == "REQUESTS_PENDING":
+                image = temp / ("private-file-view-selection-settled-" + stage + ".png")
+                if not _panel_result(capture(image, None), image):
+                    return "FILE_VIEW_SWITCH_REQUESTS_PENDING"
+            if not selected(profile, runs, seeded, other):
+                return "FILE_VIEW_SWITCH_PREFERENCE_UNCONFIRMED"
+            return A_READY if stage == "b" else B_COMMIT_READY
         if (_git(repo, env, "status", "--porcelain") or _git(repo, env, "rev-parse", "HEAD").decode().strip() != base
                 or _git(paths[0], env, "status", "--porcelain")
                 or _git(paths[1], env, "status", "--porcelain") != statuses[1]

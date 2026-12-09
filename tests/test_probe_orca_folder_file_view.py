@@ -51,26 +51,32 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                        "statuses": [probe._git(path, env, "status", "--porcelain") for path in paths],
                        "heads": [probe._git(path, env, "rev-parse", "HEAD") for path in paths]}
             captures = []
+            selected_run = [ids[1]]
             def capture(image, actions):
                 captures.append((image.stem, actions))
-            states = iter([(0, False), (1, False), (0, False), (1, False), (0, True)])
+                if actions and actions[0]["press"]["text"] in ids:
+                    selected_run[0] = actions[0]["press"]["text"]
+            states = iter([(1, False), (0, False), (0, True), (1, False)])
             def pixels(image, _env):
                 target, committed = next(states)
                 return None, fixture(target, committed)
             # Keep fixture landmarks private, but use real independent Git worktrees and commit.
             with patch.object(probe, "runs_at", return_value=ids), \
-                    patch.object(probe, "selection_readback", return_value="RUN_PREFERENCE_MATCHED"), \
+                    patch.object(probe, "plugin_data", side_effect=lambda *_: {
+                        "portable.runs.v1": ids, "portable.last-open-run.v1": {
+                            "run": selected_run[0], "storeInstance": "a" * 32}}), \
                     patch.object(probe, "_owner_snapshot", side_effect=lambda _d, _data, _env, run, **_: seeded[ids.index(run)]), \
                     patch.object(probe, "_panel_result", return_value=True), \
                     patch.object(probe, "shot_issue", return_value=None):
                 forged = {**handoff, "base": "0" * 40}
                 self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
-                                 capture=capture, handoff=forged, pixels=pixels), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
+                                 capture=capture, handoff=forged, stage="b", pixels=pixels), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
                 self.assertEqual(captures, [])
-                self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
-                                 capture=capture, handoff=handoff, pixels=pixels), probe.PASS)
+                for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:
+                    self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                     capture=capture, handoff=handoff, stage=stage, pixels=pixels), outcome)
             self.assertIsNone(captures[0][1])
-            self.assertEqual([len(actions) for _, actions in captures[1:]], [2, 4, 6, 3, 2])
-            self.assertTrue(all(actions[0] == probe.press("run-a") for _, actions in captures[1:]))
-            self.assertNotIn("Tải lại", repr(captures))
+            self.assertEqual([actions[0]["press"]["text"] for _, actions in captures if actions], [
+                "Xem file thay đổi", "run-a", "Xem file thay đổi", "Xem file thay đổi", "run-b", "Xem file thay đổi"])
+            self.assertTrue(all(len(actions) == 1 for _, actions in captures if actions))
             self.assertEqual(probe._git(paths[1],env,"status","--porcelain"), handoff["statuses"][1])

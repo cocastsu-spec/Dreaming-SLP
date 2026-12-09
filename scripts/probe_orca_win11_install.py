@@ -77,7 +77,7 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False):
+def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b"):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -97,7 +97,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
             from .probe_orca_folder_file_view import PASS as FILES_OBSERVED, REOPEN_READY, inspect_reopened_file_view, seed_file_view
             if reopened:
                 outcome = inspect_reopened_file_view(temp, env, prepare=prepare,
-                                                     capture=partial(capture_live, cli, env), handoff=handoff)
+                                                     capture=partial(capture_live, cli, env), handoff=handoff, stage=file_phase)
                 return FILE_VIEW_PASS if outcome == FILES_OBSERVED else outcome
             binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
@@ -168,8 +168,10 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         if runbox or file_view:
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=runbox, file_view=file_view, handoff={})
             if file_view:
-                from .probe_orca_folder_file_view import REOPEN_READY
-                reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
+                from .probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
+                reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY,
+                          "additional_reopens": ((A_READY, partial(worker, reopened=True, file_phase="a")),
+                                                 (B_COMMIT_READY, partial(worker, reopened=True, file_phase="b-after")))}
         if task_form:
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:

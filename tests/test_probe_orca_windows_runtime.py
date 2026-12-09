@@ -112,6 +112,33 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                     observe.assert_not_called()
                     start.assert_called_once()
 
+    def test_bounded_reopens_stop_after_unexpected_phase(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            helper = root / "Windows" / "System32" / "taskkill.exe"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            pids = (321, 654, 987)
+            opened = [Mock(pid=pid, poll=Mock(return_value=None)) for pid in pids]
+            states = [no]
+            for pid in pids:
+                yes = ("RUNTIME_REACHABLE", ("runtime-" + str(pid), pid))
+                states.extend([yes, no, yes, yes, no])
+            seed, observe, next_stage, never = (Mock(return_value=value) for value in
+                                                 ("SEEDED", "B_VERIFIED", "UNVERIFIED", "COMPLETE"))
+            with patch.object(probe, "local_status", side_effect=states), \
+                 patch.object(probe.subprocess, "Popen", side_effect=opened) as start, \
+                 patch.object(probe.subprocess, "run") as stop:
+                verdict = probe.inspect_runtime("cli", root, {"SystemRoot":str(helper.parent.parent)},
+                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                    reopen_worker=observe, reopen_after="SEEDED",
+                    additional_reopens=(("B_VERIFIED", next_stage), ("A_VERIFIED", never)))
+            self.assertEqual(verdict, "UNVERIFIED")
+            never.assert_not_called()
+            self.assertEqual(start.call_count, 3)
+            self.assertEqual([operation.args[0][2] for operation in stop.call_args_list], list(map(str,pids)))
+
     def test_desktop_receipt_is_never_installed_acceptance(self):
         for verdict,rc in (("WINDOWS_PORTABLE_DESKTOP_PANEL_OBSERVED",0),
                            ("WINDOWS_DESKTOP_PANEL_OBSERVED_CLEANUP_BLOCKED",2),
