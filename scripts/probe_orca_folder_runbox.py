@@ -51,7 +51,10 @@ def inspect_runbox_setup(cli, env, temp, *, prepare, capture):
         if prepare() is not True:
             return "RUNBOX_SETUP_WINDOW_UNCONFIRMED"
         image = temp / "private-runbox-save.png"
+        # The worker restart need not remount an already open panel. Re-run
+        # its normal refresh in this capture before using the dependent field.
         actions = [
+            {"press": {"text": "Tải lại"}},
             {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
             {"press": {"text": "Dùng kho Git này"}},
         ]

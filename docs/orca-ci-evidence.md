@@ -148,3 +148,5 @@ At [`46be093`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/46be093c9384
 | Linux configured File Changes worker | `16235740979` | `fe9ef43cb509bbef665453013bc30107eef553c34d0c9110f642b85d5ad30940` |
 | Windows portable configured File Changes worker | `16234993493` | `e7f945bd3c3b706bb29634a748caa1631912ff0ee03853f02e2ffa844e93008a` |
 | Matching portable staging comparison | `16234444831` | `189502148533a96ef97b4587429485292050daeceae5e6637bfa637c19eddc7f` |
+
+The first [installed Runbox setup trial](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48202416273) at `326feda` had eight passing installed jobs and one new failure. After the Python worker restart the live capture could not find the Runbox input, so no repository path was submitted or bound by this case. The next trial invokes the panel's ordinary refresh before attempting the dependent input, without repeating a Save action. Its previous sanitized diagnostic is artifact `16237107686` (ZIP SHA-256 `754c058f76f2fa9e2c49c9944bdacc1f29739c9a6abe3610cc99d3aa58f2bd2f`).

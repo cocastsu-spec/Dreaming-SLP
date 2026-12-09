@@ -33,9 +33,11 @@ class InstalledRunboxProbeTests(unittest.TestCase):
 
                 def capture(_image, actions):
                     if actions:
-                        self.assertEqual(actions[0]["type"]["label"], "Đường dẫn kho Git cho Runbox")
-                        self.assertEqual(actions[0]["text"], str(repo))
-                        self.assertEqual(actions[1], {"press": {"text": "Dùng kho Git này"}})
+                        self.assertEqual(actions, [
+                            {"press": {"text": "Tải lại"}},
+                            {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
+                            {"press": {"text": "Dùng kho Git này"}},
+                        ])
                         saved = str(repo) if mode != "wrong saved path" else str(temp)
                         settings.write_text(json.dumps({**baseline, "runboxRepository": saved}), encoding="utf-8")
                     return None
