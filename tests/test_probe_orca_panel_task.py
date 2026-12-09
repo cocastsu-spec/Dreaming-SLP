@@ -82,3 +82,19 @@ class LiveTaskProbeTests(unittest.TestCase):
         self.assertEqual(probe.request_observation(packet()["before"],packet()["before"]),"REQUEST_ABSENT")
         unrelated = {**packet()["after"],"storeInstance":"a"*32}
         self.assertEqual(probe.request_observation(packet()["before"],unrelated),"REQUEST_UNKNOWN")
+
+    def test_pending_creation_is_reported_only_for_otherwise_valid_live_action_receipt(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder) / "fixture.png"
+            out.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + struct.pack(">II", 630, 480))
+            base = {"actions": [{"ok": True}, {"ok": True}], "pendingRequests": 1,
+                    "settled": True, "errors": [], "restored": True,
+                    "path": str(out), "width": 630, "height": 480}
+            for change, expected in (({}, "REQUESTS_PENDING"), ({"pendingRequests": 0}, None),
+                    ({"pendingRequests": True}, "PNG_OR_DIMENSIONS_UNCONFIRMED"),
+                    ({"errors": ["synthetic error"]}, "PANEL_ERRORS"),
+                    ({"restored": False}, "PANEL_STATE_NOT_RESTORED"),
+                    ({"width": 631}, "PNG_OR_DIMENSIONS_UNCONFIRMED")):
+                with self.subTest(change=change):
+                    self.assertEqual(probe.shot_issue((0, {"ok": True, "result": {**base, **change}}),
+                                                     out, 2), expected)

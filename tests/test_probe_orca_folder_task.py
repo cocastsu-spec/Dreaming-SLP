@@ -197,3 +197,32 @@ class InstalledTaskProbeTests(unittest.TestCase):
             self.assertEqual(result, "FOLDER_STOP_NEIGHBOR_CHANGED_AFTER")
             controls.assert_called_once()
             task.assert_not_called()
+
+    def test_pending_create_gets_only_readback_and_still_needs_exact_saved_run(self):
+        baseline = {"storeInstance": "a" * 32, "state": {"objective": probe.OBJECTIVE}}
+        cases = ((False, False, "FOLDER_TASK_CREATE_REQUESTS_PENDING"),
+                 (True, False, "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"),
+                 (True, True, probe.REOPEN_READY))
+        for quiet, saved, expected in cases:
+            with self.subTest(expected=expected), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                capture = Mock()
+                restart = (0, {"ok": True, "result": {"pluginKey": probe.KEY,
+                           "plugin": {"pluginKey": probe.KEY, "isDev": False, "hasWorker": True}}})
+                handoff = {}
+                with patch.object(probe, "inspect_folder_install", return_value=probe.INSTALL_PASS), \
+                    patch.object(probe, "_rpc", return_value=restart), \
+                    patch.object(probe, "_panel_result", side_effect=[True, True, quiet]), \
+                    patch.object(probe, "shot_issue", side_effect=[None, "REQUESTS_PENDING"]), \
+                    patch.object(probe, "runs_at", side_effect=[[], [], [RUN]]) as runs, \
+                    patch.object(probe, "_owner_snapshot", return_value=baseline), \
+                    patch.object(probe, "selection_readback", return_value=(
+                        "RUN_PREFERENCE_MATCHED" if saved else "RUN_CREATE_NOT_ACKED")):
+                    result = probe.inspect_folder_task("cli", {}, root, candidate="a"*40,
+                                                       prepare=lambda: True, capture=capture, handoff=handoff)
+                self.assertEqual(result, expected)
+                self.assertEqual(capture.call_count, 5)
+                self.assertEqual(capture.call_args_list[-2].args[1][-1], {"press": {"text": "Tạo mục tiêu"}})
+                self.assertIsNone(capture.call_args_list[-1].args[1])
+                self.assertEqual(runs.call_count, 3 if quiet else 2)
+                self.assertEqual(bool(handoff), saved)

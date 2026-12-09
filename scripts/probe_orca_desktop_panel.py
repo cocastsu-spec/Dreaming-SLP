@@ -5,11 +5,12 @@ import subprocess
 from .probe_orca_dev_worker import KEY, _ok, _rpc, inspect_worker
 
 
-def _panel_result(reply, png):
+def _panel_result(reply, png, *, allow_pending=False):
     read = _ok(reply)
     if (read.get("path") != str(png) or "scenario" in read or read.get("replay",False) is not False or
             read.get("settled") is not True or read.get("errors") != [] or
-            type(read.get("pendingRequests")) is not int or read["pendingRequests"] != 0 or
+            type(read.get("pendingRequests")) is not int or read["pendingRequests"] < 0 or
+            (not allow_pending and read["pendingRequests"] != 0) or
             any(type(read.get(k)) is not int or not 1 <= read[k] <= 4096 for k in ("width","height"))):
         return False
     if not png.is_file() or png.is_symlink() or not 24 <= png.stat().st_size <= 5*1024*1024:

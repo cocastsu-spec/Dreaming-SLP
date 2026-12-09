@@ -113,10 +113,16 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
         data = profile / "dreaming-slp-runtime-v1"
 
         def create(name, objective):
-            return shot(name, [
+            issue = shot(name, [
                 {"type": {"label": "Mục tiêu Run"}, "text": objective},
                 {"press": {"text": "Tạo mục tiêu"}},
             ])
+            if issue != "REQUESTS_PENDING":
+                return issue
+            # The capture sampled the panel before the creation finished.
+            # Observe it again without actions, then require the exact saved
+            # Run, acknowledgement and selection below. Never press Create twice.
+            return "REQUESTS_PENDING" if shot(name + "-settled") else None
 
         neighbor, neighbor_baseline = None, None
         if two_runs:

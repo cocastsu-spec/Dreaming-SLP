@@ -63,8 +63,6 @@ def shot_issue(reply, image, action_count):
             return "ACTION_RECEIPTS_INCOMPLETE"
     if info.get("settled") is not True:
         return "UNSETTLED"
-    if info.get("pendingRequests") != 0:
-        return "REQUESTS_PENDING"
     if info.get("errors") != []:
         return "PANEL_ERRORS"
     if code or envelope.get("ok") is not True:
@@ -77,7 +75,9 @@ def shot_issue(reply, image, action_count):
         return "ACTION_RECEIPTS_MISSING"
     if info.get("path") != str(image):
         return "OUTPUT_PATH_MISMATCH"
-    return None if _panel_result(reply, image) else "PNG_OR_DIMENSIONS_UNCONFIRMED"
+    if not _panel_result(reply, image, allow_pending=True):
+        return "PNG_OR_DIMENSIONS_UNCONFIRMED"
+    return "REQUESTS_PENDING" if info["pendingRequests"] else None
 
 
 def request_observation(before, after):

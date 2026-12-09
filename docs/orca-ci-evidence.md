@@ -113,3 +113,10 @@ The separate two-Run Task job passed. The single-Run Task job reported a status 
 | Installed ARM64: isolated two-Run Cancel and Confirm Stop | `16230512573` | `3fe4feb13a5581317222c0e8e79acd40f17d07a533327675b25213e752c3465e` |
 | Installed ARM64: single-Run Task startup timeout | `16231931777` | `9f16f17eccb745f15d7894075bf9dcc81f8c543468b9b33b409a8a52cb7ed47c` |
 | Matching portable staging comparison | `16230433347` | `473249aac69fb5b9a25e36a9e94665b20d6d145233144daddcb4ecc0165a15b3` |
+
+At [`dbd5e4c`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/dbd5e4c3ac850a2e18dab83f6922629b7eed53f5), the [installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48192273320) again verified the single-Run Task inbox and two-Run Stop. The isolated two-Run Task case stopped earlier than handoff: Orca's capture reported pending requests while creating the second Run. This was not a Desktop status timeout and did not exercise Task dispatch. The next probe keeps the write count fixed and only observes the panel again without actions before requiring exact durable creation and selection evidence.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed ARM64: single-Run Task inbox after startup | `16231418430` | `771a374ffb723278f53e87c07fdf487a6d1f86e7cbff7d824fdb92e56ae008b9` |
+| Installed ARM64: two-Run creation still pending at capture | `16232291924` | `eac90fcdc0b61b8a0ee1cc88d7ee13c187c4422ceb81b8875286356f39a6e98f` |
