@@ -1,0 +1,86 @@
+"""Exercise actual Runbox setup through a normally installed Orca panel."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
+import sys
+
+from .probe_orca_desktop_panel import _panel_result
+from .probe_orca_dev_worker import KEY, _ok, _rpc
+from .probe_orca_folder_task import plugin_data, runs_at
+from .probe_orca_panel_task import shot_issue
+from .probe_orca_worktree_changes import _git, create_repo
+
+PASS = "CI_NORMAL_PLUGIN_RUNBOX_BOUND"
+
+
+def canonical_dir(path):
+    info = path.lstat()
+    return (path == path.resolve(strict=True) and stat.S_ISDIR(info.st_mode)
+            and not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def inspect_runbox_setup(cli, env, temp, *, prepare, capture):
+    phase = "PROFILE"
+    try:
+        profile = temp / "primary" / "profile"
+        if env.get("ORCA_USER_DATA_PATH") != str(profile) or not canonical_dir(profile) or runs_at(profile):
+            return "RUNBOX_SETUP_PROFILE_UNCONFIRMED"
+        settings = plugin_data(profile, "settings.json")
+        if (not settings or settings.get("runtimePython") != str(Path(sys.executable).resolve(strict=True))
+                or settings.get("runboxRepository", "") != ""):
+            return "RUNBOX_SETUP_SETTINGS_UNCONFIRMED"
+        fixture = temp / "Kho Git thử"
+        fixture.mkdir()
+        repo = create_repo(fixture, env)
+        if not canonical_dir(repo):
+            return "RUNBOX_SETUP_REPO_UNCONFIRMED"
+        base = _git(repo, env, "rev-parse", "HEAD")
+        key = str(repo).lower() if os.name == "nt" else str(repo)
+        data = profile / "dreaming-slp-runtime-v1"
+        bound = data / ("runbox-" + sha256(key.encode("utf-8")).hexdigest())
+        try:
+            bound.lstat()
+            return "RUNBOX_SETUP_ALREADY_BOUND"
+        except FileNotFoundError:
+            pass
+
+        phase = "SAVE"
+        if prepare() is not True:
+            return "RUNBOX_SETUP_WINDOW_UNCONFIRMED"
+        image = temp / "private-runbox-save.png"
+        actions = [
+            {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
+            {"press": {"text": "Dùng kho Git này"}},
+        ]
+        issue = shot_issue(capture(image, actions), image, len(actions))
+        if issue == "REQUESTS_PENDING":
+            readback_image = temp / "private-runbox-save-readback.png"
+            if not _panel_result(capture(readback_image, None), readback_image):
+                return "RUNBOX_SETUP_SAVE_REQUESTS_PENDING"
+        elif issue:
+            return "RUNBOX_SETUP_SAVE_" + issue
+        expected = {**settings, "runboxRepository": str(repo)}
+        if plugin_data(profile, "settings.json") != expected:
+            return "RUNBOX_SETUP_SETTINGS_READBACK_MISMATCH"
+
+        phase = "RESTART"
+        dto = _ok(_rpc(cli, env, "plugin", "restart", KEY))
+        plugin = dto.get("plugin") or {}
+        if (dto.get("pluginKey") != KEY or plugin.get("pluginKey") != KEY
+                or plugin.get("isDev") is not False or plugin.get("hasWorker") is not True):
+            return "RUNBOX_SETUP_RESTART_UNCONFIRMED"
+        image = temp / "private-runbox-restart.png"
+        if not _panel_result(capture(image, None), image):
+            return "RUNBOX_SETUP_RESTART_PANEL_UNCONFIRMED"
+
+        phase = "BINDING"
+        if (not canonical_dir(data) or not canonical_dir(bound) or any(bound.iterdir())
+                or runs_at(profile) or plugin_data(profile, "settings.json") != expected
+                or _git(repo, env, "rev-parse", "HEAD") != base or _git(repo, env, "status", "--porcelain")):
+            return "RUNBOX_SETUP_BINDING_UNCONFIRMED"
+        return PASS
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
+        return "RUNBOX_SETUP_" + phase + "_FAILED"

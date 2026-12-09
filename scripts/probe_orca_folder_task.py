@@ -41,36 +41,44 @@ def runs_at(profile, *, cap=2):
     return keys
 
 
-def selection_readback(profile, run, instance, *, neighbor=None):
-    """Report only a bounded verdict from Orca's pinned fixture storage file."""
-    storage = profile / "plugins-data" / KEY / "storage.json"
+def plugin_data(profile, filename):
+    """Read only a bounded canonical file in this fixture profile, never log values."""
+    if filename not in {"storage.json", "settings.json"}:
+        return None
+    storage = profile / "plugins-data" / KEY / filename
     try:
         for path in (profile, storage.parent.parent, storage.parent, storage):
             info = path.lstat()
             if (path.resolve(strict=True) != path or stat.S_ISLNK(info.st_mode)
                     or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
-                return "PLUGIN_STORAGE_UNCONFIRMED"
+                return None
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 16384):
-            return "PLUGIN_STORAGE_UNCONFIRMED"
+            return None
         with storage.open("rb") as handle:
             raw = handle.read(16385)
         if len(raw) > 16384:
-            return "PLUGIN_STORAGE_UNCONFIRMED"
+            return None
         data = json.loads(raw)
-        if not isinstance(data, dict):
-            return "PLUGIN_STORAGE_UNCONFIRMED"
-        order = [run] if neighbor is None else [neighbor, run]
-        if data.get("portable.runs.v1") != order:
-            return "RUN_NOT_INDEXED"
-        if data.get("portable.run-create.v1") is not None:
-            return "RUN_CREATE_NOT_ACKED"
-        return ("RUN_PREFERENCE_MATCHED" if data.get("portable.last-open-run.v1") ==
-                {"run": run, "storeInstance": instance} else "RUN_PREFERENCE_UNCONFIRMED")
+        return data if isinstance(data, dict) else None
     except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def selection_readback(profile, run, instance, *, neighbor=None):
+    """Report only a bounded verdict from Orca's pinned fixture storage file."""
+    data = plugin_data(profile, "storage.json")
+    if data is None:
         return "PLUGIN_STORAGE_UNCONFIRMED"
+    order = [run] if neighbor is None else [neighbor, run]
+    if data.get("portable.runs.v1") != order:
+        return "RUN_NOT_INDEXED"
+    if data.get("portable.run-create.v1") is not None:
+        return "RUN_CREATE_NOT_ACKED"
+    return ("RUN_PREFERENCE_MATCHED" if data.get("portable.last-open-run.v1") ==
+            {"run": run, "storeInstance": instance} else "RUN_PREFERENCE_UNCONFIRMED")
 
 
-def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, handoff=None, two_runs=False):
+def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, handoff=None, two_runs=False, after_python=None):
     outcome = inspect_folder_install(cli, env, temp)
     if outcome != INSTALL_PASS:
         return outcome
@@ -109,6 +117,8 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
         if shot("folder-post-restart") or runs_at(profile) or prepare() is not True:
             return "FOLDER_TASK_POST_RESTART_UNCONFIRMED"
 
+        if after_python is not None:
+            return after_python(cli, env, temp, prepare=prepare, capture=capture)
         phase = "CREATE"
         data = profile / "dreaming-slp-runtime-v1"
 
