@@ -3,6 +3,7 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
+from unittest.mock import Mock
 
 from scripts import probe_codex_ephemeral_recall as proof
 
@@ -43,3 +44,17 @@ class EphemeralRecallFixtureTest(unittest.TestCase):
                 rpc.turn_events.put({"method":"turn/completed","params":{"threadId":thread,
                     "turn":{"id":turn,"status":"completed"}}})
                 self.assertEqual(rpc.complete("thread","turn","match"),expected)
+
+    def test_cold_denial_must_identify_exact_thread_and_no_rollout(self):
+        for result, expected in (
+            ({"error":{"code":-32600,"message":"no rollout found for thread id ephemeral-id"}},True),
+            ({"error":{"code":-32600,"message":"no rollout found for thread id different-id"}},False),
+            ({"error":{"code":-32600,"message":"could not load configuration for ephemeral-id"}},False),
+            ({"error":{"code":-32600,"message":"no rollout found for thread id ephemeral-id-other"}},False),
+            ({"result":{"thread":{"id":"ephemeral-id"}}},False),
+        ):
+            with self.subTest(expected=expected,result=result):
+                rpc=Mock()
+                rpc.request.return_value=result
+                self.assertEqual(proof.cold_resume_without_history(rpc,"ephemeral-id"),expected)
+                rpc.request.assert_called_once_with("thread/resume",{"threadId":"ephemeral-id","excludeTurns":True})

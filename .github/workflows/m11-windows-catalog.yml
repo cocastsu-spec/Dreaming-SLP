@@ -120,7 +120,7 @@ jobs:
               ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-ephemeral-recall.json') -Encoding utf8
             if ($code -ne 0 -or $recall.classification -cne 'CODEX_EPHEMERAL_LIVE_RECALL_LOOPBACK_ONLY' -or
                 -not $recall.sameNativeThread -or -not $recall.oneDelivery -or -not $recall.recallWithoutResend -or
-                -not $recall.ownedFilesCanaryAbsent -or $recall.orcaTerminal -cne 'NOT_RUN' -or $recall.coldRecovery -cne 'NOT_RUN') {
+                -not $recall.ownedFilesCanaryAbsent -or $recall.orcaTerminal -cne 'NOT_RUN' -or $recall.coldRecovery -cne 'REFUSED_NO_ROLLOUT') {
               throw 'Ephemeral same-live-thread fixture not confirmed.'
             }
             $phase = 'cold-loopback-fixture'

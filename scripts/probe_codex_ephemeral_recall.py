@@ -127,6 +127,20 @@ def start_turn(rpc, thread_id, text):
     return turn
 
 
+def cold_resume_without_history(rpc, thread_id):
+    """Verify that the pinned provider refuses the old thread, not any failure."""
+    reply = rpc.request("thread/resume",{"threadId":thread_id,"excludeTurns":True})
+    if type(reply) is not dict or "result" in reply:
+        return False
+    error = reply.get("error")
+    message = error.get("message") if type(error) is dict else None
+    if type(message) is not str or len(message)>1024 or error.get("code") not in (-32600,-32602,-32603):
+        return False
+    return re.search(r"\bno rollout found for thread id "+re.escape(thread_id)+r"(?:$|[\s.)])",
+                     message,re.IGNORECASE) is not None
+
+
+
 def exercise(executable, signature, root, provider, report):
     env = configure(root,provider.server_address[1])
     workspace = root/"workspace"
@@ -153,6 +167,17 @@ def exercise(executable, signature, root, provider, report):
         if recalled==initial or not rpc.complete(thread_id,recalled,token):
             return False
     report["stage"] = "owned-sinks-after-exit"
+    if provider.fixture_calls!=2 or provider.fixture_rejected or not clean_sinks(root,token):
+        return False
+    report["stage"] = "cold-resume-denial"
+    # The first App Server is already shut down. Reopen only the disposable
+    # profile. Never resend the marker, start a new thread or turn, or select
+    # a persistent mode to make a private recovery test pass.
+    with session(executable,signature,root,env,workspace=workspace) as cold:
+        if not cold_resume_without_history(cold,thread_id):
+            return False
+    report["coldRecovery"] = "REFUSED_NO_ROLLOUT"
+    report["stage"] = "owned-sinks-after-cold-denial"
     return provider.fixture_calls==2 and not provider.fixture_rejected and clean_sinks(root,token)
 
 
