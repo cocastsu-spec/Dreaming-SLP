@@ -1,9 +1,11 @@
-name: Pinned Windows Codex skill catalog
+name: Pinned Windows Codex catalog and thread metadata
 on:
   push:
     branches: [dots/cross-platform]
     paths:
       - .github/workflows/m11-windows-catalog.yml
+      - scripts/probe_codex_thread_metadata.py
+      - dreaming_slp/native_probe.py
 permissions:
   contents: read
 jobs:
@@ -71,15 +73,39 @@ jobs:
             [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_X64'; archiveSha256 = $zipPin; executableSha256 = $exePin;
               wrongDigest = 'REJECTED'; wrongVersion = 'REJECTED'; observedScopes = 2; catalog = $catalog } |
               ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'm11-native-catalog.json') -Encoding utf8
+            $phase = 'thread-metadata-runner'
+            $productType = & python -I -c "import sys; print(sys.getwindowsversion().product_type)"
+            if ($LASTEXITCODE -ne 0 -or $productType -ne '3' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+              throw 'Disposable Windows Server runner required.'
+            }
+            $phase = 'ephemeral-thread-metadata'
+            $raw = & python -B -m scripts.probe_codex_thread_metadata $exe --version $version --sha256 $exePin
+            $code = $LASTEXITCODE
+            $threadMetadata = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              metadata = $threadMetadata } |
+              ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-thread-metadata.json') -Encoding utf8
+            if ($code -ne 0 -or $threadMetadata.classification -cne 'NATIVE_EPHEMERAL_METADATA_ONLY') {
+              throw 'Ephemeral metadata readback was not confirmed.'
+            }
           } catch {
             throw "Pinned Windows catalog check failed at: $phase"
           } finally {
             if ($scratch -and (Test-Path -LiteralPath $scratch)) { Remove-Item -LiteralPath $scratch -Recurse -Force }
           }
       - name: Store the sanitized native discovery receipt
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: m11-windows-native-discovery
           path: ${{ runner.temp }}/m11-native-catalog.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Store sanitized App Server metadata evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-ephemeral-thread-metadata
+          path: ${{ runner.temp }}/native-thread-metadata.json
+          if-no-files-found: warn
           retention-days: 7
