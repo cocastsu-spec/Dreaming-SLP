@@ -42,6 +42,10 @@ class FileAccessibilityTests(TestCase):
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_FAILED")
                 run.return_value = subprocess.CompletedProcess([], 10, b"unverified receipt", b"")
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_NEIGHBOR_VISIBLE")
+                for rc, issue in [(7, "UIA_FILE_HEADING_UNCONFIRMED"), (12, "UIA_FILE_HEADING_OFFSCREEN"),
+                                  (13, "UIA_RESULT_SCROLL_FAILED")]:
+                    run.return_value = subprocess.CompletedProcess([], rc, b"unverified receipt", b"")
+                    self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), issue)
                 run.reset_mock()
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: False), "UIA_SCOPE_UNCONFIRMED")
                 run.assert_not_called()

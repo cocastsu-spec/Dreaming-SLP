@@ -46,4 +46,5 @@ def observe_file_view(cli, env, pid, target, run, neighbor_run, committed, *, id
     return {3: "UIA_WINDOW_UNCONFIRMED", 4: "UIA_CONTROL_UNCONFIRMED", 5: "UIA_INVOKE_UNAVAILABLE",
             6: "UIA_RUN_UNCONFIRMED", 7: "UIA_FILE_HEADING_UNCONFIRMED", 8: "UIA_COUNTS_UNCONFIRMED",
             9: "UIA_ROWS_UNCONFIRMED", 10: "UIA_NEIGHBOR_VISIBLE",
-            11: "UIA_WORKTREE_READ_ERROR"}.get(result.returncode, "UIA_FAILED")
+            11: "UIA_WORKTREE_READ_ERROR", 12: "UIA_FILE_HEADING_OFFSCREEN",
+            13: "UIA_RESULT_SCROLL_FAILED"}.get(result.returncode, "UIA_FAILED")

@@ -19,6 +19,33 @@ function Find-Exact($name, $type) {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type))
     $root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)
 }
+function Scroll-ResultToView($heading, $buttonNode) {
+    Assert-FixtureWindow
+    if ($null -ne $heading) {
+        $item = $null
+        if ($heading.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$item)) {
+            Assert-FixtureWindow
+            $item.ScrollIntoView()
+            return
+        }
+    }
+    # Only the opened File Changes button's nearest scrollable ancestor, never
+    # global focus, keyboard input, another app, or the desktop root.
+    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $rootId = $root.GetRuntimeId() -join ','
+    $node = $buttonNode
+    for ($depth = 0; $depth -lt 12; $depth++) {
+        $node = $walker.GetParent($node)
+        if ($null -eq $node -or ($node.GetRuntimeId() -join ',') -eq $rootId) { return }
+        $scroll = $null
+        if ($node.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and
+            $scroll.Current.VerticallyScrollable) {
+            Assert-FixtureWindow
+            $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 0)
+            return
+        }
+    }
+}
 $buttonType = [Windows.Automation.ControlType]::Button
 $labels = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
@@ -61,7 +88,17 @@ for ($attempt = 0; $attempt -lt 12; $attempt++) {
     $headings = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $headingCondition)
     $shownHeading = $false
     foreach ($heading in $headings) { if (!$heading.Current.IsOffscreen) { $shownHeading = $true; break } }
-    if (!$shownHeading) { $status = 7 }
+    if (!$shownHeading) {
+        # One bounded correction only; finding an offscreen element alone is
+        # not a pass and cannot hide the neighbor or row/count requirements.
+        $status = if ($headings.Count -gt 0) { 12 } else { 7 }
+        if ($attempt -eq 2 -and $headings.Count -le 1) {
+            $offscreen = if ($headings.Count -eq 1) { $headings[0] } else { $null }
+            try { Scroll-ResultToView $offscreen $buttonNode }
+            catch [Windows.Automation.ElementNotAvailableException] { exit 13 }
+            catch [System.InvalidOperationException] { exit 13 }
+        }
+    }
     elseif (@($names -cmatch $scopeText).Count -ne 1) { $status = 6 }
     elseif (@($names -match ("\bcommit: $Committed\b.*\bcommit: $Pending\b")).Count -ne 1) { $status = 8 }
     elseif (@($names -match ('\b' + $Own + '\.md$')).Count -ne 1 -or
