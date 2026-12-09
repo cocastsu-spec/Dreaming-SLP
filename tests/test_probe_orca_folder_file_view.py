@@ -1,6 +1,11 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from scripts import probe_orca_folder_file_view as probe
+from scripts.probe_orca_worktree_changes import create_repo
 
 
 def fixture(i, committed=False):
@@ -23,3 +28,49 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 self.assertFalse(probe.pixel_matches(text, i, committed=True))
                 self.assertTrue(probe.pixel_matches(fixture(i, True), i, committed=True))
                 self.assertFalse(probe.pixel_matches(fixture(i, True), i))
+
+
+    def test_reopen_checks_fixture_and_does_not_refresh_inside_live_actions(self):
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            fixture_path = temp / "Kho Git thử"
+            fixture_path.mkdir()
+            profile = temp / "primary" / "profile"
+            root = profile / "dreaming-slp-runtime-v1" / "runbox"
+            root.mkdir(parents=True)
+            env = {**os.environ, "ORCA_USER_DATA_PATH": str(profile)}
+            repo = create_repo(fixture_path, env)
+            base = probe._git(repo, env, "rev-parse", "HEAD").decode().strip()
+            box = probe.Runbox(repo, root)
+            paths = [box.allocate("pixels-" + str(i), base) for i in range(2)]
+            for i, path in enumerate(paths):
+                (path / probe.SHARED).write_bytes(str(i).encode())
+            ids = ["run-a", "run-b"]
+            seeded = [{"storeInstance": "a" * 32, "sequence": 3, "stream": "run/" + run} for run in ids]
+            handoff = {"repo": repo, "root": root, "runs": ids, "paths": paths, "base": base, "seeded": seeded,
+                       "statuses": [probe._git(path, env, "status", "--porcelain") for path in paths],
+                       "heads": [probe._git(path, env, "rev-parse", "HEAD") for path in paths]}
+            captures = []
+            def capture(image, actions):
+                captures.append((image.stem, actions))
+            states = iter([(0, False), (1, False), (0, False), (1, False), (0, True)])
+            def pixels(image, _env):
+                target, committed = next(states)
+                return None, fixture(target, committed)
+            # Keep fixture landmarks private, but use real independent Git worktrees and commit.
+            with patch.object(probe, "runs_at", return_value=ids), \
+                    patch.object(probe, "selection_readback", return_value="RUN_PREFERENCE_MATCHED"), \
+                    patch.object(probe, "_owner_snapshot", side_effect=lambda _d, _data, _env, run, **_: seeded[ids.index(run)]), \
+                    patch.object(probe, "_panel_result", return_value=True), \
+                    patch.object(probe, "shot_issue", return_value=None):
+                forged = {**handoff, "base": "0" * 40}
+                self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                 capture=capture, handoff=forged, pixels=pixels), "FILE_VIEW_REOPEN_FIXTURE_CHANGED")
+                self.assertEqual(captures, [])
+                self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                 capture=capture, handoff=handoff, pixels=pixels), probe.PASS)
+            self.assertIsNone(captures[0][1])
+            self.assertEqual([len(actions) for _, actions in captures[1:]], [2, 4, 6, 3, 2])
+            self.assertTrue(all(actions[0] == probe.press("run-a") for _, actions in captures[1:]))
+            self.assertNotIn("Tải lại", repr(captures))
+            self.assertEqual(probe._git(paths[1],env,"status","--porcelain"), handoff["statuses"][1])

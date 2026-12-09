@@ -94,12 +94,16 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
         from .probe_orca_folder_task import inspect_folder_task
         binding = inspect_runbox_setup
         if file_view:
-            from .probe_orca_folder_file_view import PASS as FILES_OBSERVED, inspect_file_view
-            binding = partial(binding, after_binding=inspect_file_view)
+            from .probe_orca_folder_file_view import PASS as FILES_OBSERVED, REOPEN_READY, inspect_reopened_file_view, seed_file_view
+            if reopened:
+                outcome = inspect_reopened_file_view(temp, env, prepare=prepare,
+                                                     capture=partial(capture_live, cli, env), handoff=handoff)
+                return FILE_VIEW_PASS if outcome == FILES_OBSERVED else outcome
+            binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
         return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
-                                     worker_success=FILES_OBSERVED if file_view else BOUND,
-                                     success=FILE_VIEW_PASS if file_view else RUNBOX_PASS)
+                                     worker_success=REOPEN_READY if file_view else BOUND,
+                                     success=REOPEN_READY if file_view else RUNBOX_PASS)
 
     if folder_task:
         from .probe_orca_folder_task import REOPEN_READY, STOP_PASS, inspect_folder_task, inspect_reopened_task
@@ -162,7 +166,10 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
                          worker_success="WINDOWS_DEV_WORKER_OBSERVED", success=PASS)
         reopen = {}
         if runbox or file_view:
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=runbox, file_view=file_view)
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=runbox, file_view=file_view, handoff={})
+            if file_view:
+                from .probe_orca_folder_file_view import REOPEN_READY
+                reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
         if task_form:
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:
@@ -236,7 +243,7 @@ def main():
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, FILE_VIEW_PASS) else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if outcome in (RUNBOX_PASS, FILE_VIEW_PASS) else "NOT_RUN",
