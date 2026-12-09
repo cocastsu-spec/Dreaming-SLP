@@ -9,6 +9,7 @@ on:
       - scripts/probe_codex_peer_review_fixture.py
       - scripts/probe_codex_peer_activity_fixture.py
       - scripts/probe_codex_peer_worker.mjs
+      - scripts/probe_codex_peer_stop_fixture.py
       - scripts/verify_codex_persistent_fixture.py
       - dreaming_slp/native_probe.py
 permissions:
@@ -128,6 +129,18 @@ jobs:
                 $peerActivity.packagedObserver -cne 'NOT_CONFIGURED') {
               throw 'Scoped Peer activity fixture was not confirmed.'
             }
+            $phase = 'scoped-peer-stop-loopback'
+            $raw = & python -B -m scripts.probe_codex_peer_stop_fixture $exe --sha256 $exePin
+            $code = $LASTEXITCODE
+            $peerStop = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              fixture = $peerStop } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-peer-stop-fixture.json') -Encoding utf8
+            if ($code -ne 0 -or $peerStop.classification -cne 'CODEX_SCOPED_PEER_STOP_LOOPBACK_ONLY' -or
+                $peerStop.targetTurn -cne 'INTERRUPTED' -or $peerStop.siblingTurn -cne 'COMPLETED_UNINTERRUPTED' -or
+                $peerStop.orcaWorkerStopRoute -cne 'DURABLE_INTENT_OBSERVED' -or $peerStop.packagedStopAdapter -cne 'NOT_CONFIGURED') {
+              throw 'Scoped Peer Stop fixture was not confirmed.'
+            }
           } catch {
             throw "Pinned Windows catalog check failed at: $phase"
           } finally {
@@ -171,5 +184,13 @@ jobs:
         with:
           name: windows-codex-scoped-peer-activity-fixture
           path: ${{ runner.temp }}/native-peer-activity-fixture.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized scoped Peer Stop fixture receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-scoped-peer-stop-fixture
+          path: ${{ runner.temp }}/native-peer-stop-fixture.json
           if-no-files-found: warn
           retention-days: 7

@@ -78,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
             if not release.wait(20):
                 self.server.fixture_rejected = True
                 return self.reject()
+            if getattr(self.server, "drop_released_fixture", False):
+                return
         self.send_payload(fixture_sse(index + 1), "text/event-stream")
 
     def send_payload(self, content, mime):

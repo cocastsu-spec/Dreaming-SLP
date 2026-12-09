@@ -2,7 +2,7 @@
 import { createInterface } from 'node:readline';
 import { register } from '../orca/worker/main.mjs';
 
-const [, , python, data] = process.argv;
+const [, , python, data, mode] = process.argv;
 const lines = createInterface({input:process.stdin, crlfDelay:Infinity});
 const frames = lines[Symbol.asyncIterator]();
 const receive = async () => {
@@ -24,7 +24,7 @@ try {
       return (await receive()).observation;
     },
   });
-  const reply = await handlers.get('dreaming.peerActivity')(scope,
+  const reply = await handlers.get(mode==='stop' ? 'dreaming.stopPeer' : 'dreaming.peerActivity')(scope,
     {panel:{surface:'panel',contributionId:'slp-control'}});
   send({reply});
 } catch {
