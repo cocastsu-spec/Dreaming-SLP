@@ -22,6 +22,12 @@ To stage the plugin into a fresh folder for an isolated test profile:
 
 The script emits configuration for explicit fixture hosts and writes package file digests. It does not install, launch, or overwrite any plugin. Installed Orca uses the settings above, not that fixture environment. The package does not include Python or Orca itself.
 
+To hand a reviewer a reproducible preview, archive the verified staged folder:
+
+    python -m scripts.export_orca_preview --stage "<absolute staged folder>" --output "<absolute new preview.zip>"
+
+The ZIP contains only the allowlisted plugin package and its checksum manifest, not the private data folder. The command reports both SHA-256 values, never replaces an existing ZIP, and requires a local filesystem that supports hard links (for example, NTFS). This is a preview, not an installer, release, or acceptance receipt.
+
 Optional: set **Local Runbox repository** to a trusted local Git checkout outside the Orca profile and restart the worker. Each configured repository gets a separate allocation directory inside the current profile. The configuration alone does not run Git, allocate worktrees, or run an agent. The Runbox check can inspect the selected repository; File Changes still requires a matching Run/Task allocation. This is worktree separation, not OS process isolation.
 
 For an optional account-policy preview, put a local `quota-policy.json` in this profile’s `dreaming-slp-runtime-v1` directory and restart the worker. It is an array of records with `alias`, `accountId`, `models`, `priority`, `authenticated` and `excluded`. Treat it as private configuration. Do not put tokens or passwords in it. The preview explains existing cached observations; it does not sign in, refresh quota, reserve accounts or switch sessions.
