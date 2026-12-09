@@ -216,8 +216,10 @@ class InstalledTaskProbeTests(unittest.TestCase):
                     patch.object(probe, "shot_issue", side_effect=[None, "REQUESTS_PENDING"]), \
                     patch.object(probe, "runs_at", side_effect=[[], [], [RUN]]) as runs, \
                     patch.object(probe, "_owner_snapshot", return_value=baseline), \
-                    patch.object(probe, "selection_readback", return_value=(
-                        "RUN_PREFERENCE_MATCHED" if saved else "RUN_CREATE_NOT_ACKED")):
+                    patch.object(probe.time, "sleep"), \
+                    patch.object(probe, "selection_readback", side_effect=(
+                        ["RUN_CREATE_NOT_ACKED", "RUN_PREFERENCE_MATCHED"] if saved
+                        else ["RUN_CREATE_NOT_ACKED"] * 8)) as readback:
                     result = probe.inspect_folder_task("cli", {}, root, candidate="a"*40,
                                                        prepare=lambda: True, capture=capture, handoff=handoff)
                 self.assertEqual(result, expected)
@@ -226,3 +228,4 @@ class InstalledTaskProbeTests(unittest.TestCase):
                 self.assertIsNone(capture.call_args_list[-1].args[1])
                 self.assertEqual(runs.call_count, 3 if quiet else 2)
                 self.assertEqual(bool(handoff), saved)
+                self.assertEqual(readback.call_count, 2 if saved else 8 if quiet else 0)
