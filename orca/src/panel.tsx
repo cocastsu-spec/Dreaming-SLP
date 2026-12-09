@@ -385,6 +385,10 @@ async function openAndRememberRun(run:string) {
   }
 }
 async function refresh() {
+  // A repository path can be saved without starting Python. The worker
+  // validates and binds it separately; never display an existing path here.
+  const repository = await settings.get('runboxRepository').catch(() => null)
+  set(runboxSetup, repository === '' ? 'first-run' : read(runboxSetup) === 'restart-needed' ? 'restart-needed' : 'hidden')
   let result
   try {
     result = await plugin.request('dreaming.health', {})
@@ -403,12 +407,6 @@ async function refresh() {
   } else {
     set(pythonSetup,'hidden')
     set(pythonDraft,'')
-  }
-  if (result.backend === 'protocol-ready') {
-    const value = await settings.get('runboxRepository').catch(() => null)
-    set(runboxSetup, value === '' ? 'first-run' : read(runboxSetup) === 'restart-needed' ? 'restart-needed' : 'hidden')
-  } else {
-    set(runboxSetup,'hidden')
   }
   let available: string[]
   try {
