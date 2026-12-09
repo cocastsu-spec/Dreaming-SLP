@@ -41,10 +41,11 @@ jobs:
           }
           $phase = 'HOST_UNCONFIRMED'
           try {
-            if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-                $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:ImageOS -cne 'win25') {
-              throw 'host'
-            }
+            if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'candidate' }
+            # Share the existing native Server 2025 / GitHub runner admission
+            # instead of depending on the runner image's internal label.
+            & python -B -E -s -X utf8 -c "import os,sys; from scripts.probe_orca_win11_install import admitted_server,machine_pair; sys.exit(0 if admitted_server(os.environ,sys.getwindowsversion(),*machine_pair()) else 1)"
+            if ($LASTEXITCODE -ne 0) { throw 'host' }
             $phase = 'SIGNED_BROWSER_UNCONFIRMED'
             $installed = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
               Where-Object { $_ } |

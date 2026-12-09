@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from dreaming_slp.store import Rejected
+from dreaming_slp.store import Principal, Rejected, Store
 from scripts import probe_browser_profiles as browser_probe
 
 
@@ -33,6 +33,21 @@ class BrowserProfileProbeTests(unittest.TestCase):
         self.assertEqual(result["status"],"BLOCKED")
         self.assertNotIn("private",repr(result))
         self.assertNotIn(str(self.binary),repr(result))
+
+    def test_separate_process_refuses_busy_profile_before_launch(self):
+        root = self.binary.parent
+        policy = browser_probe.Browser(Store(root/"fixture.sqlite"),root/"browser")
+        maker = Principal("creator",frozenset({"browser.create@host/fixture"}))
+        profile = policy.create_profile(maker,host="fixture",allowed_origins=["http://127.0.0.1:1234"])
+        actor = Principal("owner",frozenset({"browser.host@host/fixture",f"browser.open@profile/{profile}",
+                                             f"browser.route@profile/{profile}"}))
+        config = browser_probe.HostConfig("fixture",self.binary)
+        lease = policy.open_profile(actor,profile=profile,host="fixture")
+        with policy.store.read_snapshot() as db:
+            self.assertEqual(policy._matching_profile(db,lease)["generation"],lease.generation)
+        self.assertTrue(browser_probe._contender_is_denied(root,config,actor,profile))
+        policy.close_profile(actor,lease,process_exited=True)
+        self.assertFalse(browser_probe._contender_is_denied(root,config,actor,profile))
 
     def test_readback_requires_both_independent_markers(self):
         adapter = Mock()

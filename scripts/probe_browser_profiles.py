@@ -9,6 +9,7 @@ from hashlib import file_digest
 from importlib.metadata import PackageNotFoundError, version
 from http.client import HTTPConnection
 import json
+from multiprocessing import get_context
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ from .browser_profile_fixture import create_server, prepare_policy_routes
 
 _FLAGS = (
     "freshProfilesEmpty", "distinctProfiles", "crossProfileDenied",
-    "newTabsIsolated", "persistenceAfterReopen",
+    "newTabsIsolated", "crossProcessProfileBusy", "persistenceAfterReopen",
     "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
     "recordedControlTracksTakeover",
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
@@ -51,6 +52,44 @@ def _denied(callback, code):
     except Rejected as exc:
         return str(exc) == code
     return False
+
+
+def _request_busy_profile(sender, root, config, actor, profile):
+    def unexpected_launch():
+        raise Rejected("SECOND_BROWSER_NOT_ALLOWED_IN_PROBE")
+    try:
+        adapter = PlaywrightBrowser(Browser(Store(root / "fixture.sqlite",initialize=False),root / "browser"),
+                                    config,launch=unexpected_launch)
+        sender.send(_denied(lambda: adapter.open_profile(actor,profile=profile),"PROFILE_BUSY"))
+    finally:
+        sender.close()
+
+
+def _contender_is_denied(root, config, actor, profile):
+    ctx = get_context("spawn")
+    reader, writer = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_request_busy_profile,args=(writer,root,config,actor,profile),daemon=True)
+    try:
+        child.start()
+        writer.close()
+        if not reader.poll(8):
+            return False
+        try:
+            verdict = reader.recv()
+        except EOFError:
+            return False
+        child.join(timeout=2)
+        return verdict is True and child.exitcode==0
+    finally:
+        reader.close()
+        writer.close()
+        if child.pid is not None:
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=2)
+            if child.is_alive():
+                child.kill()
+                child.join(timeout=2)
 
 
 @contextmanager
@@ -154,6 +193,9 @@ def exercise(config, root, url, flags, *, routes, other, adapter_type=Playwright
         except Rejected as exc:
             flags["crossProfileDenied"] = str(exc) == "SCOPE_DENIED"
         flags["newTabsIsolated"] = all_observe(adapter, tabs(adapter), ("A","B"))
+        flags["crossProcessProfileBusy"] = (
+            _contender_is_denied(root,config,owners[0],profiles[0]) and all_observe(adapter,first,("A","B"))
+        )
 
     # Reopen via a new driver and fresh Store object, with the same leased
     # directories and fixture origin. Ordinary Chromium localStorage alone
