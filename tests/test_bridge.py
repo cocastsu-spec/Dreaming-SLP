@@ -197,6 +197,40 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(tuple(db.execute("SELECT state,claim FROM effects WHERE id=?",
                                              (launch["effectId"],)).fetchone()),("fenced",None))
 
+    def test_scoped_task_submission_never_bootstraps_a_missing_store(self):
+        self.command.extend(["--grant", "RequestTask@run/R"])
+        data = Path(self.command[self.command.index("--data") + 1])
+        payload = {"requestId": "task", "goal": "fixture", "scope": "local", "output": "receipt",
+                   "criteria": ["path round-trips"], "paths": [r"D:\Dự án thử\đầu vào.md"]}
+        scope = {"storeInstance": "a" * 32}
+        cases = {
+            "PendingTaskSubmission": scope,
+            "ReserveTaskSubmission": {**scope, "payload": payload},
+            "CommitTaskSubmission": {**scope, "requestId": "task"},
+            "CancelTaskSubmission": {**scope, "requestId": "task"},
+            "RequestTask": {**scope, "key": "task", "version": 1, "generation": 1, "payload": payload},
+        }
+        for operation, body in cases.items():
+            with self.subTest(operation=operation):
+                self.assertEqual(self.request(operation, body), {"ok": False, "error": "RUN_STORE_UNAVAILABLE"})
+                self.assertEqual(list(data.iterdir()), [])
+
+        owner = self.request("CreateRun", {"key": "create", "version": 0, "generation": 1,
+                             "payload": {"lead": "lead", "supervisor": "sup", "objective": "fixture"}})
+        self.assertTrue(owner["ok"])
+        for operation, body in cases.items():
+            with self.subTest(operation=operation):
+                self.assertEqual(self.request(operation, body), {"ok": False, "error": "STORE_INSTANCE_CHANGED"})
+        current = self.request("OwnerSnapshot", {"taskSubmission": True})["result"]["storeInstance"]
+        scope = {"storeInstance": current}
+        self.assertEqual(self.request("ReserveTaskSubmission", {**scope, "payload": payload})["result"]["status"],
+                         "PENDING")
+        self.assertEqual(self.request("PendingTaskSubmission", scope)["result"], payload)
+        self.assertEqual(self.request("CommitTaskSubmission", {**scope, "requestId": "task"})["result"]["sequence"], 2)
+        self.assertIsNone(self.request("PendingTaskSubmission", scope)["result"])
+        view = self.request("OwnerSnapshot", {})["result"]["state"]
+        self.assertEqual(view["taskRequests"]["task"]["paths"], payload["paths"])
+
     def test_owner_stop_requires_fresh_store_identity_and_creator_inside_write(self):
         from dreaming_slp.kernel import Kernel
         from dreaming_slp.store import Principal, Store
