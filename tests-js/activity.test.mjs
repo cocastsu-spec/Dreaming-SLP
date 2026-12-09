@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityRows, appendTimelinePage, applyObservation, disconnect, emptyTimeline, filterActivityRows, fromKernelSnapshot,
-  goalStatusScope, loadAttemptTimeline, loadFileChanges, loadGoalStatus, loadPeerTools, observeTimelineHead, reopenLastRun, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
+  goalStatusScope, loadAttemptTimeline, loadFileChanges, loadGoalStatus, loadPeerTools, observeTimelineHead, peerActivityObservation, peerActivityScope, reopenLastRun, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, staleRunReceipt, start, summarizeRun, useSnapshot } from '../orca/src/activity.mjs';
 
 const OWN_STORE = '1'.repeat(32);
 
@@ -567,3 +567,23 @@ test('first-run Runbox setup reads back exactly and does not rewrite an existing
     read: async () => assert.fail('invalid path read a setting'), write: async () => assert.fail('invalid path written'),
   }), 'INVALID')
 })
+
+test('manual Peer observation cannot promote old, neighbor, or unscoped runtime data', () => {
+  const task = {dependencies:[],status:'IN_PROGRESS',attempt:2,peer:'peer'};
+  const snapshot = {stream:'run/A',storeInstance:OWN_STORE,sequence:7,generation:1,
+    state:{lead:'L',supervisor:'S',stopped:false,tasks:{T:task}}};
+  const overview = summarizeRun(snapshot,'A');
+  const [row] = activityRows(fromKernelSnapshot(snapshot),100);
+  const scope = peerActivityScope(row,overview);
+  assert.equal(row.execution,'UNKNOWN');
+  assert.deepEqual(scope,{run:'A',taskId:'T',peer:'peer',attempt:2,generation:1,sequence:7,storeInstance:OWN_STORE});
+  const nativeActivity={source:'TRUSTED_HOST_OBSERVATION',status:'running',activeTurn:'reported_active',stopProof:'NOT_TESTED'};
+  assert.equal(peerActivityObservation({...scope,nativeActivity},scope),'RUNNING');
+  assert.equal(peerActivityObservation({...scope,nativeActivity:{...nativeActivity,status:'idle',activeTurn:'reported_none'}},scope),'IDLE');
+  assert.equal(peerActivityObservation({...scope,nativeActivity:{status:'UNAVAILABLE',stopProof:'NOT_TESTED'}},scope),'UNAVAILABLE');
+  assert.equal(peerActivityObservation({...scope,nativeActivity:{...nativeActivity,status:'idle'}},scope),'UNAVAILABLE');
+  assert.equal(peerActivityObservation({...scope,run:'B',nativeActivity},scope),null);
+  assert.equal(peerActivityObservation({...scope,sequence:6,nativeActivity},scope),null);
+  assert.equal(peerActivityObservation({...scope,nativeActivity:{...nativeActivity,thread:'private'}},scope),null);
+  assert.equal(peerActivityScope({...row,kernelSequence:6},overview),null);
+});

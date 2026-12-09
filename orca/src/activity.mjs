@@ -102,6 +102,33 @@ export function peerStopInput(row, selection) {
     storeInstance: row.storeInstance};
 }
 
+/** Manual check, pinned to the row the owner can see; not authority to Stop. */
+export function peerActivityScope(row, selection) {
+  const target = peerStopInput(row, selection);
+  const task = selection?.taskRows?.find(current => current.taskId === row?.taskId);
+  if (!target || row.kernelSequence !== selection.sequence ||
+      !Number.isSafeInteger(selection.sequence) || selection.sequence < 1 ||
+      !['IN_PROGRESS','REVIEWING'].includes(task?.status)) return null;
+  return {...target, sequence: selection.sequence};
+}
+
+/** Distinguish observations from unknowns and reject provider data in the view. */
+export function peerActivityObservation(reply, scope) {
+  if (!reply || !scope || Object.keys(reply).sort().join() !==
+      'attempt,generation,nativeActivity,peer,run,sequence,storeInstance,taskId' ||
+      Object.keys(scope).some(key => reply[key] !== scope[key])) return null;
+  const value = reply.nativeActivity;
+  if (!value || value.stopProof !== 'NOT_TESTED') return null;
+  const fields = Object.keys(value).sort().join();
+  if (fields === 'status,stopProof' && value.status === 'UNAVAILABLE') return 'UNAVAILABLE';
+  if (fields !== 'activeTurn,source,status,stopProof' || value.source !== 'TRUSTED_HOST_OBSERVATION') return null;
+  if (!['idle','running','closed','initializing','error','unknown'].includes(value.status) ||
+      !['reported_active','reported_none','unknown'].includes(value.activeTurn)) return null;
+  if (value.status === 'running' && value.activeTurn === 'reported_active') return 'RUNNING';
+  if (value.status === 'idle' && value.activeTurn === 'reported_none') return 'IDLE';
+  return 'UNAVAILABLE';
+}
+
 export function filterActivityRows(rows, selection, mode) {
   if (!selection || !verifiedInstance(selection.storeInstance) || !validSequence(selection.sequence)) return [];
   return rows.filter(row => row.runId === selection.runId && row.storeInstance === selection.storeInstance &&

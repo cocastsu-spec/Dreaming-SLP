@@ -1,3 +1,4 @@
+import { peerActivityObservation } from '../src/activity.mjs';
 import { spawn } from 'node:child_process';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
@@ -63,7 +64,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     throw new Error('INVALID_RUNTIME_CONFIG');
   }
   const grants = {'CreateRun': 'CreateRun', 'OwnerCreateRun':'CreateRun', 'RunStoreContext':'CreateRun',
-    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerGoalStatus':'read', 'OwnerBrowserControlOverview':'read', 'OwnerSupervisorHistory':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
+    'RunCreationState':'CreateRun', 'OwnerSnapshot': 'read', 'OwnerPeerActivity':'read', 'OwnerGoalStatus':'read', 'OwnerBrowserControlOverview':'read', 'OwnerSupervisorHistory':'read', 'OwnerAttemptTimeline':'read', 'OwnerEvents': 'read', 'OwnerStopRun': 'StopRun',
     'ReserveTaskSubmission':'RequestTask', 'PendingTaskSubmission':'RequestTask', 'CommitTaskSubmission':'RequestTask',
     'CancelTaskSubmission':'RequestTask',
     'OwnerStopPeer': 'StopPeer', 'BotCreate': 'bot.manage', 'BotStoreContext':'bot.manage', 'BotCreationState':'bot.manage', 'BotHistory': 'bot.read', 'BotRunOverview':'bot.read',
@@ -878,6 +879,18 @@ export function register(orca, cfg, {readLeadAuthority} = {}) {
           !['assignedActor','ownerTakeover'].every(key=>Number.isSafeInteger(result[key]) && result[key]>=0) ||
           (result.state === 'NOT_CONFIGURED' && (result.assignedActor || result.ownerTakeover)))
         throw new Error('INVALID_BRIDGE_RESPONSE');
+      return result;
+    }),
+    orca.panels.handle('dreaming.peerActivity', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).sort().join() !== 'attempt,generation,peer,run,sequence,storeInstance,taskId' ||
+          !['run','taskId','peer'].every(key=>typeof input[key] === 'string' && ID.test(input[key])) ||
+          !['attempt','generation','sequence'].every(key=>Number.isSafeInteger(input[key]) && input[key]>0) ||
+          !validStoreInstance(input.storeInstance) || !(await list()).includes(input.run)) throw new Error('SCOPE_DENIED');
+      const {run,...scope}=input;
+      const result=await bridge(cfg,run,'OwnerPeerActivity',scope,ctx.signal);
+      checkContext(ctx);
+      if (peerActivityObservation(result,input) === null) throw new Error('INVALID_BRIDGE_RESPONSE');
       return result;
     }),
     orca.panels.handle('dreaming.supervisorHistory', async (input,ctx) => {

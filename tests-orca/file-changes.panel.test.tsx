@@ -91,3 +91,44 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
+
+test('manual Peer observation stays separate from durable status and resets on Run switch', async () => {
+  const calls = []
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.rememberOpenRun':({run,storeInstance})=>({run,storeInstance}),
+    'dreaming.snapshot':({run})=>{
+      const row = snapshot({run})
+      row.state.tasks['same-task'].status='IN_PROGRESS'
+      return row
+    },
+    'dreaming.peerActivity': input=>{
+      assert.deepEqual(input,{...scope(input.run),peer:'peer-'+input.run})
+      calls.push(input.run)
+      return {...input,nativeActivity:input.run==='run-a'
+        ? {status:'running',activeTurn:'reported_active',source:'TRUSTED_HOST_OBSERVATION',stopProof:'NOT_TESTED'}
+        : {status:'UNAVAILABLE',stopProof:'NOT_TESTED'}}
+    },
+  }})
+  const view=await mount(panel,{host})
+  const find = text => view.find({type:'Text',text})
+  const running='Lần kiểm tra vừa thực hiện: Runtime báo Peer đang chạy'
+  const unavailable='Lần kiểm tra vừa thực hiện: Chưa xác minh được trạng thái runtime'
+  try {
+    await view.press({text:'run-a'})
+    assert.equal(find(running),null)
+    await view.press({text:'Kiểm tra Peer đang chạy'})
+    assert.ok(find(running))
+    await view.press({text:'run-b'})
+    assert.equal(find(running),null)
+    await view.press({text:'Kiểm tra Peer đang chạy'})
+    assert.ok(find(unavailable))
+    await view.press({text:'run-a'})
+    assert.equal(find(unavailable),null)
+    assert.equal(find(running),null)
+    assert.deepEqual(calls,['run-a','run-b'])
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

@@ -1,5 +1,5 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
-import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerStopInput, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
+import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerActivityObservation, peerActivityScope, peerStopInput, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
 import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Stack, Text } from 'orca'
 
 const goal = atom('')
@@ -53,6 +53,8 @@ const activity = atom<ReturnType<typeof activityRows>>([])
 const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', attention:'Peer cần chú ý'} as const
 type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
+const peerActivityRead = atom<{selection: ReturnType<typeof summarizeRun>, rowId:string,
+  label: string} | null>(null)
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
 type LeadFocusOffer = {view: ReturnType<typeof summarizeRun>, token: string}
 const leadFocusOffer = atom<LeadFocusOffer | null>(null)
@@ -457,6 +459,39 @@ function renderRunButtons() {
   })}>{run}{run === read(selectedRun) ? ' (đang xem)' : ''}</Button>)
 }
 
+function renderPeerActivity(row:ReturnType<typeof activityRows>[number], overview:ReturnType<typeof summarizeRun> | null) {
+  if (!overview) return null
+  const scope = peerActivityScope(row,overview)
+  if (!scope) return null
+  const current = read(peerActivityRead)
+  const last = current?.selection === overview && current.rowId === row.id ? current.label : ''
+  const labels:Record<string,string> = {RUNNING:'Runtime báo Peer đang chạy',
+    IDLE:'Runtime báo Peer không có lượt đang chạy', UNAVAILABLE:'Chưa xác minh được trạng thái runtime'}
+  return <Stack gap="sm">
+    {last ? <Text>Lần kiểm tra vừa thực hiện: {labels[last]}</Text> : null}
+    <Button disabled={read(busy)} onPress={() => void act(async () => {
+      const active = () => read(runOverview) === overview && read(selectedRun) === scope.run
+      if (!active()) return
+      set(peerActivityRead,null)
+      try {
+        const reply = await plugin.request('dreaming.peerActivity',scope)
+        if (!active()) return
+        const label = peerActivityObservation(reply,scope)
+        if (!label) throw new Error('ACTIVITY_UNCONFIRMED')
+        set(peerActivityRead,{selection:overview,rowId:row.id,label})
+      } catch (err) {
+        if (!active()) return
+        if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') {
+          dropLiveRun(scope.run,err)
+          set(status,'Kho dữ liệu đã đổi. Chọn lại Run trước khi kiểm tra Peer.')
+          return
+        }
+        set(peerActivityRead,{selection:overview,rowId:row.id,label:'UNAVAILABLE'})
+      }
+    })}>Kiểm tra Peer đang chạy</Button>
+  </Stack>
+}
+
 export default function Panel() {
   const overview = read(runOverview)
   const fileView = renderSelectedWorktreeChanges(overview)
@@ -526,6 +561,7 @@ export default function Panel() {
     </Stack> : null}
     {visibleActivity.map(row => <Stack key={row.storeInstance + ":" + row.runId + ":" + row.id} gap="sm">
       <Text>{row.id}: {row.execution} · {row.connectivity}{row.attention ? ' · ' + row.attention : ''}</Text>
+      {renderPeerActivity(row,overview)}
       {peerStopInput(row, overview) && read(stopPeerDraft) === row ? <Stack gap="sm">
         <Text>Dừng riêng Peer {row.peer} của Task {row.taskId} trong Run {row.runId}, lần giao {row.attempt}?</Text>
         <Row gap="sm">

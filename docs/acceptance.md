@@ -176,7 +176,10 @@ The owner-scoped read separately checks the selected Run, store, sequence,
 Peer and attempt both before and after an optional host observation. It
 does not act as Supervisor, connect to a provider itself, or reveal native
 IDs. Without a trusted host observer it returns unavailable; this path is
-not yet a live observation in the installed Orca panel.
+not yet a live observation in the default installed Orca panel. The manual
+Peer check displays its latest scoped read separately from the durable task
+state. Its renderer fixture verifies switching Runs discards the old result;
+an unconfigured host displays unavailable, never idle.
 
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
