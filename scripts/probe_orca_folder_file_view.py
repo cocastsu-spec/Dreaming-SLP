@@ -17,6 +17,8 @@ from .probe_orca_run_snapshot import _owner_snapshot
 from .probe_orca_worktree_changes import SHARED, _commit, _git, _task
 
 PASS = "CI_NORMAL_PLUGIN_RENDERED_TWO_RUN_FILE_CHANGES"
+TREE_PASS = "CI_NORMAL_PLUGIN_ACCESSIBILITY_TREE_TWO_RUN_FILE_CHANGES"
+TREE_ONLY = "UIA_TREE_ONLY"
 REOPEN_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_READY_FOR_REOPEN"
 A_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_A_SELECTED"
 B_COMMIT_READY = "CI_NORMAL_PLUGIN_FILE_VIEW_B_SELECTED_AFTER_A_COMMIT"
@@ -244,6 +246,9 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
             label = name.upper().replace("-", "_")
             if accessible is not None:
                 issue = accessible(target, runs[target], runs[other], committed)
+                if issue == TREE_ONLY:
+                    handoff["accessibility_tree_only"] = True
+                    return None
                 return "FILE_VIEW_" + label + "_" + issue if issue else None
             issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
             if issue:
@@ -289,6 +294,6 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
                 or _git(paths[1], env, "status", "--porcelain") != statuses[1]
                 or _git(paths[1], env, "rev-parse", "HEAD") != heads[1]):
             return "FILE_VIEW_GIT_CROSSED_SCOPE"
-        return PASS
+        return TREE_PASS if handoff.get("accessibility_tree_only") is True else PASS
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RunboxError, Rejected, sqlite3.Error, subprocess.SubprocessError):
         return "FILE_VIEW_" + phase + "_FAILED"

@@ -4,7 +4,7 @@ import re
 import subprocess
 
 from .probe_orca_dev_worker import KEY, _ok, _rpc
-from .probe_orca_folder_file_view import MARKERS
+from .probe_orca_folder_file_view import MARKERS, TREE_ONLY
 from .probe_orca_owned_window import restore_fixture_window
 
 
@@ -41,8 +41,11 @@ def observe_file_view(cli, env, pid, target, run, neighbor_run, committed, *, id
         return "UIA_START_FAILED"
     if not identity():
         return "UIA_SCOPE_UNCONFIRMED"
-    if result.returncode == 0 and result.stdout.strip() == b"FILE_VIEW_UIA_MATCHED":
-        return None
+    if result.returncode == 0:
+        if result.stdout.strip() == b"FILE_VIEW_UIA_MATCHED":
+            return None
+        if result.stdout.strip() == b"FILE_VIEW_UIA_TREE_ONLY":
+            return TREE_ONLY
     return {3: "UIA_WINDOW_UNCONFIRMED", 4: "UIA_CONTROL_UNCONFIRMED", 5: "UIA_INVOKE_UNAVAILABLE",
             6: "UIA_RUN_UNCONFIRMED", 7: "UIA_FILE_HEADING_UNCONFIRMED", 8: "UIA_COUNTS_UNCONFIRMED",
             9: "UIA_ROWS_UNCONFIRMED", 10: "UIA_NEIGHBOR_VISIBLE",

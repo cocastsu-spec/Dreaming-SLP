@@ -106,6 +106,11 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 for stage, outcome in [("b", probe.A_READY), ("a", probe.B_COMMIT_READY), ("b-after", probe.PASS)]:
                     self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
                                      capture=capture, handoff=handoff, stage=stage, pixels=pixels, calibrate=lambda *_: None), outcome)
+                for observed, outcome in [(probe.TREE_ONLY, probe.TREE_PASS), (None, probe.TREE_PASS),
+                                          ("UIA_NEIGHBOR_VISIBLE", "FILE_VIEW_B_AFTER_UIA_NEIGHBOR_VISIBLE")]:
+                    self.assertEqual(probe.inspect_reopened_file_view(temp,env,prepare=lambda: True,
+                                     capture=capture, handoff=handoff, stage="b-after",
+                                     accessible=lambda *_: observed), outcome)
             self.assertIsNone(captures[0][1])
             self.assertEqual([actions[0]["press"]["text"] for _, actions in captures if actions], [
                 "Xem file thay đổi", "run-a", "Xem file thay đổi", "Xem file thay đổi", "run-b", "Xem file thay đổi"])

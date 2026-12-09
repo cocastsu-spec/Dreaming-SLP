@@ -74,38 +74,51 @@ $neighborScope = '^Run ' + $NeighborRun + '\s+.\s+Task same-task\b'
 $headingCondition = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::NameProperty, 'File Changes')
 $Pending = 2 - $Committed
+function Test-ResultLabels([string[]]$names) {
+    if (@($names -cmatch $scopeText).Count -ne 1) { return 6 }
+    if (@($names -match ("\bcommit: $Committed\b.*\bcommit: $Pending\b")).Count -ne 1) { return 8 }
+    if (@($names -match ('\b' + $Own + '\.md$')).Count -ne 1 -or
+        @($names -match '\bSHAREDFILE\.md$').Count -ne 1) { return 9 }
+    return 0
+}
 for ($attempt = 0; $attempt -lt 12; $attempt++) {
     Assert-FixtureWindow
     $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels)
     if ($nodes.Count -gt 3000) { exit 9 }
-    $names = @(
-        foreach ($node in $nodes) {
-            if (!$node.Current.IsOffscreen) { $node.Current.Name }
-        }
-    )
-    if (@($names -match ('\b' + $Neighbor + '\.md$')).Count -or @($names -match $neighborScope).Count) { exit 10 }
-    if (@($names -match '^Ch.*worktree c.a Task\.').Count) { exit 11 }
+    $names = [System.Collections.Generic.List[string]]::new()
+    $visible = [System.Collections.Generic.List[string]]::new()
+    foreach ($node in $nodes) {
+        $row = $node.Current
+        $label = $row.Name
+        $names.Add($label)
+        if (!$row.IsOffscreen) { $visible.Add($label) }
+    }
+    # Even offscreen neighbor names invalidate either proof.
+    if (@($names.ToArray() -match ('\b' + $Neighbor + '\.md$')).Count -or
+        @($names.ToArray() -match $neighborScope).Count) { exit 10 }
+    if (@($names.ToArray() -match '^Ch.*worktree c.a Task\.').Count) { exit 11 }
     $headings = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $headingCondition)
     $shownHeading = $false
     foreach ($heading in $headings) { if (!$heading.Current.IsOffscreen) { $shownHeading = $true; break } }
-    if (!$shownHeading) {
-        # One bounded correction only; finding an offscreen element alone is
-        # not a pass and cannot hide the neighbor or row/count requirements.
-        $status = if ($headings.Count -gt 0) { 12 } else { 7 }
-        if ($attempt -eq 2 -and $headings.Count -le 1) {
-            $offscreen = if ($headings.Count -eq 1) { $headings[0] } else { $null }
-            try { Scroll-ResultToView $offscreen $buttonNode }
-            catch [Windows.Automation.ElementNotAvailableException] { exit 13 }
-            catch [System.InvalidOperationException] { exit 13 }
-        }
-    }
-    elseif (@($names -cmatch $scopeText).Count -ne 1) { $status = 6 }
-    elseif (@($names -match ("\bcommit: $Committed\b.*\bcommit: $Pending\b")).Count -ne 1) { $status = 8 }
-    elseif (@($names -match ('\b' + $Own + '\.md$')).Count -ne 1 -or
-            @($names -match '\bSHAREDFILE\.md$').Count -ne 1) { $status = 9 }
-    else {
+    $status = if ($headings.Count -eq 0) { 7 } elseif (!$shownHeading) { 12 } else { Test-ResultLabels ($visible.ToArray()) }
+    if ($status -eq 0) {
         Assert-FixtureWindow
         [Console]::WriteLine('FILE_VIEW_UIA_MATCHED')
+        exit 0
+    }
+    if ($attempt -eq 2 -and $headings.Count -le 1) {
+        $offscreen = if ($headings.Count -eq 1) { $headings[0] } else { $null }
+        try { Scroll-ResultToView $offscreen $buttonNode }
+        catch [Windows.Automation.ElementNotAvailableException] { exit 13 }
+        catch [System.InvalidOperationException] { exit 13 }
+    }
+    # Record a separate, weaker proof only on an exact scoped accessibility
+    # result. It does not claim its rows were in the viewport or painted.
+    if ($attempt -eq 11 -and $headings.Count -gt 0) {
+        $treeStatus = Test-ResultLabels ($names.ToArray())
+        if ($treeStatus -ne 0) { exit $treeStatus }
+        Assert-FixtureWindow
+        [Console]::WriteLine('FILE_VIEW_UIA_TREE_ONLY')
         exit 0
     }
     Start-Sleep -Milliseconds 350

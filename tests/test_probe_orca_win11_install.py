@@ -106,6 +106,21 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
         self.assertTrue(runtime.call_args.kwargs["bind_desktop_pid"])
 
+    def test_file_tree_receipt_does_not_claim_viewport_or_windows_acceptance(self):
+        with patch("sys.argv", ["fixture", "--folder-file-view", "setup.exe"]), \
+             patch.object(proof.sys, "platform", "win32"), \
+             patch.object(proof.sys, "getwindowsversion", return_value=SimpleNamespace(
+                 major=10, product_type=1, build=26100), create=True), \
+             patch.dict(proof.os.environ, {**proof.CI, "RUNNER_TEMP": ".", "GITHUB_SHA": "a"*40}), \
+             patch.object(proof, "machine_pair", return_value=(0, 0xAA64)), \
+             patch.object(proof, "probe", return_value=(proof.FILE_TREE_PASS, True)), \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(proof.main(), 0)
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt["nativeGui"], "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT")
+        self.assertEqual(receipt["fileChanges"], "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT")
+        self.assertEqual(receipt["windowsAcceptance"], "NOT_RUN")
+
     def test_server_task_receipt_cannot_be_used_as_windows_11_acceptance(self):
         cases = ((proof.SERVER_TWO_TASK_PASS, 0), (proof.FOLDER_TWO_TASK_PASS, 2))
         for observed, expected in cases:

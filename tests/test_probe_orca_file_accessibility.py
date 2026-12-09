@@ -38,6 +38,8 @@ class FileAccessibilityTests(TestCase):
                 self.assertIsNone(probe.observe_file_view(*args, identity=lambda: True))
                 self.assertEqual(run.call_args.args[0][-8:], ["91", "45", run_id, neighbor_id, "BRAVOFILE", "ALPHAFILE", "2",
                                                                "Xem file thay đổi"])
+                run.return_value = subprocess.CompletedProcess([], 0, b"FILE_VIEW_UIA_TREE_ONLY\n", b"")
+                self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), probe.TREE_ONLY)
                 run.return_value = subprocess.CompletedProcess([], 0, b"unverified receipt", b"")
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_FAILED")
                 run.return_value = subprocess.CompletedProcess([], 10, b"unverified receipt", b"")
