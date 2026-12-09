@@ -177,6 +177,36 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
     if (suppressed["status"]!="suppressed" or suppressed["suppressReason"]!="generation-fenced" or
             suppressed["runId"] is not None or history(a)!=after or history(b)!=before_b):
         return "BOT_PAUSE_HISTORY_UNCONFIRMED"
+    issue = observe(a,run,"resume")
+    if issue:
+        return "RESUME_"+issue
+    resumed = trigger()
+    if (resumed["enabled"] is not True or resumed["generation"]!=3 or resumed["cursor"]!=paused["cursor"] or
+            resumed["targetBot"]!=a or history(a)["budget"]!=2 or history(a)["runs"]!=after["runs"] or
+            history(b)!=before_b):
+        return "BOT_RESUME_GENERATION_UNCONFIRMED"
+    third = plan["ticks"][2]["instant"]
+    if tick(a,next_tick)!=empty or tick(a,third-1)!=empty:
+        return "BOT_RESUME_REPLAYED_PAUSE_INTERVAL"
+    result = tick(a,third)
+    entries = result.get("result",{}).get("receipts",[])
+    if (result.get("ok") is not True or result["result"]["collected"]!=1 or len(entries)!=1 or
+            entries[0]["status"]!="woken" or entries[0]["generation"]!=3):
+        return "BOT_RESUME_FRESH_WAKE_UNCONFIRMED"
+    fresh = entries[0]["runId"]
+    final = history(a)
+    if (type(fresh) is not str or not fresh or fresh==run or final["consumed"]!=2 or final["runCount"]!=2 or
+            {r["run"]:r for r in final["runs"]}!={run:after["runs"][0],
+                fresh:{"run":fresh,"epoch":2,"wakeOrigin":"schedule","phase":"OPEN"}} or
+            tick(a,third)!=empty or reopened.automation.occurrence(worker,TRIGGER,claim.event_key)!=suppressed or
+            history(b)!=before_b):
+        return "BOT_RESUME_HISTORY_UNCONFIRMED"
+    for bot, stage in ((b,"neighbor"),(a,"resumed")):
+        issue = observe(bot,fresh,stage)
+        if issue:
+            return stage.upper()+"_"+issue
+    if history(a)!=final or history(b)!=before_b:
+        return "BOT_RESUME_READ_MUTATED"
     return PASS
 
 
@@ -195,7 +225,7 @@ def inspect_bots(temp,env,handoff,*,ui):
 
 
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause"):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed"):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
@@ -223,4 +253,5 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
             8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
-            10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED",14:"UIA_BUDGET_UNCONFIRMED",
+            15:"UIA_RESUME_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

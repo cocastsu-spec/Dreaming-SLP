@@ -2,7 +2,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -10,8 +10,9 @@ $expectedProfile = $Bot + (Decode 'OiDEkMaw4bujYyBi4bqtdA==')
 $expectedWake = $Run + (Decode 'IMK3IFRoZW8gbOG7i2NoIMK3IFJ1biDEkWFuZyBt4buf')
 $expectedBudget = if ($Stage -ceq 'scheduled') {
     Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDEvMSDCtyBDw7JuIDA='
-} else { Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDAvMSDCtyBDw7JuIDE=' }
-$expectedCount = if ($Stage -ceq 'scheduled') { 1 } else { 0 }
+} elseif ($Stage -ceq 'resumed') { Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDIvMiDCtyBDw7JuIDA=' }
+else { Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDAvMSDCtyBDw7JuIDE=' }
+$expectedCount = if ($Stage -cin @('scheduled','resumed')) { 1 } else { 0 }
 $button = [Windows.Automation.ControlType]::Button
 $label = [Windows.Automation.ControlType]::Text
 function Find-Exact($name, $type) {
@@ -84,6 +85,38 @@ if ($Stage -ceq 'pause') {
         Start-Sleep -Milliseconds 250
     }
     exit 13
+}
+if ($Stage -ceq 'resume') {
+    $trigger = 'slp-ci-schedule-only'
+    $pause = (Decode 'VOG6oW0gZOG7q25nIGzhu4tjaCA=') + $trigger
+    $resume = (Decode 'QuG6rXQgbOG7i2NoIA==') + $trigger
+    $pausedText = $trigger + (Decode 'IMK3IFVUQyDCtyBM4buLY2ggxJFhbmcgdOG6oW0gZOG7q25n')
+    $budgetField = Decode 'R2nhu5tpIGjhuqFuIFJ1biBt4bubaSAoMOKAkzEwMDAwKQ=='
+    $saveBudget = Decode 'TMawdSBnaeG7m2kgaOG6oW4gUnVuOiAy'
+    $budgetReady = Decode 'TmfDom4gc8OhY2ggUnVuOiDEkcOjIGTDuW5nIDEvMiDCtyBDw7JuIDE='
+    $resumeState = Decode 'xJDDoyBi4bqtdCBs4buLY2guIEtow7RuZyBjaOG6oXkgYsO5IHRo4budaSBnaWFuIMSRw6MgdOG6oW0gZOG7q25nLg=='
+    if ((Text-Count $expectedProfile) -ne 1 -or (Text-Count $expectedWake) -ne 1 -or
+        (Text-Count $pausedText) -ne 1 -or @(Find-Exact $pause $button).Count -ne 0) { exit 15 }
+    $fields = @(Find-Exact $budgetField ([Windows.Automation.ControlType]::Edit))
+    if ($fields.Count -ne 1 -or !$fields[0].Current.IsEnabled) { exit 14 }
+    $value = $null
+    if (!$fields[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
+        $value.Current.IsReadOnly -or $value.Current.Value -cne '1') { exit 14 }
+    $value.SetValue('2')
+    Invoke-Button (Find-ReadyButton $saveBudget 14) 14
+    for ($attempt=0; $attempt -lt 20 -and (Text-Count $budgetReady) -eq 0; $attempt++) {
+        if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
+        Start-Sleep -Milliseconds 250
+    }
+    $enable = Find-ReadyButton $resume 15
+    if ((Text-Count $budgetReady) -ne 1 -or (Text-Count $pausedText) -ne 1 -or
+        (Text-Count $expectedWake) -ne 1) { exit 14 }
+    Invoke-Button $enable 15
+    $null = Find-ReadyButton $pause 15
+    if ((Text-Count $resumeState) -ne 1 -or (Text-Count $pausedText) -ne 0 -or
+        (Text-Count $expectedWake) -ne 1) { exit 15 }
+    [Console]::WriteLine('BOT_UIA_MATCHED')
+    exit 0
 }
 $node = $null
 for ($attempt=0; $attempt -lt 24; $attempt++) {

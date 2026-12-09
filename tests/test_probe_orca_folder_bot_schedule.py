@@ -40,12 +40,22 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                     result=runtime.automation.set_bot_schedule_enabled(
                         human,bot,proof.TRIGGER,False,now=clock(),expected_generation=1)
                     self.assertEqual(result,{"triggerId":proof.TRIGGER,"generation":2,"enabled":False})
+                if stage=="resume":
+                    self.assertEqual(bot,BOTS[0])
+                    human=proof.Principal("human",frozenset({"bot.manage@bot/"+bot,"bot.budget@bot/"+bot}))
+                    self.assertEqual(runtime.bots.set_budget(human,bot,2,expected_epoch=1)["epoch"],2)
+                    result=runtime.automation.set_bot_schedule_enabled(
+                        human,bot,proof.TRIGGER,True,now=clock(),expected_generation=2)
+                    self.assertEqual(result,{"triggerId":proof.TRIGGER,"generation":3,"enabled":True})
             result=proof.exercise(store,BOTS,package,data,os.environ,configure=configure,clock=clock,observe=observe)
             self.assertEqual(result,proof.PASS)
             self.assertEqual([(bot,phase) for bot,_,phase in observed],
-                             [(BOTS[1],"neighbor"),(BOTS[0],"scheduled"),(BOTS[0],"pause")])
+                             [(BOTS[1],"neighbor"),(BOTS[0],"scheduled"),(BOTS[0],"pause"),(BOTS[0],"resume"),
+                              (BOTS[1],"neighbor"),(BOTS[0],"resumed")])
             self.assertEqual(observed[0][1],observed[1][1])
             self.assertNotIn(observed[0][1],BOTS)
+            self.assertEqual(observed[4][1],observed[5][1])
+            self.assertNotEqual(observed[0][1],observed[5][1])
             self.assertEqual(proof.exercise(store,BOTS[::-1],package,data,os.environ,configure=configure,clock=clock,
                                             observe=lambda *_:self.fail("wrong Bot order")),
                              "BOT_PROFILE_OBJECTIVE_UNCONFIRMED")
