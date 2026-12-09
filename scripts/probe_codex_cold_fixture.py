@@ -71,6 +71,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.fixture_rejected = True
                 return self.reject()
             self.server.fixture_calls += 1
+        gate = getattr(self.server, "first_reply_gate", None)
+        if index == 0 and gate is not None:
+            arrived, release = gate
+            arrived.set()
+            if not release.wait(20):
+                self.server.fixture_rejected = True
+                return self.reject()
         self.send_payload(fixture_sse(index + 1), "text/event-stream")
 
     def send_payload(self, content, mime):

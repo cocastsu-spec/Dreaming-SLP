@@ -155,6 +155,15 @@ model stub, not a provider account. Exact revision
 This does not verify an account switch, an Orca UI workflow, or an end-user
 Windows installation.
 
+On [the same-Peer review fixture](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48251241329),
+the real Dreaming-SLP dispatcher returned a review correction to the original
+Peer, Codex thread and Git worktree after a cold restart. The reviewer and Lead
+accepted attempt two. Exact revision `0d0a32c34e4db5d431f378a20246ec8de6da904e`,
+artifact `16259565205`, ZIP SHA-256
+`15ace72aada10e9b4bf9256177e378ffa7346c5df88945194d89c298e2829281`.
+The model replies were simulated on loopback. This is not evidence of the
+installed Orca workflow, live provider, or an account switch.
+
 A leased account switch whose native outcome is unresolved keeps the exact target
 unavailable to other Runs even after lease expiry. The quota planner may reserve
 an unrelated eligible alternate for a different Run, but cannot give the held
