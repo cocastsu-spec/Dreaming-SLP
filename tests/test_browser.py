@@ -135,6 +135,46 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("artifact", result)
         self.assertEqual(recovered.download(self.human, profile=self.pid, download_id=first)["artifact"], first)
 
+    def test_interrupt_fences_only_exact_pending_transfer_without_closing_profile(self):
+        one = {"profile_lease":self.profile,"tab_lease":self.tab}
+        tab2 = self.browser.open_tab(self.agent,profile_lease=self.profile,native_target="T2",
+                                     run_id="run2",url=self.site)
+        two = {"profile_lease":self.profile,"tab_lease":tab2}
+        def begin(scope):
+            return self.browser.begin_download(self.agent,**scope,url=self.site,filename="same.txt")
+        def read(key):
+            return Browser(self.store,self.root).download(self.human,profile=self.pid,download_id=key)
+        download, neighbor = begin(one),begin(two)
+        self.browser.append_download(self.agent,**one,download_id=download,offset=0,data=b"partial")
+        self.browser.append_download(self.agent,**two,download_id=neighbor,offset=0,data=b"whole")
+        with self.assertRaisesRegex(Rejected,"^DOWNLOAD_NOT_PENDING$"):
+            self.browser.interrupt_download(self.agent,**two,download_id=download)
+        self.assertEqual(read(download)["state"],"pending")
+        self.assertEqual(self.browser.interrupt_download(self.agent,**one,download_id=download),
+                         {"id":download,"state":"interrupted"})
+        result = read(download)
+        self.assertEqual((result["state"],result["size"]),("interrupted",7))
+        self.assertIsNone(result["digest"])
+        self.assertNotIn("artifact",result)
+        for attempt in (
+            lambda: self.browser.interrupt_download(self.agent,**one,download_id=download),
+            lambda: self.browser.append_download(self.agent,**one,download_id=download,offset=7,data=b"late"),
+            lambda: self.browser.finish_download(self.agent,**one,download_id=download,size=7,
+                                                 digest=sha256(b"partial").hexdigest()),
+        ):
+            with self.assertRaisesRegex(Rejected,"^DOWNLOAD_NOT_PENDING$"):
+                attempt()
+        self.assertEqual(read(neighbor)["state"],"pending")
+        self.browser.finish_download(self.agent,**two,download_id=neighbor,size=5,digest=sha256(b"whole").hexdigest())
+        self.assertEqual(read(neighbor)["artifact"],neighbor)
+        fresh = begin(one)
+        self.assertNotIn(fresh,(neighbor,download))
+        owned = self.browser.take_over(self.human,profile_lease=self.profile,tab_lease=self.tab)
+        with self.assertRaisesRegex(Rejected,"^STALE_INPUT_LEASE$"):
+            self.browser.interrupt_download(self.agent,**one,download_id=fresh)
+        self.assertEqual(owned.generation,self.tab.generation+1)
+        self.assertEqual(read(fresh)["state"],"interrupted")
+
     def test_partial_enospc_fences_retries_and_preserves_verified_artifact(self):
         def begin():
             return self.browser.begin_download(self.agent, profile_lease=self.profile,

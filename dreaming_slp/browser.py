@@ -505,6 +505,13 @@ class Browser:
     def _interrupt_download(db, download_id):
         db.execute("UPDATE browser_downloads SET state='interrupted' WHERE id=?", (download_id,))
 
+    def interrupt_download(self, actor, *, profile_lease, tab_lease, download_id):
+        """Fence one pending transfer; this confirms no native cancellation."""
+        with self.store.transaction() as db:
+            row = self._pending(db, actor, profile_lease, tab_lease, download_id)
+            self._interrupt_download(db, row["id"])
+            return {"id": row["id"], "state": "interrupted"}
+
     def append_download(self, actor, *, profile_lease, tab_lease, download_id, offset, data):
         if not isinstance(data, bytes) or not 0 < len(data) <= _MAX_CHUNK or type(offset) is not int:
             raise Rejected("VALIDATION")
