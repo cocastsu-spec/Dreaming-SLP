@@ -31,10 +31,12 @@ class FileAccessibilityTests(TestCase):
                  patch.object(probe.subprocess, "run") as run:
                 identity = Mock(side_effect=[True, True, False])
                 run.return_value = subprocess.CompletedProcess([], 0, b"FILE_VIEW_UIA_MATCHED\n", b"")
-                args = ("orca", {"SystemRoot": str(path)}, 45, 1, True)
+                run_id = "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12
+                neighbor_id = "b" * 8 + "-bbbb-bbbb-bbbb-" + "b" * 12
+                args = ("orca", {"SystemRoot": str(path)}, 45, 1, run_id, neighbor_id, True)
                 self.assertEqual(probe.observe_file_view(*args, identity=identity), "UIA_SCOPE_UNCONFIRMED")
                 self.assertIsNone(probe.observe_file_view(*args, identity=lambda: True))
-                self.assertEqual(run.call_args.args[0][-7:], ["91", "45", "BRAVOTASK", "BRAVOFILE", "ALPHAFILE", "2",
+                self.assertEqual(run.call_args.args[0][-8:], ["91", "45", run_id, neighbor_id, "BRAVOFILE", "ALPHAFILE", "2",
                                                                "Xem file thay đổi"])
                 run.return_value = subprocess.CompletedProcess([], 0, b"unverified receipt", b"")
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True), "UIA_FAILED")

@@ -1063,12 +1063,12 @@ function renderSelectedWorktreeChanges(view: ReturnType<typeof summarizeRun> | n
   }
   return <Stack gap="sm">
     <Heading>File Changes</Heading>
-    <Text>Task {scope.taskId} · Lần giao {scope.attempt}</Text>
-    <Text>Đã commit: {current.committed.length} · Chưa commit: {current.pending.length}</Text>
+    <Text>{`Run ${scope.run} · Task ${scope.taskId} · Lần giao ${scope.attempt}`}</Text>
+    <Text>{`Đã commit: ${current.committed.length} · Chưa commit: ${current.pending.length}`}</Text>
     <Text>Danh sách tại lần đọc Git. Bấm xem lại để cập nhật.</Text>
-    {page.committed.map(row => <Text key={'commit:'+row.path}>{row.status} · {row.path}</Text>)}
-    {page.pending.map(row => <Text key={'pending:'+row.path}>
-      {row.index.trim() || '–'}/{row.workingTree.trim() || '–'} · {row.path}</Text>)}
+    {page.committed.map(row => <Text key={'commit:'+row.path}>{`${row.status} · ${row.path}`}</Text>)}
+    {page.pending.map(row => <Text key={'pending:'+row.path}>{
+      `${row.index.trim() || '–'} / ${row.workingTree.trim() || '–'} · ${row.path}`}</Text>)}
     {page.pages > 1 ? <Row gap="sm">
       <Button disabled={read(busy) || page.page === 0} onPress={() => navigate(page.page - 1)}>Trang trước</Button>
       <Text>Trang {page.page + 1}/{page.pages}</Text>

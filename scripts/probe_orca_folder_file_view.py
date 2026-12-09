@@ -243,7 +243,7 @@ def inspect_reopened_file_view(temp, env, *, prepare, capture, handoff, stage, p
         def read_view(name, committed):
             label = name.upper().replace("-", "_")
             if accessible is not None:
-                issue = accessible(target, committed)
+                issue = accessible(target, runs[target], runs[other], committed)
                 return "FILE_VIEW_" + label + "_" + issue if issue else None
             issue, image = take(temp, prepare, capture, name, [press("Xem file thay đổi")])
             if issue:

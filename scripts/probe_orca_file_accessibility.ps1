@@ -1,8 +1,9 @@
-param([long]$WindowHandle, [int]$OwnerId, [string]$Objective, [string]$Own,
+param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$NeighborRun, [string]$Own,
       [string]$Neighbor, [int]$Committed, [string]$Button)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Committed -notin (0, 2) -or
-    $Objective -cnotmatch '^(ALPHAMEMO|BRAVOTASK)$' -or
+    $Run -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
+    $NeighborRun -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or $Run -ceq $NeighborRun -or
     $Own -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or $Neighbor -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or
     $Own -ceq $Neighbor -or $Button -cne ('Xem file thay ' + [char]0x0111 + [char]0x1ED5 + 'i')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -40,7 +41,11 @@ $invoke = $null
 if (!$buttonNode.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { exit 5 }
 Assert-FixtureWindow
 $invoke.Invoke()
-$status = 6
+$status = 7
+$scopeText = '^Run ' + $Run + '\s+.\s+Task same-task\s+.\s+L.n giao 1$'
+$neighborScope = '^Run ' + $NeighborRun + '\s+.\s+Task same-task\b'
+$headingCondition = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::NameProperty, 'File Changes')
 $Pending = 2 - $Committed
 for ($attempt = 0; $attempt -lt 12; $attempt++) {
     Assert-FixtureWindow
@@ -51,9 +56,13 @@ for ($attempt = 0; $attempt -lt 12; $attempt++) {
             if (!$node.Current.IsOffscreen) { $node.Current.Name }
         }
     )
-    if (@($names -match ('\b' + $Neighbor + '\.md$')).Count) { exit 10 }
-    if (@($names -match ('\b' + $Objective + '\b')).Count -ne 1) { $status = 6 }
-    elseif (@($names -ceq 'File Changes').Count -ne 1) { $status = 7 }
+    if (@($names -match ('\b' + $Neighbor + '\.md$')).Count -or @($names -match $neighborScope).Count) { exit 10 }
+    if (@($names -match '^Ch.*worktree c.a Task\.').Count) { exit 11 }
+    $headings = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $headingCondition)
+    $shownHeading = $false
+    foreach ($heading in $headings) { if (!$heading.Current.IsOffscreen) { $shownHeading = $true; break } }
+    if (!$shownHeading) { $status = 7 }
+    elseif (@($names -cmatch $scopeText).Count -ne 1) { $status = 6 }
     elseif (@($names -match ("\bcommit: $Committed\b.*\bcommit: $Pending\b")).Count -ne 1) { $status = 8 }
     elseif (@($names -match ('\b' + $Own + '\.md$')).Count -ne 1 -or
             @($names -match '\bSHAREDFILE\.md$').Count -ne 1) { $status = 9 }

@@ -57,6 +57,8 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
     await view.press({ text: 'Xem file thay đổi' })
     const headings = view.findAll({ type: 'Heading' }).map(item => item.text)
     assert.deepEqual(headings.slice(0, 2), ['Dreaming-SLP', 'File Changes'])
+    assert.ok(find('Run ' + ids[i] + ' · Task same-task · Lần giao 1'))
+    assert.equal(find('Run ' + ids[1-i] + ' · Task same-task · Lần giao 1'), null)
     if (i === 0 && aCommitted) {
       assert.ok(find('Đã commit: 2 · Chưa commit: 0'))
       assert.ok(find('A · ' + files[0]))

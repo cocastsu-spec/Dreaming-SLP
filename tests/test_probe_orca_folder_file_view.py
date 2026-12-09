@@ -99,7 +99,7 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                                  capture=capture, handoff=handoff, stage="b", pixels=pixels,
                                  calibrate=lambda *_: self.fail("not an OCR test"), accessible=accessible),
                                  "FILE_VIEW_B_UIA_NEIGHBOR_VISIBLE")
-                accessible.assert_called_once_with(1, False)
+                accessible.assert_called_once_with(1, ids[1], ids[0], False)
                 self.assertEqual(selected_run[0], ids[1])
                 self.assertTrue(all(actions is None for _, actions in captures))
                 captures.clear()

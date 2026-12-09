@@ -1,14 +1,20 @@
 """Read only the isolated Windows fixture's Orca File Changes accessibility view."""
 from pathlib import Path
+import re
 import subprocess
 
 from .probe_orca_dev_worker import KEY, _ok, _rpc
-from .probe_orca_folder_file_view import MARKERS, OBJECTIVES
+from .probe_orca_folder_file_view import MARKERS
 from .probe_orca_owned_window import restore_fixture_window
 
 
-def observe_file_view(cli, env, pid, target, committed, *, identity):
-    if type(pid) is not int or pid < 1 or type(target) is not int or target not in (0, 1) or type(committed) is not bool:
+UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+
+
+def observe_file_view(cli, env, pid, target, run, neighbor_run, committed, *, identity):
+    if (type(pid) is not int or pid < 1 or type(target) is not int or target not in (0, 1)
+            or type(committed) is not bool or run == neighbor_run
+            or any(type(value) is not str or not UUID.fullmatch(value) for value in (run, neighbor_run))):
         return "UIA_SCOPE_UNCONFIRMED"
     system = Path(env.get("SystemRoot", ""))
     exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -26,7 +32,7 @@ def observe_file_view(cli, env, pid, target, committed, *, identity):
     try:
         result = subprocess.run(
             [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(handle), str(pid),
-             OBJECTIVES[target], MARKERS[target], MARKERS[1 - target], "2" if committed else "0",
+             run, neighbor_run, MARKERS[target], MARKERS[1 - target], "2" if committed else "0",
              "Xem file thay đổi"], env=env, stdin=subprocess.DEVNULL,
             capture_output=True, timeout=35, check=False)
     except subprocess.TimeoutExpired:
@@ -39,4 +45,5 @@ def observe_file_view(cli, env, pid, target, committed, *, identity):
         return None
     return {3: "UIA_WINDOW_UNCONFIRMED", 4: "UIA_CONTROL_UNCONFIRMED", 5: "UIA_INVOKE_UNAVAILABLE",
             6: "UIA_RUN_UNCONFIRMED", 7: "UIA_FILE_HEADING_UNCONFIRMED", 8: "UIA_COUNTS_UNCONFIRMED",
-            9: "UIA_ROWS_UNCONFIRMED", 10: "UIA_NEIGHBOR_VISIBLE"}.get(result.returncode, "UIA_FAILED")
+            9: "UIA_ROWS_UNCONFIRMED", 10: "UIA_NEIGHBOR_VISIBLE",
+            11: "UIA_WORKTREE_READ_ERROR"}.get(result.returncode, "UIA_FAILED")
