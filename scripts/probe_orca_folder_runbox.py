@@ -22,7 +22,7 @@ def canonical_dir(path):
             and not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def inspect_runbox_setup(cli, env, temp, *, prepare, capture):
+def inspect_runbox_setup(cli, env, temp, *, prepare, capture, after_binding=None):
     phase = "PROFILE"
     try:
         profile = temp / "primary" / "profile"
@@ -101,6 +101,6 @@ def inspect_runbox_setup(cli, env, temp, *, prepare, capture):
             return "RUNBOX_SETUP_PROFILE_CHANGED"
         if _git(repo, env, "rev-parse", "HEAD") != base or _git(repo, env, "status", "--porcelain"):
             return "RUNBOX_SETUP_FIXTURE_GIT_CHANGED"
-        return PASS
+        return PASS if after_binding is None else after_binding(repo, bound, temp, env, prepare=prepare, capture=capture)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         return "RUNBOX_SETUP_" + phase + "_FAILED"

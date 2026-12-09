@@ -17,6 +17,8 @@ on:
       - scripts/probe_orca_folder_install.py
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_folder_runbox.py
+      - scripts/probe_orca_folder_file_view.py
+      - scripts/probe_orca_file_pixels.ps1
       - scripts/probe_orca_worktree_changes.py
 permissions:
   contents: read
@@ -27,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-runbox, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task]
+        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +75,7 @@ jobs:
             if ($env:FIXTURE_CHECK -ceq 'task-form') { $mode = @('--task-form') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-plugin') { $mode = @('--folder-plugin') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-runbox') { $mode = @('--folder-runbox') }
+            elseif ($env:FIXTURE_CHECK -ceq 'folder-file-view') { $mode = @('--folder-file-view') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-task') { $mode = @('--folder-task') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-two-run-task') { $mode = @('--folder-two-run-task') }
             elseif ($env:FIXTURE_CHECK -ceq 'folder-two-run-stop') { $mode = @('--folder-two-run-stop') }
