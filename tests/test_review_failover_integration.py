@@ -228,8 +228,10 @@ class ReviewFailoverIntegration(unittest.TestCase):
         writer = Principal("observer",frozenset({"quota.write@quota/human"}))
         scoped = self.actor("adapter")
         actor = Principal(scoped.subject,scoped.grants | {"quota.plan@quota/human"})
-        source = CockpitCandidate("source","fixture-source",frozenset({"model"}),0,True)
+        source = CockpitCandidate("source","fixture-source",frozenset({"model"}),1,True)
         target = CockpitCandidate("target","fixture-target",frozenset({"model"}),1,True)
+        excluded = CockpitCandidate("excluded","fixture-excluded",frozenset({"model"}),0,True,excluded=True)
+        fallback = CockpitCandidate("fallback","fixture-fallback",frozenset({"model"}),2,True)
         cache = QuotaCache(self.store)
 
         def capture(candidate, when, remaining, reset):
@@ -240,14 +242,14 @@ class ReviewFailoverIntegration(unittest.TestCase):
             observation = parse_quota(raw,alias=candidate.alias,expected_account_id=candidate.account_id)
             cache.record(writer,"human",observation,now=when,started_ns=when)
 
-        def reserve(binding, candidate, now, run_generation=1):
-            return cache.reserve_selection(actor,"human",binding,(candidate,),expected_attempt=1,
+        def reserve(binding, candidates, now, run_generation=1):
+            return cache.reserve_selection(actor,"human",binding,candidates,expected_attempt=1,
                                            expected_run_generation=run_generation,model="model",
                                            now=now,expires=now+20)
 
         capture(source,100,0,110)
         capture(target,100,50,125)
-        _, outgoing = reserve(self.native,target,101)
+        _, outgoing = reserve(self.native,(target,),101)
         self.assertIsNotNone(outgoing)
         move = self.migration.begin(actor,self.native,target_account="target",session_epoch=2,
                                     operation_key="out",reservation=outgoing,now=102)
@@ -257,29 +259,46 @@ class ReviewFailoverIntegration(unittest.TestCase):
 
         restarted = Store(self.store.path)
         cache, migration = QuotaCache(restarted), Migrations(restarted)
-        decision, ticket = reserve(current,source,110)
+        capture(target,110,0,122)
+        capture(excluded,110,100,125)
+        capture(fallback,110,0,127)
+        alternates = (fallback, source, excluded)
+        decision, ticket = reserve(current,alternates,110)
         self.assertIsNone(ticket)
-        self.assertEqual(dict(decision.reasons)["source"],"REFRESH_REQUIRED")
+        self.assertEqual(decision.state,"WAITING_FOR_ACCOUNT")
+        self.assertEqual(dict(decision.reasons), {"source":"REFRESH_REQUIRED", "fallback":"DEPLETED", "excluded":"EXCLUDED"})
+        capture(excluded,111,100,125)
         capture(source,111,0,116)
-        decision, ticket = reserve(current,source,111)
+        decision, ticket = reserve(current,alternates,111)
         self.assertIsNone(ticket)
         self.assertEqual(dict(decision.reasons)["source"],"DEPLETED")
+        self.assertEqual(decision.state,"WAITING_FOR_ACCOUNT")
+        with restarted.read_snapshot() as db:
+            self.assertEqual(db.execute(
+                "SELECT account FROM provider_leases WHERE account != 'target' AND expires > 111").fetchall(), [])
+        capture(fallback,116,50,130)
         capture(source,116,50,130)
         with self.assertRaisesRegex(Rejected,"^STALE_GENERATION$"):
-            reserve(current,source,116,run_generation=2)
+            reserve(current,alternates,116,run_generation=2)
         with self.assertRaisesRegex(Rejected,"^STALE_MIGRATION_SOURCE$"):
-            reserve(replace(current,generation=1),source,116)
-        decision, ticket = reserve(current,source,116)
+            reserve(replace(current,generation=1),alternates,116)
+        decision, ticket = reserve(current,alternates,116)
         self.assertEqual(decision.account,"source")
         self.assertIsNotNone(ticket)
-        self.assertEqual(reserve(current,source,117)[1],ticket)
-        back = migration.begin(actor,current,target_account="source",session_epoch=3,operation_key="back",
-                               reservation=ticket,now=117)
+        self.assertEqual(reserve(current,alternates,117)[1],ticket)
+        def failback():
+            return migration.begin(actor,current,target_account="source",session_epoch=3,operation_key="back",
+                                   reservation=ticket,now=117)
+        back = failback()
+        self.assertEqual(failback(), back)
         returned = replace(self.native,generation=3)
         self.assertEqual(migration.commit(actor,back["migrationId"],returned,marker_equal=True,
                          native_readback=True,now=118),{"state":"completed","verdict":"native_verified"})
         with self.assertRaisesRegex(Rejected,"^STALE_MIGRATION_SOURCE$"):
-            reserve(current,source,118)
+            reserve(current,alternates,118)
+        with restarted.read_snapshot() as db:
+            rows = [tuple(row) for row in db.execute("SELECT operation_key, account FROM provider_moves ORDER BY operation_key")]
+            self.assertEqual(rows, [("back", "source"), ("out", "target")])
         snapshot = restarted.snapshot(self.actor("human"),"run/R")
         self.assertEqual(snapshot["generation"],1)
         self.assertEqual(snapshot["state"]["tasks"]["task"]["binding"],

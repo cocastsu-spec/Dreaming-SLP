@@ -1,5 +1,19 @@
 # Orca integration evidence
 
+## Latest verified CI evidence
+
+These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
+
+| Evidence | Verified result | Exact receipt |
+|---|---|---|
+| Windows 11 ARM64: File Changes on the normally installed plugin | After reopening the same profile, the accessibility tree identified the exact Run and Task, pending/committed counts and the correct Git files. Committing Run A did not change Run B or the base checkout. At least one read used the accessibility tree without verifying that every row was visible. | [`3ec6e62` dedicated installed job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48232809624/job/148060553658), artifact `16249999740`, ZIP SHA-256 `01de6db659ae343b43a328ccd80cccd10491408f48e439c33e63dbbf93e9bf3b` |
+| Linux x64: Task and Stop on the normally installed plugin | After restarting Orca with the same profile, one task reached the selected Lead and left the neighboring Run unchanged. In a separate fixture, Cancel left both Runs unchanged and Confirm stopped only the selected Run. No native provider had launched. | [`8532279` Linux workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48231021197), artifact `16250252977`, ZIP SHA-256 `d820966c98d6fe5c195d87bc0d27bcc449fe474a3707df1941ff4c91f81908f0` |
+| Windows staging parity | 724 Python + 121 Node checks passed, zero skips. Default and spaces/Unicode paths staged the same 53 verified files. | [`3ec6e62` portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48232809533), artifact `16250169540`, ZIP SHA-256 `3e3751f9d99b5a5542cc3287baa61d0ecda85c70dbd92c38c500ce5ad9620e2e` |
+
+All ten jobs passed in the [`3ec6e62` installed CI matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48232809624). For File Changes the receipt explicitly reports `TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT`. This is not a screenshot or a test with physical input. Windows 11 x64, live provider sessions and the [89 full product acceptance rows](acceptance.md) are still unverified.
+
+## Earlier checkpoints
+
 Verified checkpoint: [`9c43fc7c6ea8c3e86a031623911041af788a3312`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/9c43fc7c6ea8c3e86a031623911041af788a3312), on `dots/cross-platform`. Orca version: **1.4.290**.
 
 **Not an installation sign-off.** Linux CI installed the pinned Orca package on a disposable runner. Windows Server CI ran Orca from the pinned setup payload **without installing it**. Dev plugins used fresh test profiles and synthetic repositories, tasks, peers, and Bots. No production profile, provider login, provider turn, or provider cancellation was tested.

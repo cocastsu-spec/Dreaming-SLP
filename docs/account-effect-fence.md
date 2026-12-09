@@ -31,3 +31,10 @@ that no such move is unsettled, including after reopening older data with
 an already accepted Task. Goal status can say it is waiting for the account
 move without exposing the account, lease, or migration identifiers. Neither
 gate changes Stop behavior or claims native continuity from a logical move.
+
+A separate simulated quota regression keeps the Run waiting when the only
+account with capacity is excluded. Once fresh quota makes two eligible
+choices available, it reserves the configured priority account. A duplicate
+reservation and migration request reuse the same result, and the committed
+fixture keeps the original provider thread. This exercises persisted policy
+and migration boundaries, not an automatic native wake or a real login.
