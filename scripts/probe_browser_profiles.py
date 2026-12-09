@@ -16,9 +16,10 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 
+from dreaming_slp.automation import Daily
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
-from dreaming_slp.kernel import Kernel
+from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
@@ -31,13 +32,14 @@ _FLAGS = (
     "recordedControlTracksTakeover",
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
+    "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
 )
 _FAILURES = {
     "PLAYWRIGHT_NOT_INSTALLED", "SANDBOXED_BROWSER_LAUNCH_FAILED",
     "PLAYWRIGHT_WEBSOCKET_ROUTING_REQUIRED", "BROWSER_EXIT_UNCONFIRMED",
     "BROWSER_DRIVER_EXIT_UNCONFIRMED",
     "BROWSER_ACTION_UNCONFIRMED", "ROUTE_FAILED", "UNBOUND_BROWSER_REQUEST",
-    "PROFILE_ISOLATION_UNVERIFIED", "INVALID_BROWSER_HOST_CONFIG",
+    "PROFILE_ISOLATION_UNVERIFIED", "INVALID_BROWSER_HOST_CONFIG", "BROWSER_BOT_SCOPE_UNCONFIRMED",
 }
 _NONCE = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -107,11 +109,11 @@ def _serving(server):
         worker.join(timeout=5)
 
 
-def _check_takeover(adapter, agent, profile, lease, flags):
+def _check_takeover(adapter, agent, profile, lease, flags, run_id):
     owner = Principal("fixture-owner",frozenset(f"browser.{verb}@profile/{profile}"
                                                 for verb in ("control","input","read")))
 
-    def read(tab, run="fixture-A"):
+    def read(tab, run=run_id):
         return adapter.control_status(owner,profile=profile,lease=tab,run=run)
 
     def tracks(status, tab, mode):
@@ -191,13 +193,10 @@ def _check_form_policy(adapter, actor, profile, tab, server):
     return False
 
 
-def _check_approved_form(adapter, actor, profile, tab, server):
+def _check_approved_form(adapter, actor, profile, tab, server, run):
     policy = adapter.policy
-    run = "fixture-A"
     owner = Principal("fixture-owner",frozenset(
-        {"CreateRun@run/"+run,"browser.form.approve@profile/"+profile,"browser.control@profile/"+profile}))
-    Kernel(policy.store).command(owner,run,"CreateRun",{"key":"fixture-create","version":0,"generation":1,
-        "payload":{"lead":"fixture-lead","supervisor":"fixture-supervisor","objective":"Local form fixture"}})
+        {"browser.form.approve@profile/"+profile,"browser.control@profile/"+profile}))
     with policy.store.read_snapshot() as db:
         instance = policy.store.instance(db)
     value = "synthetic fixture only"
@@ -206,22 +205,73 @@ def _check_approved_form(adapter, actor, profile, tab, server):
             "body_digest":sha256(value.encode()).hexdigest()}
     approved = adapter.approve_form(owner,key="fixture-submission",expires=int(policy.clock())+90,**form)
     if approved.get("status")!="approved":
-        return False
+        return False,None
     before = server.post_hits
     adapter.act(actor,profile=profile,lease=tab,action="fill",element="fixture-value",value=value)
     submit = {"permit":approved["permitId"],"element":"fixture-submit",
               "response_digest":sha256(b"fixture only").hexdigest(),**form}
     if not _denied(lambda: adapter.submit_form(actor,**(submit|{"body_digest":"0"*64})),
                    "FORM_PERMIT_UNAVAILABLE") or server.post_hits!=before:
-        return False
+        return False,None
     result = adapter.submit_form(actor,**submit)
-    return (result=={"permitId":approved["permitId"],"status":"confirmed"} and server.post_hits==before+1 and
-            _denied(lambda: adapter.submit_form(actor,**submit),"FORM_PERMIT_UNAVAILABLE") and
-            server.post_hits==before+1)
+    passed = (result=={"permitId":approved["permitId"],"status":"confirmed"} and server.post_hits==before+1 and
+              _denied(lambda: adapter.submit_form(actor,**submit),"FORM_PERMIT_UNAVAILABLE") and
+              server.post_hits==before+1)
+    if not passed:
+        return False,None
+    with policy.store.read_snapshot() as db:
+        proof = db.execute("SELECT run,profile,tab,status,outcome_digest FROM browser_form_permits WHERE id=?",
+                           (approved["permitId"],)).fetchone()
+        expected = (run,profile,tab.tab_id,"confirmed",submit["response_digest"])
+        return True,proof["outcome_digest"] if proof is not None and tuple(proof)==expected else None
+
+
+def _scheduled_fixture(path):
+    runtime = LocalRuntime(path)
+    owner = Principal("fixture-owner",frozenset({
+        "bot.manage@bot/fixture-A","bot.manage@bot/fixture-B","bot.read@bot/fixture-A","bot.read@bot/fixture-B",
+        "manage@trigger/browser-fixture","collect@trigger/browser-fixture","claim@trigger/browser-fixture",
+        "dispatch@trigger/browser-fixture","wake@bot/fixture-A","bot.wake@bot/fixture-A",
+    }))
+    runtime.bots.create(owner,"fixture-A","Record a local approved form",budget=1)
+    runtime.bots.create(owner,"fixture-B","Remain idle in the browser fixture",budget=1)
+    due = runtime.automation.save_schedule(owner,"browser-fixture","fixture-A",Daily("UTC",9,0),
+                                           now=1_700_000_000)[0].instant
+    receipt, = runtime.tick(owner,"browser-fixture",now=due)["receipts"]
+    run = receipt["runId"]
+    if (receipt["status"]!="woken" or not run or runtime.tick(owner,"browser-fixture",now=due)["receipts"] or
+            runtime.bots.history(owner,"fixture-A")["runs"]!=[{"run":run,"epoch":1,"wakeOrigin":"schedule"}] or
+            runtime.bots.history(owner,"fixture-B")["runs"]):
+        raise Rejected("BROWSER_BOT_SCOPE_UNCONFIRMED")
+    return runtime,owner,run
+
+
+def _record_browser_receipt(runtime,run,digest):
+    scope = "bot/fixture-A"
+    source = "form-fixture"
+    curator = Principal("fixture-curator",frozenset({"memory.manage@"+scope,"memory.write@"+scope,"memory.read@"+scope,
+                                                     "memory.source.manage@source/"+source,"memory.source.read@source/"+source}))
+    runtime.memory.source(curator,source_id=source,scope=scope,reference="fixture-run:"+run,digest=digest)
+    return runtime.memory.ingest(curator,scope=scope,kind="semantic",subject="local form",
+                                 source_id=source,content="One confirmed loopback form receipt")["record_id"]
+
+
+def _read_browser_receipt(path,record,run,digest):
+    memory = LocalRuntime(path).memory
+    target = "bot/fixture-A"
+    a = Principal("fixture-A",frozenset({"memory.read@"+target,"memory.source.read@source/form-fixture"}))
+    b = Principal("fixture-B",frozenset({"memory.read@bot/fixture-B","memory.source.read@source/form-fixture"}))
+    found = memory.fetch(a,record_id=record,scopes=[target])
+    return (found["record_id"]==record and found["source_ref"]=="fixture-run:"+run and
+            found["source_digest"]==digest and _denied(
+                lambda: memory.fetch(b,record_id=record,scopes=["bot/fixture-B"]),"NOT_FOUND"))
 
 
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
-    policy = Browser(Store(root / "fixture.sqlite"), root / "browser")
+    path = root / "fixture.sqlite"
+    runtime,bot_owner,run = _scheduled_fixture(path)
+    policy = Browser(runtime.store, root / "browser")
+    receipt_record = receipt_digest = None
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
     profiles = [policy.create_profile(maker, host="fixture", allowed_origins=[origin(url)])
                 for _ in range(2)]
@@ -237,7 +287,7 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
             stack.callback(adapter.close_profile, actor, profile=profile)
 
     def tabs(adapter):
-        return [adapter.open_tab(actor, profile=profile, run="fixture-" + mark, url=url)
+        return [adapter.open_tab(actor, profile=profile, run=run if mark=="A" else "fixture-B", url=url)
                 for actor, profile, mark in zip(owners,profiles,("A","B"),strict=True)]
 
     def all_observe(adapter, leases, expected):
@@ -271,11 +321,16 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         flags["unapprovedFormPostBlockedBeforeTarget"] = _check_form_policy(
             reopened,owners[0],profiles[0],leases[0],server) and _observe(
                 reopened,owners[1],profiles[1],leases[1],"B")
-        flags["approvedLoopbackFormSentOnce"] = _check_approved_form(
-            reopened,owners[0],profiles[0],leases[0],server) and _observe(
-                reopened,owners[1],profiles[1],leases[1],"B")
-        _check_takeover(reopened,owners[0],profiles[0],leases[0],flags)
+        sent, receipt_digest = _check_approved_form(reopened,owners[0],profiles[0],leases[0],server,run)
+        flags["approvedLoopbackFormSentOnce"] = sent and _observe(reopened,owners[1],profiles[1],leases[1],"B")
+        flags["scheduledBotFormReceiptBoundToRun"] = receipt_digest is not None and not runtime.bots.history(
+            bot_owner,"fixture-B")["runs"]
+        if flags["scheduledBotFormReceiptBoundToRun"]:
+            receipt_record = _record_browser_receipt(runtime,run,receipt_digest)
+        _check_takeover(reopened,owners[0],profiles[0],leases[0],flags,run)
         _check_redirect(reopened,owners[0],profiles[0],origin(url),routes,other,flags)
+    flags["browserReceiptRecalledByExactBot"] = bool(receipt_record) and _read_browser_receipt(
+        path,receipt_record,run,receipt_digest)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 

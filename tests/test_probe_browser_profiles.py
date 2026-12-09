@@ -49,6 +49,16 @@ class BrowserProfileProbeTests(unittest.TestCase):
         policy.close_profile(actor,lease,process_exited=True)
         self.assertFalse(browser_probe._contender_is_denied(root,config,actor,profile))
 
+    def test_real_scheduled_run_keeps_browser_receipt_provenance_private_on_reopen(self):
+        path = self.binary.parent/"bot-fixture.sqlite"
+        runtime,owner,run = browser_probe._scheduled_fixture(path)
+        self.assertEqual(runtime.bots.history(owner,"fixture-A")["runs"][0]["run"],run)
+        self.assertEqual(runtime.bots.history(owner,"fixture-B")["runs"],[])
+        digest = sha256(b"fixture result").hexdigest()
+        record = browser_probe._record_browser_receipt(runtime,run,digest)
+        self.assertTrue(browser_probe._read_browser_receipt(path,record,run,digest))
+        self.assertFalse(browser_probe._read_browser_receipt(path,record,"other-run",digest))
+
     def test_readback_requires_both_independent_markers(self):
         adapter = Mock()
         for lines, trust, expected in (
