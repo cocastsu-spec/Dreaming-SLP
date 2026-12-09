@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/m11-windows-catalog.yml
       - scripts/probe_codex_thread_metadata.py
+      - scripts/probe_codex_ephemeral_recall.py
       - scripts/probe_codex_skill_catalog.py
       - scripts/probe_codex_deep_skill_turn_fixture.py
       - scripts/probe_codex_cold_fixture.py
@@ -109,6 +110,18 @@ jobs:
               ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-thread-metadata.json') -Encoding utf8
             if ($code -ne 0 -or $threadMetadata.classification -cne 'NATIVE_EPHEMERAL_METADATA_ONLY') {
               throw 'Ephemeral metadata readback was not confirmed.'
+            }
+            $phase = 'ephemeral-live-recall'
+            $raw = & python -B -m scripts.probe_codex_ephemeral_recall $exe --sha256 $exePin
+            $code = $LASTEXITCODE
+            $recall = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              fixture = $recall } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-ephemeral-recall.json') -Encoding utf8
+            if ($code -ne 0 -or $recall.classification -cne 'CODEX_EPHEMERAL_LIVE_RECALL_LOOPBACK_ONLY' -or
+                -not $recall.sameNativeThread -or -not $recall.oneDelivery -or -not $recall.recallWithoutResend -or
+                -not $recall.ownedFilesCanaryAbsent -or $recall.orcaTerminal -cne 'NOT_RUN' -or $recall.coldRecovery -cne 'NOT_RUN') {
+              throw 'Ephemeral same-live-thread fixture not confirmed.'
             }
             $phase = 'cold-loopback-fixture'
             $raw = & python -B -m scripts.probe_codex_cold_fixture $exe --sha256 $exePin
@@ -235,5 +248,13 @@ jobs:
         with:
           name: windows-codex-deep-skill-turn-loopback
           path: ${{ runner.temp }}/native-deep-skill-turn.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized ephemeral live recall receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-ephemeral-live-recall
+          path: ${{ runner.temp }}/native-ephemeral-recall.json
           if-no-files-found: warn
           retention-days: 7

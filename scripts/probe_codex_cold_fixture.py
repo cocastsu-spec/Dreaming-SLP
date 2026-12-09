@@ -22,13 +22,13 @@ class FixtureBlocked(Exception):
     pass
 
 
-def fixture_sse(index):
+def fixture_sse(index, *, text=None):
     response_id = f"local-fixture-response-{index}"
     events = [
         {"type": "response.created", "response": {"id": response_id}},
         {"type": "response.output_item.done", "item": {
             "id": f"local-fixture-message-{index}", "type": "message", "role": "assistant",
-            "content": [{"type": "output_text", "text": f"Local fixture reply {index}."}],
+            "content": [{"type": "output_text", "text": (f"Local fixture reply {index}." if text is None else text)}],
         }},
         {"type": "response.completed", "response": {"id": response_id, "usage": {
             "input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
@@ -84,7 +84,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reject()
             if getattr(self.server, "drop_released_fixture", False):
                 return
-        self.send_payload(fixture_sse(index + 1), "text/event-stream")
+        reply = getattr(self.server,"fixture_reply_text",None)
+        self.send_payload(fixture_sse(index + 1,text=reply(index) if reply is not None else None), "text/event-stream")
 
     def send_payload(self, content, mime):
         self.send_response(200)
@@ -136,14 +137,14 @@ def result(rpc, method, arguments):
 
 
 @contextmanager
-def session(executable, signature, root, env, *, workspace=None):
+def session(executable, signature, root, env, *, workspace=None, rpc_type=None):
     if not _binary_still_selected(executable, signature):
         raise FixtureBlocked("binary_changed")
     process = subprocess.Popen([str(executable), "app-server", "--listen", "stdio://"],
                                cwd=workspace if workspace is not None else root / "workspace", env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        rpc = Rpc(process, 7)
+        rpc = (Rpc if rpc_type is None else rpc_type)(process,7)
         hello = result(rpc, "initialize", {"clientInfo":{"name":"dreaming_slp_probe","version":"0.1.0"}})
         agent = hello.get("userAgent")
         match = _AGENT.match(agent) if isinstance(agent, str) else None
