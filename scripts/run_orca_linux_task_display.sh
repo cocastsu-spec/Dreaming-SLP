@@ -17,6 +17,7 @@ for i in {1..20}; do
 done
 if [[ "$mode" == --folder-file-view ]]; then
   # The accessibility bus exists only inside this one disposable display/profile run.
+  status=0
   HOME="$2" /usr/bin/dbus-run-session -- bash -c '
     set -euo pipefail
     if /usr/bin/gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
@@ -26,8 +27,15 @@ if [[ "$mode" == --folder-file-view ]]; then
       unset DREAMING_SLP_CI_ATSPI
     fi
     python -B -E -s -X utf8 \
-      -m scripts.probe_orca_linux_runtime --electron --folder-file-view "$1"
-  ' _ "$1"
+      -m scripts.probe_orca_linux_runtime --electron --folder-file-view "$1" > "$2"
+  ' _ "$1" "$2/private-atspi-receipt.json" > "$2/private-atspi-bus.log" 2>&1 || status=$?
+  if [[ -s "$2/private-atspi-receipt.json" ]]; then
+    cat "$2/private-atspi-receipt.json"
+  else
+    printf '%s\n' '{"classification":"LOCAL_PRIVATE_AT_SPI_RECEIPT_MISSING","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}'
+    status=2
+  fi
+  exit "$status"
 else
   python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron "$mode" "$1"
 fi

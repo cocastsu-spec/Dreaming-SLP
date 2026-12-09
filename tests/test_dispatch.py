@@ -452,6 +452,58 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot(scoped,"run/R")["state"]["tasks"]["job"]["status"],"ASSIGNED")
         self.assertEqual(dispatcher.launch_once(scoped,"R",receipt)["status"],"idle")
 
+    def reopen_two_runs_for_revision(self):
+        dispatcher, scoped, receipt = self.prepare_revision()
+        neighbor = "Neighbor"
+        for seq, (actor, action, payload) in enumerate((
+            ("human", "CreateRun", {"lead":"lead", "supervisor":"super", "objective":"fixture"}),
+            ("lead", "AddTask", {"taskId":"job", "criteria":["fixture"],
+                                 "contract":{"goal":"run", "scope":"local", "output":"receipt"}}),
+            ("lead", "Assign", {"taskId":"job", "peer":"peer", "reviewer":"review", "worktree":"neighbor-box"}),
+        )):
+            self.kernel.command(Principal(actor, frozenset({action+"@run/"+neighbor})), neighbor, action,
+                                {"version":seq, "generation":1, "key":str(seq), "payload":payload})
+        neighbor_scope = Principal("adapter", frozenset({"native.host@host/local"} |
+            {verb+"@run/"+neighbor for verb in ("ConfirmNativeBinding", "native.bind", "native.resolve",
+                                                "dispatch", "read")}))
+        self.assertEqual(dispatcher.launch_once(neighbor_scope, neighbor, lambda req: NativeLaunch(
+            req["effectId"], req["peer"], req["worktree"], "codex", "neighbor-thread", True,
+            "local", "paseo", "neighbor-agent"))["status"], "applied")
+        self.store = Store(self.path)
+        return Dispatcher(self.store), scoped, receipt, neighbor_scope, self.store.snapshot(neighbor_scope, "run/Neighbor")
+
+    def test_reopened_revision_uses_original_worktree_and_thread_with_same_label_neighbor(self):
+        restarted, scoped, receipt, neighbor_scope, before = self.reopen_two_runs_for_revision()
+        def revise(req):
+            self.assertEqual((req["run"], req["taskId"], req["peer"], req["worktree"], req["attempt"]),
+                             ("R", "job", "peer", "box", 2))
+            target = req["previousTarget"]
+            self.assertEqual((target["run"], target["thread"], target["worktree"], target["attempt"]),
+                             ("R", "native", "box", 1))
+            return receipt(req)
+        self.assertEqual(restarted.launch_once(scoped, "R", revise)["status"], "applied")
+        exact = restarted.native.target(scoped, "R", "job")
+        self.assertEqual((exact.thread, exact.worktree, exact.attempt), ("native", "box", 2))
+        neighbor = restarted.native.target(neighbor_scope, "Neighbor", "job")
+        self.assertEqual((neighbor.thread, neighbor.worktree, neighbor.attempt), ("neighbor-thread", "neighbor-box", 1))
+        self.assertEqual(self.store.snapshot(neighbor_scope, "run/Neighbor"), before)
+        self.assertEqual(restarted.launch_once(scoped, "R", lambda _: self.fail("must not dispatch twice"))["status"], "idle")
+
+    def test_reopened_revision_quarantines_same_agent_receipt_with_neighbor_thread(self):
+        from dataclasses import replace
+        restarted, scoped, receipt, neighbor_scope, before = self.reopen_two_runs_for_revision()
+        own_before = self.store.snapshot(scoped, "run/R")
+        calls = []
+        def wrong(req):
+            calls.append(req["previousTarget"]["thread"])
+            return replace(receipt(req), thread="neighbor-thread")
+        self.assertEqual(restarted.launch_once(scoped, "R", wrong)["status"], "uncertain")
+        self.assertEqual(calls, ["native"])
+        self.assertEqual(self.store.snapshot(scoped, "run/R"), own_before)
+        self.assertEqual(self.store.snapshot(neighbor_scope, "run/Neighbor"), before)
+        self.assertEqual(Dispatcher(Store(self.path)).launch_once(scoped, "R", wrong)["status"], "idle")
+        self.assertEqual(calls, ["native"])
+
     def test_revision_does_not_disclose_target_without_resolve_grant(self):
         dispatcher,scoped,receipt=self.prepare_revision()
         unscoped=Principal(scoped.subject,scoped.grants-{"native.resolve@run/R"})
