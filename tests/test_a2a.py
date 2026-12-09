@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -11,6 +13,7 @@ from dreaming_slp.a2a import A2AGateway, MAX_ARTIFACT_BYTES
 from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
+from scripts.stage_orca import stage
 
 
 WORK = {"goal": "Validate fixture output", "scope": "one synthetic input", "output": "a report"}
@@ -265,3 +268,67 @@ class A2ATests(TestCase):
                 self.assertFalse(dest.exists())
         pristine = self.gateway.read_artifact(self.operator,"R",receipt["evidence"][0])
         self.assertEqual(pristine["content"],artifact()["content"])
+
+
+    def test_packaged_checkpoint_migrates_legacy_copy_and_rejects_missing_artifact(self):
+        receipt = self.return_artifacts(self.dispatch())
+        root = self.store.path.parent.resolve()
+        data, backups, destination, refused = (
+            root / name for name in ("Dữ liệu cũ", "Bản sao", "Khôi phục", "Từ chối")
+        )
+        for directory in (data, backups, destination, refused):
+            directory.mkdir()
+        legacy = data / "dreaming-slp.sqlite"
+        with closing(sqlite3.connect(self.store.path)) as source, closing(sqlite3.connect(legacy)) as copy:
+            source.backup(copy)
+            with copy:
+                copy.execute("DROP TABLE kernel_worktree_refs")
+                copy.execute("PRAGMA user_version=1")
+        original = sha256(legacy.read_bytes()).hexdigest()
+        plugin = root / "Gói thử"
+        stage(plugin, data, Path(sys.executable))
+        command = [sys.executable, "-B", "-E", "-s", "-X", "utf8", "-m",
+                   "dreaming_slp.checkpoint_admin", "--data", str(data), "--backups", str(backups)]
+
+        def run(*args):
+            result = subprocess.run(command + list(args), cwd=plugin / "runtime", capture_output=True,
+                                    encoding="utf-8", timeout=15)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(str(root), result.stdout)
+            return result.returncode, json.loads(result.stdout)
+
+        code, captured = run("capture", "legacy")
+        self.assertEqual((code, captured.get("ok")), (0, True), captured)
+        code, rehearsed = run("rehearse", "legacy", "--destination-data", str(destination))
+        self.assertEqual((code, rehearsed["result"]["status"], rehearsed["result"]["artifactsVerified"]),
+                         (0, "rehearsed", 1))
+        self.assertEqual(list(destination.iterdir()), [])
+        code, restored = run("restore", "legacy", "--destination-data", str(destination))
+        self.assertEqual((code, restored["result"]["artifactsVerified"], restored["installedAcceptance"]),
+                         (0, 1, "NOT_RUN"))
+        dest_db = destination / legacy.name
+        with closing(sqlite3.connect(dest_db.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT stream,task FROM kernel_worktree_refs WHERE worktree='wt'").fetchone(),
+                             ("run/R", "job"))
+            self.assertEqual(db.execute("SELECT digest,content FROM a2a_artifacts WHERE id=?",
+                                        (receipt["evidence"][0],)).fetchone(),
+                             (artifact()["sha256"], artifact()["content"]))
+
+        code, _ = run("capture", "incomplete")
+        self.assertEqual(code, 0)
+        damaged = backups / "incomplete" / "state.sqlite"
+        with closing(sqlite3.connect(damaged)) as db, db:
+            db.execute("DELETE FROM a2a_artifacts WHERE id=?", (receipt["evidence"][0],))
+        # Recompute the outer checksum so refusal must come from the missing
+        # handback artifact, not a failed whole-file checksum.
+        marker = damaged.with_name("manifest.json")
+        payload = json.loads(marker.read_bytes())
+        raw = damaged.read_bytes()
+        payload.update(sha256=sha256(raw).hexdigest(), size=len(raw))
+        marker.write_text(json.dumps(payload), encoding="utf-8")
+        for verb in ("rehearse", "restore"):
+            self.assertEqual(run(verb, "incomplete", "--destination-data", str(refused)),
+                             (2, {"ok": False, "error": "CHECKPOINT_ARTIFACT_MISSING"}))
+            self.assertEqual(list(refused.iterdir()), [])
+        self.assertEqual(sha256(legacy.read_bytes()).hexdigest(), original)
