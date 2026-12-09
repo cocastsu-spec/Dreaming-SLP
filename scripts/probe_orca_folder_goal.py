@@ -20,6 +20,7 @@ JUMP = "LEAD_FOCUS_DEFAULT_DENIED"
 MOTION = ("MOTION_TOGGLE","MOTION_REFRESH")
 MOTION_KEY = "portable.reduced-motion.v1"
 QUOTA = "QUOTA_CACHED_AGE"
+QUOTA_POLICY = "QUOTA_MODEL_POLICY"
 QUOTA_AT = 1700000000
 STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED")
 
@@ -110,6 +111,12 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
         data = plugin_data(profile,"storage.json")
         if data is None or MOTION_KEY in data:
             return "INSTALLED_MOTION_INITIAL_UNCONFIRMED"
+        policy_path = store.path.parent/"quota-policy.json"
+        policy = canonical([{"alias":"fixture-stale-quota","accountId":"fixture-only-account",
+                             "models":["supported-fixture-model"],"priority":0,
+                             "authenticated":True,"excluded":False}])
+        with policy_path.open("x",encoding="utf-8",newline="\n") as handle:
+            handle.write(policy)
         for stage in MOTION:
             result = observe(run,neighbor,stage,1)
             if result:
@@ -125,7 +132,7 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
         account_writer = Principal("fixture",frozenset({"quota.write@quota/human"}))
         cache.record(account_writer,"human",QuotaReceipt("fixture-stale-quota","available",
             observed_at=QUOTA_AT,windows=(QuotaWindow("hourly",17,None),QuotaWindow("weekly",71,None)),
-            _account_id="fixture-only-account"),now=QUOTA_AT+1)
+            _account_id="fixture-only-account"),now=QUOTA_AT+1,started_ns=1)
         def quota_readback():
             with store.read_snapshot() as db:
                 tables = {row[0] for row in db.execute(
@@ -138,15 +145,17 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
         quota = quota_readback()
         if quota is None or len(quota)!=1 or quota[0][:3]!=("human","fixture-stale-quota",QUOTA_AT):
             return "INSTALLED_QUOTA_BASELINE_UNCONFIRMED"
-        issue = observe(run,neighbor,QUOTA,1)
-        if issue:
-            return QUOTA+"_"+issue
-        if quota_readback()!=quota or plugin_data(profile,"storage.json")!={**data,MOTION_KEY:False}:
-            return "INSTALLED_QUOTA_READ_MUTATED_STATE"
-        for key, name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
-            owner = Principal("human",frozenset({"read@run/"+key}))
-            if store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
-                return "INSTALLED_QUOTA_READ_MUTATED_RUN"
+        for stage in (QUOTA,QUOTA_POLICY):
+            issue = observe(run,neighbor,stage,1)
+            if issue:
+                return stage+"_"+issue
+            if (quota_readback()!=quota or plugin_data(profile,"storage.json")!={**data,MOTION_KEY:False} or
+                    policy_path.read_bytes()!=policy.encode()):
+                return "INSTALLED_QUOTA_READ_MUTATED_STATE"
+            for key, name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
+                owner = Principal("human",frozenset({"read@run/"+key}))
+                if store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
+                    return "INSTALLED_QUOTA_READ_MUTATED_RUN"
         answer = exercise(store,run,neighbor,observe)
         return answer if answer==PASS else "INSTALLED_GOAL_"+answer
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
@@ -154,7 +163,7 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
 
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA) or type(sequence) is not int or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY) or type(sequence) is not int or
             not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
                                                        for key in (run,neighbor))):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -184,9 +193,10 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
         return "WINDOW_IDENTITY_UNCONFIRMED"
     expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
                 b"MOTION_UIA_MATCHED" if status in MOTION else
-                b"QUOTA_UIA_MATCHED" if status==QUOTA else b"GOAL_UIA_MATCHED")
+                b"QUOTA_UIA_MATCHED" if status==QUOTA else
+                b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else b"GOAL_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==expected:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
-            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED",14:"UIA_QUOTA_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED",14:"UIA_QUOTA_UNCONFIRMED",15:"UIA_QUOTA_POLICY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -3,6 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from dreaming_slp.cockpit import CockpitCandidate
+
 from scripts import probe_orca_folder_goal as proof
 
 RUN = "11111111-1111-1111-1111-111111111111"
@@ -36,7 +38,8 @@ class InstalledGoalFixtureTests(unittest.TestCase):
 
     def test_installed_motion_requires_exact_profile_persistence_before_goal_checks(self):
         for scenario, expected in (("ok",proof.PASS),("wrong-type","MOTION_TOGGLE_STORAGE_UNCONFIRMED"),
-                                   ("quota-write","INSTALLED_QUOTA_READ_MUTATED_STATE")):
+                                   ("quota-write","INSTALLED_QUOTA_READ_MUTATED_STATE"),
+                                   ("policy-write","INSTALLED_QUOTA_READ_MUTATED_STATE")):
             with self.subTest(scenario=scenario), TemporaryDirectory() as tmp:
                 temp = Path(tmp).resolve()
                 profile = temp/"primary"/"profile"
@@ -65,13 +68,27 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     if scenario=="quota-write" and status==proof.QUOTA:
                         with store.transaction() as db:
                             db.execute("UPDATE cockpit_quota_view SET observed_at=observed_at+1")
+                    if status==proof.QUOTA_POLICY:
+                        profile_policy = runtime/"quota-policy.json"
+                        row, = json.loads(profile_policy.read_bytes())
+                        candidate = CockpitCandidate(row["alias"],row["accountId"],frozenset(row["models"]),
+                                                     row["priority"],row["authenticated"],row["excluded"])
+                        planner = proof.Principal("fixture",frozenset({"quota.plan@quota/human"}))
+                        for model, reason in (("supported-fixture-model","OBSERVATION_STALE"),
+                                              ("unsupported-fixture-model","MODEL_UNAVAILABLE")):
+                            decision, ledger = proof.QuotaCache(store,initialize=False).preview_observed_reservations(
+                                planner,"human",[candidate],model=model,now=proof.QUOTA_AT+600)
+                            self.assertEqual((decision.account,decision.reasons,ledger),
+                                             (None,((row["alias"],reason),),"NO_LEASE_LEDGER"))
+                        if scenario=="policy-write":
+                            profile_policy.write_text("[]",encoding="utf-8")
                     return None
                 outcome = proof.inspect_installed_goal(temp,{"ORCA_USER_DATA_PATH":str(profile)},
                     {"run":RUN,"neighbor":OTHER,"baseline":snapshots[0],"neighbor_baseline":snapshots[1]},ui=ui)
                 self.assertEqual(outcome,expected)
-                required = list(proof.MOTION) if scenario=="quota-write" else list(proof.MOTION[:1])
-                if scenario=="quota-write":
-                    required.append(proof.QUOTA)
+                required = list(proof.MOTION[:1]) if scenario=="wrong-type" else [*proof.MOTION,proof.QUOTA]
+                if scenario in ("policy-write","ok"):
+                    required.append(proof.QUOTA_POLICY)
                 if scenario=="ok":
-                    required = [*proof.MOTION,proof.QUOTA,proof.JUMP,*proof.STATUSES]
+                    required.extend((proof.JUMP,*proof.STATUSES))
                 self.assertEqual(calls,required)

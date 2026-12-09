@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
     $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100 -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -175,6 +175,36 @@ if ($Status -ceq 'QUOTA_CACHED_AGE') {
         }
     }
     [Console]::WriteLine('QUOTA_UIA_MATCHED')
+    exit 0
+}
+if ($Status -ceq 'QUOTA_MODEL_POLICY') {
+    $modelLabel = Decode 'TW9kZWwgY+G6p24ga2nhu4NtIHRyYQ=='
+    $preview = Decode 'WGVtIHTDoGkga2hv4bqjbiDEkeG7pyDEkWnhu4F1IGtp4buHbg=='
+    $stale = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogUXVhbiBzw6F0IGPFqSBob+G6t2MgY2jGsGEgeMOhYyBtaW5oIHTDoGkga2hv4bqjbg=='
+    $unsupported = Decode 'Zml4dHVyZS1zdGFsZS1xdW90YTogS2jDtG5nIGPDsyBtb2RlbCBuw6B5'
+    $none = Decode 'S2jDtG5nIGPDsyB0w6BpIGtob+G6o24gxJHhu6cgxJFp4buBdSBraeG7h24gdOG6oWkgdGjhu51pIMSRaeG7g20ga2nhu4NtIHRyYS4='
+    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported},
+                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale})) {
+        Assert-Selection
+        $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
+        if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
+        $value = $null
+        if (!$inputs[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
+            $value.Current.IsReadOnly) { exit 15 }
+        $value.SetValue($check.Value)
+        if ($value.Current.Value -cne $check.Value) { exit 15 }
+        Press-Exact $preview
+        $budget = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $texts = @(Read-GoalText)
+            $matchesExpected = (Text-Count $check.Expected $texts) -eq 1 -and
+                (Text-Count $check.Other $texts) -eq 0 -and (Text-Count $none $texts) -eq 1
+            if ($matchesExpected) { break }
+            Start-Sleep -Milliseconds 250
+        } while ($budget.Elapsed.TotalSeconds -lt 10)
+        if (!$matchesExpected -or $value.Current.Value -cne $check.Value) { exit 15 }
+    }
+    [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED')
     exit 0
 }
 if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {
