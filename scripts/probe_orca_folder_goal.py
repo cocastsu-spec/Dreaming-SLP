@@ -86,7 +86,7 @@ def exercise(store, run, neighbor, observe):
     return observed(STATUSES[3],"PASS") or PASS
 
 
-def inspect_installed_goal(temp, env, handoff, *, ui):
+def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
     try:
         profile = temp/"primary"/"profile"
         run, neighbor = handoff["run"], handoff["neighbor"]
@@ -115,8 +115,9 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
         policy = canonical([{"alias":"fixture-stale-quota","accountId":"fixture-only-account",
                              "models":["supported-fixture-model"],"priority":0,
                              "authenticated":True,"excluded":False}])
-        with policy_path.open("x",encoding="utf-8",newline="\n") as handle:
-            handle.write(policy)
+        if include_model:
+            with policy_path.open("x",encoding="utf-8",newline="\n") as handle:
+                handle.write(policy)
         for stage in MOTION:
             result = observe(run,neighbor,stage,1)
             if result:
@@ -145,12 +146,12 @@ def inspect_installed_goal(temp, env, handoff, *, ui):
         quota = quota_readback()
         if quota is None or len(quota)!=1 or quota[0][:3]!=("human","fixture-stale-quota",QUOTA_AT):
             return "INSTALLED_QUOTA_BASELINE_UNCONFIRMED"
-        for stage in (QUOTA,QUOTA_POLICY):
+        for stage in ((QUOTA,QUOTA_POLICY) if include_model else (QUOTA,)):
             issue = observe(run,neighbor,stage,1)
             if issue:
                 return stage+"_"+issue
             if (quota_readback()!=quota or plugin_data(profile,"storage.json")!={**data,MOTION_KEY:False} or
-                    policy_path.read_bytes()!=policy.encode()):
+                    (policy_path.read_bytes()!=policy.encode() if include_model else policy_path.exists())):
                 return "INSTALLED_QUOTA_READ_MUTATED_STATE"
             for key, name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
                 owner = Principal("human",frozenset({"read@run/"+key}))

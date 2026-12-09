@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task, server-x64-folder-file-view, server-x64-native-peer-stop, server-x64-folder-goal, server-x64-folder-bot-schedule, server-x64-folder-rollback]
+        check: [panel, task-form, folder-plugin, folder-runbox, folder-file-view, folder-task, folder-two-run-task, folder-two-run-stop, server-x64, server-x64-two-run-task, server-x64-folder-file-view, server-x64-native-peer-stop, server-x64-folder-goal, server-x64-folder-quota-model, server-x64-folder-bot-schedule, server-x64-folder-rollback]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +115,7 @@ jobs:
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-file-view') { $mode = @('--server-x64-folder-file-view') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-native-peer-stop') { $mode = @('--server-x64-native-peer-stop', $codexExe) }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-goal') { $mode = @('--server-x64-folder-goal') }
+            elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-quota-model') { $mode = @('--server-x64-folder-quota-model') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-rollback') { $mode = @('--server-x64-folder-rollback') }
             elseif ($env:FIXTURE_CHECK -ceq 'server-x64-folder-bot-schedule') { $mode = @('--server-x64-folder-bot-schedule') }
             elseif ($env:FIXTURE_CHECK -cne 'panel') { throw 'Unknown fixture mode.' }
@@ -127,6 +128,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.check == 'server-x64-folder-rollback' && 'orca-winserver-x64-installed-folder-rollback' || matrix.check == 'server-x64-folder-bot-schedule' && 'orca-winserver-x64-installed-bot-schedule' || matrix.check == 'server-x64-folder-goal' && 'orca-winserver-x64-installed-goal-progress' || matrix.check == 'server-x64-native-peer-stop' && 'orca-winserver-x64-installed-peer-stop-loopback' || matrix.check == 'server-x64-folder-file-view' && 'orca-winserver-x64-install-folder-file-view' || matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
+          name: ${{ matrix.check == 'server-x64-folder-rollback' && 'orca-winserver-x64-installed-folder-rollback' || matrix.check == 'server-x64-folder-bot-schedule' && 'orca-winserver-x64-installed-bot-schedule' || matrix.check == 'server-x64-folder-goal' && 'orca-winserver-x64-installed-goal-progress' || matrix.check == 'server-x64-folder-quota-model' && 'orca-winserver-x64-installed-quota-model' || matrix.check == 'server-x64-native-peer-stop' && 'orca-winserver-x64-installed-peer-stop-loopback' || matrix.check == 'server-x64-folder-file-view' && 'orca-winserver-x64-install-folder-file-view' || matrix.check == 'server-x64-two-run-task' && 'orca-winserver-x64-install-folder-two-run-task' || matrix.check == 'server-x64' && 'orca-winserver-x64-install-folder-plugin' || format('orca-win11-arm-install-{0}', matrix.check) }}
           path: orca-installed-receipt.json
           if-no-files-found: ignore

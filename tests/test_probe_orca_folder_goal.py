@@ -37,7 +37,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(store.snapshot(read,"run/"+RUN)["state"]["completed"],failed is None)
 
     def test_installed_motion_requires_exact_profile_persistence_before_goal_checks(self):
-        for scenario, expected in (("ok",proof.PASS),("wrong-type","MOTION_TOGGLE_STORAGE_UNCONFIRMED"),
+        for scenario, expected in (("ok",proof.PASS),("base",proof.PASS),("wrong-type","MOTION_TOGGLE_STORAGE_UNCONFIRMED"),
                                    ("quota-write","INSTALLED_QUOTA_READ_MUTATED_STATE"),
                                    ("policy-write","INSTALLED_QUOTA_READ_MUTATED_STATE")):
             with self.subTest(scenario=scenario), TemporaryDirectory() as tmp:
@@ -84,11 +84,13 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                             profile_policy.write_text("[]",encoding="utf-8")
                     return None
                 outcome = proof.inspect_installed_goal(temp,{"ORCA_USER_DATA_PATH":str(profile)},
-                    {"run":RUN,"neighbor":OTHER,"baseline":snapshots[0],"neighbor_baseline":snapshots[1]},ui=ui)
+                    {"run":RUN,"neighbor":OTHER,"baseline":snapshots[0],"neighbor_baseline":snapshots[1]},
+                    ui=ui,include_model=scenario!="base")
                 self.assertEqual(outcome,expected)
                 required = list(proof.MOTION[:1]) if scenario=="wrong-type" else [*proof.MOTION,proof.QUOTA]
                 if scenario in ("policy-write","ok"):
                     required.append(proof.QUOTA_POLICY)
-                if scenario=="ok":
+                if scenario in ("ok","base"):
                     required.extend((proof.JUMP,*proof.STATUSES))
                 self.assertEqual(calls,required)
+                self.assertEqual((runtime/"quota-policy.json").exists(),scenario!="base")

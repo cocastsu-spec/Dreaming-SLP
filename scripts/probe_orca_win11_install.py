@@ -85,7 +85,7 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, bot_schedule=False, rollback=False):
+def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -143,7 +143,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
             if goal:
                 from .probe_orca_folder_goal import inspect_installed_goal, observe_goal_ui
                 ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
-                return inspect_installed_goal(temp,env,handoff,ui=ui)
+                return inspect_installed_goal(temp,env,handoff,ui=ui,include_model=quota_model)
             if native_stop is not None:
                 from .probe_orca_folder_native_stop import inspect_installed_peer_stop
                 from .probe_orca_peer_stop_accessibility import observe_peer_stop
@@ -168,7 +168,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
 
 
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
-          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, bot_schedule=False, rollback=False):
+          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False):
     two_runs = two_runs or stop or goal or native_stop is not None
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
@@ -222,7 +222,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:
             from .probe_orca_folder_task import REOPEN_READY
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop, goal=goal)
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop, goal=goal, quota_model=quota_model)
             reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
         if bot_schedule:
             from .probe_orca_folder_bot_schedule import READY
@@ -269,11 +269,13 @@ def main():
     mode.add_argument("--server-x64-folder-file-view", action="store_true")
     mode.add_argument("--server-x64-native-peer-stop", type=Path)
     mode.add_argument("--server-x64-folder-goal", action="store_true")
+    mode.add_argument("--server-x64-folder-quota-model", action="store_true")
     mode.add_argument("--server-x64-folder-bot-schedule", action="store_true")
     mode.add_argument("--server-x64-folder-rollback", action="store_true")
     args = parser.parse_args()
     native_stop = args.server_x64_native_peer_stop
-    goal = args.server_x64_folder_goal
+    quota_model = args.server_x64_folder_quota_model
+    goal = args.server_x64_folder_goal or quota_model
     bot_schedule = args.server_x64_folder_bot_schedule
     rollback = args.server_x64_folder_rollback
     server = rollback or bot_schedule or goal or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
@@ -288,7 +290,7 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, bot_schedule=bot_schedule,rollback=rollback)
+                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
@@ -321,7 +323,7 @@ def main():
         "leadFocusDefault": "ONE_CLICK_HOST_UNCONFIGURED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "reducedMotionPreference": "UIA_TOGGLE_PERSISTED_AFTER_WORKER_RESTART" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaAge": "UIA_AGED_ORIGINAL_OBSERVATION_NO_LEASE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
-        "cachedQuotaModel": "CI_KEYBOARD_MODEL_UNAVAILABLE_NO_ACCOUNT_CHANGE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
+        "cachedQuotaModel": "CI_KEYBOARD_MODEL_UNAVAILABLE_NO_ACCOUNT_CHANGE" if quota_model and outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS) else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
