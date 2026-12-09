@@ -156,6 +156,35 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                     after.assert_not_called()
                     launch.assert_called_once()
 
+    def test_file_view_requires_three_same_profile_reopens_and_a_raster_receipt(self):
+        from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
+        absent = ("RUNTIME_UNREACHABLE", None)
+        with TemporaryDirectory() as folder, patch.object(probe, "local_status", return_value=absent), \
+             patch.object(probe, "_run_once") as launch:
+            verdicts = iter((REOPEN_READY, A_READY, B_COMMIT_READY, probe.FOLDER_FILES_PASS))
+            previous_pids = []
+            def simulated(*args, **kwargs):
+                previous_pids.append(kwargs.get("previous_pid"))
+                kwargs["observed_pid"][:] = [99 + len(previous_pids)]
+                return next(verdicts)
+            launch.side_effect = simulated
+            initial, reopen, additional = probe.installed_file_view("a"*40)
+            self.assertEqual(probe.inspect_runtime("fixture", Path(folder), "/fixture/node", initial,
+                                                   desktop="Orca", reopen=reopen, additional_reopens=additional),
+                             probe.FOLDER_FILES_PASS)
+        self.assertEqual(previous_pids, [None, 100, 101, 102])
+        self.assertTrue(all(call.args[2] == launch.call_args_list[0].args[2] for call in launch.call_args_list))
+        with patch("sys.argv", ["fixture", "fixture.deb", "--electron", "--folder-file-view"]), \
+             patch.dict(probe.os.environ, {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}, clear=True), \
+             patch.object(probe, "probe", return_value=probe.FOLDER_FILES_PASS), \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(probe.main(), 0)
+        row = json.loads(output.getvalue())
+        self.assertEqual(row["fileChanges"], "TWO_RUN_RENDERER_RASTER")
+        self.assertEqual(row["nativeGui"], "LIVE_PANEL_RENDERER_RASTER_NOT_OS_VIEWPORT")
+        self.assertEqual(row["windowsAcceptance"], "NOT_RUN")
+        self.assertEqual(row["provider"], "NOT_RUN")
+
     def test_task_receipt_keeps_native_provider_and_windows_unverified(self):
         args = ["fixture", "fixture.deb", "--electron", "--folder-two-run-task"]
         admitted = {**probe.FOLDER_CI, "GITHUB_SHA": "a"*40}

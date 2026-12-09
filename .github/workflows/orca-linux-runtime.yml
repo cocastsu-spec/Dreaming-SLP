@@ -9,6 +9,9 @@ on:
       - scripts/probe_orca_desktop_panel.py
       - scripts/probe_orca_folder_install.py
       - scripts/probe_orca_folder_runbox.py
+      - scripts/probe_orca_folder_file_view.py
+      - scripts/probe_orca_linux_file_view.py
+      - scripts/orca-ocr-fixture.b64
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_x11_window.py
       - scripts/probe_orca_owned_window.py
@@ -81,7 +84,7 @@ jobs:
           chmod 0755 "$scratch"
           chmod 0644 "$scratch/orca.deb"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xauth openbox xdotool x11-utils "$scratch/orca.deb"
+          sudo apt-get install -y -qq xvfb xauth openbox xdotool x11-utils tesseract-ocr tesseract-ocr-eng "$scratch/orca.deb"
           # Use the pinned package's real panel renderer with a mock host.
           # The test source is staged temporarily, never vendored into the plugin.
           test "$(sha256sum /opt/Orca/resources/bin/orca-ide | cut -d' ' -f1)" = 169cdfc870f84171ad73da54f25ee8988329b6e0ec2dcfb3b6a199a61b7b3240
@@ -114,7 +117,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
-          mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home"
+          mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home" "$scratch/wm-files-home"
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
             > orca-linux-folder-two-run-task-receipt.json
@@ -124,6 +127,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-runbox-home" runbox \
             > orca-linux-folder-runbox-receipt.json
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-files-home" file-view \
+            > orca-linux-folder-file-view-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -136,6 +142,7 @@ jobs:
             orca-linux-folder-two-run-task-receipt.json
             orca-linux-folder-two-run-stop-receipt.json
             orca-linux-folder-runbox-receipt.json
+            orca-linux-folder-file-view-receipt.json
             orca-linux-file-changes-receipt.json
             orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json

@@ -27,7 +27,7 @@ MARKERS = ("ALPHAFILE", "BRAVOFILE")
 COMMON = "SHAREDFILE"
 
 
-def pixel_result(text, target, *, committed=False):
+def pixel_result(text, target, *, committed=False, run=None, neighbor_run=None):
     """Return only bounded classifications, never actual recognized text."""
     if target not in (0, 1) or type(text) is not str or len(text) > 16000:
         return "OCR_OUTPUT_UNVERIFIED"
@@ -36,7 +36,16 @@ def pixel_result(text, target, *, committed=False):
         return "OCR_OUTPUT_UNVERIFIED"
     if any(re.search(rf"\b{MARKERS[1-target]}\b", line) for line in lines):
         return "NEIGHBOR_MARKER_VISIBLE"
-    if not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
+    if run is not None:
+        if not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value)
+                   for value in (run, neighbor_run)) or run == neighbor_run:
+            return "RUN_SCOPE_UNCONFIRMED"
+        normalized = re.sub(r"\s*-\s*", "-", " ".join(lines))
+        scope = rf"\bRUN {re.escape(run.upper())}\s*[^\w]*\s*TASK SAME-TASK\s*[^\w]*\s*L.N GIAO 1\b"
+        if not re.search(scope, normalized) or re.search(
+                rf"\bRUN {re.escape(neighbor_run.upper())}\s*[^\w]*\s*TASK\b", normalized):
+            return "RUN_SCOPE_UNCONFIRMED"
+    elif not any(re.search(rf"\b{OBJECTIVES[target]}\b", line) for line in lines):
         if not lines:
             return "NO_FIXTURE_TOKENS"
         if any(re.search(r"\bFILE\s+CHANGES\b", line) for line in lines):
@@ -182,7 +191,7 @@ def selected(profile, runs, seeded, target):
                 {"run": runs[target], "storeInstance": seeded[target]["storeInstance"]})
 
 
-def calibrate_file_ocr(temp, env):
+def calibrate_file_ocr(temp, env, *, pixels=None):
     path = temp / "private-file-view-ocr-calibration.png"
     try:
         source = Path(__file__).with_name("orca-ocr-fixture.b64")
@@ -193,7 +202,7 @@ def calibrate_file_ocr(temp, env):
             handle.write(content)
     except (OSError, ValueError):
         return "OCR_CALIBRATION_FIXTURE_UNVERIFIED"
-    issue, text = _pixels(path, env)
+    issue, text = (pixels or _pixels)(path, env)
     if issue:
         return "OCR_CALIBRATION_" + issue
     if issue := pixel_result(text, 1):

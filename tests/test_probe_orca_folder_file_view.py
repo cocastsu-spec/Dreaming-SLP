@@ -36,6 +36,20 @@ class InstalledFileViewPixelTests(unittest.TestCase):
                 self.assertFalse(probe.pixel_matches(fixture(i, True), i))
 
 
+    def test_compact_raster_requires_exact_run_task_attempt_and_no_neighbor_result(self):
+        run = "abcdef01-2345-4678-aaaa-123456abcdef"
+        neighbor = "abcdef01-2345-4678-aaaa-654321abcdef"
+        scope = f"Run {run} · Task same-task · Lần giao 1"
+        text = fixture(0).replace(probe.OBJECTIVES[0], scope)
+        self.assertIsNone(probe.pixel_result(text, 0, run=run, neighbor_run=neighbor))
+        self.assertIsNone(probe.pixel_result(text.replace("-aaaa-", "-\naaaa-"), 0, run=run, neighbor_run=neighbor))
+        for wrong in (text.replace(run, neighbor), text.replace("same-task", "other-task"),
+                      text.replace("giao 1", "giao 2"), text + scope.replace(run, neighbor)):
+            self.assertEqual(probe.pixel_result(wrong, 0, run=run, neighbor_run=neighbor), "RUN_SCOPE_UNCONFIRMED")
+        self.assertEqual(probe.pixel_result(text + probe.MARKERS[1], 0, run=run, neighbor_run=neighbor),
+                         "NEIGHBOR_MARKER_VISIBLE")
+
+
     def test_calibration_preserves_the_failed_positive_check(self):
         for text, outcome in [(fixture(1), None), ("", "OCR_CALIBRATION_NO_FIXTURE_TOKENS"),
                               (fixture(1).replace("COMMIT: 2", ""), "OCR_CALIBRATION_COUNTS_UNVERIFIED")]:
