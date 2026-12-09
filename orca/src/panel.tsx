@@ -1,6 +1,6 @@
 import { ackDraft, changeCriterion, changePath, draftFor, draftReady, editDraft, freezeDraft, restorePendingDraft, unlockDraft } from './task-draft.mjs'
 import { activityRows, appendTimelinePage, emptyTimeline, fileChangesPage, filterActivityRows, fromKernelSnapshot, goalStatusScope, loadAttemptTimeline, loadGoalStatus, loadFileChanges, loadPeerTools, loadRunSelection, loadWorktreeRetention, matchesGoalStatus, matchesWorktreeRetention, observeTimelineHead, peerActivityObservation, peerActivityScope, peerStopInput, runStopInput, runboxRepositoryPath, saveInitialRunboxRepository, refreshRunSelection, reopenLastRun, staleRunReceipt, summarizeRun } from './activity.mjs'
-import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Stack, Text } from 'orca'
+import { atom, Button, Heading, Input, plugin, read, Row, set, settings, Spinner, Stack, Switch, Text } from 'orca'
 
 const goal = atom('')
 const pendingCreate = atom<{run: string, objective: string,recovery:'SAME_STORE'|'REPLACED_STORE'|'UNKNOWN'} | null>(null)
@@ -53,6 +53,7 @@ const activity = atom<ReturnType<typeof activityRows>>([])
 const filters = {all:'Tất cả Peer', stoppable:'Peer có thể gửi Stop', attention:'Peer cần chú ý'} as const
 type ActivityFilter = keyof typeof filters
 const activityFilter = atom<ActivityFilter>('all')
+const reducedMotion = atom(true)
 const peerActivityRead = atom<{selection: ReturnType<typeof summarizeRun>, rowId:string,
   label: string} | null>(null)
 const stopPeerDraft = atom<ReturnType<typeof activityRows>[number] | null>(null)
@@ -434,6 +435,10 @@ async function refresh() {
     const preference = await plugin.request('dreaming.activityFilter', {})
     if (Object.hasOwn(filters,preference.mode)) set(activityFilter, preference.mode)
   } catch { /* Preferences must not block loading or modify Run state. */ }
+  try {
+    const preference = await plugin.request('dreaming.reducedMotion', {})
+    set(reducedMotion, preference?.enabled !== false)
+  } catch { set(reducedMotion,true) }
   set(bots, await plugin.request('dreaming.bots', {}))
   const pending = await plugin.request('dreaming.pendingCreate', {})
   set(pendingCreate, pending)
@@ -504,6 +509,16 @@ export default function Panel() {
   return <Stack gap="md">
     <Heading>Dreaming-SLP</Heading>
     <Text>{read(status)}</Text>
+    <Switch label="Giảm chuyển động" checked={read(reducedMotion)} disabled={read(busy)}
+      onChange={enabled => void act(async () => {
+        const reply = await plugin.request('dreaming.setReducedMotion',{enabled})
+        if (reply?.enabled !== enabled) throw new Error('PREFERENCE_NOT_CONFIRMED')
+        set(reducedMotion,enabled)
+      })} />
+    {read(busy) ? <Row gap="sm">
+      {read(reducedMotion) ? null : <Spinner label="Đang xử lý yêu cầu" labelHidden />}
+      <Text>Đang xử lý yêu cầu…</Text>
+    </Row> : null}
     {read(pythonSetup) === 'first-run' ? <Stack gap="sm">
       <Text>Chọn tệp Python 3.12+ mà bạn tin cậy. Orca sẽ chạy tệp này sau khi worker khởi động lại.</Text>
       <Input label="Đường dẫn Python cục bộ" value={read(pythonDraft)}

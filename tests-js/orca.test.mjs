@@ -1279,6 +1279,37 @@ test('Peer filter persists across worker registration without changing Run stora
   assert.deepEqual(storage.get(key),{legacy:true});
 });
 
+test('reduced motion is safe by default and persists only an exact acknowledged profile preference', async () => {
+  const storage = new Map([['portable.runs.v1',['keep-run']],['portable.activity-filter.v1','attention']]);
+  const key = 'portable.reduced-motion.v1';
+  const ctx = {panel:{surface:'panel',contributionId:'slp-control'}};
+  let allowWrite = true;
+  const open = () => {
+    const routes = new Map();
+    register({panels:{handle:(key,fn)=>routes.set(key,fn)},
+      storage:{get:k=>storage.get(k),set:(k,value)=>{if(allowWrite) storage.set(k,value)}}},{});
+    return (route,input,context=ctx)=>routes.get('dreaming.'+route)(input,context);
+  };
+  const call = open();
+  assert.deepEqual(await call('reducedMotion',{}),{enabled:true});
+  await assert.rejects(call('reducedMotion',{run:'keep-run'}),/VALIDATION/);
+  await assert.rejects(call('setReducedMotion',{enabled:'false'}),/VALIDATION/);
+  await assert.rejects(call('setReducedMotion',{enabled:false,run:'keep-run'}),/VALIDATION/);
+  await assert.rejects(call('setReducedMotion',{enabled:false},{panel:{surface:'panel',contributionId:'other'}}),/SCOPE_DENIED/);
+  assert.equal(storage.has(key),false);
+  allowWrite=false;
+  await assert.rejects(call('setReducedMotion',{enabled:false}),/PREFERENCE_NOT_CONFIRMED/);
+  allowWrite=true;
+  assert.deepEqual(await call('setReducedMotion',{enabled:false}),{enabled:false});
+  assert.deepEqual(await open()('reducedMotion',{}),{enabled:false});
+  assert.deepEqual(await call('setReducedMotion',{enabled:true}),{enabled:true});
+  assert.deepEqual(await open()('reducedMotion',{}),{enabled:true});
+  storage.set(key,{enabled:false});
+  assert.deepEqual(await call('reducedMotion',{}),{enabled:true});
+  assert.deepEqual(storage.get('portable.runs.v1'),['keep-run']);
+  assert.equal(storage.get('portable.activity-filter.v1'),'attention');
+});
+
 test('Orca host readiness reports only declared APIs and exposes no action or endpoint', async () => {
   const routes=new Map();
   const probes=[];

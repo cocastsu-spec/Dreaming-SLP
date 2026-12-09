@@ -171,3 +171,35 @@ test('one Jump click uses only the selected Run token and never treats workspace
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Reduced motion changes only after confirmation and survives panel reopen', async () => {
+  let saved = true;
+  let refuse = true;
+  const writes = [];
+  const host = mockHost({requests:{
+    'dreaming.health': {backend:'protocol-ready'},
+    'dreaming.runs': [],
+    'dreaming.activityFilter': {mode:'all'},
+    'dreaming.reducedMotion': () => ({enabled:saved}),
+    'dreaming.setReducedMotion': request => {
+      assert.deepEqual(request,{enabled:false})
+      writes.push(request)
+      if (refuse) return {enabled:true}
+      saved=false
+      return {enabled:saved}
+    },
+    'dreaming.bots': [], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+  }})
+  const control = {label:'Giảm chuyển động'}
+  const panelView = await mount(panel,{host})
+  assert.equal(panelView.valueOf(control),true)
+  await panelView.toggle(control)
+  assert.equal(panelView.valueOf(control),true)
+  assert.ok(panelView.find({type:'Text',text:'Yêu cầu chưa xác nhận. Tải lại trước khi thao tác lại.'}))
+  refuse=false
+  await panelView.toggle(control)
+  assert.equal(panelView.valueOf(control),false)
+  const reopened = await mount(panel,{host})
+  assert.equal(reopened.valueOf(control),false)
+  assert.deepEqual(writes,[{enabled:false},{enabled:false}])
+})

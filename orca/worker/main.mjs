@@ -20,6 +20,7 @@ const BOTS_KEY = 'portable.bots.v1';
 const BOT_CREATE_KEY = 'portable.bot-create.v1';
 const RUN_PREF_KEY = 'portable.last-open-run.v1';
 const ACTIVITY_PREF_KEY = 'portable.activity-filter.v1';
+const MOTION_PREF_KEY = 'portable.reduced-motion.v1';
 const RUNBOX_TIERS = new Set(['worktree','process','wsl2','container','vm','remote']);
 const ACTIVITY_FILTERS = new Set(['all', 'stoppable', 'attention']);
 const LIMIT = 1024 * 1024;
@@ -598,6 +599,24 @@ export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {
       if (await orca.storage.get(ACTIVITY_PREF_KEY) !== input.mode) throw new Error('PREFERENCE_NOT_CONFIRMED');
       checkContext(ctx);
       return {mode:input.mode};
+    })),
+    orca.panels.handle('dreaming.reducedMotion', async (input,ctx) => {
+      checkContext(ctx);
+      if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length)
+        throw new Error('VALIDATION');
+      const saved = await orca.storage.get(MOTION_PREF_KEY);
+      checkContext(ctx);
+      return {enabled:saved !== false};
+    }),
+    orca.panels.handle('dreaming.setReducedMotion', (input,ctx) => serialize(async () => {
+      checkContext(ctx);
+      if (!input || Object.keys(input).join() !== 'enabled' || typeof input.enabled !== 'boolean')
+        throw new Error('VALIDATION');
+      await orca.storage.set(MOTION_PREF_KEY,input.enabled);
+      checkContext(ctx);
+      if (await orca.storage.get(MOTION_PREF_KEY) !== input.enabled) throw new Error('PREFERENCE_NOT_CONFIRMED');
+      checkContext(ctx);
+      return {enabled:input.enabled};
     })),
     orca.panels.handle('dreaming.health', (_, ctx) => health(ctx)),
     orca.panels.handle('dreaming.orcaHostReadiness', (input, ctx) => {
