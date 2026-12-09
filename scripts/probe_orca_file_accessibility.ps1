@@ -1,6 +1,10 @@
 param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$NeighborRun, [string]$Own,
       [string]$Neighbor, [int]$Committed, [string]$Button, [string]$Mode = "Files")
 $ErrorActionPreference = 'Stop'
+function Phase($name) {
+    [Console]::WriteLine('FILE_STAGE_' + $name)
+    [Console]::Out.Flush()
+}
 $peerButton = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('S2nhu4NtIHRyYSBQZWVyIMSRYW5nIGNo4bqheQ=='))
 $peerUnavailable = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBDaMawYSB4w6FjIG1pbmggxJHGsOG7o2MgdHLhuqFuZyB0aMOhaSBydW50aW1l'))
 $peerForbiddenPrefix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('TOG6p24ga2nhu4NtIHRyYSB24burYSB0aOG7sWMgaGnhu4duOiBSdW50aW1lIGLDoW8g'))
@@ -10,6 +14,7 @@ if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Committed -notin (0, 2) -or
     $NeighborRun -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or $Run -ceq $NeighborRun -or
     $Own -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or $Neighbor -cnotmatch '^(ALPHAFILE|BRAVOFILE)$' -or
     $Own -ceq $Neighbor -or $Mode -cnotin @('Files','PeerFallback') -or $Button -cne $expectedButton) { exit 3 }
+Phase 'LOAD_ASSEMBLIES'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
@@ -53,13 +58,26 @@ function Scroll-ResultToView($heading, $buttonNode) {
 $buttonType = [Windows.Automation.ControlType]::Button
 $labels = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+$textCache = [Windows.Automation.CacheRequest]::new()
+$textCache.TreeScope = [Windows.Automation.TreeScope]::Element
+$textCache.TreeFilter = [Windows.Automation.Automation]::RawViewCondition
+$textCache.Add([Windows.Automation.AutomationElement]::NameProperty)
+$textCache.Add([Windows.Automation.AutomationElement]::IsOffscreenProperty)
+function Get-TextSnapshot {
+    Assert-FixtureWindow
+    # Fetch name and visibility together instead of one cross-process query
+    # per row. The active cache is scoped to this fresh Read, not Invoke.
+    $active = $textCache.Activate()
+    try { $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels) }
+    finally { $active.Dispose() }
+}
 function Test-PeerFallback([bool]$before) {
     Assert-FixtureWindow
-    $rows = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels)
+    $rows = @(Get-TextSnapshot)
     if ($rows.Count -gt 3000) { return 14 }
     $seen = $false
     foreach ($node in $rows) {
-        $name = $node.Current.Name
+        $name = $node.Cached.Name
         if ($name.StartsWith($peerForbiddenPrefix,[StringComparison]::Ordinal) -or
             $name.StartsWith(('peer-' + $NeighborRun + ':'),[StringComparison]::Ordinal)) { return 10 }
         if ($name -ceq $peerUnavailable) { $seen = $true }
@@ -68,6 +86,7 @@ function Test-PeerFallback([bool]$before) {
     if ($before -or $seen) { return 0 }
     return 14
 }
+Phase 'FIND_CONTROL'
 $buttonNode = $null
 for ($attempt = 0; $attempt -lt 12; $attempt++) {
     Assert-FixtureWindow
@@ -87,11 +106,14 @@ $invoke = $null
 if (!$buttonNode.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { exit 5 }
 Assert-FixtureWindow
 if ($Mode -ceq 'PeerFallback') {
+    Phase 'PEER_BASELINE'
     $baseline = Test-PeerFallback $true
     if ($baseline -ne 0) { exit $baseline }
 }
+Phase 'INVOKE_CONTROL'
 $invoke.Invoke()
 if ($Mode -ceq 'PeerFallback') {
+    Phase 'PEER_READBACK'
     for ($attempt = 0; $attempt -lt 18; $attempt++) {
         $status = Test-PeerFallback $false
         if ($status -eq 0) {
@@ -117,14 +139,15 @@ function Test-ResultLabels([string[]]$names) {
         @($names -match '\bSHAREDFILE\.md$').Count -ne 1) { return 9 }
     return 0
 }
+Phase 'FILE_READBACK'
 for ($attempt = 0; $attempt -lt 12; $attempt++) {
     Assert-FixtureWindow
-    $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $labels)
+    $nodes = @(Get-TextSnapshot)
     if ($nodes.Count -gt 3000) { exit 9 }
     $names = [System.Collections.Generic.List[string]]::new()
     $visible = [System.Collections.Generic.List[string]]::new()
     foreach ($node in $nodes) {
-        $row = $node.Current
+        $row = $node.Cached
         $label = $row.Name
         $names.Add($label)
         if (!$row.IsOffscreen) { $visible.Add($label) }
@@ -144,7 +167,8 @@ for ($attempt = 0; $attempt -lt 12; $attempt++) {
     }
     if ($attempt -eq 2 -and $headings.Count -le 1) {
         $offscreen = if ($headings.Count -eq 1) { $headings[0] } else { $null }
-        try { Scroll-ResultToView $offscreen $buttonNode }
+        Phase 'SCROLL_RESULT'
+        try { Scroll-ResultToView $offscreen $buttonNode; Phase 'FILE_READBACK' }
         catch [Windows.Automation.ElementNotAvailableException] { exit 13 }
         catch [System.InvalidOperationException] { exit 13 }
     }

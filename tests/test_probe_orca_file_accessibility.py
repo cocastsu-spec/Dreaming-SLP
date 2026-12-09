@@ -58,6 +58,13 @@ class FileAccessibilityTests(TestCase):
                 run.return_value = subprocess.CompletedProcess([], 15)
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: True, peer_fallback=True),
                                  "UIA_PEER_FALLBACK_STALE")
+                run.return_value = subprocess.CompletedProcess([],0,b"FILE_STAGE_FILE_READBACK\nFILE_VIEW_UIA_MATCHED\n",b"")
+                self.assertIsNone(probe.observe_file_view(*args,identity=lambda:True))
+                run.return_value = subprocess.CompletedProcess([],0,b"arbitrary path\nFILE_VIEW_UIA_MATCHED\n",b"")
+                self.assertEqual(probe.observe_file_view(*args,identity=lambda:True),"UIA_FAILED")
+                run.side_effect = subprocess.TimeoutExpired([],50,output=b"FILE_STAGE_FILE_READBACK\nprivate output")
+                self.assertEqual(probe.observe_file_view(*args,identity=lambda:True),"UIA_READ_TIMED_OUT_FILE_READBACK")
+                run.side_effect = None
                 run.reset_mock()
                 self.assertEqual(probe.observe_file_view(*args, identity=lambda: False), "UIA_SCOPE_UNCONFIRMED")
                 run.assert_not_called()
