@@ -94,7 +94,7 @@ const offlineRun = atom<RunReceipt | null>(null)
 type ReconciliationItem = {taskId: string | null, operation: AttemptOperation | 'stop', attempt: number | null}
 type GoalStatus = {run: string, storeInstance: string, sequence: number, generation: number, status: string, taskCount: number,
   acceptedTaskCount: number, pendingLeadRequests: number, uncertainEffectCount: number, reconciliation: ReconciliationItem[],
-  mcpWrites?: {inFlight: number, unresolved: number}, gates: {id: string, status: string}[]}
+  mcpWrites?: {inFlight: number, unresolved: number}, browserWrites?: {inFlight: number, unresolved: number}, gates: {id: string, status: string}[]}
 type BrowserControlView = {run:string; generation:number; sequence:number; storeInstance:string;
   state:'RECORDED' | 'NOT_CONFIGURED'; assignedActor:number; ownerTakeover:number}
 const browserControl = atom<BrowserControlView | null>(null)
@@ -1295,9 +1295,9 @@ function renderGoalStatus(run: string) {
       if (!result || !active()) return
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
           !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0 ||
-          (result.mcpWrites !== undefined && (!result.mcpWrites ||
-            !Number.isSafeInteger(result.mcpWrites.inFlight) || result.mcpWrites.inFlight < 0 ||
-            !Number.isSafeInteger(result.mcpWrites.unresolved) || result.mcpWrites.unresolved < 0)) ||
+          [result.mcpWrites,result.browserWrites].some(writes => writes !== undefined && (!writes ||
+            !Number.isSafeInteger(writes.inFlight) || writes.inFlight < 0 ||
+            !Number.isSafeInteger(writes.unresolved) || writes.unresolved < 0)) ||
           !Array.isArray(result.reconciliation) || result.reconciliation.length !== Math.min(result.uncertainEffectCount,20) ||
           result.reconciliation.some((row: ReconciliationItem) => !row || (row.operation === 'stop'
             ? row.taskId !== null || row.attempt !== null
@@ -1316,6 +1316,10 @@ function renderGoalStatus(run: string) {
         ? <Text>Lượt ghi MCP đang chờ phản hồi: {current.mcpWrites.inFlight}.</Text> : null}
       {current.mcpWrites && current.mcpWrites.unresolved > 0
         ? <Text>Lượt ghi MCP cần đối soát: {current.mcpWrites.unresolved}. Hệ thống không tự gửi lại.</Text> : null}
+      {current.browserWrites && current.browserWrites.inFlight > 0
+        ? <Text>Form trình duyệt đang chờ phản hồi: {current.browserWrites.inFlight}.</Text> : null}
+      {current.browserWrites && current.browserWrites.unresolved > 0
+        ? <Text>Form trình duyệt cần đối soát: {current.browserWrites.unresolved}. Hệ thống không tự gửi lại.</Text> : null}
       {current.reconciliation.map(row => <Text key={`${row.taskId ?? ''}:${row.operation}`}>
         {row.operation === 'stop' ? 'Dừng Run' : `Task ${row.taskId}, lần ${row.attempt}: ${attemptOperationLabels[row.operation]}`}
       </Text>)}

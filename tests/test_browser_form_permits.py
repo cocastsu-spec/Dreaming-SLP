@@ -42,6 +42,67 @@ class BrowserFormPermitTests(unittest.TestCase):
     def approve(self, **overrides):
         return self.ledger.approve(self.owner,key="fixture-key",expires=120,**(self.scope|overrides))
 
+    def ready_to_close(self, run):
+        stream = "run/"+run
+        kernel = Kernel(self.store)
+        seq = 0
+
+        def issue(subject, action, **payload):
+            nonlocal seq
+            actor = Principal(subject, frozenset({action+"@"+stream}))
+            response = kernel.command(actor,run,action,
+                {"key":action,"version":seq,"generation":1,"payload":payload})
+            seq = response["sequence"]
+            return response
+
+        if run=="R":
+            seq = 1
+        else:
+            issue("human","CreateRun",lead="lead",supervisor="supervisor",objective="local fixture")
+        task = {"taskId":"T"}
+        issue("lead","AddTask",**task,criteria=["fixture"],contract={"goal":"check","scope":"fixture","output":"receipt"})
+        issue("lead","Assign",**task,peer="peer",reviewer="reviewer",worktree="worktree-"+run)
+        issue("adapter","ConfirmNativeBinding",**task,peer="peer",worktree="worktree-"+run,
+              provider="codex",thread="thread-"+run,attempt=1)
+        digest = "b"*64
+        issue("peer","Handback",**task,attempt=1,digest=digest,evidence=["evidence"])
+        issue("reviewer","Review",**task,attempt=1,digest=digest,checks={"fixture":True})
+        issue("lead","AcceptTask",**task,attempt=1,digest=digest)
+        reader=Principal("human",frozenset({"read@"+stream}))
+        candidate=kernel._accepted_digest(self.store.snapshot(reader,stream)["state"])
+        issue("supervisor","VerifyRun",candidate=candidate,checks={"integration":True},evidence=["evidence"])
+        return reader, lambda: issue("lead","CompleteRun",candidate=candidate)
+
+    def test_unsettled_form_blocks_only_its_run_even_after_reopen(self):
+        reader, close = self.ready_to_close("R")
+        other, close_other = self.ready_to_close("neighbor")
+        claim = self.ledger.claim(self.peer,permit=self.approve()["permitId"],**self.scope)
+        reopened = Kernel(Store(self.store.path))
+        active = reopened.goal_progress(reader,"R")
+        self.assertEqual((active["status"],active.get("browserWrites")),
+                         ("WAITING_TOOL_WRITE",{"inFlight":1,"unresolved":0}))
+        self.assertNotIn(claim.permit,repr(active))
+        with self.assertRaisesRegex(Rejected,"^RUN_BROWSER_WRITE_UNSETTLED$"):
+            close()
+        self.assertEqual(reopened.goal_progress(other,"neighbor")["status"],"READY_FOR_LEAD")
+        self.assertEqual(close_other()["data"]["status"],"COMPLETED")
+        self.ledger.finish(self.peer,claim)
+        uncertain = reopened.goal_progress(reader,"R")
+        self.assertEqual((uncertain["status"],uncertain.get("browserWrites")),
+                         ("NEEDS_EFFECT_RECONCILIATION",{"inFlight":0,"unresolved":1}))
+        with self.assertRaisesRegex(Rejected,"^RUN_BROWSER_WRITE_UNSETTLED$"):
+            close()
+
+    def test_approved_or_confirmed_form_does_not_block_completion(self):
+        reader, close = self.ready_to_close("R")
+        permit = self.approve()["permitId"]
+        kernel = Kernel(self.store)
+        self.assertEqual(kernel.goal_progress(reader,"R")["status"],"READY_FOR_LEAD")
+        claim = self.ledger.claim(self.peer,permit=permit,**self.scope)
+        self.ledger.finish(self.peer,claim,receipt_digest="c"*64)
+        self.assertEqual(kernel.goal_progress(reader,"R")["status"],"READY_FOR_LEAD")
+        self.assertEqual(close()["data"]["status"],"COMPLETED")
+
     def test_exact_approval_rejects_changed_target_body_or_wrong_principal(self):
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
             self.ledger.approve(self.intruder,key="fixture-key",expires=120,**self.scope)

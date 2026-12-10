@@ -344,6 +344,8 @@ class Kernel:
             uncertain = self._current_uncertain_operations(db,stream,snapshot["generation"],state)
             from .mcp import mcp_write_summary
             mcp_writes = mcp_write_summary(db,stream)
+            from .browser_form_permits import form_write_summary
+            browser_writes = form_write_summary(db,run_id)
             from .migration import leased_move_unsettled
             unsettled_move = leased_move_unsettled(db,run_id)
         accepted = sum(task["status"]=="ACCEPTED" for task in tasks.values())
@@ -362,9 +364,9 @@ class Kernel:
             progress = "STOPPED" if (state.get("stopReceipt") or {}).get("status")=="STOPPED" else "STOPPING"
         elif state.get("completed"):
             progress = "COMPLETED"
-        elif uncertain or mcp_writes["unresolved"]:
+        elif uncertain or mcp_writes["unresolved"] or browser_writes["unresolved"]:
             progress = "NEEDS_EFFECT_RECONCILIATION"
-        elif mcp_writes["inFlight"]:
+        elif mcp_writes["inFlight"] or browser_writes["inFlight"]:
             progress = "WAITING_TOOL_WRITE"
         elif unsettled_move:
             progress = "WAITING_ACCOUNT_MOVE"
@@ -388,6 +390,7 @@ class Kernel:
                 "status":progress,"taskCount":len(tasks),"acceptedTaskCount":accepted,
                 "pendingLeadRequests":pending,"uncertainEffectCount":len(uncertain),
                 "reconciliation":reconciliation,"mcpWrites":mcp_writes,"gates":verdicts,
+                **({"browserWrites":browser_writes} if any(browser_writes.values()) else {}),
                 **({"storeInstance":snapshot["storeInstance"]} if selection is not None else {})}
 
     def accept_git_task(self, principal, run_id, request, *, runbox, store_instance):
@@ -519,6 +522,9 @@ class Kernel:
                 from .mcp import mcp_write_summary
                 if any(mcp_write_summary(db,stream).values()):
                     raise Rejected("RUN_MCP_WRITE_UNSETTLED")
+                from .browser_form_permits import form_write_summary
+                if any(form_write_summary(db,run_id).values()):
+                    raise Rejected("RUN_BROWSER_WRITE_UNSETTLED")
                 from .migration import leased_move_unsettled
                 if leased_move_unsettled(db,run_id):
                     raise Rejected("MIGRATION_RECONCILIATION_REQUIRED")

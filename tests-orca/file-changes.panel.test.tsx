@@ -761,3 +761,30 @@ test('A pending cache-only quota preview does not block an exact Stop in another
     await view.unmount()
   }
 })
+
+test('Goal Status shows browser write uncertainty only for the selected Run', async () => {
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids,
+    'dreaming.lastOpenRun':null, 'dreaming.activityFilter':{mode:'all'},
+    'dreaming.bots':[], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.pendingTaskRequest':null, 'dreaming.snapshot':snapshot,
+    'dreaming.rememberOpenRun': ({run,storeInstance})=>({run,storeInstance}),
+    'dreaming.goalStatus': ({run,generation,sequence,storeInstance})=>({
+      run,generation,sequence,storeInstance, status:run===ids[0]?'NEEDS_EFFECT_RECONCILIATION':'READY_FOR_LEAD',
+      taskCount:1,acceptedTaskCount:1,pendingLeadRequests:0,uncertainEffectCount:0,reconciliation:[],gates:[],
+      ...(run===ids[0]?{browserWrites:{inFlight:0,unresolved:1}}:{}),
+    }),
+  }})
+  const view = await mount(panel,{host})
+  const message = 'Form trình duyệt cần đối soát: 1. Hệ thống không tự gửi lại.'
+  const visible = () => view.findAll({type:'Text'}).find(row=>row.text?.replace(/\s+([.])/g,'$1').replace(/\s+/g,' ')===message) ?? null
+  try {
+    await view.press({text:ids[0]})
+    await view.press({text:'Đọc trạng thái nghiệm thu'})
+    assert.ok(visible())
+    await view.press({text:ids[1]})
+    await view.press({text:'Đọc trạng thái nghiệm thu'})
+    assert.equal(visible(),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

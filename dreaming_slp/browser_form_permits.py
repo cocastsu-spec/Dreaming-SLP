@@ -40,6 +40,18 @@ def _target(url):
     return normalized,_fingerprint(url)
 
 
+def form_write_summary(db, run):
+    """Count unresolved writes for this Run without exposing browser identities."""
+    counts = {"inFlight":0,"unresolved":0}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_form_permits'").fetchone():
+        for status,total in db.execute(
+            "SELECT status,COUNT(*) FROM browser_form_permits WHERE run=? "
+            "AND status IN ('claimed','uncertain') GROUP BY status",(run,)
+        ):
+            counts["inFlight" if status=="claimed" else "unresolved"] = total
+    return counts
+
+
 @dataclass(frozen=True)
 class FormClaim:
     permit: str
