@@ -72,6 +72,23 @@ test('a newer cursor cannot turn an older Peer attempt back into the active row'
   assert.equal(snapshot(late,8,[...others,newer]).agents.size,20);
 });
 
+test('a delayed running update cannot relight a completed attempt', () => {
+  const running={...observation,attempt:2};
+  const initial=snapshot(start('run-A'),5,[running]);
+  const completed={...running,execution:'COMPLETED',observedAt:105};
+  const done=delta(initial,6,completed);
+  const wrong=delta(done,7,{...running,observedAt:106});
+  assert.equal(wrong.cursor,7);
+  assert.equal(activityRows(wrong,107)[0].execution,'COMPLETED');
+  assert.equal(activityRows(wrong,107)[0].pulse,false);
+  assert.equal(snapshot(wrong,8,[running]),wrong);
+  const accepted=delta(wrong,8,{...completed,execution:'ACCEPTED',observedAt:107});
+  assert.equal(activityRows(accepted,107)[0].execution,'ACCEPTED');
+  assert.equal(activityRows(delta(accepted,9,completed),108)[0].execution,'ACCEPTED');
+  const next=delta(done,7,{...running,attempt:3,observedAt:107});
+  assert.equal(activityRows(next,108)[0].pulse,true);
+});
+
 test('a kernel task in progress is not provider heartbeat evidence', () => {
   const projected = fromKernelSnapshot({stream: 'run/run-A', sequence: 5, generation: 1, state: {
     tasks: {A: {peer: 'peer-A', status: 'IN_PROGRESS'}}

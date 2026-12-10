@@ -31,7 +31,14 @@ function regresses(current, incoming) {
   if (incoming.generation !== current.generation) return incoming.generation < current.generation;
   if (Number.isSafeInteger(current.attempt) && current.attempt > 0 &&
       (!Number.isSafeInteger(incoming.attempt) || incoming.attempt < current.attempt)) return true;
-  return current.execution === 'STOPPED' && incoming.execution !== 'STOPPED';
+  if (current.execution === 'STOPPED' || current.execution === 'ACCEPTED')
+    return incoming.execution !== current.execution;
+  if (current.execution === 'COMPLETED') {
+    const newerAttempt = Number.isSafeInteger(current.attempt) && current.attempt > 0 &&
+      Number.isSafeInteger(incoming.attempt) && incoming.attempt > current.attempt;
+    return !newerAttempt && !['COMPLETED','ACCEPTED','STOPPED'].includes(incoming.execution);
+  }
+  return false;
 }
 
 export function useSnapshot(state, snapshot) {
