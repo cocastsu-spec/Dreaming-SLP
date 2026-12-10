@@ -97,6 +97,29 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual((runtime/"quota-policy.json").exists(),scenario!="base")
 
 
+    def test_quota_only_seeds_disposable_profile_without_routing_any_run(self):
+        for changed, expected in ((False, proof.QUOTA_PASS), (True, "QUOTA_FIXTURE_CHANGED")):
+            with self.subTest(changed=changed), TemporaryDirectory() as tmp:
+                temp = Path(tmp).resolve()
+                profile = temp / "primary" / "profile"
+                data = profile / "dreaming-slp-runtime-v1"
+                data.mkdir(parents=True)
+                calls = []
+
+                def ui(*args):
+                    calls.append(args)
+                    self.assertEqual(proof.runs_at(profile), [])
+                    self.assertEqual(json.loads((data / "quota-policy.json").read_bytes())[0]["models"],
+                                     ["supported-fixture-model"])
+                    if changed:
+                        (data / "quota-policy.json").write_bytes(b"[]")
+                    return None
+
+                self.assertEqual(proof.inspect_quota_only(None, {"ORCA_USER_DATA_PATH": str(profile)}, temp,
+                                                         prepare=None, capture=None, ui=ui), expected)
+                self.assertEqual(calls, [("NO_RUN", "NO_RUN", proof.QUOTA_POLICY, 0)])
+                self.assertEqual(proof.runs_at(profile), [])
+
     def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace
 

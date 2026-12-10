@@ -15,7 +15,7 @@ from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, diges
                                          local_status, profile_env)
 from .probe_orca_windows_worker import inspect_windows_worker
 from .probe_orca_folder_native_stop import PASS as SERVER_NATIVE_STOP_PASS
-from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS
+from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS, QUOTA_PASS as SERVER_QUOTA_PASS
 from .probe_orca_folder_bot_schedule import PASS as SERVER_BOT_PASS
 from .probe_orca_folder_rollback import PASS as SERVER_ROLLBACK_PASS
 
@@ -119,6 +119,15 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
                                      worker_success=REOPEN_READY if file_view else BOUND,
                                      success=REOPEN_READY if file_view else RUNBOX_PASS)
 
+    if quota_model:
+        from .probe_orca_folder_goal import inspect_quota_only, observe_goal_ui
+        from .probe_orca_folder_task import inspect_folder_task
+        ui = partial(observe_goal_ui, cli, env, desktop_pid, identity=lambda: local_status(cli, env) == ready)
+        worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare,
+                         after_python=partial(inspect_quota_only, ui=ui))
+        return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
+                                     worker_success=SERVER_QUOTA_PASS, success=SERVER_QUOTA_PASS)
+
     if rollback:
         from .probe_orca_folder_rollback import inspect_replacement
         from .probe_orca_folder_task import inspect_folder_task
@@ -143,7 +152,7 @@ def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, h
             if goal:
                 from .probe_orca_folder_goal import inspect_installed_goal, observe_goal_ui
                 ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
-                return inspect_installed_goal(temp,env,handoff,ui=ui,include_model=quota_model)
+                return inspect_installed_goal(temp,env,handoff,ui=ui)
             if native_stop is not None:
                 from .probe_orca_folder_native_stop import inspect_installed_peer_stop
                 from .probe_orca_peer_stop_accessibility import observe_peer_stop
@@ -175,7 +184,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
     if server_x64 and (task_form or folder_plugin or folder_task or stop or runbox or (two_runs and file_view)):
         raise ValueError("Unsupported Windows Server probe mode")
-    if (goal or bot_schedule or rollback) and not server_x64:
+    if (goal or quota_model or bot_schedule or rollback) and not server_x64:
         raise ValueError("Unsupported goal probe host")
     setup_root = runner_temp / "orca-install-input"
     if native_stop is not None and (not server_x64 or native_stop!=setup_root/"codex-fixture.exe"
@@ -228,20 +237,22 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             from .probe_orca_folder_bot_schedule import READY
             worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),handoff={},bot_schedule=True)
             reopen = {"reopen_worker":partial(worker,reopened=True),"reopen_after":READY}
+        if quota_model:
+            worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),quota_model=True)
         if rollback:
             worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),rollback=True)
-        if folder_plugin or (server_x64 and not two_runs and not file_view and not bot_schedule and not rollback):
+        if folder_plugin or (server_x64 and not two_runs and not file_view and not bot_schedule and not rollback and not quota_model):
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
-                                  worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or rollback, **reopen)
+                                  worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or rollback or quota_model, **reopen)
         if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
             outcome = SERVER_TWO_TASK_PASS
         if server_x64 and file_view:
             outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -275,10 +286,10 @@ def main():
     args = parser.parse_args()
     native_stop = args.server_x64_native_peer_stop
     quota_model = args.server_x64_folder_quota_model
-    goal = args.server_x64_folder_goal or quota_model
+    goal = args.server_x64_folder_goal
     bot_schedule = args.server_x64_folder_bot_schedule
     rollback = args.server_x64_folder_rollback
-    server = rollback or bot_schedule or goal or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
+    server = rollback or bot_schedule or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
     file_view = args.folder_file_view or args.server_x64_folder_file_view
     two_runs = args.folder_two_run_task or args.server_x64_two_run_task
     installed = False
@@ -294,7 +305,7 @@ def main():
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
-    success = outcome == (SERVER_ROLLBACK_PASS if rollback else SERVER_BOT_PASS if bot_schedule else SERVER_GOAL_PASS if goal else SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
+    success = outcome == (SERVER_ROLLBACK_PASS if rollback else SERVER_BOT_PASS if bot_schedule else SERVER_GOAL_PASS if goal else SERVER_QUOTA_PASS if quota_model else SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
                           else FOLDER_TWO_STOP_PASS if args.folder_two_run_stop
                           else FOLDER_TWO_TASK_PASS if args.folder_two_run_task
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
@@ -313,6 +324,7 @@ def main():
                       else "LIVE_PANEL_OS_ACCESSIBILITY_FILE_CHANGES" if files_observed
                       else "LIVE_PANEL_SCRIPTED_BOT_WRITES" if rollback
                       else "LIVE_PANEL_OS_ACCESSIBILITY_BOT_HISTORY" if bot_schedule
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_QUOTA_POLICY" if quota_model
                       else "LIVE_PANEL_OS_ACCESSIBILITY_GOAL_PROGRESS" if goal
                       else "LIVE_PANEL_OS_ACCESSIBILITY_PEER_STOP" if native_stop is not None
                       else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
@@ -323,7 +335,7 @@ def main():
         "leadFocusDefault": "ONE_CLICK_HOST_UNCONFIGURED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "reducedMotionPreference": "UIA_TOGGLE_PERSISTED_AFTER_WORKER_RESTART" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaAge": "UIA_AGED_ORIGINAL_OBSERVATION_NO_LEASE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
-        "cachedQuotaModel": "CI_KEYBOARD_MODEL_UNAVAILABLE_NO_ACCOUNT_CHANGE" if quota_model and outcome==SERVER_GOAL_PASS else "NOT_RUN",
+        "cachedQuotaModel": "CI_POINTER_TWO_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE" if outcome==SERVER_QUOTA_PASS else "NOT_RUN",
         "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS) else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
@@ -335,7 +347,7 @@ def main():
         "previewArchiveInstall": ("VERIFIED_ZIP_TO_LOCAL_FOLDER" if success and
                                    (args.folder_plugin or args.folder_runbox or file_view or args.folder_task or
                                     two_runs or args.folder_two_run_stop or server) else "NOT_RUN"),
-        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
         "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botSchedulePause": "CLAIM_FENCED_OLD_RUN_STILL_OPEN" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botScheduleResume": "FRESH_GENERATION_WAKE_NO_CATCH_UP" if outcome==SERVER_BOT_PASS else "NOT_RUN",

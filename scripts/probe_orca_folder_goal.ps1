@@ -1,8 +1,9 @@
 param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Status, [int]$Sequence)
 $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
-if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
-    $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100 -or
+$quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Neighbor -ceq 'NO_RUN' -and $Sequence -eq 0
+if ($WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
+    $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
     $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -74,6 +75,7 @@ function Text-Count($expected, $texts) {
     return $matched
 }
 function Assert-Selection {
+    if ($quotaOnly) { Assert-Window; return }
     if (@(Find-Exact ($Run + $selectedSuffix) $button).Count -ne 1 -or
         @(Find-Exact ($Neighbor + $selectedSuffix) $button).Count -ne 0) { exit 4 }
 }

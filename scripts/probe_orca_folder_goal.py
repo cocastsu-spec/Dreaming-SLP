@@ -9,10 +9,12 @@ from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store, canonical
 from .check_panel_task_proof import UUID
 from .probe_orca_dev_worker import KEY, _ok, _rpc
-from .probe_orca_folder_task import plugin_data, selection_readback
+from .probe_orca_folder_task import plugin_data, runs_at, selection_readback
+from .probe_orca_quota_worker import ACCOUNT, ALIAS, CASES, _quota_state
 from .probe_orca_owned_window import restore_fixture_window
 
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
+QUOTA_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_QUOTA_POLICY_PREVIEWS"
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
 DIGEST = "3"*64
@@ -163,6 +165,42 @@ def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
         return "INSTALLED_GOAL_FIXTURE_FAILED"
 
 
+def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
+    """Test the installed profile-level quota panel without creating a Run."""
+    try:
+        profile = temp / "primary" / "profile"
+        if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
+            return "QUOTA_PROFILE_UNCONFIRMED"
+        if runs_at(profile):
+            return "QUOTA_PROFILE_NOT_FRESH"
+        prior = plugin_data(profile, "storage.json")
+        data = profile / "dreaming-slp-runtime-v1"
+        store = Store(data / "dreaming-slp.sqlite")
+        policy = data / "quota-policy.json"
+        payload = canonical([{"alias": ALIAS, "accountId": ACCOUNT, "models": [CASES[0][0]],
+                              "priority": 0, "authenticated": True, "excluded": False}]).encode("utf-8")
+        with policy.open("xb") as handle:
+            handle.write(payload)
+        writer = Principal("fixture", frozenset({"quota.write@quota/human"}))
+        QuotaCache(store).record(writer, "human", QuotaReceipt(ALIAS, "available", observed_at=QUOTA_AT,
+            windows=(QuotaWindow("hourly", 17, None),), _account_id=ACCOUNT), now=QUOTA_AT + 1, started_ns=1)
+        with store.read_snapshot() as db:
+            instance = Store.instance(db)
+        baseline = _quota_state(store)
+        if len(baseline) != 1 or baseline[0][:3] != ("human", ALIAS, QUOTA_AT):
+            return "QUOTA_BASELINE_UNCONFIRMED"
+        issue = ui("NO_RUN", "NO_RUN", QUOTA_POLICY, 0)
+        if issue:
+            return QUOTA_POLICY + "_" + issue
+        current = Store(store.path, initialize=False, expected_instance=instance)
+        if (runs_at(profile) or plugin_data(profile, "storage.json") != prior or
+                _quota_state(current) != baseline or policy.read_bytes() != payload):
+            return "QUOTA_FIXTURE_CHANGED"
+        return QUOTA_PASS
+    except (OSError, Rejected, sqlite3.Error, TypeError, ValueError, subprocess.SubprocessError):
+        return "INSTALLED_QUOTA_FIXTURE_FAILED"
+
+
 def _quota_phase(stderr):
     """Only expose exact fixture phase markers, never child-process logs."""
     prefix = b"QUOTA_POLICY_"
@@ -173,20 +211,21 @@ def _quota_phase(stderr):
 
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY) or type(sequence) is not int or
-            not 1<=sequence<=100 or run==neighbor or any(not isinstance(key,str) or not UUID.fullmatch(key)
-                                                       for key in (run,neighbor))):
+    quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY) or
+            type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or run==neighbor or
+            any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
     root = Path(env.get("SystemRoot",""))
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
     if not root.is_absolute() or not powershell.is_file() or not identity():
         return "UIA_UNAVAILABLE"
-    if status==MOTION[1]:
+    if status==MOTION[1] or quota_only:
         restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
         plugin = restarted.get("plugin") or {}
         if ((restarted.get("pluginKey"),plugin.get("pluginKey"),plugin.get("isDev"),plugin.get("hasWorker"))
                 !=(KEY,KEY,False,True) or not identity()):
-            return "MOTION_WORKER_RESTART_UNCONFIRMED"
+            return "QUOTA_WORKER_RESTART_UNCONFIRMED" if quota_only else "MOTION_WORKER_RESTART_UNCONFIRMED"
     opened = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
     if (opened.get("pluginKey"),opened.get("kind"),opened.get("panelId"))!=(KEY,"panel","slp-control"):
         return "PANEL_OPEN_UNCONFIRMED"
