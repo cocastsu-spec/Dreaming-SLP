@@ -218,6 +218,33 @@ public static class QuotaFixtureFocus {
             !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
             $inputNode.Current.IsOffscreen) { exit 16 }
     }
+    $previewCondition = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$preview),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$button))
+    $previewQuery = [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]@($labels,$previewCondition))
+    $previewCache = [Windows.Automation.CacheRequest]::new()
+    $previewCache.TreeScope = [Windows.Automation.TreeScope]::Element
+    $previewCache.TreeFilter = [Windows.Automation.Automation]::RawViewCondition
+    $previewCache.Add([Windows.Automation.AutomationElement]::NameProperty)
+    $previewCache.Add([Windows.Automation.AutomationElement]::ControlTypeProperty)
+    $previewCache.Add([Windows.Automation.AutomationElement]::IsEnabledProperty)
+    function Read-QuotaPreview {
+        Assert-Selection
+        # Chromium may replace the button after Invoke. Read new labels and
+        # button state in one cached request instead of querying a stale handle.
+        $active = $previewCache.Activate()
+        try { $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$previewQuery) }
+        finally { $active.Dispose() }
+        if ($nodes.Count -gt 513) { exit 8 }
+        $text = @()
+        $enabled = @()
+        foreach ($node in $nodes) {
+            if ($node.Cached.ControlType -eq [Windows.Automation.ControlType]::Text) { $text += $node.Cached.Name }
+            else { $enabled += $node.Cached.IsEnabled }
+        }
+        if ($text.Count -gt 512) { exit 8 }
+        return @{Text=$text; Enabled=$(if ($enabled.Count -eq 1) { $enabled[0] })}
+    }
     function Press-QuotaPreview($phase, $oldReason, $edit, $expectedModel) {
         # On the second valid model, the old model's button is already
         # enabled. Wait for the panel to clear the prior result, not just
@@ -285,7 +312,6 @@ public static class QuotaFixtureFocus {
         }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         try { $invoke.Invoke() } catch { exit 38 }
-        return $target
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
@@ -330,26 +356,18 @@ public static class QuotaFixtureFocus {
         }
         if (!$editMatches) { exit $check.EditMissing }
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_EDITED")
-        $target = Press-QuotaPreview $check.Phase $check.Other $value $check.Value
+        Press-QuotaPreview $check.Phase $check.Other $value $check.Value
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
         $busySeen = $false
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
-            $lastButtonEnabled = $null
-            try {
-                if ($target.Current.Name -ceq $preview) {
-                    $lastButtonEnabled = $target.Current.IsEnabled
-                }
-            } catch [Windows.Automation.ElementNotAvailableException] {
-                # The button can be replaced by a subsequent panel render.
-                $replacement = @(Find-Exact $preview $button)
-                if ($replacement.Count -eq 1) { $target = $replacement[0] }
-            }
+            $snapshot = Read-QuotaPreview
+            $lastButtonEnabled = $snapshot.Enabled
             if (!$busySeen -and $lastButtonEnabled -eq $false) {
                 $busySeen = $true
                 [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
             }
-            $texts = @(Read-GoalText)
+            $texts = $snapshot.Text
             if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
             $reason = Text-Count $check.Expected $texts
             $wrong = Text-Count $check.Other $texts

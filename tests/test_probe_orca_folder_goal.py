@@ -170,6 +170,18 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     self.assertIsNone(proof._quota_phase(marker+b" private details"))
             self.assertLess(source.index("_" + stage + '"'), source.index(next_step))
 
+    def test_quota_observation_reads_one_cached_snapshot_without_live_button_lookups(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        self.assertIn("function Read-QuotaPreview {", source)
+        observation = source.split("function Read-QuotaPreview {", 1)[1].split("function Press-QuotaPreview", 1)[0]
+        poll = source.split("$busySeen = $false", 1)[1].split("if ($value.Current.Value", 1)[0]
+        self.assertEqual(observation.count(".FindAll("), 1)
+        self.assertIn("$node.Cached.IsEnabled", observation)
+        self.assertNotIn(".Current.", observation)
+        self.assertEqual(poll.count("Read-QuotaPreview"), 1)
+        self.assertNotIn("$target.Current.", poll)
+        self.assertNotIn("Find-Exact", poll)
+
     def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace
 
