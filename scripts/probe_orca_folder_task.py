@@ -227,7 +227,13 @@ def inspect_stop_controls(directory, data, temp, env, run, baseline, *, prepare,
         return "FOLDER_STOP_CANCEL_" + issue
     if snapshot() != baseline or not neighbor_unchanged():
         return "FOLDER_STOP_CANCEL_MUTATED_RUN"
-    if issue := controls("confirm", "Xác nhận dừng toàn bộ Run"):
+    issue = controls("confirm", "Xác nhận dừng toàn bộ Run")
+    if issue == "REQUESTS_PENDING":
+        # Both button actions were acknowledged. Read the live panel once
+        # without actions; never repeat Confirm. Still require the exact receipt.
+        image = temp / "private-folder-stop-confirm-settled.png"
+        issue = shot_issue(capture(image,None),image,0)
+    if issue:
         return "FOLDER_STOP_CONFIRM_" + issue
 
     expected_state = {**state, "stopped": True,

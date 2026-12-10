@@ -178,6 +178,30 @@ class InstalledTaskProbeTests(unittest.TestCase):
                     self.assertEqual(capture.call_args_list[2].args[1][1],
                                      {"press": {"text": "Xác nhận dừng toàn bộ Run"}})
 
+    def test_stop_pending_confirm_only_allows_one_passive_capture(self):
+        base = {"stream":"run/"+RUN,"storeInstance":"a"*32,"sequence":1,"generation":1,
+                "state":{"stopped":False,"completed":False,"objective":probe.OBJECTIVE,
+                         "taskRequests":{},"tasks":{}}}
+        stopped = {**base,"sequence":2,"generation":2,"state":{**base["state"],"stopped":True,
+                   "stopReceipt":{"status":"STOPPED","peers":[],"proof":"NO_NATIVE_LAUNCH"}}}
+        for drain, receipt, expected in (
+                (None,stopped,probe.STOP_PASS),
+                (None,base,"FOLDER_STOP_RECEIPT_UNCONFIRMED"),
+                ("REQUESTS_PENDING",stopped,"FOLDER_STOP_CONFIRM_REQUESTS_PENDING"),
+                ("PANEL_ERRORS",stopped,"FOLDER_STOP_CONFIRM_PANEL_ERRORS")):
+            with self.subTest(drain=drain,expected=expected), \
+                    patch.object(probe,"_panel_result",return_value=True), \
+                    patch.object(probe,"shot_issue",side_effect=[None,"REQUESTS_PENDING",drain]), \
+                    patch.object(probe,"_owner_snapshot",side_effect=[base,base,receipt]):
+                capture = Mock()
+                result = probe.inspect_stop_controls(None,None,Path("."),{},RUN,base,prepare=lambda: True,
+                    capture=capture,python=None,neighbor_unchanged=lambda: True)
+                self.assertEqual(result,expected)
+                self.assertEqual(capture.call_count,4)
+                self.assertEqual(capture.call_args_list[2].args[1][-1],
+                                 {"press":{"text":"Xác nhận dừng toàn bộ Run"}})
+                self.assertIsNone(capture.call_args_list[3].args[1])
+
     def test_stop_never_claims_success_when_neighbor_changed_after_confirm(self):
         other = "2207462b-8461-44e3-9a98-073b6157c852"
         baseline = {"storeInstance": "a" * 32, "sequence": 1}
