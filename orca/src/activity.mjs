@@ -151,9 +151,12 @@ export function filterActivityRows(rows, selection, mode) {
 
 export function fromKernelSnapshot(snapshot) {
   const runId = snapshot.stream.slice('run/'.length);
+  const runStop = snapshot.state.stopped === true
+    ? (snapshot.state.stopReceipt?.status === 'STOPPED' ? 'STOPPED' : 'STOPPING') : null;
   const projected = Object.entries(snapshot.state.tasks).flatMap(([taskId, task]) => {
     if (!task.peer) return [];
-    const execution = task.status === 'IN_PROGRESS' ? 'UNKNOWN' : task.status;
+    const terminal = ['STOPPED','COMPLETED','ACCEPTED'].includes(task.status);
+    const execution = runStop && !terminal ? runStop : task.status === 'IN_PROGRESS' ? 'UNKNOWN' : task.status;
     return [{id: task.peer + ':' + taskId, taskId, peer: task.peer, attempt: task.attempt, execution, connected: null,
              observedAt: null, generation: snapshot.generation,
              attention: execution === 'UNKNOWN' ? 'Chưa có tín hiệu runtime đã xác minh' : null}];

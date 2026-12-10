@@ -97,6 +97,30 @@ test('a kernel task in progress is not provider heartbeat evidence', () => {
     [['UNKNOWN', 'UNVERIFIED', false]]);
 });
 
+test('Run Stop supersedes old Peer activity without claiming unconfirmed cancellation', () => {
+  const tasks = {
+    active:{peer:'peer-a',status:'IN_PROGRESS',attempt:2},
+    cancelling:{peer:'peer-b',status:'STOPPING',attempt:1},
+    reviewed:{peer:'peer-c',status:'ACCEPTED',attempt:1},
+    alreadyStopped:{peer:'peer-d',status:'STOPPED',attempt:1},
+  };
+  const base = {stream:'run/run-A', sequence:8, generation:2, storeInstance:OWN_STORE};
+  const read = (stopped,stopReceipt) => activityRows(fromKernelSnapshot(
+    {...base,state:{stopped,stopReceipt,tasks}}),100).map(row=>[row.taskId,row.execution,row.pulse]);
+  const pending = [
+    ['active','STOPPING',false], ['cancelling','STOPPING',false],
+    ['reviewed','ACCEPTED',false], ['alreadyStopped','STOPPED',false],
+  ];
+  assert.deepEqual(read(true,undefined),pending);
+  assert.deepEqual(read(true,{status:'STOPPING'}),pending);
+  assert.deepEqual(read(true,{status:'STOPPED'}),[
+    ['active','STOPPED',false], ['cancelling','STOPPED',false],
+    ['reviewed','ACCEPTED',false], ['alreadyStopped','STOPPED',false],
+  ]);
+  assert.equal(read(false,{status:'STOPPED'})[0][1],'UNKNOWN');
+  assert.equal(tasks.active.status,'IN_PROGRESS');
+});
+
 test('Run overview rejects another Run and separates assignment, review, and acceptance', () => {
   const form={stream:'run/A',sequence:3,state:{lead:'L',supervisor:'S',tasks:{
     first:{dependencies:[],status:'REVIEWING',attempt:1,
