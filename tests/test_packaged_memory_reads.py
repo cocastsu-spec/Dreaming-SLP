@@ -70,3 +70,34 @@ class PackagedMemoryReadTests(unittest.TestCase):
             self.assertEqual(cli("BotMemorySearch",query),{"ok":False,"error":"MEMORY_STORE_UNAVAILABLE"})
             with store.read_snapshot() as db:
                 self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='memory_tombstones'").fetchone())
+
+    def test_confirmed_memory_writes_never_bootstrap_a_missing_store_or_schema(self):
+        with TemporaryDirectory(prefix="Bộ nhớ trống ") as folder:
+            root = Path(folder).resolve()
+            data, plugin = root/"state", root/"Gói Orca thử"
+            data.mkdir()
+            stage(plugin,data,Path(sys.executable))
+            actor = Principal("human",frozenset({"bot.manage@bot/B"}))
+            db_path = data/"dreaming-slp.sqlite"
+            def invoke(operation, body, expected):
+                packet = dict(schemaVersion=1,stream="bot/B",operation=operation,body=body)
+                result = subprocess.run([sys.executable,"-B","-E","-s","-X","utf8","-m","dreaming_slp.bridge",
+                    "--data",str(data),"--subject","human","--grant","bot.read@bot/B","--grant","memory.read@bot/B",
+                    "--grant","memory.manage@bot/B","--grant","memory.write@bot/B",
+                    "--grant","memory.source.read@source/fixture","--memory-correction-source","fixture"],
+                    cwd=plugin/"runtime",capture_output=True,input=json.dumps(packet).encode("utf-8")+b"\n",timeout=8)
+                self.assertEqual((result.returncode,result.stderr),(0,b""))
+                self.assertEqual(json.loads(result.stdout),{"ok":False,"error":expected})
+            note = {"recordId":"stale-note","confirmation":"a"*64}
+            for provisioned in (False,True):
+                if provisioned:
+                    Bots(Store(db_path)).create(actor,"B","fixture")
+                before = db_path.read_bytes() if provisioned else None
+                for operation, body in (("BotMemoryDelete",note),
+                                        ("BotMemoryCorrect",{**note,"content":"Synthetic correction"})):
+                    with self.subTest(provisioned=provisioned,operation=operation):
+                        expected = "NOT_FOUND" if provisioned and operation=="BotMemoryDelete" else "MEMORY_STORE_UNAVAILABLE"
+                        invoke(operation,body,expected)
+                        self.assertEqual(sorted(p.name for p in data.iterdir()),[db_path.name] if provisioned else [])
+                        if provisioned:
+                            self.assertEqual(db_path.read_bytes(),before)

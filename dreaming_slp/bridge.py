@@ -34,6 +34,7 @@ ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadA
 ORCA_FOCUS_READS = frozenset({"OrcaLeadResolve", "OrcaLeadCheckOwner"})
 ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
 BOT_MEMORY_READS = frozenset({"BotMemorySearch", "BotMemoryOpen", "BotMemoryCompare"})
+BOT_MEMORY_WRITES = frozenset({"BotMemoryCorrect", "BotMemoryDelete"})
 PROFILE_OPERATIONS = {"ReadRoleProfiles":"role_profile.read","SaveRoleProfile":"role_profile.write"}
 WORKTREE_READS = frozenset({"WorktreeChanges", "WorktreeRetention"})
 TASK_SUBMISSIONS = frozenset({"ReserveTaskSubmission", "PendingTaskSubmission",
@@ -159,7 +160,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                     principal,bot_id,now=int(time.time()),include_instance=True,
                     expected_instance=history["storeInstance"],connection=db)
             return {**history, "schedules":schedules}
-        if action in BOT_MEMORY_READS | {"BotMemoryCorrect", "BotMemoryDelete"}:
+        if action in BOT_MEMORY_READS | BOT_MEMORY_WRITES:
             store._authorize(principal, "memory.read", stream)
             # Only this Bot's memory is visible. The enclosing host must
             # independently authorize every source; payload cannot add scopes.
@@ -178,7 +179,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 store._authorize(principal,"memory.write",stream)
                 if memory_correction_source is None:
                     raise Rejected("MEMORY_CORRECTION_SOURCE_UNAVAILABLE")
-                memory = Memory(store)
+                memory = Memory(store,initialize=False)
                 with store.transaction() as db:
                     if Bots._profile(db,bot_id)["owner"] != principal.subject:
                         raise Rejected("SCOPE_DENIED")
@@ -189,7 +190,7 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 if set(body) != {"recordId","confirmation"}:
                     raise Rejected("VALIDATION")
                 store._authorize(principal,"memory.manage",stream)
-                memory = Memory(store)
+                memory = Memory(store,initialize=False)
                 with store.transaction() as db:
                     if Bots._profile(db,bot_id)["owner"] != principal.subject:
                         raise Rejected("SCOPE_DENIED")
@@ -532,7 +533,7 @@ def main():
         existing_run = (operation in ("OwnerStopRun", "OwnerStopPeer") or
                         isinstance(operation, str) and operation in TASK_SUBMISSIONS or
                         operation == "RequestTask" and isinstance(body, dict) and "storeInstance" in body)
-        existing_read = existing_run or quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | {
+        existing_read = existing_run or quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | BOT_MEMORY_WRITES | {
             "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerPeerActivity","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -552,7 +553,7 @@ def main():
             reason = ("QUOTA_STORE_UNAVAILABLE" if quota_view else
                       "ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_LAUNCH_OPERATIONS else
-                      "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS else
+                      "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS | BOT_MEMORY_WRITES else
                       "BOT_STORE_UNAVAILABLE" if read_operation in {"BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview"} else
                       "BROWSER_STORE_UNAVAILABLE" if read_operation == "OwnerBrowserControlOverview" else
                       "GIT_REVIEW_STORE_UNAVAILABLE" if git_review else

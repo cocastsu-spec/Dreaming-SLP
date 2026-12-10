@@ -1635,7 +1635,7 @@ function renderBotMemory(bot: string, clearReplacedSelection: () => void) {
           if (view === undefined) return
         } catch (error) {
           if (read(memoryRecord) === record && error instanceof Error &&
-              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED/.test(error.message)) {
+              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|MEMORY_STORE_UNAVAILABLE/.test(error.message)) {
             clearMemory()
             set(status,'Ghi chú không còn khả dụng với quyền hiện tại.')
             return
@@ -1683,7 +1683,7 @@ function renderBotMemory(bot: string, clearReplacedSelection: () => void) {
               confirmation:record.correctionConfirmation,content:correction.content})
           } catch (error) {
             if (active() && read(memoryRecord) === record && error instanceof Error &&
-                /\b(?:NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|MEMORY_CONFIRMATION_CHANGED|MEMORY_CORRECTION_SOURCE_UNAVAILABLE)\b/.test(error.message)) {
+                /\b(?:NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|MEMORY_STORE_UNAVAILABLE|MEMORY_CONFIRMATION_CHANGED|MEMORY_CORRECTION_SOURCE_UNAVAILABLE)\b/.test(error.message)) {
               clearMemory()
               set(status,'Không thể đính chính ghi chú này. Tìm lại để kiểm tra nội dung và quyền hiện tại.')
               return

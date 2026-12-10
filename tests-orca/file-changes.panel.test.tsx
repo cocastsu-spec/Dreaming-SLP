@@ -783,7 +783,7 @@ test('Memory reads clear the selected Bot when its store was replaced', async ()
 
 test('A rejected memory correction closes the stale record and draft without retrying', async () => {
   const botId='memory-fixture-bot', recordId='fixture-note', content='Synthetic note body'
-  for (const denial of ['NOT_FOUND','MEMORY_CONFIRMATION_CHANGED']) {
+  for (const denial of ['NOT_FOUND','MEMORY_CONFIRMATION_CHANGED','MEMORY_STORE_UNAVAILABLE']) {
     const calls=[]
     const host=mockHost({requests:{
       'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
