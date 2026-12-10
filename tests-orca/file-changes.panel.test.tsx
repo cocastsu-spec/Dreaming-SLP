@@ -611,3 +611,76 @@ test('Git review commit is shown only in its matching Run attempt', async () => 
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Twenty Peer rows keep Stop bound to the refreshed attempt after reorder and Run switch', async () => {
+  const calls = []
+  const target = 'task-13'
+  const original = Array.from({length:20},(_,i)=>'task-'+i)
+  const targetPeer = 'peer-a-13'
+  let mode = 'all', attempt = 1, sequence = 21, stopped = false
+  const expected = () => ({run:ids[0],generation:1,storeInstance,taskId:target,peer:targetPeer,attempt})
+  const peerData = key => {
+    const i = Number(key.slice(5))
+    return {peer:'peer-a-'+i,attempt:key===target?attempt:1,dependencies:[],
+      status:key===target?(stopped?'STOPPED':'ASSIGNED'):(i%2?'ACCEPTED':'STOPPED')}
+  }
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids,
+    'dreaming.lastOpenRun':null, 'dreaming.rememberOpenRun':request=>request,
+    'dreaming.activityFilter':()=>({mode}),
+    'dreaming.setActivityFilter':request=>{ mode=request.mode; return request },
+    'dreaming.reducedMotion':{enabled:true}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot': ({run}) => {
+      const state = snapshot({run})
+      if (run===ids[0]) {
+        state.sequence=sequence
+        const order = attempt===1 ? original : [...original].reverse()
+        state.state.tasks=Object.fromEntries(order.map(key=>[key,peerData(key)]))
+      }
+      return state
+    },
+    'dreaming.stopPeer':request=>{
+      assert.deepEqual(request,expected())
+      calls.push(request)
+      stopped=true
+      sequence++
+      return {status:'STOPPED',proof:'UNSENT_LAUNCH'}
+    },
+  }})
+  const view = await mount(panel,{host})
+  const button = text => view.find({type:'Button',text})
+  const rows = () => view.findAll({type:'Text'}).map(row=>row.text?.replace(/\s+:/g,':').replace(/\s+/g,' '))
+    .filter(text=>text?.startsWith('peer-a-') && text.includes(' · UNVERIFIED'))
+  const labels = order => order.map(k => {
+    const d=peerData(k)
+    return d.peer+':'+k+': '+d.status+' · UNVERIFIED'
+  })
+  try {
+    await view.press({text:ids[0]})
+    assert.deepEqual(rows(),labels(original))
+    await view.press({text:'Peer có thể gửi Stop'})
+    assert.deepEqual(rows(),labels([target]))
+    await view.press({text:'Stop Peer'})
+    assert.ok(button('Xác nhận dừng Peer'))
+    attempt=2
+    sequence++
+    await view.press({text:'Tải lại'})
+    assert.equal(button('Xác nhận dừng Peer'),null)
+    assert.deepEqual(calls,[])
+    await view.press({text:'Stop Peer'})
+    await view.press({text:ids[1]})
+    assert.deepEqual(rows(),[])
+    assert.equal(button('Xác nhận dừng Peer'),null)
+    await view.press({text:ids[0]})
+    await view.press({text:'Tất cả Peer'})
+    assert.deepEqual(rows(),labels([...original].reverse()))
+    await view.press({text:'Stop Peer'})
+    await view.press({text:'Xác nhận dừng Peer'})
+    assert.deepEqual(calls,[expected()])
+    assert.deepEqual(rows(),labels([...original].reverse()))
+    assert.equal(button('Stop Peer'),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

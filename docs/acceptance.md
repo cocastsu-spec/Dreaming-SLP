@@ -281,3 +281,15 @@ later rollback with new writes is blocked. The previous artifact cannot be
 reactivated through ordinary promotion to bypass that check. There is no
 legacy boolean override for data compatibility. This is not an installed
 Orca upgrade or verified legacy data migration.
+
+## E09 Peer list fixture
+
+The pinned Orca renderer test mounts 20 synthetic Peer rows with reduced
+motion enabled. It verifies the list filter, changes the selected Task to a
+new attempt while the old Stop draft is open, refreshes into a reordered
+list, switches to a neighboring Run and back, and confirms one Stop for
+the exact new attempt. The mock host reports only an unsent launch; the
+neighboring Run and other 19 rows are unchanged. The separate activity
+reducer fixture checks duplicate, gap and stale observation handling.
+Neither fixture measures input-to-ACK latency or proves a native provider
+heartbeat, physical keyboard input, live Stop, or installed E09 acceptance.
