@@ -1387,10 +1387,18 @@ function renderBot() {
       <Button disabled={read(busy)} onPress={() => void act(() => inspectBotRun(bot,r.run))}>Xem tóm tắt Run</Button>
     </Row>)}
     {renderBotRunSummary(bot)}
-    {bot.nextBefore ? <Button disabled={read(busy)} onPress={() => void act(async () => {
-      const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore, storeInstance:bot.storeInstance})
-      if (view.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
-      set(selectedBot, view)
+    {bot.nextBefore ? <Button disabled={read(busy) || !bot.storeInstance} onPress={() => void act(async () => {
+      if (read(selectedBot) !== bot || !bot.storeInstance) return
+      try {
+        const view = await plugin.request('dreaming.botHistory', {bot: bot.botId, before: bot.nextBefore, storeInstance:bot.storeInstance})
+        if (read(selectedBot) !== bot) return
+        if (view?.storeInstance !== bot.storeInstance) return clearReplacedSelection()
+        if (view.botId !== bot.botId) throw new Error('UNVERIFIED_BOT')
+        set(selectedBot,view)
+      } catch (err) {
+        if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
+        throw err
+      }
     })}>Xem các Run cũ hơn</Button> : null}
     {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
       <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :

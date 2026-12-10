@@ -459,3 +459,40 @@ test('Schedule pause never adopts a replacement Bot store or claims mismatched r
     } finally { await view.unmount() }
   }
 })
+
+test('Older Bot Runs remain bound to the selected store', async () => {
+  const botId='history-bot'
+  for (const outcome of ['rejected','mismatched-page','verified']) {
+    const requests=[]
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.bots':[botId], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+      'dreaming.botHistory':request=>{
+        requests.push(request)
+        const older=!!request.before
+        if (older && outcome==='rejected') throw new Error('STORE_INSTANCE_CHANGED')
+        const instance=older && outcome==='mismatched-page' ? 'b'.repeat(32) : storeInstance
+        return {botId,storeInstance:instance,epoch:1,enabled:true,consumed:0,budget:2,remaining:2,
+          runCount:2,nextBefore:older?null:'recent-run',openRunCount:2,stoppingRunCount:0,unverifiedRunCount:0,
+          runs:[{run:older?'older-run':'recent-run',phase:'OPEN'}],schedules:[]}
+      },
+    }})
+    const view=await mount(panel,{host})
+    const button=text=>view.find({type:'Button',text})
+    const hasRun=run=>view.findAll({type:'Text'}).some(row=>row.text?.startsWith(run+' ·'))
+    try {
+      await view.press({text:botId})
+      assert.ok(hasRun('recent-run'))
+      await view.press({text:'Xem các Run cũ hơn'})
+      assert.deepEqual(requests,[{bot:botId},{bot:botId,before:'recent-run',storeInstance}])
+      assert.equal(hasRun('recent-run'),false,outcome)
+      assert.equal(hasRun('older-run'),outcome==='verified',outcome)
+      assert.equal(!!button('Pause Bot'),outcome==='verified',outcome)
+      assert.equal(button('Xem các Run cũ hơn'),null,outcome)
+      if (outcome!=='verified')
+        assert.ok(view.find({type:'Text',text:'Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.'}),outcome)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})
