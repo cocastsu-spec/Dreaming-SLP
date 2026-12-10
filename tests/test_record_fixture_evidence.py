@@ -16,14 +16,34 @@ class FixtureEvidenceTests(TestCase):
                     self.assertNotIn((ident,kind),seen)
                     seen.add((ident,kind))
 
-        for row, *_ in (*fixture.RUNBOX_DOMAIN, *fixture.EXACT_DOMAIN):
+        exact = [(row,"DOMAIN") for row,_ in fixture.RUNBOX_DOMAIN]
+        exact.extend((row,kind) for row,kind,_,_ in fixture.EXACT_FIXTURES)
+        for row,kind in exact:
             self.assertIn(row,export_acceptance._ACCEPTANCE_IDS)
-            self.assertNotIn((row,"DOMAIN"),seen)
-            seen.add((row,"DOMAIN"))
+            self.assertIn(kind,export_acceptance._FIXTURE_KINDS)
+            self.assertNotIn((row,kind),seen)
+            seen.add((row,kind))
 
     def test_e02_uses_independent_git_reviewer_not_failover_fixture(self):
         self.assertEqual([filename for filename,ids in fixture.DOMAIN.items() if "E02" in ids],
                          ["test_git_review_revision.py"])
+
+    def test_e07_reports_specific_process_loss_separately_from_generic_recovery(self):
+        method = ("test_browser_form_permits.BrowserFormPermitTests."
+                  "test_process_death_after_target_commit_then_run_stop_does_not_replay")
+        def observe(argv, is_python, **options):
+            if method in argv:
+                self.assertTrue(is_python)
+                self.assertIn("test_browser_form_permits.py", argv)
+                self.assertEqual(options, {"expected_count":1})
+                return "FAIL"
+            return "PASS"
+        with (mock.patch.object(fixture,"_pinned_ledger",return_value=("fixture",None)),
+              mock.patch.object(fixture,"_run",side_effect=observe)):
+            report = fixture.build()
+        self.assertEqual(report["classification"],"SYNTHETIC_FIXTURE")
+        self.assertEqual({item["kind"]:item["status"] for item in report["observations"]
+                          if item["id"]=="E07"}, {"DOMAIN":"PASS","NEGATIVE_CONTROL":"FAIL"})
 
     def test_runbox_outcomes_are_recorded_independently(self):
         results = ["PASS","NOT_RUN","FAIL","PASS","BLOCKED"]

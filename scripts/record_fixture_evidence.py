@@ -64,9 +64,13 @@ RUNBOX_DOMAIN = (
 )
 # Exact portable slices: contribution data/authority after disable and
 # staged resource parity across two runtime pins, not native invocation.
-EXACT_DOMAIN = (
-    ('P04', 'test_plugins.py', 'test_plugins.PluginTests.test_disable_retains_user_artifact_and_blocks_host_namespace_declarations'),
-    ('M11-T05', 'test_skills.py', 'test_skills.SkillTests.test_M11_T05_two_runtime_bindings_have_same_bytes_no_execution'),
+EXACT_FIXTURES = (
+    ('P04', 'DOMAIN', 'test_plugins.py', 'test_plugins.PluginTests.test_disable_retains_user_artifact_and_blocks_host_namespace_declarations'),
+    ('M11-T05', 'DOMAIN', 'test_skills.py', 'test_skills.SkillTests.test_M11_T05_two_runtime_bindings_have_same_bytes_no_execution'),
+    # Real process exit and a synthetic receiver: detect an unsafe second send,
+    # without substituting this check for installed recovery acceptance.
+    ('E07', 'NEGATIVE_CONTROL', 'test_browser_form_permits.py',
+     'test_browser_form_permits.BrowserFormPermitTests.test_process_death_after_target_commit_then_run_stop_does_not_replay'),
 )
 WORKER = {
     "tests-js/orca.test.mjs": ("M02-T01",),
@@ -126,10 +130,10 @@ def _runbox_observations():
 def build():
     candidate,_ = _pinned_ledger(CHECKOUT)
     records=_runbox_observations()
-    for row, filename, method in EXACT_DOMAIN:
+    for row, kind, filename, method in EXACT_FIXTURES:
         status = _run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,
                        "-k",method,"-q"],True,expected_count=1)
-        records.append({"id":row,"kind":"DOMAIN","status":status})
+        records.append({"id":row,"kind":kind,"status":status})
     for filename, ids in DOMAIN.items():
         status=_run([sys.executable,"-m","unittest","discover","-s","tests","-p",filename,"-q"],True)
         records.extend({"id":case,"kind":"DOMAIN","status":status} for case in ids)
