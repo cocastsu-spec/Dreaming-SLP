@@ -275,8 +275,9 @@ def _quota_phase(stderr):
     prefix = b"QUOTA_POLICY_"
     phases = {prefix + (model + "_" + step).encode("ascii")
               for model in ("SUPPORTED", "UNSUPPORTED")
-              for step in ("PROCESS_STARTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
-                           "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "BUSY")}
+              for step in ("PROCESS_STARTED", "ROOT_REQUESTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
+                           "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "FIRST_READ_STARTED",
+                           "FIRST_READ_RETURNED", "BUSY")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
                  if line in phases), None)
 

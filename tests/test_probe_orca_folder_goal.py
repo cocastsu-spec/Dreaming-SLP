@@ -287,3 +287,19 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(calls,[(RUN,OTHER,proof.REVIEW_HISTORY,6)])
                 self.assertEqual(result,proof.REVIEW_HISTORY_PASS if issue is None else (
                     "REVIEW_HISTORY_MUTATED_RUN" if issue=="mutated" else "REVIEW_HISTORY_"+issue))
+
+    def test_quota_stages_distinguish_boot_root_and_first_result_read(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        boot = (source.index('_PROCESS_STARTED"'),source.index("Add-Type -AssemblyName"),
+                source.index('_ROOT_REQUESTED"'),source.index("::FromHandle"),
+                source.index('_ROOT_OBTAINED"'))
+        self.assertEqual(boot,tuple(sorted(boot)))
+        watch = (source.index('_SENT"'),source.index('_FIRST_READ_STARTED"'),
+                 source.index('$snapshot = Read-QuotaPreview'),source.index('_FIRST_READ_RETURNED"'),
+                 source.index('_BUSY"'))
+        self.assertEqual(watch,tuple(sorted(watch)))
+        for model in ("SUPPORTED","UNSUPPORTED"):
+            for step in ("ROOT_REQUESTED","FIRST_READ_STARTED","FIRST_READ_RETURNED"):
+                marker = f"QUOTA_POLICY_{model}_{step}".encode("ascii")
+                self.assertEqual(proof._quota_phase(marker+b"\r\nprivate detail\n"),model+"_"+step)
+                self.assertIsNone(proof._quota_phase(marker+b" unrelated suffix"))

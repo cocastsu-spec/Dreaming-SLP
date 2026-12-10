@@ -9,6 +9,7 @@ if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED'
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
+if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_ROOT_REQUESTED") }
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
 if ($QuotaModel -cne '' -and $null -ne $root) { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_ROOT_OBTAINED") }
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -444,9 +445,15 @@ public static class QuotaFixtureFocus {
         Press-QuotaPreview $check.Phase $check.Other $value $check.Value
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
         $busySeen = $false
+        $firstRead = $true
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
+            if ($firstRead) { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_STARTED") }
             $snapshot = Read-QuotaPreview
+            if ($firstRead) {
+                [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_RETURNED")
+                $firstRead = $false
+            }
             $lastButtonEnabled = $snapshot.Enabled
             if (!$busySeen -and $lastButtonEnabled -eq $false) {
                 $busySeen = $true
