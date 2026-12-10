@@ -244,6 +244,23 @@ class Kernel:
                 AND seq>? ORDER BY seq LIMIT ?""", (stream,task_id,attempt,after,limit+1)).fetchall()
             from .role_profiles import launch_profile_readback
             candidate_evidence, candidate_digest = self._attempt_candidate_evidence(db,stream,task_id,attempt)
+            candidate_git_commit = None
+            if owner_only and candidate_digest is not None:
+                history = [entry for entry in task.get("history",[]) if entry.get("attempt") == attempt]
+                if len(history) > 1:
+                    candidate_evidence, candidate_digest = "CONFLICT", None
+                elif history and "gitCommit" in history[0]:
+                    # The exact historical handback is scoped by a domain digest
+                    # independently matched against the append-only receipts.
+                    handback = history[0]
+                    try:
+                        commit = handback["gitCommit"]
+                        if not (git_review_digest(commit) == candidate_digest == handback.get("digest")):
+                            raise Rejected("GIT_HANDBACK_DIGEST_MISMATCH")
+                    except Rejected:
+                        candidate_evidence, candidate_digest = "CONFLICT", None
+                    else:
+                        candidate_git_commit = commit
             projected = []
             for event in rows[:limit]:
                 body = json.loads(event["body"])
@@ -260,7 +277,7 @@ class Kernel:
         return {"run":run_id,"taskId":task_id,"attempt":attempt,"through":row["version"],"generation":row["generation"],"events":projected,
                 "legacyUnattributed":unknown,"migrationOutcomes":moves,"currentUncertainOperations":uncertain,
                 "currentSkillBlock":skill_block,"candidateEvidence":candidate_evidence,"storeInstance":instance,
-                **({"candidateDigest":candidate_digest} if owner_only else {}),
+                **({"candidateDigest":candidate_digest,"candidateGitCommit":candidate_git_commit} if owner_only else {}),
                 "nextAfter":projected[-1]["sequence"] if len(rows)>limit else None}
 
     @staticmethod

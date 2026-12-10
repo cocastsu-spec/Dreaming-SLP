@@ -68,6 +68,24 @@ class CodexPeerReviewFixtureTests(unittest.TestCase):
                         self.assertEqual(row["review"]["closures"], {proof.FINDING:"fixture-correction"})
                         store = proof.Store(root/"dreaming-slp.sqlite")
                         self.assertTrue(proof.verify_and_close(store,env,report,task_digest=row["digest"]),report)
+                        reader = proof.Principal("human", frozenset({"read@run/"+proof.RUN}))
+                        with store.read_snapshot() as db:
+                            instance = store.instance(db)
+                        def timeline(attempt, owner_only=True):
+                            options = {"taskId":proof.TASK,"attempt":attempt}
+                            if owner_only:
+                                options["storeInstance"] = instance
+                            return proof.Kernel(store).attempt_timeline(reader,proof.RUN,options,owner_only=owner_only)
+                        self.assertNotEqual(timeline(1)["candidateGitCommit"], timeline(2)["candidateGitCommit"])
+                        self.assertEqual(timeline(2)["candidateGitCommit"], fixture.corrected_commit)
+                        self.assertNotIn("candidateGitCommit", timeline(2,owner_only=False))
+                        with store.transaction() as db:
+                            db.execute("UPDATE aggregates SET state=json_set(state,?,?) WHERE stream=?",
+                                       ('$.tasks."'+proof.TASK+'".history[1].gitCommit','e'*40,"run/"+proof.RUN))
+                        self.assertEqual(timeline(2)["candidateEvidence"], "CONFLICT")
+                        self.assertIsNone(timeline(2)["candidateGitCommit"])
+                        self.assertEqual(timeline(1)["candidateEvidence"], "REVIEW_BOUND")
+
 
     def test_accepted_peer_output_cannot_close_run_without_independent_verification(self):
         with TemporaryDirectory(prefix="Vòng kiểm ") as tmp:

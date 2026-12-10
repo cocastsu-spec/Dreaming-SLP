@@ -147,7 +147,7 @@ const skillPinStateLabels: Record<string,string> = {
 }
 type AttemptOperation = 'launch' | 'revise' | 'stop-peer'
 type AttemptTimeline = {run:string, taskId:string, attempt:number, through:number, generation:number, legacyUnattributed:number,
-  storeInstance:string, candidateEvidence:string, candidateDigest:string | null,
+  storeInstance:string, candidateEvidence:string, candidateDigest:string | null, candidateGitCommit:string | null,
   currentUncertainOperations: AttemptOperation[] | null,
   currentSkillBlock: string | null,
   migrationOutcomes: {native:number, logical:number, pendingUnconfirmed:number, fenced:number,
@@ -1181,8 +1181,10 @@ function renderRetention(scope: RetentionScope, selection: ReturnType<typeof sum
 
 function renderAttemptTimeline(run:string, taskId:string, latest:number) {
   const loaded = read(attemptTimeline)
+  const overview = read(runOverview)
   const current = loaded?.run === run && loaded.taskId === taskId &&
-    loaded.storeInstance === read(runOverview)?.storeInstance ? loaded : null
+    loaded.storeInstance === overview?.storeInstance && loaded.generation === overview?.generation &&
+    loaded.through === overview?.sequence ? loaded : null
   const load = (attempt:number) => void act(async () => {
     const selected = read(runOverview)
     if (selected?.runId !== run || !selected.storeInstance || read(selectedRun) !== run || attempt > latest ||
@@ -1210,6 +1212,7 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     {current ? <Stack gap="sm">
       <Text>Lần làm {current.attempt} · nguồn: nhật ký SLP</Text>
       {candidateEvidenceLabels[current.candidateEvidence] ? <Text>{candidateEvidenceLabels[current.candidateEvidence]}</Text> : null}
+      {current.candidateGitCommit ? <Text>Commit Git đã đối chiếu: {current.candidateGitCommit}</Text> : null}
       {current.candidateDigest ? <Text>Mã nội dung đối chiếu (SHA-256): {current.candidateDigest}</Text> : null}
       {current.attempt === latest && current.currentSkillBlock
         ? <Text>Lần kiểm tra skill gần nhất chưa cho chạy: {skillBlockLabels[current.currentSkillBlock]} Tải lại sau khi sửa.</Text>

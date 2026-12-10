@@ -995,6 +995,10 @@ export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {
           (candidateBound ? (typeof result.candidateDigest !== 'string' ||
              result.candidateDigest.length !== 64 || !/^[a-f0-9]{64}$/.test(result.candidateDigest)) :
              result.candidateDigest !== null) ||
+          (result.candidateGitCommit !== null && (!candidateBound ||
+             typeof result.candidateGitCommit !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(result.candidateGitCommit) ||
+             createHash('sha256').update('dreaming-slp:git-commit:v1\0').update(result.candidateGitCommit)
+              .digest('hex') !== result.candidateDigest)) ||
           !['UNRECORDED','LEGACY_UNVERIFIED','CONFLICT','REVIEW_BOUND','ACCEPTANCE_BOUND'].includes(result.candidateEvidence) ||
           !Number.isSafeInteger(result.through) || !Number.isSafeInteger(result.generation) || result.generation < 1 ||
           (result.currentSkillBlock !== null && !SKILL_BLOCKS.has(result.currentSkillBlock)) ||

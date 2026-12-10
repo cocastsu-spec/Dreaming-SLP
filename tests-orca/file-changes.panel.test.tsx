@@ -585,3 +585,29 @@ test('A rejected memory correction closes the stale record and draft without ret
     } finally { await view.unmount() }
   }
 })
+
+test('Git review commit is shown only in its matching Run attempt', async () => {
+  const commit = 'd'.repeat(40)
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':snapshot,
+    'dreaming.rememberOpenRun':({run,storeInstance})=>({run,storeInstance}),
+    'dreaming.attemptTimeline':input=>({...input,through:3,generation:1,legacyUnattributed:0,
+      candidateEvidence:'REVIEW_BOUND',candidateDigest:'c'.repeat(64),
+      candidateGitCommit:input.run===ids[0]?commit:null,events:[]}),
+  }})
+  const view=await mount(panel,{host})
+  const label=()=>view.find({type:'Text',text:'Commit Git đã đối chiếu: '+commit})
+  try {
+    await view.press({text:ids[0]})
+    await view.press({text:'Xem lịch sử lần làm 1'})
+    assert.ok(label())
+    await view.press({text:ids[1]})
+    assert.equal(label(),null)
+    await view.press({text:'Xem lịch sử lần làm 1'})
+    assert.equal(label(),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

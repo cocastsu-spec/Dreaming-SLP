@@ -1348,7 +1348,7 @@ test('attempt timeline re-reads migration and pending skill checks without expos
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
   const routes = new Map();
   register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
-    get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked','uncertain']:null}}, {python,data,source:process.cwd()});
+    get:key=>key==='portable.runs.v1'?['left','right','foreign','blocked','uncertain','git-fixture']:null}}, {python,data,source:process.cwd()});
   const context = {panel:{surface:'panel',contributionId:'slp-control'}};
   let timelineStore;
   const query = (run,attempt=1)=>routes.get('dreaming.attemptTimeline')({run,taskId:'same',attempt,storeInstance:timelineStore},context);
@@ -1358,13 +1358,13 @@ test('attempt timeline re-reads migration and pending skill checks without expos
 from pathlib import Path
 import sys
 from dreaming_slp.dispatch import Dispatcher
-from dreaming_slp.kernel import Kernel
+from dreaming_slp.kernel import Kernel, git_review_digest
 from dreaming_slp.migration import Migrations
 from dreaming_slp.providers import Binding
 from dreaming_slp.store import Principal, Store
 store=Store(Path(sys.argv[1])/'dreaming-slp.sqlite')
 kernel=Kernel(store)
-for run in ('left','right','foreign','blocked','uncertain'):
+for run in ('left','right','foreign','blocked','uncertain','git-fixture'):
     def send(subject,action,version,payload):
         actor=Principal(subject,frozenset({action+'@run/'+run}))
         kernel.command(actor,run,action,dict(version=version,generation=1,key=action,payload=payload))
@@ -1402,6 +1402,12 @@ for run in ('left','right','foreign','blocked','uncertain'):
         send('peer','Handback',4,dict(**payload,evidence=['fixture-private-evidence']))
         send('reviewer','Review',5,dict(**payload,checks={'fixture':True}))
         send('lead','AcceptTask',6,payload)
+    if run=='git-fixture':
+        commit='d'*40
+        payload=dict(taskId='same',attempt=1,digest=git_review_digest(commit))
+        send('peer','Handback',4,dict(**payload,evidence=['boundary-proof'],gitCommit=commit))
+        send('reviewer','Review',5,dict(**payload,checks={'fixture':True}))
+
 actor=Principal('adapter',frozenset({'migration.manage@run/left'}))
 before=Binding('left','same','peer','fixture-tree-left','codex','fixture-private-thread','fixture-old',1)
 print(Migrations(store).begin(actor,before,target_account='fixture-new',session_epoch=2,
@@ -1420,6 +1426,11 @@ print(Migrations(store).begin(actor,before,target_account='fixture-new',session_
   assert.equal(reviewed.candidateEvidence,'ACCEPTANCE_BOUND');
   assert.equal(reviewed.candidateDigest,'c'.repeat(64));
   assert.equal(actual.candidateDigest,null);
+  assert.equal(reviewed.candidateGitCommit,null);
+  const gitReview = await query('git-fixture');
+  assert.equal(gitReview.candidateEvidence,'REVIEW_BOUND');
+  assert.equal(gitReview.candidateGitCommit,'d'.repeat(40));
+  assert.equal(actual.candidateGitCommit,null);
   assert.ok(!JSON.stringify(reviewed).includes('fixture-private-evidence'));
   runFixture(`
 from pathlib import Path

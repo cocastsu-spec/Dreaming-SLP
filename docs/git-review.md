@@ -48,3 +48,9 @@ cannot accept a candidate, then rechecks the exact corrected commit before
 the assigned Lead accepts it. The independent Run verification still follows
 Task acceptance. The local model does not write the commit, and the fixture
 does not verify a real provider account, installed Orca UI, or E02 acceptance.
+
+Orca's owner-only attempt history shows the Git object ID separately from the
+SHA-256 review digest when the historical handback and durable receipts match.
+This is a read of the specific attempt, not a fresh observation of HEAD. Older
+or inconsistent records are not promoted to a verified Git pin, and the generic
+reader does not receive the commit ID.
