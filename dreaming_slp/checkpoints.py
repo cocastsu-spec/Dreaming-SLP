@@ -30,6 +30,7 @@ from .store import Rejected, Store, canonical
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _HEX = re.compile(r"[a-f0-9]{64}\Z")
 _MAX = 256 * 1024 * 1024
+_COPY_SECONDS = 30
 
 
 def _digest(file):
@@ -195,10 +196,16 @@ class Checkpoints:
                 if source.execute("PRAGMA page_count").fetchone()[0] > max_pages:
                     raise Rejected("CHECKPOINT_TOO_LARGE")
 
+                cutoff = time.monotonic() + _COPY_SECONDS
+
                 def check_progress(_status, _remaining, total):
                     # Other writers may grow the logical database after preflight.
                     if total > max_pages:
                         raise Rejected("CHECKPOINT_TOO_LARGE")
+                    # A busy source or repeated backup restarts need not end on
+                    # their own. Observe the deadline at SQLite's step boundary.
+                    if time.monotonic() >= cutoff:
+                        raise Rejected("CHECKPOINT_COPY_TIMEOUT")
 
                 source.backup(candidate,pages=min(64,max_pages),progress=check_progress)
                 # SQLite can copy a newer incarnation between the preliminary

@@ -134,6 +134,21 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((failed / "state.sqlite").stat().st_size, 0)
         self.assertEqual(self.store.path.read_bytes(), original)
 
+    def test_capture_aborts_a_copy_that_runs_past_its_deadline(self):
+        with self.store.transaction() as db:
+            db.execute("CREATE TABLE synthetic_payload (body BLOB)")
+            db.execute("INSERT INTO synthetic_payload VALUES (zeroblob(1048576))")
+        original = self.store.path.read_bytes()
+        with patch("dreaming_slp.checkpoints.time.monotonic", side_effect=[100.0, 131.0]):
+            with self.assertRaisesRegex(Rejected, "^CHECKPOINT_COPY_TIMEOUT$"):
+                self.checkpoints.capture(self.actor, "timed-out")
+        failed = self.root / "backups" / "timed-out"
+        self.assertFalse((failed / "manifest.json").exists())
+        self.assertEqual(self.store.path.read_bytes(), original)
+        with self.assertRaisesRegex(Rejected, "^CHECKPOINT_INCOMPLETE$"):
+            self.checkpoints.restore(self.actor, "timed-out", destination=self.root / "not-published.sqlite")
+        self.checkpoints.capture(self.actor, "fresh")
+
     def test_capture_stops_if_source_grows_after_the_size_check(self):
         with self.store.transaction() as db:
             db.execute("CREATE TABLE synthetic_payload (body BLOB)")

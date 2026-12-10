@@ -220,7 +220,7 @@ already sent or invalidate an unrelated server's queue. A regrant never
 replays an old operation key. This is a local policy-ledger check, not proof
 of an installed MCP integration.
 
-Checkpoint capture flushes the database and its checksum manifest before publishing the manifest with a no-replace hard link. Use a local checkpoint volume with hard-link support. If capture fails, the incomplete name stays reserved and is not restorable; after correcting the storage problem, capture under a new name. This is tested on Linux with a manifest flush failure and a bounded SQLite page limit; it is not installed Windows or power-loss evidence.
+Checkpoint capture flushes the database and its checksum manifest before publishing the manifest with a no-replace hard link. Use a local checkpoint volume with hard-link support. A SQLite copy that reaches its 30-second deadline at a backup step reports `CHECKPOINT_COPY_TIMEOUT` without publishing a manifest. If capture fails, the incomplete name stays reserved and is not restorable; after correcting the problem (for example, waiting for heavy writes to end), capture under a new name. This is tested on Linux with a manifest flush failure and a bounded SQLite page limit; it is not installed Windows or power-loss evidence.
 
 The trusted host can edit a Bot's lifetime Run limit with `BotSetBudget`
 using the Bot owner's separate `bot.budget@bot/<id>` grant. Supply the current
