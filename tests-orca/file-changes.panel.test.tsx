@@ -414,3 +414,48 @@ test('Offline Run summary hides actions and rejects older or unauthorized readba
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Schedule pause never adopts a replacement Bot store or claims mismatched readback', async () => {
+  const botId='fixture-bot'
+  const triggerId='daily-fixture'
+  for (const outcome of ['rejected','replaced-after-ack','verified','resumed-without-preview']) {
+    const resuming=outcome==='resumed-without-preview'
+    const verified=outcome==='verified' || resuming
+    let reads=0
+    const writes=[]
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.bots':[botId], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+      'dreaming.botHistory':request=>{
+        assert.deepEqual(request,{bot:botId})
+        const first=reads++===0
+        const instance=first || verified ? storeInstance : 'b'.repeat(32)
+        return {botId,storeInstance:instance,epoch:1,enabled:true,consumed:0,budget:2,remaining:2,
+          runCount:0,nextBefore:null,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,runs:[],
+          schedules:[{triggerId,storeInstance:instance,status:first?(resuming?'PAUSED':'SCHEDULED'):(resuming?'PREVIEW_UNAVAILABLE':'PAUSED'),
+            generation:first?1:2,timezone:'UTC',next:null,pendingCount:0,claimedCount:0,lastSkipped:null}]}
+      },
+      'dreaming.botScheduleSetEnabled':request=>{
+        writes.push(request)
+        if (outcome==='rejected') throw new Error('STORE_INSTANCE_CHANGED')
+        return {triggerId,enabled:resuming,generation:2}
+      },
+    }})
+    const view=await mount(panel,{host})
+    const button=text=>view.find({type:'Button',text})
+    const text=value=>view.find({type:'Text',text:value})
+    try {
+      await view.press({text:botId})
+      await view.press({text:(resuming?'Bật lịch ':'Tạm dừng lịch ')+triggerId})
+      assert.deepEqual(writes,[{bot:botId,triggerId,generation:1,storeInstance,enabled:resuming}])
+      assert.equal(!!button('Bật lịch '+triggerId),outcome==='verified',outcome)
+      assert.equal(!!button('Tạm dừng lịch '+triggerId),resuming,outcome)
+      assert.equal(!!text('Đã bật lịch. Không chạy bù thời gian đã tạm dừng.'),resuming,outcome)
+      assert.equal(!!text('Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.'),outcome==='verified',outcome)
+      if (!verified) assert.ok(text('Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.'),outcome)
+      assert.equal(reads,outcome==='rejected'?1:2,outcome)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})

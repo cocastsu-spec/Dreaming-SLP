@@ -137,7 +137,7 @@ foreground focus and enforce the current lease at the point of input.
 
 ### Schedule pause: verify which Runs continue
 
-For M12-T05, leave one Run already open from the disposable schedule, then pause after the worker claims a later occurrence. The schedule should show the already-open Run (or one waiting for Stop confirmation) and navigate to its exact Run panel. A second schedule and a manual wake on the same Bot should not appear in that schedule's list. Pause must not issue Stop; use the selected Run's normal Stop path separately. The fixture verifies this readback through SQLite and the bridge, not through installed Orca.
+For M12-T05, leave one Run already open from the disposable schedule, then pause after the worker claims a later occurrence. The schedule should show the already-open Run (or one waiting for Stop confirmation) and navigate to its exact Run panel. A second schedule and a manual wake on the same Bot should not appear in that schedule's list. Pause must not issue Stop; use the selected Run's normal Stop path separately. If the store changes during confirmation or readback, the panel must clear the Bot selection and require re-selection; it must not adopt the replacement or claim the action succeeded. The fixture verifies this readback through SQLite and the bridge, not through installed Orca.
 
 ### Rehearse a local database checkpoint on a disposable profile
 

@@ -1413,25 +1413,31 @@ function renderBot() {
         <Text>Đợt bỏ qua gần nhất: {schedule.lastSkipped.count} mốc, tối đa 3 mốc gần nhất (UTC).</Text>
         {schedule.lastSkipped.latestInstants.map(instant => <Text key={instant}>{new Date(instant * 1000).toISOString()}</Text>)}
       </Stack> : null}
-      <Button disabled={read(busy) || !schedule.storeInstance} onPress={() => void act(async () => {
-        if (read(selectedBot) !== bot || !schedule.storeInstance) return
+      <Button disabled={read(busy) || !bot.storeInstance || schedule.storeInstance !== bot.storeInstance} onPress={() => void act(async () => {
+        if (read(selectedBot) !== bot || !bot.storeInstance || schedule.storeInstance !== bot.storeInstance) return
         const enabled = schedule.status === 'PAUSED'
         try {
           const reply = await plugin.request('dreaming.botScheduleSetEnabled', {
             bot: bot.botId, triggerId: schedule.triggerId, generation: schedule.generation, storeInstance: schedule.storeInstance, enabled,
           })
-          if (reply.triggerId !== schedule.triggerId || reply.enabled !== enabled) throw new Error('UNVERIFIED_SCHEDULE')
+          if (reply.triggerId !== schedule.triggerId || reply.enabled !== enabled ||
+              !Number.isSafeInteger(reply.generation) || reply.generation !== schedule.generation+1)
+            throw new Error('UNVERIFIED_SCHEDULE')
+          const view: BotSelection = await plugin.request('dreaming.botHistory', {bot: bot.botId})
+          if (read(selectedBot) !== bot) return
+          if (view?.storeInstance !== bot.storeInstance) return clearReplacedSelection()
+          const updated = view.schedules?.find(item => item.triggerId === schedule.triggerId)
+          if (view.botId !== bot.botId || updated?.storeInstance !== bot.storeInstance ||
+              updated.generation !== reply.generation ||
+              (enabled ? !['SCHEDULED','PREVIEW_UNAVAILABLE'].includes(updated.status) : updated.status !== 'PAUSED'))
+            throw new Error('UNVERIFIED_SCHEDULE')
+          set(selectedBot,view)
+          set(status, enabled ? 'Đã bật lịch. Không chạy bù thời gian đã tạm dừng.' :
+            'Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.')
         } catch (error) {
-          if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
-            set(status,'Kho lịch đã thay đổi. Chưa bật hoặc tạm dừng lịch.')
-            return
-          }
+          if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
           throw error
-        } finally {
-          set(selectedBot, await plugin.request('dreaming.botHistory', {bot: bot.botId}))
         }
-        set(status, enabled ? 'Đã bật lịch. Không chạy bù thời gian đã tạm dừng.' :
-          'Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.')
       })}>{schedule.status === 'PAUSED' ? 'Bật lịch ' + schedule.triggerId : 'Tạm dừng lịch ' + schedule.triggerId}</Button>
     </Stack>)}
     <Button disabled={read(busy) || !bot.storeInstance} onPress={() => void act(async () => {
