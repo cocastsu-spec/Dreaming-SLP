@@ -660,6 +660,8 @@ test('Twenty Peer rows keep Stop bound to the refreshed attempt after reorder an
   try {
     await view.press({text:ids[0]})
     assert.deepEqual(rows(),labels(original))
+    await view.press({text:'Peer cần chú ý'})
+    assert.deepEqual(rows(),labels([target]))
     await view.press({text:'Peer có thể gửi Stop'})
     assert.deepEqual(rows(),labels([target]))
     await view.press({text:'Stop Peer'})
@@ -681,6 +683,10 @@ test('Twenty Peer rows keep Stop bound to the refreshed attempt after reorder an
     assert.deepEqual(calls,[expected()])
     assert.deepEqual(rows(),labels([...original].reverse()))
     assert.equal(button('Stop Peer'),null)
+    await view.press({text:'Peer cần chú ý'})
+    assert.deepEqual(rows(),[])
+    await view.press({text:'Tất cả Peer'})
+    assert.deepEqual(rows(),labels([...original].reverse()))
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })

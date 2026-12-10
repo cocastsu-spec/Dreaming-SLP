@@ -134,7 +134,8 @@ export function filterActivityRows(rows, selection, mode) {
   return rows.filter(row => row.runId === selection.runId && row.storeInstance === selection.storeInstance &&
     row.generation === selection.generation && row.kernelSequence === selection.sequence &&
     (mode === 'stoppable' ? peerStopInput(row, selection) !== null :
-      mode === 'attention' ? !!row.attention || row.connectivity !== 'CONNECTED' ||
+      mode === 'attention' ? !!row.attention ||
+        (!['ACCEPTED','COMPLETED','STOPPED'].includes(row.execution) && row.connectivity !== 'CONNECTED') ||
         ['WAITING','REVISION_REQUIRED','STOPPING','RECOVERING'].includes(row.execution) : true));
 }
 

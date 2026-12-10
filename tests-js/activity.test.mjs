@@ -290,7 +290,12 @@ test('Peer display filter requires the exact Run, generation, store and Kernel s
     {...active,id:'no-identity',storeInstance:null}]);
   assert.deepEqual(filterActivityRows(rows,selection,'all').map(row => row.id),['pA','pB']);
   assert.deepEqual(filterActivityRows(rows,selection,'stoppable'),[active]);
-  assert.deepEqual(filterActivityRows(rows,selection,'attention'),[stopped]);
+  assert.deepEqual(filterActivityRows(rows,selection,'attention'),[]);
+  const disconnected = {...active,connectivity:'DISCONNECTED'};
+  const stopping = {...active,execution:'STOPPING'};
+  const followUp = {...stopped,attention:'Follow-up needed'};
+  assert.deepEqual(filterActivityRows([disconnected,stopping,followUp],selection,'attention'),
+    [disconnected,stopping,followUp]);
   assert.deepEqual(filterActivityRows(rows,{...selection,status:'STOP_FENCED'},'stoppable'),[]);
   assert.deepEqual(filterActivityRows(rows,null,'all'),[]);
 });
