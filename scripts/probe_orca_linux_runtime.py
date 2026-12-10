@@ -116,8 +116,15 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
         )
         try:
             cutoff = time.monotonic()+35
+            status_timed_out = False
             while time.monotonic() < cutoff and server.poll() is None:
-                state, identity = local_status(cli,env)
+                try:
+                    state, identity = local_status(cli,env)
+                except subprocess.TimeoutExpired:
+                    # During startup only, observe the same process again.
+                    # Do not repeat a launch, worker action, or isolation check.
+                    status_timed_out = True
+                    continue
                 if state == "RUNTIME_REACHABLE":
                     if desktop is not None and (identity[1] != server.pid or identity[1] == previous_pid):
                         return "DESKTOP_RUNTIME_PID_MISMATCH"
@@ -139,7 +146,7 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
                 return "LOCAL_LISTENER_DENIED"
             if b"EADDRINUSE" in prefix:
                 return "LOCAL_ADDRESS_IN_USE"
-            return "RUNTIME_START_NOT_OBSERVED"
+            return "RUNTIME_START_STATUS_TIMEOUT" if status_timed_out else "RUNTIME_START_NOT_OBSERVED"
         finally:
             # Only processes in this explicitly launched, isolated process group.
             for command in (signal.SIGTERM,signal.SIGKILL):
@@ -207,6 +214,8 @@ def probe(package, *, worker=None, electron=False, configured=False, desktop=Fal
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
             return inspect_runtime(cli,temp,Path(node).parent,worker,display,configured=configured,desktop=app,reopen=reopen,additional_reopens=additional_reopens)
+    except subprocess.TimeoutExpired:
+        return "LOCAL_PROBE_TIMEOUT"
     except (OSError,ValueError,subprocess.SubprocessError):
         return "LOCAL_PROBE_FAILED"
 

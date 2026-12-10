@@ -2,7 +2,7 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -59,6 +59,23 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                     {"HOME","PATH","LANG","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME","XDG_RUNTIME_DIR"})
                 stop.assert_called_once_with(123,probe.signal.SIGTERM)
 
+
+    def test_startup_observation_timeout_can_recover_without_relaunch(self):
+        absent = ("RUNTIME_UNREACHABLE", None)
+        running = ("RUNTIME_REACHABLE", ("fixture", 12))
+        timeout = TimeoutExpired("synthetic status probe", 5)
+        with TemporaryDirectory() as folder, \
+             patch.object(probe,"local_status",side_effect=[absent,timeout,running,absent,running,running]), \
+             patch.object(probe.time,"sleep"), \
+             patch.object(probe.subprocess,"Popen") as start, \
+             patch.object(probe.os,"killpg",create=True), \
+             patch.object(probe.signal,"SIGKILL",9,create=True):
+            start.return_value=Mock(pid=12,poll=Mock(return_value=None))
+            worker=Mock(return_value="FIXTURE_COMPLETED")
+            self.assertEqual(probe.inspect_runtime("fixture",Path(folder),"/fixture/node",worker),
+                             "FIXTURE_COMPLETED")
+            start.assert_called_once()
+            worker.assert_called_once()
 
     def test_electron_display_is_local_and_forwards_no_parent_environment(self):
         with TemporaryDirectory() as folder:
