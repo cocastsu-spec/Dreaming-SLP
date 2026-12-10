@@ -206,6 +206,35 @@ class CheckpointTests(unittest.TestCase):
                     self.assertFalse(dest.exists())
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_checkpoint_rejects_lost_or_misplaced_command_receipts(self):
+        from dreaming_slp.kernel import Kernel
+
+        actor = Principal("fixture", self.actor.grants | {"CreateRun@run/fixture"})
+        Kernel(self.store).command(actor, "fixture", "CreateRun", {"key": "create", "version": 0,
+            "generation": 1, "payload": {"lead": "lead", "supervisor": "sup", "objective": "Synthetic backup"}})
+        before = self.store.path.read_bytes()
+        for name, sql in (
+            ("missing-receipt", "DELETE FROM receipts"),
+            ("misplaced-receipt", "UPDATE receipts SET stream='run/other'"),
+        ):
+            with self.subTest(name=name):
+                self.checkpoints.capture(actor, name)
+                backup = self.root / "backups" / name / "state.sqlite"
+                with closing(sqlite3.connect(backup)) as db, db:
+                    self.assertEqual(db.execute(sql).rowcount, 1)
+                    self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone(), (1,))
+                raw = backup.read_bytes()
+                marker = backup.with_name("manifest.json")
+                manifest = json.loads(marker.read_bytes())
+                manifest.update(size=len(raw), sha256=sha256(raw).hexdigest())
+                marker.write_text(json.dumps(manifest), encoding="utf-8")
+                dest = self.root / (name + ".sqlite")
+                for verb in (self.checkpoints.rehearse, self.checkpoints.restore):
+                    with self.assertRaisesRegex(Rejected, "^CHECKPOINT_KERNEL_INTEGRITY$"):
+                        verb(actor, name, destination=dest)
+                    self.assertFalse(dest.exists())
+        self.assertEqual(self.store.path.read_bytes(), before)
+
     def test_capture_aborts_a_copy_that_runs_past_its_deadline(self):
         with self.store.transaction() as db:
             db.execute("CREATE TABLE synthetic_payload (body BLOB)")

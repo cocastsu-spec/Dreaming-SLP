@@ -163,6 +163,14 @@ def _audit(db):
         "SELECT 1 FROM events e LEFT JOIN aggregates a ON a.stream=e.stream WHERE a.stream IS NULL LIMIT 1"
     ).fetchone()):
         raise Rejected("CHECKPOINT_KERNEL_INTEGRITY")
+    # Each new event and idempotency receipt commit together; compare per
+    # stream so a receipt in another Run cannot hide the lost record.
+    if db.execute(
+        "WITH saved AS (SELECT stream,COUNT(*) AS n FROM receipts GROUP BY stream) "
+        "SELECT 1 FROM aggregates a LEFT JOIN saved r ON a.stream=r.stream WHERE r.n IS NOT a.version "
+        "UNION ALL SELECT 1 FROM saved r LEFT JOIN aggregates a ON a.stream=r.stream WHERE a.stream IS NULL LIMIT 1"
+    ).fetchone():
+        raise Rejected("CHECKPOINT_KERNEL_INTEGRITY")
     try:
         artifacts = audit_stored_artifacts(db)
     except sqlite3.DatabaseError as exc:
