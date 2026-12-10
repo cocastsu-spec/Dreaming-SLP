@@ -197,6 +197,7 @@ type QuotaRow = {alias: string, source: 'cockpit', state: string, observedAt: nu
   windows: {name: string, remainingPercent: number, resetAt: number | null}[]}
 const quota = atom<QuotaRow[] | null>(null)
 const quotaModel = atom('')
+const quotaPolicyPending = atom(false)
 type QuotaPolicyView = {status:string, model?:string, selectedAlias?:string|null,
   leaseEvaluation?:string, evaluatedAt?:number,
   reasons?:{alias:string,reason:string,observedAt:number|null,cachedThrough:number|null}[]}
@@ -752,7 +753,8 @@ function renderQuota() {
   return <Stack gap="sm">
     <Heading>Quota tài khoản</Heading>
     <Text>Chỉ đọc quan sát đã lưu. Không truy vấn provider hay chuyển tài khoản.</Text>
-    <Button disabled={read(busy)} onPress={() => void act(async () => {
+    <Button disabled={read(busy) || read(quotaPolicyPending)} onPress={() => void act(async () => {
+      if (read(quotaPolicyPending)) return
       const result = await plugin.request('dreaming.quotaOverview',{})
       if (!Array.isArray(result)) throw new Error('INVALID_QUOTA_VIEW')
       set(quota,result)
@@ -785,10 +787,14 @@ function renderQuotaPolicy() {
     <Heading>Xem trước chính sách tài khoản Codex</Heading>
     <Text>Chỉ dùng danh sách của host và quota đã lưu. Không đăng nhập, đặt chỗ hay chuyển tài khoản.</Text>
     <Input label="Model cần kiểm tra" value={model} onChange={value => {
-      if (!read(busy)) { set(quotaModel,value); set(quotaPolicyView,null) }
+      if (!read(busy) && !read(quotaPolicyPending)) { set(quotaModel,value); set(quotaPolicyView,null) }
     }} />
-    <Button disabled={read(busy) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model)}
-      onPress={() => void act(async () => {
+    <Button disabled={read(busy) || read(quotaPolicyPending) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model)}
+      onPress={async () => {
+        // This cache-only read must not lock Run selection or Stop.
+        if (read(busy) || read(quotaPolicyPending) || read(quotaModel) !== model ||
+            !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model)) return
+        set(quotaPolicyPending,true)
         set(quotaPolicyView,null)
         let result: QuotaPolicyView = {status:'PREVIEW_REQUEST_UNCONFIRMED'}
         try {
@@ -800,9 +806,12 @@ function renderQuotaPolicy() {
         } catch {
           // This action reads cache only. Keep an unconfirmed outcome next to
           // the initiating control instead of letting it look like no action.
+        } finally {
+          if (read(quotaModel) === model) set(quotaPolicyView,result)
+          set(quotaPolicyPending,false)
         }
-        if (read(quotaModel) === model) set(quotaPolicyView,result)
-      })}>Xem tài khoản đủ điều kiện</Button>
+      }}>Xem tài khoản đủ điều kiện</Button>
+    {read(quotaPolicyPending) ? <Text>Đang đọc quota đã lưu…</Text> : null}
     {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
       <Text>{result.selectedAlias ? 'Ưu tiên tại thời điểm kiểm tra: ' + result.selectedAlias :
         'Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'}</Text>

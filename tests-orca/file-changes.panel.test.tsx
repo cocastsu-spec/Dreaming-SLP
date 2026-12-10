@@ -690,3 +690,72 @@ test('Twenty Peer rows keep Stop bound to the refreshed attempt after reorder an
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('A pending cache-only quota preview does not block an exact Stop in another Run', async () => {
+  const calls=[]
+  const model='supported-fixture-model'
+  let release
+  const pending=new Promise(resolve=>{release=resolve})
+  let stopped=false
+  const host=mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.rememberOpenRun':request=>request,
+    'dreaming.snapshot':request=>{
+      const row=snapshot(request)
+      if (stopped && request.run===ids[1]) {
+        row.sequence++
+        row.state.tasks['same-task'].status='STOPPED'
+      }
+      return row
+    },
+    'dreaming.quotaPolicyPreview':request=>{
+      calls.push(request)
+      return pending
+    },
+    'dreaming.stopPeer':request=>{
+      calls.push(request)
+      stopped=true
+      return {status:'STOPPED',proof:'UNSENT_LAUNCH'}
+    },
+  }})
+  const view=await mount(panel,{host})
+  const preview='Xem tài khoản đủ điều kiện'
+  const noAccount='Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'
+  const text=t=>view.find({type:'Text',text:t})
+  const presses=[], pressErrors=[]
+  const overlap = t => presses.push(view.press({text:t}).catch(error=>{pressErrors.push(error)}))
+  const waitFor = async (predicate,label) => {
+    for (let i=0; i<40 && !predicate() && !pressErrors.length; i++)
+      await new Promise(resolve=>setTimeout(resolve,10))
+    assert.equal(pressErrors.length,0,label+': an unrelated action was unavailable')
+    assert.ok(predicate(),label)
+  }
+  try {
+    await view.press({text:ids[0]})
+    await view.type({label:'Model cần kiểm tra'},model,{replace:true})
+    overlap(preview)
+    await waitFor(()=>calls.length===1,'quota request sent')
+    assert.deepEqual(calls,[{model}])
+    assert.equal(text(noAccount),null)
+    overlap(ids[1])
+    await waitFor(()=>view.find({type:'Button',text:ids[1]+' (đang xem)'}),'select Run B while quota is pending')
+    overlap('Stop Peer')
+    await waitFor(()=>view.find({type:'Button',text:'Xác nhận dừng Peer'}),'open exact Stop confirmation')
+    overlap('Xác nhận dừng Peer')
+    await waitFor(()=>text('Đã chặn Peer trước khi gửi lệnh khởi chạy.'),'confirm Stop while quota is pending')
+    assert.deepEqual(calls,[{model},{run:ids[1],taskId:'same-task',peer:'peer-'+ids[1],attempt:1,generation:1,storeInstance}])
+    assert.ok(text('Đã chặn Peer trước khi gửi lệnh khởi chạy.'))
+    assert.equal(text(noAccount),null)
+    release({status:'PREVIEW',model,selectedAlias:null,reasons:[]})
+    for (let i=0; !text(noAccount) && i<30; i++) await new Promise(resolve=>setTimeout(resolve,10))
+    assert.ok(text(noAccount))
+    assert.equal(calls.length,2)
+    assert.deepEqual(view.errors,[])
+  } finally {
+    release({status:'PREVIEW_UNAVAILABLE'})
+    await Promise.all(presses)
+    await view.unmount()
+  }
+})
