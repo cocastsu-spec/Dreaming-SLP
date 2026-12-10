@@ -327,6 +327,28 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(result,proof.RUN_JOURNAL_PASS if issue is None else (
                     "RUN_JOURNAL_MUTATED_RUN" if issue=="mutated" else "RUN_JOURNAL_"+issue))
 
+    def test_quota_timeout_separates_compiler_window_tree_and_final_edit(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        cases = (
+            ("HELPER_COMPILE_STARTED","Add-Type -TypeDefinition","HELPER_READY"),
+            ("WINDOW_CHECK_STARTED","Assert-Selection","WINDOW_VERIFIED"),
+            ("RESULT_WINDOW_CHECK_STARTED","Assert-Selection","RESULT_TREE_REQUESTED"),
+            ("RESULT_TREE_REQUESTED","$root.FindAll","RESULT_TREE_RETURNED"),
+            ("FINAL_EDIT_CHECK_STARTED","$value.Current.Value","FINAL_EDIT_VERIFIED"),
+        )
+        for start, call, end in cases:
+            with self.subTest(stage=start):
+                begin = source.index("_"+start+'"')
+                finish = source.index("_"+end+'"',begin)
+                self.assertIn(call,source[begin:finish])
+                for phase in ("SUPPORTED","UNSUPPORTED"):
+                    for label in (start,end):
+                        token = phase+"_"+label
+                        event = ("QUOTA_POLICY_"+token).encode()
+                        self.assertEqual(proof._quota_phase(b"untrusted row\n"+event),token)
+                        self.assertIsNone(proof._quota_phase(event+b" extra"))
+        self.assertIsNone(proof._quota_phase(b"QUOTA_POLICY_UNSUPPORTED_PRIVATE_DETAILS"))
+
     def test_quota_stages_distinguish_boot_root_and_first_result_read(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         boot = (source.index('_PROCESS_STARTED"'),source.index("Add-Type -AssemblyName"),

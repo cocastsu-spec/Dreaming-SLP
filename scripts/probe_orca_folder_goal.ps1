@@ -311,6 +311,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     $selectedPrefix = Decode 'xq91IHRpw6puIHThuqFpIHRo4budaSDEkWnhu4NtIGtp4buDbSB0cmE6'
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
+    if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_COMPILE_STARTED") }
     try {
         Add-Type -TypeDefinition @'
 using System;
@@ -365,6 +366,7 @@ public static class QuotaFixtureFocus {
 }
 '@
     } catch { exit 39 }
+    if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_READY") }
     function Assert-QuotaFocus($inputNode) {
         Assert-Selection
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
@@ -382,12 +384,15 @@ public static class QuotaFixtureFocus {
     $previewCache.Add([Windows.Automation.AutomationElement]::ControlTypeProperty)
     $previewCache.Add([Windows.Automation.AutomationElement]::IsEnabledProperty)
     function Read-QuotaPreview {
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_RESULT_WINDOW_CHECK_STARTED") }
         Assert-Selection
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_RESULT_TREE_REQUESTED") }
         # Chromium may replace the button after Invoke. Read new labels and
         # button state in one cached request instead of querying a stale handle.
         $active = $previewCache.Activate()
         try { $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$previewQuery) }
         finally { $active.Dispose() }
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_RESULT_TREE_RETURNED") }
         if ($nodes.Count -gt 513) { exit 8 }
         $text = @()
         $enabled = @()
@@ -469,6 +474,7 @@ public static class QuotaFixtureFocus {
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
         if ($QuotaModel -cne '' -and $QuotaModel -cne $check.Phase) { continue }
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_WINDOW_CHECK_STARTED") }
         Assert-Selection
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_WINDOW_VERIFIED") }
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
@@ -538,7 +544,9 @@ public static class QuotaFixtureFocus {
         # Match the worker's 15s request bound plus panel delivery, while
         # retaining the outer process timeout and a single activation.
         } while ($budget.Elapsed.TotalSeconds -lt 16)
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FINAL_EDIT_CHECK_STARTED") }
         if ($value.Current.Value -cne $check.Value) { exit 43 }
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FINAL_EDIT_VERIFIED") }
         if (!$matchesExpected) {
             foreach ($code in $knownPolicyBlocks.Keys) {
                 if ((Text-Count $knownPolicyBlocks[$code] $texts) -ge 1) { exit $code }

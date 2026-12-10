@@ -371,7 +371,9 @@ def _quota_phase(stderr):
               for model in ("SUPPORTED", "UNSUPPORTED")
               for step in ("PROCESS_STARTED", "ROOT_REQUESTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
                            "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "FIRST_READ_STARTED",
-                           "FIRST_READ_RETURNED", "BUSY")}
+                           "FIRST_READ_RETURNED", "BUSY", "HELPER_COMPILE_STARTED", "HELPER_READY",
+                           "WINDOW_CHECK_STARTED", "RESULT_WINDOW_CHECK_STARTED", "RESULT_TREE_REQUESTED",
+                           "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
                  if line in phases), None)
 
