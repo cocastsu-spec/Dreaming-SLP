@@ -193,6 +193,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
         23=(Decode 'Q2jGsGEgxJHhu41jIMSRxrDhu6NjIGNow61uaCBzw6FjaC4=')
         24=(Decode 'WcOqdSBj4bqndSBjaMawYSB4w6FjIG5o4bqtbi4gVOG6o2kgbOG6oWkgdHLGsOG7m2Mga2hpIHRoYW8gdMOhYyBs4bqhaS4=')
     }
+    $resultMarker = Decode 'Q2jGsGEgeMOhYyBtaW5oIMSRxINuZyBuaOG6rXAgaG/hurdjIGNodXnhu4NuIHBoacOqbiB24bubaSBwcm92aWRlci4='
     $selectedPrefix = Decode 'xq91IHRpw6puIHThuqFpIHRo4budaSDEkWnhu4NtIGtp4buDbSB0cmE6'
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
@@ -320,18 +321,19 @@ public static class QuotaFixtureFocus {
         $busySeen = $false
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
-            # Optimistic keyboard readback is not a completed worker request.
-            # A disabled transition is useful evidence, but a fast request can
-            # finish between observations; absence must not cause a failure.
-            if (!$busySeen) {
-                try {
-                    if ($target.Current.Name -ceq $preview -and !$target.Current.IsEnabled) {
-                        $busySeen = $true
-                        [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
-                    }
-                } catch [Windows.Automation.ElementNotAvailableException] {
-                    # The button may be replaced by a subsequent panel render.
+            $lastButtonEnabled = $null
+            try {
+                if ($target.Current.Name -ceq $preview) {
+                    $lastButtonEnabled = $target.Current.IsEnabled
                 }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                # The button can be replaced by a subsequent panel render.
+                $replacement = @(Find-Exact $preview $button)
+                if ($replacement.Count -eq 1) { $target = $replacement[0] }
+            }
+            if (!$busySeen -and $lastButtonEnabled -eq $false) {
+                $busySeen = $true
+                [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
             }
             $texts = @(Read-GoalText)
             if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
@@ -343,7 +345,9 @@ public static class QuotaFixtureFocus {
             $matchesExpected = $reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1
             if ($matchesExpected) { break }
             Start-Sleep -Milliseconds 250
-        } while ($budget.Elapsed.TotalSeconds -lt 10)
+        # Match the worker's 15s request bound plus panel delivery, while
+        # retaining the outer process timeout and a single activation.
+        } while ($budget.Elapsed.TotalSeconds -lt 16)
         if ($value.Current.Value -cne $check.Value) { exit 43 }
         if (!$matchesExpected) {
             foreach ($code in $knownPolicyBlocks.Keys) {
@@ -352,6 +356,9 @@ public static class QuotaFixtureFocus {
             if ($wrong -ge 1) { exit 26 }
             if ($noAccount -ge 1 -and $reason -eq 0) { exit 27 }
             if ($reason -ge 1 -and $noAccount -eq 0) { exit 28 }
+            if ((Text-Count $resultMarker $texts) -ge 1) { exit 44 }
+            if ($busySeen -and $lastButtonEnabled -eq $false) { exit 45 }
+            if ($busySeen -and $lastButtonEnabled -eq $true) { exit 46 }
             exit $check.Missing
         }
     }
