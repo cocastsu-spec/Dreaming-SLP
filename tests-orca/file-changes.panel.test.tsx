@@ -96,7 +96,9 @@ test('Read-only views discard the selected Run when its store is explicitly repl
   for (const [button,operation] of [['Xem file thay đổi','dreaming.worktreeChanges'],
                                    ['Đọc trạng thái nghiệm thu','dreaming.goalStatus'],
                                    ['Đọc trạng thái trình duyệt của Run','dreaming.browserControlOverview'],
-                                   ['Xem quyền MCP đã lưu','dreaming.mcpPeerTools']]) {
+                                   ['Xem quyền MCP đã lưu','dreaming.mcpPeerTools'],
+                                   ['Kiểm tra lý do giữ worktree','dreaming.worktreeRetention'],
+                                   ['Xem lịch sử lần làm 1','dreaming.attemptTimeline']]) {
     let instance=storeInstance
     let reads=0
     const host=mockHost({requests:{

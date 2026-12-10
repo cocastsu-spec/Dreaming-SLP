@@ -1214,12 +1214,12 @@ function renderRetention(scope: RetentionScope, selection: ReturnType<typeof sum
         active,
         observe: () => plugin.request('dreaming.worktreeRetention',scope),
         confirm: async () => {
-          const latest = summarizeRun(await plugin.request('dreaming.snapshot',{run}),run,read(lastRunReceipt))
+          const latest = summarizeRun(await plugin.request('dreaming.snapshot',{run,storeInstance:scope.storeInstance}),run,read(lastRunReceipt))
           const task = latest.taskRows.find(row => row.taskId === taskId)
           return task && latest.sequence === scope.sequence && latest.generation === scope.generation &&
             task.attempt === scope.attempt && latest.storeInstance === scope.storeInstance ? scope : null
         },
-      })
+      }).catch(error => rejectRunRead(error,active,scope.storeInstance))
       if (observation && active()) set(worktreeRetention,observation)
     })}>Kiểm tra lý do giữ worktree</Button>
     {current && matchesWorktreeRetention(current,scope) ? <Stack gap="sm">
@@ -1239,22 +1239,23 @@ function renderAttemptTimeline(run:string, taskId:string, latest:number) {
     const selected = read(runOverview)
     if (selected?.runId !== run || !selected.storeInstance || read(selectedRun) !== run || attempt > latest ||
         selected.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return
+    const instance = selected.storeInstance
     const revision = read(attemptViewRevision) + 1
     set(attemptViewRevision,revision)
     set(attemptTimeline,null)
-    const active = () => read(attemptViewRevision) === revision && read(selectedRun) === run
+    const active = () => read(attemptViewRevision) === revision && read(runOverview) === selected && read(selectedRun) === run
     const result = await loadAttemptTimeline({
       active,
-      observe: () => plugin.request('dreaming.attemptTimeline',{run,taskId,attempt,storeInstance:selected.storeInstance}),
+      observe: () => plugin.request('dreaming.attemptTimeline',{run,taskId,attempt,storeInstance:instance}),
       confirm: async () => {
-        const snapshot = await plugin.request('dreaming.snapshot',{run})
+        const snapshot = await plugin.request('dreaming.snapshot',{run,storeInstance:instance})
         const confirmed = summarizeRun(snapshot,run,read(lastRunReceipt))
         if (confirmed.sequence !== selected.sequence || confirmed.generation !== selected.generation ||
             confirmed.storeInstance !== selected.storeInstance ||
             confirmed.taskRows.find(task => task.taskId === taskId)?.attempt !== latest) return null
         return {run,taskId,attempt,sequence:confirmed.sequence,generation:confirmed.generation,storeInstance:confirmed.storeInstance}
       },
-    })
+    }).catch(error => rejectRunRead(error,active,instance))
     if (result && active()) set(attemptTimeline,result)
   })
   return <Stack gap="sm">
