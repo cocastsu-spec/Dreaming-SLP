@@ -786,6 +786,11 @@ export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {
       checkContext(ctx);
       if (snapshot.storeInstance !== storeInstance) throw new Error('STORE_INSTANCE_CHANGED');
       await orca.storage.set(RUN_PREF_KEY,{run,storeInstance});
+      checkContext(ctx);
+      const saved = await orca.storage.get(RUN_PREF_KEY);
+      checkContext(ctx);
+      if (!saved || Object.keys(saved).sort().join() !== 'run,storeInstance' ||
+          saved.run !== run || saved.storeInstance !== storeInstance) throw new Error('RUN_PREFERENCE_UNCONFIRMED');
       return {run,storeInstance};
     })),
     orca.panels.handle('dreaming.snapshot', async (input, ctx) => {

@@ -296,10 +296,14 @@ test('last opened Run survives worker restart but is only a hint for the origina
   const python=process.env.TEST_PYTHON ??
     execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
   const storage=new Map(), ctx={panel:{surface:'panel',contributionId:'slp-control'}};
+  let dropPreferenceWrite=false;
   const boot=()=>{
     const routes=new Map();
     register({panels:{handle:(key,fn)=>routes.set(key,fn)},storage:{
-      get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)}},{python,data,source:process.cwd()});
+      get:key=>storage.get(key),set:(key,value)=>{
+        if (key==='portable.last-open-run.v1' && dropPreferenceWrite) return;
+        storage.set(key,value);
+      }}},{python,data,source:process.cwd()});
     return (key,input,context=ctx)=>routes.get('dreaming.'+key)(input,context);
   };
   const call=boot();
@@ -315,6 +319,10 @@ test('last opened Run survives worker restart but is only a hint for the origina
   const first=await select(a), second=await select(b);
   const initialGoal=goalScope(b,await call('snapshot',second));
   assert.deepEqual(await call('rememberOpenRun',first),first);
+  dropPreferenceWrite=true;
+  await assert.rejects(call('rememberOpenRun',second),/RUN_PREFERENCE_UNCONFIRMED/);
+  assert.deepEqual(await boot()('lastOpenRun',{}),first);
+  dropPreferenceWrite=false;
   assert.deepEqual(await call('rememberOpenRun',second),second);
   const reopened=boot();
   assert.deepEqual(await reopened('lastOpenRun',{}),second);
