@@ -13,6 +13,7 @@ import os
 from multiprocessing import get_context
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
@@ -20,6 +21,7 @@ from time import monotonic, sleep
 from dreaming_slp.automation import Daily
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
+from dreaming_slp.mcp import LocalMcp
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
@@ -36,7 +38,7 @@ _FLAGS = (
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
-    "scheduledBotReviewedFormReceipt",
+    "scheduledBotReviewedFormReceipt", "scheduledBotScopedMcpRead",
     "openBrowserProfilesWithIsolatedRunboxChildren",
     "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
     "chromeProfileCloseFencesSyntheticPartial",
@@ -392,7 +394,66 @@ def _read_browser_receipt(path,record,run,digest):
                 lambda: memory.fetch(b,record_id=record,scopes=["bot/fixture-B"]),"NOT_FOUND"))
 
 
-def _review_form_run(runtime,owner,run,permit,digest):
+_FORM_MCP_FIXTURE = r'''
+import json, sys
+from pathlib import Path
+name, counter = sys.argv[1:]
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialize":
+        result = {"protocolVersion":request["params"]["protocolVersion"],"capabilities":{"tools":{}},
+                  "serverInfo":{"name":"form-fixture","version":"1"}}
+    elif method == "tools/list":
+        result = {"tools":[{"name":"read","description":"Read a fixed fixture marker",
+                            "inputSchema":{"type":"object","properties":{},"additionalProperties":False}}]}
+    elif method == "tools/call":
+        if request["params"] != {"name":"read","arguments":{}}:
+            raise ValueError("fixture accepts only read")
+        with Path(counter).open("a",encoding="ascii") as out:
+            out.write(name+"\n")
+        result = {"content":[{"type":"text","text":"fixture "+name}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}),flush=True)
+'''
+
+
+def _scoped_form_mcp_read(runtime,run,root):
+    scope = "run/"+run
+    grant = lambda subject,*verbs: Principal(subject,frozenset("mcp."+v+"@"+scope for v in verbs))
+    lead = grant("fixture-form-lead","manage")
+    peer = grant("fixture-form-peer","discover","invoke")
+    worker = grant("fixture-form-adapter","worker")
+    counters = {name:root/(name+".mcp-fixture") for name in ("other","selected")}
+
+    def connect(name):
+        argv = [str(Path(sys.executable).resolve()),"-I","-B","-u","-c",_FORM_MCP_FIXTURE,name,str(counters[name])]
+        return LocalMcp(name,argv,directory=root,read_tools=("read",),timeout=4)
+
+    with connect("other") as other, connect("selected") as selected:
+        ungranted, = runtime.mcp.refresh_local(lead,scope,other,expected_version="1")
+        expected, = runtime.mcp.refresh_local(lead,scope,selected,expected_version="1")
+        runtime.mcp.grant(lead,scope,peer.subject,expected,invoke=True)
+        if ([row["ref"] for row in runtime.mcp.discover(peer,scope,"read")] != [expected] or
+                not _denied(lambda: runtime.mcp.enqueue(peer,scope,ungranted,"wrong-form-tool",{}),"GRANT_DENIED")):
+            return None
+        pending = runtime.mcp.enqueue(peer,scope,expected,"form-read",{})
+        call = pending["callId"]
+        done = runtime.mcp.dispatch_local(peer,worker,scope,call,{},selected)
+        output = runtime.mcp.result(peer,scope,call)["output"]
+        if (done["status"]!="completed" or output!={"content":[{"type":"text","text":"fixture selected"}]} or
+                runtime.mcp.dispatch_local(peer,worker,scope,call,{},selected)!=done):
+            return None
+        runtime.mcp.revoke(lead,scope,peer.subject,expected.server,expected.name)
+        if not _denied(lambda: runtime.mcp.enqueue(peer,scope,expected,"after-form-tool-revoke",{}),"GRANT_DENIED"):
+            return None
+    if counters["other"].exists() or counters["selected"].read_text(encoding="ascii").splitlines()!=["selected"]:
+        return None
+    return call
+
+
+def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None):
     """Bind a confirmed fixture permit to review and to the exact scheduled Run."""
     expected = {"run":run,"epoch":1,"wakeOrigin":"schedule"}
     if runtime.bots.history(owner,"fixture-A")["runs"] != [expected]:
@@ -401,6 +462,12 @@ def _review_form_run(runtime,owner,run,permit,digest):
         form = db.execute("SELECT run,status,outcome_digest FROM browser_form_permits WHERE id=?", (permit,)).fetchone()
         if form is None or tuple(form)!=(run,"confirmed",digest):
             return False
+        if tool_call is not None:
+            call = db.execute("SELECT scope,actor,server,name,effect,status FROM mcp_calls WHERE id=?",
+                              (tool_call,)).fetchone()
+            if call is None or tuple(call)!=("run/"+run,"fixture-form-peer","selected","read","read","completed"):
+                return False
+    evidence = [permit] if tool_call is None else [permit,tool_call]
 
     scope = "run/"+run
     lead,supervisor = "lead-"+run,"supervisor-"+run
@@ -423,13 +490,13 @@ def _review_form_run(runtime,owner,run,permit,digest):
     # A synthetic binding exercises the review reducer, not a provider session.
     issue("fixture-form-adapter","ConfirmNativeBinding",**task,peer=peer,worktree="fixture-form-tree",
           provider="codex",thread="fixture-form-thread",attempt=1)
-    issue(peer,"Handback",**task,attempt=1,digest=digest,evidence=[permit])
+    issue(peer,"Handback",**task,attempt=1,digest=digest,evidence=evidence)
     issue(verifier,"Review",**task,attempt=1,digest=digest,checks={"form":True})
     issue(lead,"AcceptTask",**task,attempt=1,digest=digest)
     candidate = runtime.kernel._accepted_digest(runtime.store.snapshot(reader,scope)["state"])
-    issue(supervisor,"VerifyRun",candidate=candidate,checks={"integration":True},evidence=[permit])
+    issue(supervisor,"VerifyRun",candidate=candidate,checks={"integration":True},evidence=evidence)
     issue(lead,"CompleteRun",candidate=candidate)
-    runtime.bots.record_result(reader,"fixture-A",run,[permit])
+    runtime.bots.record_result(reader,"fixture-A",run,evidence)
     reopened = Store(runtime.store.path)
     observed = runtime.bots.run_overview(reopened,owner,"fixture-A",run)
     return (observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]) == ("COMPLETED",1,True)
@@ -438,6 +505,10 @@ def _review_form_run(runtime,owner,run,permit,digest):
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
+    tool_call = _scoped_form_mcp_read(runtime,run,root)
+    flags["scheduledBotScopedMcpRead"] = tool_call is not None
+    if not flags["scheduledBotScopedMcpRead"]:
+        raise Rejected("BROWSER_BOT_SCOPE_UNCONFIRMED")
     runs = (run,_independent_run(runtime))
     policy = Browser(runtime.store, root / "browser")
     receipt_record = receipt_digest = receipt_permit = None
@@ -517,7 +588,7 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         path,receipt_record,run,receipt_digest)
     if flags["browserReceiptRecalledByExactBot"]:
         flags["scheduledBotReviewedFormReceipt"] = _review_form_run(
-            runtime,bot_owner,run,receipt_permit,receipt_digest)
+            runtime,bot_owner,run,receipt_permit,receipt_digest,tool_call=tool_call)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 
