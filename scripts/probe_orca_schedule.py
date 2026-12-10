@@ -50,7 +50,7 @@ def inspect_schedule(call, directory, data, env, *, python=None):
             return "SCHEDULE_BASELINE_DIVERGED"
         phase = "SAVE"
         hour = (datetime.now(timezone.utc).hour + 6) % 24
-        request = {"bot": a, "triggerId": TRIGGER, "timezone": "UTC", "hour": hour, "minute": 15, "missed": "skip"}
+        request = {"bot": a, "storeInstance": before_a["storeInstance"], "triggerId": TRIGGER, "timezone": "UTC", "hour": hour, "minute": 15, "missed": "skip"}
         preview = read(PREVIEW, request)
         if preview["status"] != "PREVIEW" or preview["triggerId"] != TRIGGER or history(a) != before_a:
             return "SCHEDULE_PREVIEW_MUTATED"

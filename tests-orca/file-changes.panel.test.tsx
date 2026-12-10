@@ -496,3 +496,52 @@ test('Older Bot Runs remain bound to the selected store', async () => {
     } finally { await view.unmount() }
   }
 })
+
+test('Schedule preview and save stay bound to the selected Bot store', async () => {
+  const botId='plan-fixture-bot', triggerId='plan-fixture-daily', plan='c'.repeat(64)
+  for (const outcome of ['stale-preview','replaced-after-save','verified']) {
+    const requests=[]
+    let saved=false
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.bots':[botId], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+      'dreaming.botHistory':()=> {
+        const instance=saved && outcome==='replaced-after-save' ? 'b'.repeat(32) : storeInstance
+        return {botId,storeInstance:instance,enabled:true,epoch:1,budget:1,consumed:0,remaining:1,
+          runs:[],runCount:0,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,schedules:saved?
+            [{triggerId,storeInstance:instance,status:'SCHEDULED',generation:1,timezone:'UTC',next:null}]:[]}
+      },
+      'dreaming.botSchedulePreview':request=>{
+        requests.push(request)
+        if (outcome==='stale-preview') throw new Error('STORE_INSTANCE_CHANGED')
+        return {status:'PREVIEW',triggerId,plan,ticks:[1,2,3].map(instant=>({instant,local:'fixture',utc:'fixture'}))}
+      },
+      'dreaming.botScheduleSave':request=>{
+        requests.push(request)
+        saved=true
+        return {status:'SAVED',triggerId}
+      },
+    }})
+    const view=await mount(panel,{host})
+    const button=text=>view.find({type:'Button',text})
+    try {
+      await view.press({text:botId})
+      await view.type({label:'Mã lịch duy nhất'},triggerId,{replace:true})
+      await view.press({text:'Xem trước 3 lần chạy'})
+      const expected={bot:botId,storeInstance,triggerId,timezone:'UTC',hour:9,minute:0,missed:'coalesce'}
+      if (outcome==='stale-preview') {
+        assert.equal(button('Lưu lịch đã xem trước'),null)
+        assert.deepEqual(requests,[expected])
+      } else {
+        await view.press({text:'Lưu lịch đã xem trước'})
+        assert.deepEqual(requests,[expected,{...expected,plan}])
+      }
+      assert.equal(!!button('Tạm dừng lịch '+triggerId),outcome==='verified',outcome)
+      assert.equal(!!view.find({type:'Text',text:'Đã lưu lịch cho Bot.'}),outcome==='verified',outcome)
+      if (outcome!=='verified')
+        assert.ok(view.find({type:'Text',text:'Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.'}),outcome)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})

@@ -235,11 +235,12 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
                 principal, bot_id, body["triggerId"], body["enabled"], now=int(time.time()),
                 expected_generation=body["generation"],expected_instance=instance)
         if action in {"BotSchedulePreview", "BotScheduleSave"}:
-            fields = {"triggerId", "timezone", "hour", "minute", "missed"}
+            fields = {"triggerId", "timezone", "hour", "minute", "missed", "storeInstance"}
             saving = action == "BotScheduleSave"
             if set(body) == fields | ({"plan"} if saving else set()) and (not saving or isinstance(body["plan"],str)):
                 rule = Daily(body["timezone"],body["hour"],body["minute"],body["missed"])
-                return Automation(store,initialize=saving).plan_bot_schedule(principal,bot_id,body["triggerId"],rule,
+                selected_store = Store(store.path,initialize=False,expected_instance=_bot_view_instance(body))
+                return Automation(selected_store,initialize=saving).plan_bot_schedule(principal,bot_id,body["triggerId"],rule,
                     now=int(time.time()),expected_plan=body.get("plan"))
         raise Rejected("VALIDATION")
     if not stream.startswith("run/"):

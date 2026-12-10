@@ -199,7 +199,10 @@ cache.record(actor,'human',parse_quota(raw,alias='partial',expected_account_id='
   assert.equal((await call('botHistory', {bot: bot.botId})).consumed, 0);
   assert.deepEqual((await call('botHistory', {bot: bot.botId})).schedules, []);
   const fixtureHour=(new Date().getUTCHours()+2)%24;
-  const newSchedule={bot:otherBot.botId,triggerId:'gui-daily',timezone:'UTC',hour:fixtureHour,minute:47,missed:'skip'};
+  const otherHistory=await call('botHistory',{bot:otherBot.botId});
+  const newSchedule={bot:otherBot.botId,storeInstance:otherHistory.storeInstance,triggerId:'gui-daily',timezone:'UTC',hour:fixtureHour,minute:47,missed:'skip'};
+  const invalidStore=(otherHistory.storeInstance[0]==='0'?'1':'0').repeat(32);
+  await assert.rejects(call('botSchedulePreview',{...newSchedule,storeInstance:invalidStore}),/STORE_INSTANCE_CHANGED/);
   const preview=await call('botSchedulePreview',newSchedule);
   assert.equal(preview.status,'PREVIEW');
   assert.equal(preview.ticks.length,3);
@@ -209,6 +212,7 @@ cache.record(actor,'human',parse_quota(raw,alias='partial',expected_account_id='
   await assert.rejects(call('botScheduleSave',{...newSchedule,bot:bot.botId,plan:preview.plan}),/SCHEDULE_PREVIEW_CHANGED/);
   await assert.rejects(call('botScheduleSave',{...newSchedule,minute:12,plan:preview.plan}),/SCHEDULE_PREVIEW_CHANGED/);
   const verified={...newSchedule,plan:preview.plan};
+  await assert.rejects(call('botScheduleSave',{...verified,storeInstance:invalidStore}),/STORE_INSTANCE_CHANGED/);
   assert.equal((await call('botScheduleSave',verified)).status,'SAVED');
   assert.equal((await call('botScheduleSave',verified)).status,'ALREADY_SAVED');
   await assert.rejects(call('botScheduleSave',{...verified,plan:'0'.repeat(64)}),/SCHEDULE_PREVIEW_CHANGED/);

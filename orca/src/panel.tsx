@@ -23,7 +23,7 @@ type BotRunSummary = {botId:string,run:string,wakeEpoch:number,phase:string,sequ
   taskCount:number|null,acceptedTaskCount:number|null,evidenceRecorded:boolean}
 const botRunSummary = atom<{selection: BotSelection, summary: BotRunSummary} | null>(null)
 const scheduleDraft = atom({triggerId: '', timezone: 'UTC', time: '09:00', missed: 'coalesce'})
-type ScheduleInput = {bot: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
+type ScheduleInput = {bot: string, storeInstance: string, triggerId: string, timezone: string, hour: number, minute: number, missed: string}
 const schedulePreview = atom<{input: ScheduleInput, plan: string, ticks: {instant: number, local: string, utc: string}[]} | null>(null)
 const runs = atom<string[]>([])
 const status = atom('Chưa kiểm tra worker')
@@ -1467,7 +1467,7 @@ function renderBot() {
       }
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
     {renderBotMemory(bot.botId)}
-    {renderScheduleDraft(bot.botId)}
+    {renderScheduleDraft(bot,clearReplacedSelection)}
   </Stack>
 }
 
@@ -1652,10 +1652,12 @@ function renderBotRunSummary(selection: BotSelection) {
   </Stack>
 }
 
-function renderScheduleDraft(bot: string) {
+function renderScheduleDraft(selection: BotSelection, clearReplacedSelection: () => void) {
+  const {botId:bot,storeInstance} = selection
+  const active = () => !!storeInstance && read(selectedBot) === selection
   const draft = read(scheduleDraft)
   const preview = read(schedulePreview)
-  const confirmedDraft = preview?.input.bot === bot ? preview : null
+  const confirmedDraft = preview?.input.bot === bot && preview.input.storeInstance === storeInstance ? preview : null
   const edit = (field: 'triggerId' | 'timezone' | 'time' | 'missed', value: string) => {
     if (!read(busy)) {
       set(scheduleDraft, {...read(scheduleDraft), [field]: value})
@@ -1678,36 +1680,48 @@ function renderScheduleDraft(bot: string) {
       <Button disabled={read(busy)} onPress={() => edit('missed','catch-up')}>Chạy bù tối đa 3</Button>
     </Row>
     <Text>Nếu giờ bị khuyết do đổi giờ mùa hè, lịch bỏ qua ngày đó. Nếu giờ lặp, chỉ dùng lần đầu.</Text>
-    <Button disabled={read(busy) || !ready} onPress={() => void act(async () => {
+    <Button disabled={read(busy) || !ready || !storeInstance} onPress={() => void act(async () => {
+      if (!active()) return
       set(schedulePreview, null)
       const [hour,minute] = draft.time.split(':').map(Number)
-      const input = {bot,triggerId:draft.triggerId,timezone:draft.timezone,hour,minute,missed:draft.missed}
-      const report = await plugin.request('dreaming.botSchedulePreview',input)
-      if (report.status !== 'PREVIEW' || report.triggerId !== input.triggerId || !Array.isArray(report.ticks) ||
-          report.ticks.length !== 3 || !/^[a-f0-9]{64}$/.test(report.plan)) throw new Error('UNVERIFIED_SCHEDULE')
-      set(schedulePreview, {input,plan:report.plan,ticks:report.ticks})
-      set(status, 'Đã xem trước lịch, chưa lưu.')
+      const input = {bot,storeInstance,triggerId:draft.triggerId,timezone:draft.timezone,hour,minute,missed:draft.missed}
+      try {
+        const report = await plugin.request('dreaming.botSchedulePreview',input)
+        if (!active()) return
+        if (report.status !== 'PREVIEW' || report.triggerId !== input.triggerId || !Array.isArray(report.ticks) ||
+            report.ticks.length !== 3 || !/^[a-f0-9]{64}$/.test(report.plan)) throw new Error('UNVERIFIED_SCHEDULE')
+        set(schedulePreview, {input,plan:report.plan,ticks:report.ticks})
+        set(status, 'Đã xem trước lịch, chưa lưu.')
+      } catch (err) {
+        if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
+        throw err
+      }
     })}>Xem trước 3 lần chạy</Button>
     {confirmedDraft ? <Stack gap="sm">
       {confirmedDraft.ticks.map(tick => <Text key={tick.instant}>{tick.local} · UTC: {tick.utc}</Text>)}
       <Button disabled={read(busy)} onPress={() => void act(async () => {
-        let reply
+        if (!active() || read(schedulePreview) !== confirmedDraft) return
         try {
-          reply = await plugin.request('dreaming.botScheduleSave', {...confirmedDraft.input,plan:confirmedDraft.plan})
+          const reply = await plugin.request('dreaming.botScheduleSave', {...confirmedDraft.input,plan:confirmedDraft.plan})
+          if (!active()) return
+          if (reply.triggerId !== confirmedDraft.input.triggerId || !['SAVED','ALREADY_SAVED'].includes(reply.status))
+            throw new Error('UNVERIFIED_SCHEDULE')
+          set(schedulePreview,null)
+          const view: BotSelection = await plugin.request('dreaming.botHistory', {bot})
+          if (!active()) return
+          if (view?.storeInstance !== storeInstance) return clearReplacedSelection()
+          if (view.botId !== bot || !view.schedules?.some(row =>
+            row.triggerId === confirmedDraft.input.triggerId && row.storeInstance === storeInstance))
+            throw new Error('UNVERIFIED_SCHEDULE')
+          set(selectedBot,view)
+          set(scheduleDraft, {...read(scheduleDraft),triggerId:''})
+          set(status, 'Đã lưu lịch cho Bot.')
         } catch (err) {
+          if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') return clearReplacedSelection()
           if (!(err instanceof Error) || !err.message.includes('SCHEDULE_PREVIEW_CHANGED')) throw err
           set(schedulePreview,null)
           set(status,'Mốc chạy, chính sách Bot hoặc kho lịch đã thay đổi. Hãy xem trước lịch lại.')
-          return
         }
-        if (reply.triggerId !== confirmedDraft.input.triggerId || !['SAVED','ALREADY_SAVED'].includes(reply.status))
-          throw new Error('UNVERIFIED_SCHEDULE')
-        const view = await plugin.request('dreaming.botHistory', {bot})
-        if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
-        set(selectedBot, view)
-        set(schedulePreview, null)
-        set(scheduleDraft, {...read(scheduleDraft),triggerId:''})
-        set(status, 'Đã lưu lịch cho Bot.')
       })}>Lưu lịch đã xem trước</Button>
     </Stack> : null}
   </Stack>

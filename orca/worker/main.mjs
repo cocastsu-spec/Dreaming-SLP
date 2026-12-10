@@ -539,8 +539,8 @@ export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {
   }
   async function schedulePlan(input, ctx, save) {
     checkContext(ctx);
-    const keys = save ? 'bot,hour,minute,missed,plan,timezone,triggerId' : 'bot,hour,minute,missed,timezone,triggerId';
-    if (!input || Object.keys(input).sort().join() !== keys ||
+    const keys = save ? 'bot,hour,minute,missed,plan,storeInstance,timezone,triggerId' : 'bot,hour,minute,missed,storeInstance,timezone,triggerId';
+    if (!input || Object.keys(input).sort().join() !== keys || !validStoreInstance(input.storeInstance) ||
         typeof input.triggerId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.triggerId) ||
         typeof input.timezone !== 'string' || input.timezone.length < 1 || input.timezone.length > 128 ||
         !Number.isSafeInteger(input.hour) || input.hour < 0 || input.hour > 23 ||

@@ -376,12 +376,17 @@ class BridgeTests(unittest.TestCase):
         def query(operation,body):
             return self.request(operation,body,stream="bot/B")
 
-        absent = query("BotSchedulePreview",schedule)
+        absent = query("BotSchedulePreview",{**schedule,"storeInstance":"0"*32})
         self.assertEqual(absent,{"ok":False,"error":"BOT_STORE_UNAVAILABLE"})
         self.assertFalse(db_path.exists())
 
         instance = query("BotStoreContext",{})["result"]["storeInstance"]
         self.assertTrue(query("BotCreate",{"objective":"fixture","budget":1,"storeInstance":instance})["ok"])
+        self.assertEqual(query("BotSchedulePreview",schedule),{"ok":False,"error":"VALIDATION"})
+        stale={**schedule,"storeInstance":("0" if instance[0]!="0" else "1")*32}
+        self.assertEqual(query("BotSchedulePreview",stale),{"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+        self.assertEqual(query("BotScheduleSave",{**stale,"plan":"0"*64}),{"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+        schedule["storeInstance"]=instance
         with closing(sqlite3.connect(db_path)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             list_tables = lambda: writer.execute(
