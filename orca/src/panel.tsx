@@ -383,7 +383,14 @@ async function openAndRememberRun(run:string) {
     const saved = await plugin.request('dreaming.rememberOpenRun',{run,storeInstance:selection.storeInstance})
     if (saved?.run !== run || saved.storeInstance !== selection.storeInstance)
       throw new Error('UNVERIFIED_PREFERENCE')
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') {
+      set(retiredStores,new Set(read(retiredStores)).add(selection.storeInstance))
+      dropLiveRun(run,err)
+      set(runPreferenceNotice,'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.')
+      // In the Create flow do not acknowledge an intent from the retired store.
+      throw err
+    }
     set(runPreferenceNotice,'Đã mở Run nhưng chưa lưu được lựa chọn khi mở lại panel.')
   }
 }

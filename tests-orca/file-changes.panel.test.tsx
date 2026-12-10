@@ -274,6 +274,53 @@ test('Cached quota keeps the original observation and model changes clear old el
   } finally { await view.unmount() }
 })
 
+test('A replaced store during save clears the Run while an unavailable preference does not', async () => {
+  let failure = 'BRIDGE_UNAVAILABLE'
+  let activeInstance = storeInstance
+  let created = 0
+  let acknowledged = 0
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids,
+    'dreaming.lastOpenRun':null, 'dreaming.activityFilter':{mode:'all'},
+    'dreaming.reducedMotion':{enabled:true}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':request=>({...snapshot(request),storeInstance:activeInstance}),
+    'dreaming.rememberOpenRun':request=>{
+      if (failure) throw new Error(failure)
+      return request
+    },
+    'dreaming.create':()=>{created++; return ids[0]},
+    'dreaming.ackCreate':()=>{acknowledged++; return true},
+  }})
+  const view = await mount(panel,{host})
+  const selected = run=>view.find({type:'Button',text:run+' (đang xem)'})
+  const text = value=>view.find({type:'Text',text:value})
+  try {
+    await view.press({text:ids[0]})
+    assert.ok(selected(ids[0]))
+    assert.ok(text('Đã mở Run nhưng chưa lưu được lựa chọn khi mở lại panel.'))
+    failure = 'STORE_INSTANCE_CHANGED'
+    await view.press({text:ids[1]})
+    assert.equal(selected(ids[1]),null)
+    assert.equal(view.find({type:'Button',text:'Dừng toàn bộ Run'}),null)
+    assert.ok(text('Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'))
+    failure = ''
+    await view.press({text:ids[0]})
+    assert.equal(selected(ids[0]),null)
+    activeInstance = 'b'.repeat(32)
+    await view.press({text:ids[0]})
+    assert.ok(selected(ids[0]))
+    failure = 'STORE_INSTANCE_CHANGED'
+    await view.type({label:'Mục tiêu Run'},'Synthetic create during replacement',{replace:true})
+    await view.press({text:'Tạo mục tiêu'})
+    assert.equal(created,1)
+    assert.equal(acknowledged,0)
+    assert.equal(selected(ids[0]),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
+
 test('Peer filter persists across panel reopen without carrying a Stop draft between Runs', async () => {
   let mode = 'all'
   let lastRun = null
