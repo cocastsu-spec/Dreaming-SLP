@@ -102,6 +102,13 @@ class BrowserProfileProbeTests(unittest.TestCase):
         self.assertEqual((observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]),("COMPLETED",1,True))
         self.assertNotIn(permit,repr(observed))
         self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,digest))
+        self.assertTrue(browser_probe._check_second_wake(runtime.store.path,owner,run,binding))
+        reopened=browser_probe.LocalRuntime(runtime.store.path)
+        history=reopened.bots.history(owner,"fixture-A",panel_summary=True)
+        self.assertEqual([(r["wakeOrigin"],r["phase"]) for r in history["runs"]],
+                         [("schedule","COMPLETED"),("webhook","OPEN")])
+        self.assertNotEqual(history["runs"][1]["run"],run)
+        self.assertFalse(browser_probe._form_skill_readback(reopened,history["runs"][1]["run"],binding))
         reader=Principal("fixture-owner",frozenset({"read@run/"+neighbor}))
         self.assertEqual(runtime.store.snapshot(reader,"run/"+neighbor)["sequence"],1)
 

@@ -6,6 +6,7 @@ It reports booleans and package versions, not any profile IDs or page contents.
 import argparse
 from contextlib import ExitStack, contextmanager
 from hashlib import file_digest, sha256
+import hmac
 from importlib.metadata import PackageNotFoundError, version
 from http.client import HTTPConnection
 import json
@@ -13,12 +14,13 @@ import os
 from multiprocessing import get_context
 from pathlib import Path
 import re
+from secrets import token_bytes
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 
-from dreaming_slp.automation import Daily
+from dreaming_slp.automation import Daily, OwnedTarget
 from dreaming_slp.browser import Browser, origin
 from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
 from dreaming_slp.mcp import LocalMcp
@@ -40,6 +42,7 @@ _FLAGS = (
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
     "scheduledBotReviewedFormReceipt", "scheduledBotScopedMcpRead", "scheduledBotPinnedFormSkill",
+    "independentFixtureWebhookWokeOnce",
     "openBrowserProfilesWithIsolatedRunboxChildren",
     "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
     "chromeProfileCloseFencesSyntheticPartial",
@@ -277,7 +280,7 @@ def _scheduled_fixture(path):
         "manage@trigger/browser-fixture","collect@trigger/browser-fixture","claim@trigger/browser-fixture",
         "dispatch@trigger/browser-fixture","wake@bot/fixture-A","bot.wake@bot/fixture-A",
     }))
-    runtime.bots.create(owner,"fixture-A","Record a local approved form",budget=1)
+    runtime.bots.create(owner,"fixture-A","Record a local approved form",budget=2)
     runtime.bots.create(owner,"fixture-B","Remain idle in the browser fixture",budget=1)
     due = runtime.automation.save_schedule(owner,"browser-fixture","fixture-A",Daily("UTC",9,0),
                                            now=1_700_000_000)[0].instant
@@ -552,6 +555,55 @@ def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None,skill_dige
     return (observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]) == ("COMPLETED",1,True)
 
 
+def _check_second_wake(path,owner,scheduled_run,skill):
+    """A signed in-process fixture delivery creates one separate, unpinned Run."""
+    trigger,bot = "browser-fixture-hook","fixture-A"
+    actor = Principal(owner.subject,owner.grants | {
+        f"{action}@trigger/{trigger}" for action in ("manage","ingress","claim","dispatch")})
+    secret = token_bytes(32)
+    ref = "browser-fixture-local"
+    now = 1_700_120_000
+
+    def reopen():
+        return LocalRuntime(path,resolve_webhook_secret=lambda key: secret if key==ref else None)
+
+    runtime = reopen()
+    prior = runtime.bots.run_overview(runtime.store,owner,bot,scheduled_run)
+    if prior["phase"]!="COMPLETED" or not prior["evidenceRecorded"]:
+        return False
+    runtime.automation.save_webhook(actor,trigger,bot,"fixture.reviewed",ref,now=now)
+    target = OwnedTarget(actor.subject,bot,"webhook",1)
+    body = b'{"id":"fixed-fixture-event","type":"fixture.reviewed","version":1}'
+    signed = f"dreaming-slp-webhook-v1\n{trigger}\n{now}\n".encode("ascii")+body
+    signature = "v1="+hmac.new(secret,signed,sha256).hexdigest()
+
+    def receive(app, observed):
+        return app.automation.receive_webhook(actor,trigger,body,signed_at=now,signature=signature,
+                                              now=observed,expected_target=target)
+
+    accepted = receive(runtime,now)
+    if accepted["status"]!="pending" or accepted["runId"] is not None:
+        return False
+    worker = reopen()
+    receipts = worker.drain_webhook(actor,trigger,bot,now=now,expected_target=target)
+    if len(receipts)!=1:
+        return False
+    receipt = receipts[0]
+    new = receipt["runId"]
+    if receipt["status"]!="woken" or not new or new==scheduled_run or receipt["wakeId"]!=accepted["wakeId"]:
+        return False
+    final = reopen()
+    history = final.bots.history(owner,bot,panel_summary=True)
+    return (receive(final,now+1)==receipt and not final.drain_webhook(
+                actor,trigger,bot,now=now+1,expected_target=target) and
+            final.bots.run_overview(final.store,owner,bot,scheduled_run)==prior and
+            (history["runCount"],history["consumed"])==(2,2) and
+            {r["run"]:(r["wakeOrigin"],r["phase"]) for r in history["runs"]}==
+                {scheduled_run:("schedule","COMPLETED"),new:("webhook","OPEN")} and
+            not final.bots.history(owner,"fixture-B")["runs"] and
+            not _form_skill_readback(final,new,skill))
+
+
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
@@ -644,6 +696,8 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         flags["scheduledBotReviewedFormReceipt"] = _review_form_run(
             LocalRuntime(path),bot_owner,run,receipt_permit,receipt_digest,
             tool_call=tool_call,skill_digest=skill_digest)
+    if flags["scheduledBotReviewedFormReceipt"]:
+        flags["independentFixtureWebhookWokeOnce"] = _check_second_wake(path,bot_owner,run,skill_digest)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 
