@@ -4,6 +4,26 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: Stop Run does not stop the same assignment twice
+
+The [portable workflow for `d2a9a06`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48603045984) passed **840 Python + 125 Node** with no skips. Both Windows staging paths used the same package and test counts (artifact `16433531372`, receipt ZIP SHA-256 `38a26b4207592d7a8e4a05da6a7619bd53f94ea713d08054f3750f4c4f71e739`). With a trusted fixture adapter, Stop Run no longer sends a second request to a previously confirmed stopped assignment. Another assignment for that same Peer still receives one stop request and requires its own readback.
+
+The [installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48603046364) passed **16/17** on disposable Windows Server x64 and Windows 11 ARM64. The separate quota case obtained the accessibility root but timed out before verifying the window (artifact `16433751372`, ZIP SHA-256 `0a4182f2639024c7484ffd92d32e0f04d03483e37b1a448d6407ed46ce42df30`). No quota preview result or live provider was observed. The Stop deduplication fixture and these CI runs do not close any Windows 11 x64 desktop acceptance row.
+
+### December 10: interrupted form recovery and stale Peer activity
+
+| Scope | Exact CI result | Receipt ZIP SHA-256 |
+|---|---|---|
+| E07 portable sender-process loss fixture, commit `5771fd6` | [Windows and Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48595653122), artifact `16430030355`: 839 Python + 124 Node, no skips | `26cdf9bb42f9f89d6c859ecc3d7ab779419757910bced8a8eb8f15127f50ea18` |
+| E09 activity reducer fixture, commit `60d27c9` | [Windows and Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48598054698), artifact `16428839782`: 839 Python + 125 Node, no skips | `8e9f058a02850aa163cf330d92071eee45901af57a1f4d47d239d813e2ebe4cf` |
+| Installed Orca regression matrix, commit `60d27c9` | [Windows Server x64 and Windows 11 ARM64](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48598054713), 16/17 jobs passed. Artifact `16431190014` is the failed Server quota UI receipt. | `08898f80745f277cc23bac8b1eb15e9f2915c59a71170371cc98eebda633618a` |
+
+- **E07:** The sender exited immediately after a separate synthetic receiver committed, before the sender settled the form permit. Reopening showed one outstanding claim. Stop Run recorded it as uncertain, removed the token and did not resend. The receiver had exactly one row, without a uniqueness constraint that could mask a repeat. This uses no real form endpoint or browser UI.
+- **E09:** With 20 synthetic Peers, a higher event cursor no longer lets an older assignment attempt replace the newer row or turn its pulse back on. The same guard rejects an older-attempt snapshot. This tests the reducer, not delivery of live provider events or latency from installed UI input to acknowledgment.
+- On the latest installed CI run, the quota fixture verified the window identity but timed out before verifying the model input. It did not observe a Preview submission or result. The timeout is an unresolved CI observation, not proof of a quota-policy or provider regression.
+
+Both Windows staging paths (default and spaces/Unicode) matched their reference packages. These workflows ran on disposable hosts; no authenticated provider, live E09 stream, or Windows 11 x64 desktop acceptance was verified. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: scheduled Bot and Chrome integration fixture
 
 At [`c7a2620`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/c7a26203a039b9772bd20b207994aa19ac45a693), both component and portable CI workflows passed. The Windows default and spaces/Unicode paths produced matching packages and test counts: **827 Python + 124 Node**, with no skips.
