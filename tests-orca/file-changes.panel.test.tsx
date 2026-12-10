@@ -545,3 +545,43 @@ test('Schedule preview and save stay bound to the selected Bot store', async () 
     } finally { await view.unmount() }
   }
 })
+
+test('A rejected memory correction closes the stale record and draft without retrying', async () => {
+  const botId='memory-fixture-bot', recordId='fixture-note', content='Synthetic note body'
+  for (const denial of ['NOT_FOUND','MEMORY_CONFIRMATION_CHANGED']) {
+    const calls=[]
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.bots':[botId], 'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+      'dreaming.botHistory':()=>({botId,storeInstance,enabled:true,epoch:1,budget:1,consumed:0,remaining:1,
+        runs:[],runCount:0,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,schedules:[]}),
+      'dreaming.botMemorySearch':()=>({storeInstance,count:1,items:[
+        {record_id:recordId,subject:'Fixture subject',source_id:'fixture',source_revision:1,snippet:content}]}),
+      'dreaming.botMemoryOpen':()=>({storeInstance,record_id:recordId,scope:'bot/'+botId,
+        subject:'Fixture subject',source_id:'fixture',content,content_trust:'untrusted-data',
+        correction_confirmation:'c'.repeat(64)}),
+      'dreaming.botMemoryCorrect':request=>{
+        calls.push(request)
+        throw new Error(denial)
+      },
+    }})
+    const view=await mount(panel,{host})
+    try {
+      await view.press({text:botId})
+      await view.type({label:'Từ khóa'},'fixture',{replace:true})
+      await view.press({text:'Tìm trong bộ nhớ'})
+      await view.press({text:'Mở và kiểm lại quyền'})
+      assert.ok(view.find({type:'Text',text:content}))
+      await view.press({text:'Đính chính ghi chú…'})
+      await view.type({label:'Nội dung đính chính'},'Synthetic correction',{replace:true})
+      await view.press({text:'Lưu bản đính chính'})
+      assert.deepEqual(calls,[{bot:botId,recordId,confirmation:'c'.repeat(64),content:'Synthetic correction'}])
+      assert.equal(view.findAll({type:'Text',text:content}).length,0)
+      assert.equal(view.find({type:'Button',text:'Lưu bản đính chính'}),null)
+      assert.ok(view.find({type:'Text',text:'Không thể đính chính ghi chú này. Tìm lại để kiểm tra nội dung và quyền hiện tại.'}))
+      assert.ok(view.find({type:'Button',text:'Tìm trong bộ nhớ'}))
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})

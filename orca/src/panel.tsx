@@ -1598,8 +1598,19 @@ function renderBotMemory(bot: string) {
           correction.content.length > 4096} onPress={() => void act(async () => {
           if (read(memoryRecord) !== record || read(memoryCorrectionDraft) !== correction ||
               !active() || !record.correctionConfirmation) return
-          const reply = await plugin.request('dreaming.botMemoryCorrect',{bot,recordId:record.recordId,
-            confirmation:record.correctionConfirmation,content:correction.content})
+          let reply
+          try {
+            reply = await plugin.request('dreaming.botMemoryCorrect',{bot,recordId:record.recordId,
+              confirmation:record.correctionConfirmation,content:correction.content})
+          } catch (error) {
+            if (active() && read(memoryRecord) === record && error instanceof Error &&
+                /\b(?:NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|MEMORY_CONFIRMATION_CHANGED|MEMORY_CORRECTION_SOURCE_UNAVAILABLE)\b/.test(error.message)) {
+              clearMemory()
+              set(status,'Không thể đính chính ghi chú này. Tìm lại để kiểm tra nội dung và quyền hiện tại.')
+              return
+            }
+            throw error
+          }
           if (reply?.status !== 'CORRECTED' || reply.supersedes !== record.recordId ||
               typeof reply.recordId !== 'string' || reply.recordId === record.recordId) throw new Error('UNVERIFIED_MEMORY')
           clearMemory()
