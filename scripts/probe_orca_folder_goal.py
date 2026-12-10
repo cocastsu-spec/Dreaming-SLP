@@ -284,4 +284,5 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
             43:"UIA_QUOTA_POLICY_MODEL_CHANGED_AFTER_INVOKE",
             44:"UIA_QUOTA_POLICY_RESULT_MARKER_WITHOUT_EXACT_LABELS",
             45:"UIA_QUOTA_POLICY_STILL_BUSY_NO_RESULT",
-            46:"UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            46:"UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT",
+            47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

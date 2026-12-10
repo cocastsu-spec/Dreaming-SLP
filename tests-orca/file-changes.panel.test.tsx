@@ -227,6 +227,8 @@ test('Cached quota keeps the original observation and model changes clear old el
     },
     'dreaming.quotaPolicyPreview': ({model}) => {
       requested.push(model)
+      if (model === 'fixture-bridge-failed') throw new Error('private fixture detail')
+      if (model === 'fixture-malformed') return null
       return {status:'PREVIEW',model,selectedAlias:model==='supported-model' ? 'fixture-ready' : null,
         reasons:[{alias:'fixture-ready',reason:model==='supported-model' ? 'ELIGIBLE' : 'MODEL_UNAVAILABLE',
           observedAt:null,cachedThrough:null}]}
@@ -257,6 +259,16 @@ test('Cached quota keeps the original observation and model changes clear old el
     assert.ok(find('Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'))
     assert.equal(view.valueOf(model),'unsupported-model')
     assert.deepEqual(requested,['supported-model','unsupported-model'])
+    const unconfirmed = 'Chưa nhận được kết quả kiểm tra model. Hãy thử đọc lại.'
+    for (const modelName of ['fixture-bridge-failed','fixture-malformed']) {
+      await view.type(model,modelName,{replace:true})
+      assert.equal(find(unconfirmed),null)
+      assert.equal(find('Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'),null)
+      await view.press(preview)
+      assert.ok(find(unconfirmed))
+      assert.equal(find('private fixture detail'),null)
+    }
+    assert.deepEqual(requested,['supported-model','unsupported-model','fixture-bridge-failed','fixture-malformed'])
     assert.equal(reads,2)
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }

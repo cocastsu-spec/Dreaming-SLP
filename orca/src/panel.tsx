@@ -212,6 +212,8 @@ const quotaPolicyBlocks: Record<string,string> = {
   QUOTA_POLICY_UNAVAILABLE:'Không đọc được chính sách riêng của host.',
   QUOTA_STORE_UNAVAILABLE:'Không đọc được quota đã lưu.',
   VALIDATION:'Chính sách đã lưu không hợp lệ.',
+  PREVIEW_UNAVAILABLE:'Chưa đọc được chính sách.',
+  PREVIEW_REQUEST_UNCONFIRMED:'Chưa nhận được kết quả kiểm tra model. Hãy thử đọc lại.'
 }
 
 type ProviderCell = {state:string, source:string | null, reason:string}
@@ -788,8 +790,18 @@ function renderQuotaPolicy() {
     <Button disabled={read(busy) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model)}
       onPress={() => void act(async () => {
         set(quotaPolicyView,null)
-        const reply = await plugin.request('dreaming.quotaPolicyPreview',{model})
-        if (read(quotaModel) === model) set(quotaPolicyView,reply)
+        let result: QuotaPolicyView = {status:'PREVIEW_REQUEST_UNCONFIRMED'}
+        try {
+          const reply = await plugin.request('dreaming.quotaPolicyPreview',{model})
+          if (reply?.status === 'PREVIEW' ? reply.model === model :
+              typeof reply?.status === 'string' && Object.hasOwn(quotaPolicyBlocks,reply.status)) {
+            result = reply
+          }
+        } catch {
+          // This action reads cache only. Keep an unconfirmed outcome next to
+          // the initiating control instead of letting it look like no action.
+        }
+        if (read(quotaModel) === model) set(quotaPolicyView,result)
       })}>Xem tài khoản đủ điều kiện</Button>
     {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
       <Text>{result.selectedAlias ? 'Ưu tiên tại thời điểm kiểm tra: ' + result.selectedAlias :
