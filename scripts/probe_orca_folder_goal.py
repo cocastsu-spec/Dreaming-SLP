@@ -20,6 +20,8 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
 QUOTA_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_QUOTA_POLICY_PREVIEWS"
 REVIEW_HISTORY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_REVIEW_HISTORY"
 REVIEW_HISTORY = "REVIEW_HISTORY"
+RUN_JOURNAL = "RUN_JOURNAL"
+RUN_JOURNAL_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_RUN_JOURNAL"
 REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
@@ -165,27 +167,64 @@ def exercise_review_history(store, run, neighbor, ui):
     return REVIEW_HISTORY_PASS if issue is None else "REVIEW_HISTORY_"+issue
 
 
+def exercise_run_journal(store, run, neighbor, ui):
+    runs = (run, neighbor)
+    owner = Principal("human", frozenset({"read@run/"+key for key in runs}))
+
+    def snapshots():
+        return [store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True) for key in runs]
+
+    baseline = snapshots()
+    if any((row["sequence"], row["generation"]) != (1,1) or row["state"]["tasks"] or
+           row["state"]["stopped"] or row["state"]["completed"] for row in baseline):
+        return "RUN_JOURNAL_BASELINE_UNCONFIRMED"
+    lead = Principal(baseline[0]["state"]["lead"],frozenset({"AddTask@run/"+run}))
+    Kernel(store).command(lead,run,"AddTask",{"version":1,"generation":1,"key":"journal-add",
+        "payload":{"taskId":TASK,"criteria":["check"],"contract":{
+            "goal":"fixture","scope":"local","output":"check"}}})
+    before = snapshots()
+    instance = before[0]["storeInstance"]
+    def events(key):
+        return store.events(owner,"run/"+key,limit=50,owner_only=True,expected_instance=instance)
+    create = {"type":"CreateRun","sequence":1,"generation":1}
+    task = {"type":"AddTask","sequence":2,"generation":1}
+    if before[1] != baseline[1] or events(run) != [create,task] or events(neighbor) != [create]:
+        return "RUN_JOURNAL_EVENTS_UNCONFIRMED"
+    issue = ui(run,neighbor,RUN_JOURNAL,2)
+    if snapshots() != before or events(run) != [create,task] or events(neighbor) != [create]:
+        return "RUN_JOURNAL_MUTATED_RUN"
+    return RUN_JOURNAL_PASS if issue is None else "RUN_JOURNAL_"+issue
+
+
 def inspect_installed_review_history(temp, env, handoff, *, ui):
+    return _inspect_history_scope(temp,env,handoff,ui,exercise_review_history,"REVIEW_HISTORY",REVIEW_HISTORY_PASS)
+
+
+def inspect_installed_run_journal(temp, env, handoff, *, ui):
+    return _inspect_history_scope(temp,env,handoff,ui,exercise_run_journal,RUN_JOURNAL,RUN_JOURNAL_PASS)
+
+
+def _inspect_history_scope(temp, env, handoff, ui, exercise, scope, passed):
     try:
         profile = temp/"primary"/"profile"
         run, neighbor = handoff["run"], handoff["neighbor"]
         if (not all(isinstance(key,str) and UUID.fullmatch(key) for key in (run,neighbor)) or
                 env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile):
-            return "REVIEW_HISTORY_PROFILE_UNCONFIRMED"
+            return scope+"_PROFILE_UNCONFIRMED"
         expected = handoff["baseline"]["storeInstance"]
         if selection_readback(profile,run,expected,neighbor=neighbor)!="RUN_PREFERENCE_MATCHED":
-            return "REVIEW_HISTORY_SELECTION_UNCONFIRMED"
+            return scope+"_SELECTION_UNCONFIRMED"
         store = Store(profile/"dreaming-slp-runtime-v1"/"dreaming-slp.sqlite",initialize=False,expected_instance=expected)
         for key,name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
             reader = Principal("human",frozenset({"read@run/"+key}))
             if store.snapshot(reader,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
-                return "REVIEW_HISTORY_BASELINE_UNCONFIRMED"
-        outcome = exercise_review_history(store,run,neighbor,ui)
-        if outcome==REVIEW_HISTORY_PASS and selection_readback(profile,run,expected,neighbor=neighbor)!="RUN_PREFERENCE_MATCHED":
-            return "REVIEW_HISTORY_FINAL_SELECTION_UNCONFIRMED"
+                return scope+"_BASELINE_UNCONFIRMED"
+        outcome = exercise(store,run,neighbor,ui)
+        if outcome==passed and selection_readback(profile,run,expected,neighbor=neighbor)!="RUN_PREFERENCE_MATCHED":
+            return scope+"_FINAL_SELECTION_UNCONFIRMED"
         return outcome
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
-        return "REVIEW_HISTORY_FIXTURE_FAILED"
+        return scope+"_FIXTURE_FAILED"
 
 
 def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
@@ -323,7 +362,7 @@ def _quota_phase(stderr):
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY) or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL) or
             type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -349,7 +388,8 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
                 b"MOTION_UIA_MATCHED" if status in MOTION else
                 b"QUOTA_UIA_MATCHED" if status==QUOTA else
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else
-                b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else b"GOAL_UIA_MATCHED")
+                b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else
+                b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else b"GOAL_UIA_MATCHED")
     # Each model gets its own bound, without retrying input or reopening the panel.
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():

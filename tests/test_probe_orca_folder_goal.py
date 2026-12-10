@@ -241,6 +241,14 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER, proof.QUOTA_POLICY,
                                                               1, identity=lambda: True), expected)
 
+                for marker, expected in ((b"RUN_JOURNAL_UIA_MATCHED",None),
+                                         (b"REVIEW_HISTORY_UIA_MATCHED","UIA_UNCONFIRMED")):
+                    with patch.object(proof.subprocess,"run",return_value=SimpleNamespace(
+                            returncode=0,stdout=marker,stderr=b"")) as invocation:
+                        self.assertEqual(proof.observe_goal_ui("unused",env,42,RUN,OTHER,
+                            proof.RUN_JOURNAL,2,identity=lambda: True),expected)
+                        self.assertEqual(invocation.call_args.args[0][-2:],[proof.RUN_JOURNAL,"2"])
+
                 from subprocess import TimeoutExpired
                 for marker, phase in (
                     (b"QUOTA_POLICY_SUPPORTED_EDITED", "SUPPORTED_EDITED"),
@@ -293,6 +301,29 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(calls,[(RUN,OTHER,proof.REVIEW_HISTORY,6)])
                 self.assertEqual(result,proof.REVIEW_HISTORY_PASS if issue is None else (
                     "REVIEW_HISTORY_MUTATED_RUN" if issue=="mutated" else "REVIEW_HISTORY_"+issue))
+
+    def test_run_journal_requires_exact_scoped_events_without_writes(self):
+        for issue in (None, "UIA_UNCONFIRMED", "mutated"):
+            with self.subTest(issue=issue), TemporaryDirectory() as tmp:
+                store = proof.Store(Path(tmp)/"fixture.sqlite")
+                kernel = proof.Kernel(store)
+                for run in (RUN,OTHER):
+                    owner = proof.Principal("human",frozenset({"CreateRun@run/"+run}))
+                    kernel.command(owner,run,"CreateRun",{"key":"create","version":0,"generation":1,
+                        "payload":{"lead":"lead","supervisor":"sup","objective":"journal fixture"}})
+                calls = []
+                def ui(run, neighbor, status, sequence):
+                    calls.append((run,neighbor,status,sequence))
+                    if issue == "mutated":
+                        lead = proof.Principal("lead",frozenset({"StopRun@run/"+neighbor}))
+                        kernel.command(lead,neighbor,"StopRun",{"key":"mutation","version":1,
+                            "generation":1,"payload":{}})
+                        return None
+                    return issue
+                result = proof.exercise_run_journal(store,RUN,OTHER,ui)
+                self.assertEqual(calls,[(RUN,OTHER,proof.RUN_JOURNAL,2)])
+                self.assertEqual(result,proof.RUN_JOURNAL_PASS if issue is None else (
+                    "RUN_JOURNAL_MUTATED_RUN" if issue=="mutated" else "RUN_JOURNAL_"+issue))
 
     def test_quota_stages_distinguish_boot_root_and_first_result_read(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()

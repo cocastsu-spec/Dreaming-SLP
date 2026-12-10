@@ -15,7 +15,7 @@ from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, diges
                                          local_status, profile_env, reobserve_primary)
 from .probe_orca_windows_worker import inspect_windows_worker
 from .probe_orca_folder_native_stop import PASS as SERVER_NATIVE_STOP_PASS
-from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS, QUOTA_PASS as SERVER_QUOTA_PASS, REVIEW_HISTORY_PASS as SERVER_REVIEW_HISTORY_PASS
+from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS, QUOTA_PASS as SERVER_QUOTA_PASS, REVIEW_HISTORY_PASS as SERVER_REVIEW_HISTORY_PASS, RUN_JOURNAL_PASS as SERVER_RUN_JOURNAL_PASS
 from .probe_orca_folder_bot_schedule import PASS as SERVER_BOT_PASS
 from .probe_orca_folder_rollback import PASS as SERVER_ROLLBACK_PASS
 
@@ -73,7 +73,7 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False):
+def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -138,6 +138,10 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
         from .probe_orca_folder_task import REOPEN_READY, STOP_PASS, inspect_folder_task, inspect_reopened_task
 
         if reopened:
+            if run_journal:
+                from .probe_orca_folder_goal import inspect_installed_run_journal, observe_goal_ui
+                ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
+                return inspect_installed_run_journal(temp,env,handoff,ui=ui)
             if review_history:
                 from .probe_orca_folder_goal import inspect_installed_review_history, observe_goal_ui
                 ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
@@ -170,14 +174,14 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
 
 
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
-          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False):
-    two_runs = two_runs or stop or goal or review_history or native_stop is not None
+          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False):
+    two_runs = two_runs or stop or goal or review_history or run_journal or native_stop is not None
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
     if server_x64 and (task_form or folder_plugin or folder_task or runbox or (two_runs and file_view)):
         raise ValueError("Unsupported Windows Server probe mode")
-    if (goal or quota_model or bot_schedule or rollback or review_history) and not server_x64:
+    if (goal or quota_model or bot_schedule or rollback or review_history or run_journal) and not server_x64:
         raise ValueError("Unsupported goal probe host")
     setup_root = runner_temp / "orca-install-input"
     if native_stop is not None and (not server_x64 or native_stop!=setup_root/"codex-fixture.exe"
@@ -224,7 +228,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:
             from .probe_orca_folder_task import REOPEN_READY
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop, goal=goal, quota_model=quota_model, review_history=review_history)
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), folder_task=True, handoff={}, two_runs=two_runs, stop=stop, native_stop=native_stop, goal=goal, quota_model=quota_model, review_history=review_history, run_journal=run_journal)
             reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY}
         if bot_schedule:
             from .probe_orca_folder_bot_schedule import READY
@@ -247,7 +251,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         if server_x64 and file_view:
             outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, SERVER_RUN_JOURNAL_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -280,6 +284,7 @@ def main():
     mode.add_argument("--server-x64-folder-bot-schedule", action="store_true")
     mode.add_argument("--server-x64-folder-rollback", action="store_true")
     mode.add_argument("--server-x64-folder-review-history", action="store_true")
+    mode.add_argument("--server-x64-folder-run-journal", action="store_true")
     args = parser.parse_args()
     native_stop = args.server_x64_native_peer_stop
     quota_model = args.server_x64_folder_quota_model
@@ -287,7 +292,8 @@ def main():
     bot_schedule = args.server_x64_folder_bot_schedule
     rollback = args.server_x64_folder_rollback
     review_history = args.server_x64_folder_review_history
-    server = review_history or rollback or bot_schedule or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_two_run_stop or args.server_x64_folder_file_view
+    run_journal = args.server_x64_folder_run_journal
+    server = run_journal or review_history or rollback or bot_schedule or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_two_run_stop or args.server_x64_folder_file_view
     stop = args.folder_two_run_stop or args.server_x64_folder_two_run_stop
     file_view = args.folder_file_view or args.server_x64_folder_file_view
     two_runs = args.folder_two_run_task or args.server_x64_two_run_task
@@ -300,7 +306,7 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history)
+                                       two_runs=two_runs, stop=stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history, run_journal=run_journal)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
@@ -310,8 +316,8 @@ def main():
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
                           else FOLDER_PASS if args.folder_plugin else RUNBOX_PASS if args.folder_runbox
                           else PASS)
-    if review_history:
-        success = installed and outcome==SERVER_REVIEW_HISTORY_PASS
+    if review_history or run_journal:
+        success = installed and outcome==(SERVER_RUN_JOURNAL_PASS if run_journal else SERVER_REVIEW_HISTORY_PASS)
     if file_view:
         success = installed and outcome in (SERVER_FILES.values() if server else SERVER_FILES)
     files_observed = file_view and success
@@ -326,6 +332,7 @@ def main():
                       else "LIVE_PANEL_SCRIPTED_BOT_WRITES" if rollback
                       else "LIVE_PANEL_OS_ACCESSIBILITY_BOT_HISTORY" if bot_schedule
                       else "LIVE_PANEL_OS_ACCESSIBILITY_QUOTA_POLICY" if quota_model
+                      else "LIVE_PANEL_OS_ACCESSIBILITY_RUN_JOURNAL" if run_journal
                       else "LIVE_PANEL_OS_ACCESSIBILITY_REVIEW_HISTORY" if review_history
                       else "LIVE_PANEL_OS_ACCESSIBILITY_GOAL_PROGRESS" if goal
                       else "LIVE_PANEL_OS_ACCESSIBILITY_PEER_STOP" if native_stop is not None
@@ -338,7 +345,7 @@ def main():
         "reducedMotionPreference": "UIA_TOGGLE_PERSISTED_AFTER_WORKER_RESTART" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaAge": "UIA_AGED_ORIGINAL_OBSERVATION_NO_LEASE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaModel": "CI_UIA_TWO_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE" if outcome==SERVER_QUOTA_PASS else "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_REVIEW_HISTORY_PASS) and success else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_REVIEW_HISTORY_PASS, SERVER_RUN_JOURNAL_PASS) and success else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome in (FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS) else "NOT_RUN",
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if files_observed or outcome == RUNBOX_PASS else "NOT_RUN",
@@ -356,6 +363,7 @@ def main():
         "goalBrowserWrite": "SYNTHETIC_CLAIM_DISPLAYED_AND_COMPLETION_FENCED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "botScheduleFenceLabel": "EXACT_CANCELLED_TICK_ON_PAUSE_RESUME_AND_RESELECT" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "pluginRollback": "SAME_SCHEMA_INVALID_REJECTED_NEW_DATA_RETAINED" if outcome==SERVER_ROLLBACK_PASS else "NOT_RUN",
+        "runJournal": "FIRST_PAGE_TWO_RUNS_A_B_A_SCOPED_LABELS" if run_journal and success else "NOT_RUN",
         "reviewHistory": "TWO_RUNS_A_B_A_EXACT_COMMIT_LABELS" if review_history and success else "NOT_RUN",
         "goalProgress": "FOUR_EXACT_SEQUENCED_FIXTURE_STATES" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "peerStop": "EXACT_TARGET_INTERRUPTED_SIBLING_COMPLETED" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
