@@ -134,6 +134,53 @@ test('Read-only views discard the selected Run when its store is explicitly repl
   }
 })
 
+test('Run timeline retires a replaced store on page read or gap recovery', async () => {
+  for (const gap of [false,true]) {
+    let instance=storeInstance
+    let events=0
+    let pinnedSnapshots=0
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[],
+      'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+      'dreaming.snapshot':({run,storeInstance:expected})=>{
+        if (expected) {
+          pinnedSnapshots++
+          assert.equal(expected,storeInstance)
+          throw new Error('STORE_INSTANCE_CHANGED')
+        }
+        return {...snapshot({run}),storeInstance:instance}
+      },
+      'dreaming.rememberOpenRun':request=>request,
+      'dreaming.events':request=>{
+        assert.deepEqual(request,{run:'run-a',storeInstance,after:0})
+        events++
+        if (gap) return []
+        throw new Error('STORE_INSTANCE_CHANGED')
+      },
+    }})
+    const view=await mount(panel,{host})
+    const selected=()=>view.find({type:'Button',text:'run-a (đang xem)'})
+    try {
+      await view.press({text:'run-a'})
+      assert.ok(selected())
+      await view.press({text:'Đọc hoạt động mới'})
+      if (gap) await view.press({text:'Tải lại trạng thái Run'})
+      assert.equal(events,1)
+      assert.equal(pinnedSnapshots,gap?1:0)
+      assert.equal(selected(),null)
+      assert.ok(view.find({type:'Text',text:'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'}))
+      await view.press({text:'run-a'})
+      assert.equal(selected(),null)
+      instance='b'.repeat(32)
+      await view.press({text:'run-a'})
+      assert.ok(selected())
+      assert.equal(events,1)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})
+
 test('Stop never adopts a replacement store without a new explicit selection', async () => {
   for (const [start,confirm,operation,acknowledged] of [
     ['Stop Peer','Xác nhận dừng Peer','dreaming.stopPeer'],

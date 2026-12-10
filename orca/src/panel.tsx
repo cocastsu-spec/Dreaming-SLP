@@ -312,7 +312,7 @@ function rejectRunRead(error: unknown, active: () => boolean, storeInstance: str
   }
   throw error
 }
-async function refreshRunAfterStop(run: string, storeInstance: string) {
+async function refreshPinnedRun(run: string, storeInstance: string) {
   try {
     await selectRun(run,storeInstance)
     return true
@@ -624,11 +624,11 @@ export default function Panel() {
                 return
               }
               if (!(err instanceof Error) || err.message !== 'STALE_PEER_TARGET') throw err
-              if (await refreshRunAfterStop(target.run,target.storeInstance))
+              if (await refreshPinnedRun(target.run,target.storeInstance))
                 set(status, 'Dữ liệu hoặc lần giao đã đổi. Chưa dừng Peer. Chọn lại nếu vẫn cần dừng.')
               return
             }
-            if (!await refreshRunAfterStop(target.run,target.storeInstance)) return
+            if (!await refreshPinnedRun(target.run,target.storeInstance)) return
             set(status, reply.proof === 'UNSENT_LAUNCH' ? 'Đã chặn Peer trước khi gửi lệnh khởi chạy.' :
               reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
           })}>Xác nhận dừng Peer</Button>
@@ -931,12 +931,12 @@ function renderRunStop() {
             return
           }
           if (!(error instanceof Error) || !['STALE_RUN_STOP_TARGET','VERSION_CONFLICT','STALE_GENERATION'].includes(error.message)) throw error
-          if (await refreshRunAfterStop(input.run,input.storeInstance))
+          if (await refreshPinnedRun(input.run,input.storeInstance))
             set(status,'Trạng thái Run đã đổi. Chưa xác nhận dừng; chọn lại nếu vẫn cần.')
           return
         }
         if (!['STOPPED','STOPPING'].includes(reply?.status)) throw new Error('UNVERIFIED_STOP')
-        if (!await refreshRunAfterStop(input.run,input.storeInstance)) return
+        if (!await refreshPinnedRun(input.run,input.storeInstance)) return
         set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :
           reply.status === 'STOPPED' ? 'Đã xác nhận dừng toàn bộ Run.' : 'Đã ghi yêu cầu dừng Run; chưa có xác nhận provider.')
       })}>Xác nhận dừng toàn bộ Run</Button>
@@ -1998,9 +1998,10 @@ function renderTaskRequest() {
 
 function renderTimeline() {
   const run = read(selectedRun)
-  const storeInstance = read(runOverview)?.storeInstance
-  if (!run || !storeInstance) return null
-  const sameSelection = () => read(selectedRun) === run && read(runOverview)?.storeInstance === storeInstance
+  const overview = read(runOverview)
+  const storeInstance = overview?.storeInstance
+  if (!run || !storeInstance || overview?.runId !== run) return null
+  const sameSelection = () => read(selectedRun) === run && read(runOverview) === overview
   const view = read(timeline)
   return <Stack gap="sm">
     <Heading>Hoạt động Run</Heading>
@@ -2009,17 +2010,14 @@ function renderTimeline() {
       const current = read(timeline)
       if (!sameSelection() || current.runId !== run) return
       if (current.gap) {
-        await selectRun(run, storeInstance)
+        await refreshPinnedRun(run, storeInstance)
         return
       }
       try {
         const rows = await plugin.request('dreaming.events', {run, storeInstance, after: current.cursor})
         if (sameSelection()) set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
       } catch (err) {
-        if (!sameSelection()) return
-        if (!(err instanceof Error) || err.message !== 'STORE_INSTANCE_CHANGED') throw err
-        dropLiveRun(run,err)
-        set(status,'Kho dữ liệu đã đổi. Chọn lại Run trước khi đọc hoạt động.')
+        rejectRunRead(err,sameSelection,storeInstance)
       }
     })}>{view.gap ? 'Tải lại trạng thái Run' : 'Đọc hoạt động mới'}</Button>
     {view.rows.map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
