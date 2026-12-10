@@ -336,3 +336,69 @@ test('Peer filter persists across panel reopen without carrying a Stop draft bet
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Offline Run summary hides actions and rejects older or unauthorized readback', async () => {
+  let online=true
+  let allowed=ids
+  let sequence=3
+  const reads=[]
+  const host=mockHost({requests:{
+    'dreaming.health':()=>{
+      if (!online) throw new Error('BRIDGE_UNAVAILABLE')
+      return {backend:'protocol-ready'}
+    },
+    'dreaming.runs':()=>allowed,
+    'dreaming.lastOpenRun':null, 'dreaming.activityFilter':{mode:'all'},
+    'dreaming.reducedMotion':{enabled:true}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.rememberOpenRun':request=>request,
+    'dreaming.snapshot':request=>{
+      reads.push(request.run)
+      return {...snapshot(request),sequence}
+    },
+    'dreaming.worktreeChanges':request=>({...request,committed:[],pending:[modified(files[0])]}),
+  }})
+  const view=await mount(panel,{host})
+  const button=text=>view.find({type:'Button',text})
+  const text=value=>view.findAll({type:'Text'}).find(row=>row.text?.replace(/\s+([.])/g,'$1').replace(/\s+/g,' ')===value) ?? null
+  const summary='Không xác minh được trạng thái Run run-a. Chỉ xem bản ghi trước đó.'
+  const observeOnly=()=>{
+    assert.ok(text(summary))
+    assert.equal(button('Stop Peer'),null)
+    assert.equal(button('Xem file thay đổi'),null)
+    assert.equal(view.find({type:'Heading',text:'Gửi yêu cầu Task cho Lead'}),null)
+    assert.equal(text('– / M · '+files[0]),null)
+  }
+  try {
+    await view.press({text:'run-a'})
+    assert.ok(button('Stop Peer'))
+    await view.press({text:'Xem file thay đổi'})
+    assert.ok(text('– / M · '+files[0]))
+    await view.press({text:'Về tổng quan Run'})
+    online=false
+    await view.press({text:'Tải lại'})
+    observeOnly()
+    online=true
+    sequence=2
+    await view.press({text:'Tải lại'})
+    observeOnly()
+    sequence=4
+    await view.press({text:'Tải lại'})
+    assert.equal(text(summary),null)
+    assert.ok(button('Stop Peer'))
+    assert.equal(text('– / M · '+files[0]),null)
+    online=false
+    await view.press({text:'Tải lại'})
+    observeOnly()
+    online=true
+    allowed=['run-b']
+    const readsBeforeRemoval=[...reads]
+    await view.press({text:'Tải lại'})
+    assert.equal(text(summary),null)
+    assert.equal(button('run-a'),null)
+    assert.equal(button('Stop Peer'),null)
+    assert.deepEqual(reads,readsBeforeRemoval)
+    assert.deepEqual(new Set(reads),new Set(['run-a']))
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
