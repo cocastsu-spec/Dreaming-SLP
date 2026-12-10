@@ -273,3 +273,66 @@ test('Cached quota keeps the original observation and model changes clear old el
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Peer filter persists across panel reopen without carrying a Stop draft between Runs', async () => {
+  let mode = 'all'
+  let lastRun = null
+  let reads = 0
+  let stops = 0
+  const writes = []
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids,
+    'dreaming.lastOpenRun':()=>lastRun,
+    'dreaming.rememberOpenRun':request=>{ lastRun=request; return request },
+    'dreaming.activityFilter':()=>{ reads++; return {mode} },
+    'dreaming.setActivityFilter':request=>{ writes.push(request); mode=request.mode; return {mode} },
+    'dreaming.reducedMotion':{enabled:true}, 'dreaming.bots':[],
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':request=>{
+      const row=snapshot(request)
+      row.state.tasks.done={status:'ACCEPTED',attempt:1,dependencies:[],peer:'done-'+request.run}
+      return row
+    },
+    'dreaming.stopPeer':()=>{ stops++; throw new Error('Unexpected Stop dispatch') },
+  }})
+  let view = await mount(panel,{host})
+  const text = value=>view.findAll({type:'Text'}).find(row=>row.text?.replace(/\s+:/g,':').replace(/\s+/g,' ')===value) ?? null
+  const confirm = ()=>view.find({type:'Button',text:'Xác nhận dừng Peer'})
+  const rows = (run, done) => {
+    const other=ids.find(id=>id!==run)
+    assert.ok(text('peer-'+run+':same-task: ASSIGNED · UNVERIFIED'))
+    assert.equal(!!text('done-'+run+':done: ACCEPTED · UNVERIFIED'),done)
+    assert.equal(text('peer-'+other+':same-task: ASSIGNED · UNVERIFIED'),null)
+    assert.equal(text('done-'+other+':done: ACCEPTED · UNVERIFIED'),null)
+  }
+  try {
+    await view.press({text:'run-a'})
+    rows('run-a',true)
+    await view.press({text:'Peer có thể gửi Stop'})
+    assert.ok(text('Bộ lọc Peer của Run đang chọn: Peer có thể gửi Stop'))
+    rows('run-a',false)
+    await view.press({text:'Stop Peer'})
+    assert.ok(confirm())
+    await view.press({text:'run-b'})
+    rows('run-b',false)
+    assert.equal(confirm(),null)
+    await view.unmount()
+    const beforeReopen=reads
+    view=await mount(panel,{host})
+    assert.ok(reads>beforeReopen)
+    assert.ok(text('Bộ lọc Peer của Run đang chọn: Peer có thể gửi Stop'))
+    rows('run-b',false)
+    assert.equal(confirm(),null)
+    await view.press({text:'Tất cả Peer'})
+    rows('run-b',true)
+    assert.deepEqual(view.errors,[])
+    await view.unmount()
+    // A fresh read must override the last locally rendered choice.
+    mode='attention'
+    view=await mount(panel,{host})
+    assert.ok(text('Bộ lọc Peer của Run đang chọn: Peer cần chú ý'))
+    assert.deepEqual(writes,[{mode:'stoppable'},{mode:'all'}])
+    assert.equal(stops,0)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
