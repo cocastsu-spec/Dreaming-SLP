@@ -69,6 +69,8 @@ or prove the desktop used that executable.
 
 The [GitHub Server 2025 runner](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) is not a Windows 11 x64 workstation. The separate smoke requires Server build 26100 and a native x64 process in a disposable GitHub-hosted runner. It uses the pinned x64 installer and checks the installed binaries and live normal-folder plugin panel in a clean profile. A passing receipt reports `installedX64=WINDOWS_SERVER_ONLY`; workstation and product acceptance stay `NOT_RUN`. No user machine or provider account is involved.
 
+The [two-Run Stop job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48642609019/job/149495980031) on installed Server x64 separately verified that Cancel changed neither Run and Confirm stopped only the selected Run with no native launch. Its `CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH` receipt is not a provider acknowledgment or a Windows 11 x64 acceptance result.
+
 ### Establish a Windows Orca binary reference
 
 1. Select the matching architecture in the [official Orca v1.4.290 release assets](https://github.com/stablyai/orca/releases/expanded_assets/v1.4.290). Compare `Get-FileHash -Algorithm SHA256 -LiteralPath $Setup` to the published digest before attempting extraction or installation:

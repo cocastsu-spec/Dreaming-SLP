@@ -4,6 +4,18 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: whole-Run Stop on installed Windows Server x64
+
+On [`53d0585`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/53d0585810b509ce23497b9b2bd07d46c4854524), **969 portable checks passed** (842 Python, 127 Node, zero skips), and **17/18 installed Windows CI jobs passed**. The Windows default and spaces/Unicode staging paths matched.
+
+| Scope | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Package and test-count parity | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48642608959), artifact `16455695755` | `be65d433e4ab3f8f1132d6d6354b99a185412398903a5e13e9e1757c44fdd64a` |
+| Normal folder plugin: Stop with two Runs, on installed Windows Server 2025 x64 | [Stop job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48642609019/job/149495980031), artifact `16453054392` | `9db2e3fe20bdd40c2562332a766dab69949fb70ecff4a3dcf112c25e25ceb9b8` |
+| Quota UI timed out before the accessibility window was verified | [Quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48642609019/job/149495980127), artifact `16452739622` | `8ce7cebcada4f8e5a158fb8754e4e577bdeb7afd4d1e8dba909cbacc0a6668e5` |
+
+The installed Stop fixture observed that Cancel left both Runs unchanged and Confirm fenced only the selected Run, with no native launch to stop. This is separate from the installed Peer Stop loopback and does not prove active-provider cancellation. The quota timeout did not verify a preview or diagnose the cause. No Windows 11 x64 workstation or authenticated provider was tested; **0 of 89 mandatory acceptance rows are closed**.
+
 ### December 10: verified Run selection and full installed CI matrix
 
 On [`40f6c6e`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/40f6c6ed4e10d0673b9d11d7bccdcf1368d1b952), Linux and Windows CI completed: **967 portable checks** (841 Python, 126 Node, zero skips) and **17/17 installed Windows CI jobs**. The Windows default and spaces/Unicode staging paths matched.
