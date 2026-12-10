@@ -241,7 +241,7 @@ public static class QuotaFixtureFocus {
             if ($buttons.Count -eq 0) { exit 32 }
             exit 33
         }
-        if ($edit.Current.Value -cne $expectedModel) { exit 17 }
+        if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         if ($target.Current.IsOffscreen) {
             $scroll = $null
             if ($target.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
@@ -278,11 +278,12 @@ public static class QuotaFixtureFocus {
             !$target.Current.IsEnabled -or $target.Current.Name -cne $preview -or $target.Current.IsOffscreen) {
             exit 37
         }
+        if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         try { $invoke.Invoke() } catch { exit 38 }
         return $target
     }
-    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; Phase='SUPPORTED'},
-                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; Phase='UNSUPPORTED'})) {
+    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'},
+                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
         Assert-Selection
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
@@ -304,8 +305,15 @@ public static class QuotaFixtureFocus {
         [System.Windows.Forms.SendKeys]::SendWait('^a')
         Assert-QuotaFocus $node
         [System.Windows.Forms.SendKeys]::SendWait($check.Value)
-        Assert-QuotaFocus $node
-        if ($value.Current.Value -cne $check.Value) { exit 17 }
+        # SendWait can return before Chromium processes cross-process input.
+        # Observe the same focused field; never repeat an edit to get a pass.
+        $editMatches = $false
+        for ($editWait=0; $editWait -lt 12; $editWait++) {
+            Assert-QuotaFocus $node
+            if ($value.Current.Value -ceq $check.Value) { $editMatches = $true; break }
+            if ($editWait -lt 11) { Start-Sleep -Milliseconds 125 }
+        }
+        if (!$editMatches) { exit $check.EditMissing }
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_EDITED")
         $target = Press-QuotaPreview $check.Phase $check.Other $value $check.Value
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
@@ -336,7 +344,7 @@ public static class QuotaFixtureFocus {
             if ($matchesExpected) { break }
             Start-Sleep -Milliseconds 250
         } while ($budget.Elapsed.TotalSeconds -lt 10)
-        if ($value.Current.Value -cne $check.Value) { exit 17 }
+        if ($value.Current.Value -cne $check.Value) { exit 43 }
         if (!$matchesExpected) {
             foreach ($code in $knownPolicyBlocks.Keys) {
                 if ((Text-Count $knownPolicyBlocks[$code] $texts) -ge 1) { exit $code }

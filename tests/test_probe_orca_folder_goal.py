@@ -141,6 +141,10 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                      (37, b"", "UIA_QUOTA_POLICY_INVOKE_PATTERN_UNAVAILABLE"),
                      (38, b"", "UIA_QUOTA_POLICY_INVOKE_DISPATCH_UNCONFIRMED"),
                      (39, b"", "UIA_QUOTA_POLICY_INPUT_HELPER_UNAVAILABLE"),
+                     (40, b"", "UIA_QUOTA_POLICY_SUPPORTED_EDIT_UNCONFIRMED"),
+                     (41, b"", "UIA_QUOTA_POLICY_UNSUPPORTED_EDIT_UNCONFIRMED"),
+                     (42, b"", "UIA_QUOTA_POLICY_MODEL_CHANGED_BEFORE_INVOKE"),
+                     (43, b"", "UIA_QUOTA_POLICY_MODEL_CHANGED_AFTER_INVOKE"),
                      (0, b"", "UIA_UNCONFIRMED"),
                      (0, b"QUOTA_POLICY_UIA_MATCHED", None))
             with patch.object(proof, "_rpc", return_value=(0, {"ok": True, "result": panel})), \
