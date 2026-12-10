@@ -198,6 +198,45 @@ class InstalledTaskProbeTests(unittest.TestCase):
             controls.assert_called_once()
             task.assert_not_called()
 
+    def test_neighbor_readback_distinguishes_saved_preference_from_ack_without_second_create(self):
+        other = "2207462b-8461-44e3-9a98-073b6157c852"
+        instance = "a" * 32
+        baseline = {"storeInstance": instance, "sequence": 1,
+                    "state": {"objective": probe.NEIGHBOR_OBJECTIVE, "taskRequests": {}}}
+        restart = (0, {"ok": True, "result": {"pluginKey": probe.KEY,
+                   "plugin": {"pluginKey": probe.KEY, "isDev": False, "hasWorker": True}}})
+        for matched, reason in ((False, "RUN_CREATE_NOT_ACKED"), (True, "RUN_PREFERENCE_SAVED_CREATE_NOT_ACKED")):
+            with self.subTest(matched=matched), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                storage = root / "primary" / "profile" / "plugins-data" / probe.KEY / "storage.json"
+                storage.parent.mkdir(parents=True)
+                storage.write_text(json.dumps({
+                    "portable.runs.v1": [other],
+                    "portable.run-create.v1": {"run": other},
+                    "portable.last-open-run.v1": {"run": other, "storeInstance": instance} if matched else None,
+                }), encoding="utf-8")
+                capture = Mock()
+                handoff = {}
+                with patch.object(probe, "inspect_folder_install", return_value=probe.INSTALL_PASS), \
+                     patch.object(probe, "_rpc", return_value=restart), \
+                     patch.object(probe, "_panel_result", return_value=True), \
+                     patch.object(probe, "shot_issue", return_value=None), \
+                     patch.object(probe, "runs_at", side_effect=[[], [], [other]]) as runs, \
+                     patch.object(probe, "_owner_snapshot", return_value=baseline), \
+                     patch.object(probe.time, "sleep") as sleep:
+                    result = probe.inspect_folder_task("cli", {}, root, candidate="a"*40,
+                                                       prepare=lambda: True, capture=capture,
+                                                       handoff=handoff, two_runs=True)
+                self.assertEqual(result, "FOLDER_TASK_NEIGHBOR_PREF_UNCONFIRMED_" + reason)
+                self.assertNotIn(other, result)
+                self.assertNotIn(instance, result)
+                self.assertEqual(runs.call_count, 3)
+                self.assertEqual(sleep.call_count, 7)
+                create_actions = [call.args[1] for call in capture.call_args_list
+                                  if call.args[1] and {"press": {"text": "Tạo mục tiêu"}} in call.args[1]]
+                self.assertEqual(len(create_actions), 1)
+                self.assertFalse(handoff)
+
     def test_pending_create_gets_only_readback_and_still_needs_exact_saved_run(self):
         baseline = {"storeInstance": "a" * 32, "state": {"objective": probe.OBJECTIVE}}
         cases = ((False, False, "FOLDER_TASK_CREATE_REQUESTS_PENDING"),

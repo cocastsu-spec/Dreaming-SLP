@@ -73,20 +73,21 @@ def selection_readback(profile, run, instance, *, neighbor=None):
     order = [run] if neighbor is None else [neighbor, run]
     if data.get("portable.runs.v1") != order:
         return "RUN_NOT_INDEXED"
+    preference_saved = data.get("portable.last-open-run.v1") == {"run": run, "storeInstance": instance}
     if data.get("portable.run-create.v1") is not None:
-        return "RUN_CREATE_NOT_ACKED"
-    return ("RUN_PREFERENCE_MATCHED" if data.get("portable.last-open-run.v1") ==
-            {"run": run, "storeInstance": instance} else "RUN_PREFERENCE_UNCONFIRMED")
+        return "RUN_PREFERENCE_SAVED_CREATE_NOT_ACKED" if preference_saved else "RUN_CREATE_NOT_ACKED"
+    return "RUN_PREFERENCE_MATCHED" if preference_saved else "RUN_PREFERENCE_UNCONFIRMED"
 
 
 def _await_selection(profile, run, instance, *, neighbor=None):
     """Allow the settled pane's private storage write to become observable."""
     for attempt in range(8):
-        if selection_readback(profile, run, instance, neighbor=neighbor) == "RUN_PREFERENCE_MATCHED":
-            return True
+        verdict = selection_readback(profile, run, instance, neighbor=neighbor)
+        if verdict == "RUN_PREFERENCE_MATCHED":
+            return verdict
         if attempt < 7:
             time.sleep(0.15)
-    return False
+    return verdict
 
 
 def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, handoff=None, two_runs=False, after_python=None):
@@ -160,8 +161,9 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
             if (neighbor_baseline["state"].get("objective") != NEIGHBOR_OBJECTIVE
                     or neighbor_baseline["sequence"] != 1 or neighbor_baseline["state"].get("taskRequests") != {}):
                 return "FOLDER_TASK_NEIGHBOR_BASELINE_UNCONFIRMED"
-            if not _await_selection(profile, neighbor, neighbor_baseline["storeInstance"]):
-                return "FOLDER_TASK_NEIGHBOR_PREF_UNCONFIRMED"
+            verdict = _await_selection(profile, neighbor, neighbor_baseline["storeInstance"])
+            if verdict != "RUN_PREFERENCE_MATCHED":
+                return "FOLDER_TASK_NEIGHBOR_PREF_UNCONFIRMED_" + verdict
             if prepare() is not True:
                 return "FOLDER_TASK_NEIGHBOR_WINDOW_UNCONFIRMED"
 
@@ -184,7 +186,7 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
             return "FOLDER_TASK_NEIGHBOR_BASELINE_CHANGED"
 
         if handoff is not None:
-            if not _await_selection(profile, run, baseline["storeInstance"], neighbor=neighbor):
+            if _await_selection(profile, run, baseline["storeInstance"], neighbor=neighbor) != "RUN_PREFERENCE_MATCHED":
                 return "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"
             handoff.update(run=run, baseline=baseline, neighbor=neighbor, neighbor_baseline=neighbor_baseline)
             return REOPEN_READY
@@ -248,7 +250,7 @@ def inspect_reopened_task(cli, env, temp, *, candidate, prepare, handoff, captur
         actual_runs = runs_at(profile, cap=3) if neighbor is not None else runs_at(profile)
         expected_runs = [run] if neighbor is None else [neighbor, run]
         if (sorted(actual_runs) != sorted(expected_runs)
-                or not _await_selection(profile, run, baseline["storeInstance"], neighbor=neighbor)):
+                or _await_selection(profile, run, baseline["storeInstance"], neighbor=neighbor) != "RUN_PREFERENCE_MATCHED"):
             return "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"
         directory = temp / "folder-install-plugin"
         data = profile / "dreaming-slp-runtime-v1"
