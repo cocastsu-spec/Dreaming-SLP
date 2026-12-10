@@ -4,7 +4,21 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
-### December 10 checkpoint: quota, File Changes, and recovery
+### December 10: 935 checks and checkpoint integrity
+
+The [portable workflow for `b352553`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290983) passed **811 Python + 124 Node checks**, zero skips. The Windows default and spaces/Unicode paths matched the Linux preview ZIP SHA-256: `fdbc00644f5149a22db0a203d2112eab1c0b458396ec5622f597e9bd682237d1`. The checkpoint regressions cover a missing core table, missing or orphaned journal events, and lost or mis-scoped command receipts. Those cases reject the backup rather than publish an incomplete restore. These are portable regression checks, not an installed desktop migration test.
+
+| Verified check | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Windows staging parity and 935 checks | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290983), artifact `16366048621` | `654d43207fddb54fecf4b72abe97e9efbaad5c132ac9e5d285f868ec8d8a24ff` |
+| Windows portable development worker returned both synthetic quota decisions | [Windows portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290986), artifact `16365871990` | `991cfe7b3c5395dcc1a0d33b7c12ae2beb18a4afe2bd5d22c41f509c49044d54` |
+| Installed Linux File Changes kept two Runs separate in the accessibility tree; the Linux development worker also returned both quota decisions | [Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290907), artifact `16367080626` | `229d068e11000a0e72cf4ff7ef7a19991a73355bc95a461140044e878655f868` |
+| Installed Windows Server x64 same-schema plugin rollback retained the intervening Bot data | [Installed](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290939), artifact `16366651355` | `3fe9b94cb63daa360e8c968a34f2e9a6a5b2518c57a72c34af2755871c01bfb1` |
+| Installed Windows Server x64 quota UI did **not** confirm the supported-model preview | [Installed](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290939), artifact `16364629278` | `f27f1897b4465ca0306d0a4afdeb0a7eb062e2fb553e4645716c0fcb8957633a` |
+
+The installed matrix passed **15 of 16** jobs. The quota UI receipt obtained the accessibility root but timed out without confirming the model edit or displaying a preview. The two worker passes used synthetic data and do not close this UI case. No Windows 11 x64 workstation, real provider account, or mandatory installed product acceptance row was verified by these checks. All 89 full acceptance rows remain open.
+
+### Earlier December 10 checkpoint: quota, File Changes, and recovery
 
 The [portable workflow for `d8ad556`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48444484546) passed **798 Python + 124 Node checks**, zero skips. The Windows default and spaces/Unicode paths produced matching 55-file payloads and the same preview ZIP SHA-256 as the Linux reference: `79cae527ca98f9507c99982d06a99884105680c28a6786da50258bd771a90620`.
 
