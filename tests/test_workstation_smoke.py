@@ -1,0 +1,96 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, mock
+
+from scripts import workstation_smoke as smoke
+
+
+class WorkstationSmokeTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.install = self.root / "installation"
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        self.cli = self.install / "resources" / "bin" / "orca.exe"
+        self.cli.parent.mkdir(parents=True)
+        self.cli.write_bytes(b"fixture cli")
+        (self.install / "Orca.exe").write_bytes(b"fixture desktop")
+        self.candidate = "a" * 40
+        self.mock("sys.platform", "win32")
+        self.host = self.mock("_windows_11_x64_host", return_value="native_x64_workstation")
+        self.display = self.mock("_windows_display", return_value="possible")
+        self.source = self.mock("_pinned_ledger", return_value=(self.candidate, []))
+        self.identity = self.mock("digest", side_effect=lambda p:
+                                 smoke.CLI_SHA if p == self.cli else smoke.DESKTOP_SHA)
+        self.runtime = self.mock("inspect_runtime", return_value=smoke.PASS)
+        self.mock("subprocess.CREATE_NEW_PROCESS_GROUP", 512, create=True)
+
+    def mock(self, name, *args, **kwargs):
+        patcher = mock.patch("scripts.workstation_smoke." + name, *args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def invoke(self, **changes):
+        args = dict(install=self.install, scratch=self.scratch, expected_candidate=self.candidate,
+                    authorized_lab=True)
+        return smoke.run(**(args | changes))
+
+    def test_host_authority_and_session_fail_closed(self):
+        for opt, host, window, reason in (
+            (False, "native_x64_workstation", "possible", "LAB_NOT_AUTHORIZED"),
+            (True, "not_workstation", "possible", "WORKSTATION_UNCONFIRMED"),
+            (True, "native_x64_workstation", "unknown", "VISIBLE_STATION_UNCONFIRMED"),
+        ):
+            self.host.return_value, self.display.return_value = host, window
+            self.assertEqual(self.invoke(authorized_lab=opt)["classification"], reason)
+        self.runtime.assert_not_called()
+        self.source.assert_not_called()
+        self.identity.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_candidate_installation_or_scratch_mismatch_never_launches(self):
+        self.assertEqual(self.invoke(expected_candidate="b"*40)["classification"], "CANDIDATE_UNCONFIRMED")
+        self.assertEqual(self.invoke(scratch=self.cli.parent)["classification"], "PATH_UNCONFIRMED")
+        self.identity.side_effect = None
+        self.identity.return_value = "0" * 64
+        self.assertEqual(self.invoke()["classification"], "ORCA_IDENTITY_UNCONFIRMED")
+        self.runtime.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_smoke_only_uses_a_fresh_profile_and_discards_private_output(self):
+        def run(cli, fixture_parent, env, **kwargs):
+            self.assertEqual(cli, self.cli)
+            self.assertEqual(kwargs["desktop"], self.install / "Orca.exe")
+            self.assertEqual(fixture_parent.parent.resolve(), self.scratch)
+            self.assertEqual(list(fixture_parent.iterdir()), [])
+            (fixture_parent / "private.log").write_text("no public output")
+            return smoke.PASS
+        self.runtime.side_effect = run
+        receipt = self.invoke()
+        self.assertEqual(receipt["classification"], smoke.PASS)
+        self.assertEqual(receipt["candidate"], self.candidate)
+        self.assertEqual(receipt["provider"], "NOT_RUN")
+        self.assertEqual(receipt["windowsAcceptance"], "NOT_RUN")
+        self.assertNotIn(os.fspath(self.root), str(receipt))
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_partial_success_does_not_survive_candidate_change_or_cleanup_failure(self):
+        self.source.side_effect = [(self.candidate, []), ("b"*40, [])]
+        self.assertEqual(self.invoke()["classification"], "CANDIDATE_CHANGED")
+        self.source.side_effect = None
+
+        def cleanup(temp):
+            temp.cleanup()
+            return False
+        self.mock("_cleanup", side_effect=cleanup)
+        self.assertEqual(self.invoke()["classification"], "SCRATCH_CLEANUP_UNCONFIRMED")
+
+    def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
+        self.runtime.side_effect = smoke.OwnedProcessNotStopped()
+        cleanup = self.mock("_cleanup")
+        self.assertEqual(self.invoke()["classification"], "OWNED_PROCESS_STOP_UNCONFIRMED")
+        cleanup.assert_not_called()
+        self.assertEqual(len(list(self.scratch.iterdir())), 1)

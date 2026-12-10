@@ -662,6 +662,26 @@ and `unknown` if the station cannot be queried. A `possible` result is only
 a prerequisite: it does not prove an unlocked desktop, a visible Orca window,
 or access to Orca's runtime. Record the GUI and IPC gates separately.
 
+### Scoped smoke in a separate Windows 11 x64 lab
+
+On a separately authorized disposable lab with the pinned Orca version already
+installed, run this from a clean checkout of the exact candidate:
+
+```powershell
+python -B -m scripts.workstation_smoke --authorized-lab --install '<canonical Orca installation root>' --scratch '<existing disposable lab scratch root>' --candidate '<full Git SHA>'
+```
+
+This does not run an Orca installer or launch a provider. It requires the actual
+host to be a Windows 11 x64 workstation running native x64 Python in a visible
+window station. Both existing binaries must match the pinned references above.
+It opens an isolated Orca profile, checks normal local-folder plugin installation,
+and observes one fixture panel. It cleans up only its own scratch and process.
+Do not use a live profile, a production machine, or a lab that has not been
+authorized. The flag is a lab operator assertion, not an authorization mechanism.
+A passing `WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED` receipt is a smoke test;
+`orcaInstaller`, `provider`, and `windowsAcceptance` stay `NOT_RUN`. It does not
+close a mandatory acceptance row or attest the host's provenance.
+
 ### Task dependency layers
 
 From an authorized fixture Run, add Tasks whose IDs sort in reverse dependency

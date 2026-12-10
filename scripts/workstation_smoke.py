@@ -1,0 +1,92 @@
+"""Observe a pinned Orca installation in an already authorized disposable Win11 x64 lab."""
+import argparse
+from functools import partial
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .export_acceptance import InvalidEvidence, _pinned_ledger
+from .native_preflight import _windows_11_x64_host, _windows_display
+from .probe_orca_desktop_panel import inspect_desktop_panel
+from .probe_orca_folder_install import PASS as FOLDER_PASS, inspect_folder_install
+from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotStopped,
+                                         _cleanup, digest, inspect_runtime)
+
+PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
+
+
+def run(*, install, scratch, expected_candidate, authorized_lab):
+    checkout = Path(__file__).resolve().parents[1]
+    candidate = None
+
+    def receipt(outcome):
+        return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
+                "nativeGui": "SCOPED_PANEL_SMOKE" if outcome == PASS else "NOT_VERIFIED",
+                "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
+
+    if not authorized_lab:
+        return receipt("LAB_NOT_AUTHORIZED")
+    if sys.platform != "win32" or _windows_11_x64_host("windows") != "native_x64_workstation":
+        return receipt("WORKSTATION_UNCONFIRMED")
+    if _windows_display() != "possible":
+        return receipt("VISIBLE_STATION_UNCONFIRMED")
+    if not re.fullmatch(r"[a-f0-9]{40}", expected_candidate):
+        return receipt("CANDIDATE_UNCONFIRMED")
+    try:
+        if _pinned_ledger(checkout)[0] != expected_candidate:
+            return receipt("CANDIDATE_UNCONFIRMED")
+        candidate = expected_candidate
+    except (InvalidEvidence, OSError, UnicodeError):
+        return receipt("CANDIDATE_UNCONFIRMED")
+    try:
+        if any(not path.is_absolute() or not path.is_dir() or path.resolve(strict=True) != path
+               for path in (install, scratch)):
+            return receipt("PATH_UNCONFIRMED")
+        if (scratch.is_relative_to(install) or scratch.is_relative_to(checkout)
+                or install.is_relative_to(scratch)):
+            return receipt("PATH_UNCONFIRMED")
+        cli, desktop = install / "resources" / "bin" / "orca.exe", install / "Orca.exe"
+        if any(not path.is_file() or path.resolve(strict=True) != path or digest(path) != pin
+               for path,pin in ((cli, CLI_SHA), (desktop, DESKTOP_SHA))):
+            return receipt("ORCA_IDENTITY_UNCONFIRMED")
+    except (OSError, RuntimeError):
+        return receipt("PATH_OR_ORCA_UNCONFIRMED")
+    try:
+        temp = TemporaryDirectory(prefix="dslp-workstation-", dir=scratch, delete=False)
+    except OSError:
+        return receipt("SCRATCH_UNAVAILABLE")
+    outcome = "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"
+    try:
+        worker = partial(inspect_desktop_panel, worker_probe=inspect_folder_install,
+                         worker_success=FOLDER_PASS, success=PASS)
+        if inspect_runtime(cli, Path(temp.name), os.environ, worker=worker, desktop=desktop,
+                           group_flag=subprocess.CREATE_NEW_PROCESS_GROUP) == PASS:
+            outcome = PASS if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
+    except OwnedProcessNotStopped:
+        outcome = "OWNED_PROCESS_STOP_UNCONFIRMED"
+    except (OSError, ValueError, InvalidEvidence, subprocess.SubprocessError):
+        pass
+    finally:
+        if outcome != "OWNED_PROCESS_STOP_UNCONFIRMED" and not _cleanup(temp):
+            outcome = "SCRATCH_CLEANUP_UNCONFIRMED"
+    return receipt(outcome)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install", required=True, type=Path, help="canonical root of the existing pinned Orca installation")
+    parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
+    parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
+    parser.add_argument("--authorized-lab", action="store_true",
+                        help="affirm that this is a separately approved disposable lab, not a production profile")
+    result = run(**vars(parser.parse_args()))
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["classification"] == PASS else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
