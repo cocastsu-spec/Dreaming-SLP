@@ -1,5 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -85,6 +86,31 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(self.load("r1"), self.files["docs/sample.txt"])
         self.assertEqual(self.load("r2"), newer["docs/sample.txt"])
         self.assertEqual(self.registry.catalog(self.reviewer, self.scope)[0]["digest"], d1)
+
+    def test_catalog_and_proposal_read_committed_state_during_writer(self):
+        digest = self.put()
+        self.activate(digest)
+        pending = self.proposal(self.put(make_manifest(version="1.1.0")))
+        real_connect = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            return real_connect(*args, **{**kwargs, "timeout": 0})
+
+        with self.store.transaction() as db:
+            db.execute("UPDATE skill_versions SET revoked=1 WHERE digest=?", (digest,))
+            db.execute("UPDATE skill_proposals SET decision='failed' WHERE id=?", (pending,))
+            with mock.patch("dreaming_slp.store.sqlite3.connect", side_effect=connect):
+                for method, args, key, expected in (
+                    (self.registry.catalog, (), "revoked", 0),
+                    (self.registry.inspect_proposal, (pending,), "decision", "pending"),
+                ):
+                    with self.subTest(read=method.__name__):
+                        result = method(self.reviewer, self.scope, *args)
+                        first = result[0] if isinstance(result, list) else result
+                        self.assertEqual(first[key], expected)
+
+        self.assertEqual(self.registry.catalog(self.reviewer, self.scope)[0]["revoked"], 1)
+        self.assertEqual(self.registry.inspect_proposal(self.reviewer, self.scope, pending)["decision"], "failed")
 
     def test_M11_T02_unsupported_runtime_or_missing_capability_denied(self):
         self.activate(self.put(make_manifest(runtimes=("codex",), requires=("local.read",))))

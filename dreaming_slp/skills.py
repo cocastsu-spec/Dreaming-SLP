@@ -399,7 +399,7 @@ class SkillRegistry:
 
     def inspect_proposal(self, actor, scope, proposal):
         self._auth(actor, scope, "skill.inspect")
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             return dict(self._proposal(db, scope, proposal))
 
     def review(self, actor, scope, proposal, *, suite_digest, result_digest, candidate_digest, baseline_digest, passed):
@@ -515,7 +515,7 @@ class SkillRegistry:
 
     def catalog(self, actor, scope):
         self._auth(actor, scope, "skill.inspect")
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
             rows = db.execute(
                 "SELECT active.skill,active.digest,ver.version,ver.revoked FROM skill_active active "
                 "JOIN skill_versions ver ON ver.scope=active.scope AND ver.digest=active.digest "
