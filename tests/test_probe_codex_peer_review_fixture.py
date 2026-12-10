@@ -9,8 +9,8 @@ from scripts import probe_codex_peer_review_fixture as proof
 
 class CodexPeerReviewFixtureTests(unittest.TestCase):
     def test_real_dispatcher_pins_peer_and_rejects_replaced_provider_thread(self):
-        for replacement in (False, True):
-            with self.subTest(replacement=replacement), TemporaryDirectory() as tmp:
+        for replacement, git_backed in ((False, False), (True, True), (False, True)):
+            with self.subTest(replacement=replacement, git_backed=git_backed), TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
                 env = proof.configure(root, 41200)
                 workspace, base, git = proof.worktree(root, env)
@@ -45,7 +45,9 @@ class CodexPeerReviewFixtureTests(unittest.TestCase):
                     return True
 
                 with patch.object(proof,"session",local_session), patch.object(proof,"result",local_metadata),                      patch.object(proof,"turn",local_turn), patch.object(proof,"observe",prior_readback):
-                    self.assertEqual(proof.execute_review(root/"codex",None,root,env,workspace,report), not replacement)
+                    fixture = proof.GitReviewFixture(git, workspace) if git_backed else None
+                    self.assertEqual(proof.execute_review(root/"codex",None,root,env,workspace,report,
+                                     **({"git_fixture":fixture} if fixture else {})), not replacement)
                 self.assertEqual(git("rev-parse","HEAD"), base)
                 self.assertEqual(git("status","--porcelain"), "")
                 row = proof.snapshot(proof.Store(root/"dreaming-slp.sqlite"))["state"]["tasks"][proof.TASK]
@@ -60,6 +62,12 @@ class CodexPeerReviewFixtureTests(unittest.TestCase):
                     self.assertEqual(turns,[0,1])
                     self.assertEqual((row["status"],row["attempt"],row["binding"]["thread"]),
                                      ("ACCEPTED",2,"fixture-thread"))
+                    if git_backed:
+                        self.assertEqual(row["gitCommit"], git("-C",str(workspace),"rev-parse","HEAD"))
+                        self.assertEqual(row["gitCommit"], fixture.corrected_commit)
+                        self.assertEqual(row["review"]["closures"], {proof.FINDING:"fixture-correction"})
+                        store = proof.Store(root/"dreaming-slp.sqlite")
+                        self.assertTrue(proof.verify_and_close(store,env,report,task_digest=row["digest"]),report)
 
     def test_accepted_peer_output_cannot_close_run_without_independent_verification(self):
         with TemporaryDirectory(prefix="Vòng kiểm ") as tmp:

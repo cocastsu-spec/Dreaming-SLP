@@ -154,6 +154,7 @@ jobs:
               ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-peer-review-fixture.json') -Encoding utf8
             if ($code -ne 0 -or $peerReview.classification -cne 'CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY' -or
                 $peerReview.ownerGoalStatus -cne 'ACTUAL_WORKER_ROUTE' -or -not $peerReview.independentRunVerification -or
+                $peerReview.gitReview -cne 'EXACT_REVIEWED_COMMIT_CLOSURES_AND_STALE_HEAD_DENIED' -or
                 ($peerReview.goalProgress -join ',') -cne 'NEEDS_VERIFICATION,VERIFICATION_FAILED,READY_FOR_LEAD,COMPLETED') {
               throw 'Same-Peer review and verified Run closure fixture was not confirmed.'
             }

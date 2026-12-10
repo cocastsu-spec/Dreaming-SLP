@@ -39,3 +39,12 @@ unrecognized finding cannot satisfy the rule. Later revision
 requests carry forward all prior findings until a candidate passes with all
 closures. The reference is a reviewer attestation to the test or artifact;
 the Kernel does not treat a string label as proof that a test was run.
+
+The separate Codex loopback fixture connects the same-Peer cold-resume path to
+real Git handbacks. Its harness writes two synthetic candidate commits in one
+worktree; a separate Git read checks the old and corrected inputs. It checks
+that stale review, stale closure evidence, Peer self-acceptance, and moved HEAD
+cannot accept a candidate, then rechecks the exact corrected commit before
+the assigned Lead accepts it. The independent Run verification still follows
+Task acceptance. The local model does not write the commit, and the fixture
+does not verify a real provider account, installed Orca UI, or E02 acceptance.

@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from dreaming_slp.dispatch import Dispatcher, NativeLaunch
-from dreaming_slp.kernel import Kernel
+from dreaming_slp.kernel import Kernel, git_review_digest
 from dreaming_slp.native_probe import ProbeError, _pinned_binary
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Principal, Rejected, Store, canonical
@@ -57,13 +57,80 @@ def finish_correction(store):
     send(store, "lead", "AcceptTask", {"taskId":TASK,"attempt":2,"digest":SECOND})
 
 
+class GitReviewFixture:
+    def __init__(self, git, workspace):
+        self.git, self.workspace = git, workspace
+        self.runbox = Runbox(workspace.parents[2] / "repo", workspace.parents[1])
+
+    def _git(self, *args):
+        return self.git("-C",str(self.workspace),*args)
+
+    def _commit(self, lines, label):
+        (self.workspace/"fixture.txt").write_bytes(lines)
+        self._git("add","--","fixture.txt")
+        self._git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+                  "-c","commit.gpgsign=false","commit","-qm",label)
+        return self._git("rev-parse","HEAD")
+
+    def _review_from_commit(self, commit, *, corrected):
+        # Read immutable, parent-owned fixture data through a separate Git process.
+        expected = ["ordinary=2","blank=0"] if corrected else ["ordinary=2"]
+        if self.git("show",commit+":fixture.txt").splitlines() != expected:
+            raise FixtureBlocked("git_review_input_unconfirmed")
+
+    @staticmethod
+    def _denied(store, call, reason):
+        prior = snapshot(store)
+        try:
+            call()
+        except Rejected as error:
+            if str(error) == reason and snapshot(store) == prior:
+                return
+        raise FixtureBlocked("git_review_negative_control_unconfirmed")
+
+    def request(self, store):
+        first = self._commit(b"ordinary=2\n", "fixture boundary missing")
+        self.first_digest = git_review_digest(first)
+        target = {"taskId":TASK,"attempt":1,"digest":self.first_digest}
+        send(store,PEER,"Handback",{**target,"gitCommit":first,"evidence":["fixture-first"]})
+        self._review_from_commit(first, corrected=False)
+        send(store,"reviewer","Review",{**target,"checks":{"check":False},"findings":[FINDING]})
+        send(store,"lead","RequestRevision",target)
+
+    def finish(self, store):
+        corrected = self.corrected_commit = self._commit(b"ordinary=2\nblank=0\n", "fixture boundary fixed")
+        self.corrected_digest = git_review_digest(corrected)
+        target = {"taskId":TASK,"attempt":2,"digest":self.corrected_digest}
+        send(store,PEER,"Handback",{**target,"gitCommit":corrected,"evidence":["fixture-correction"]})
+        self._review_from_commit(corrected, corrected=True)
+        self._denied(store,lambda:send(store,"reviewer","Review",
+            {**target,"attempt":1,"digest":self.first_digest,"checks":{"check":True}}),"REJECT_STALE_REVIEW")
+        self._denied(store,lambda:send(store,"reviewer","Review",
+            {**target,"checks":{"check":True},"closures":{FINDING:"fixture-first"}}),"GIT_FINDING_EVIDENCE_MISMATCH")
+        send(store,"reviewer","Review",{**target,"checks":{"check":True},"closures":{FINDING:"fixture-correction"}})
+        self._denied(store,lambda:send(store,PEER,"AcceptTask",target),"SCOPE_DENIED")
+
+        lead = Principal("lead",frozenset({"AcceptTask@run/"+RUN,"GitReviewHead@run/"+RUN}))
+        with store.read_snapshot() as db:
+            instance = store.instance(db)
+        state = snapshot(store)
+        request = {"version":state["sequence"],"generation":state["generation"],
+                   "key":"accept-reviewed-commit","payload":target}
+        accept = lambda: Kernel(store).accept_git_task(lead,RUN,request,runbox=self.runbox,store_instance=instance)
+        self._commit(b"ordinary=2\nblank=9\n","fixture unreviewed head")
+        self._denied(store,accept,"GIT_REVIEW_HEAD_CHANGED")
+        self._git("checkout","--quiet","--detach",corrected)
+        if accept()["data"]["status"] != "ACCEPTED" or self._git("status","--porcelain"):
+            raise FixtureBlocked("git_review_acceptance_unconfirmed")
+
+
 def worktree(root, env):
     repo = root/"repo"
     repo.mkdir()
     git_env = {**env, "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":str(root/"no-git-global")}
 
     def git(*args):
-        return subprocess.run(["git","-C",str(repo),*args], env=git_env, capture_output=True,
+        return subprocess.run(["git","-c","core.autocrlf=false","-C",str(repo),*args], env=git_env, capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=10, check=True).stdout.decode("ascii").strip()
 
     git("init","-q","--template=")
@@ -77,7 +144,7 @@ def worktree(root, env):
     return path, base, git
 
 
-def execute_review(path, signature, root, env, workspace, report):
+def execute_review(path, signature, root, env, workspace, report, *, git_fixture=None):
     store = Store(root/"dreaming-slp.sqlite")
     prepare(store,owner="human")
     scope, prior = {}, ""
@@ -96,7 +163,7 @@ def execute_review(path, signature, root, env, workspace, report):
         if Dispatcher(store).launch_once(host, RUN, initial)["status"] != "applied":
             return False
         report["stage"] = "review-revision-request"
-        request_correction(store)
+        (git_fixture.request if git_fixture else request_correction)(store)
         report["stage"] = "first-peer-process-exit"
 
     store = Store(store.path)
@@ -124,7 +191,7 @@ def execute_review(path, signature, root, env, workspace, report):
         if (target.peer,target.agent,target.thread,target.worktree,target.attempt) != (PEER,PEER,scope["thread_id"],BOX,2):
             return False
         report["stage"] = "review-correction-acceptance"
-        finish_correction(store)
+        (git_fixture.finish if git_fixture else finish_correction)(store)
         if snapshot(store)["state"]["tasks"][TASK]["status"] != "ACCEPTED":
             return False
         if dispatcher.launch_once(host,RUN,lambda _req: None)["status"] != "idle":
@@ -149,9 +216,9 @@ def owner_goal(store, env):
     return row
 
 
-def verify_and_close(store, env, report):
+def verify_and_close(store, env, report, *, task_digest=SECOND):
     """A provider turn and Task acceptance still do not complete a Run."""
-    candidate = sha256(canonical({TASK:{"attempt":2,"digest":SECOND}}).encode()).hexdigest()
+    candidate = sha256(canonical({TASK:{"attempt":2,"digest":task_digest}}).encode()).hexdigest()
     proof = {"candidate":candidate,"checks":{"integration":True},"evidence":["fixture-native-history-and-clean-base"]}
 
     def goal(status, gate):
@@ -206,19 +273,22 @@ def inspect(executable, sha):
             root = Path(temp).resolve(strict=True)
             env = configure(root,server.server_address[1])
             workspace, base, git = worktree(root,env)
-            if not execute_review(path,signature,root,env,workspace,report):
+            review = GitReviewFixture(git,workspace)
+            if not execute_review(path,signature,root,env,workspace,report,git_fixture=review):
                 return report
             report["stage"] = "fixture-receipts"
             if server.fixture_calls != 2 or server.fixture_rejected or git("rev-parse","HEAD") != base or git("status","--porcelain"):
                 return report
-            if not verify_and_close(Store(root/"dreaming-slp.sqlite"),env,report):
+            if not verify_and_close(Store(root/"dreaming-slp.sqlite"),env,report,task_digest=review.corrected_digest):
                 return report
     except (OSError, ValueError, ProbeError, FixtureBlocked, Rejected, RunboxError, subprocess.SubprocessError):
         return report
     return {**report,"classification":"CODEX_SAME_PEER_REVIEW_LOOPBACK_FIXTURE_ONLY","stage":"verified",
             "samePeer":True,"sameThread":True,"sameWorktree":True,"acceptedAttempt":2,"fixtureTurns":2,
             "goalProgress":["NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED"],
-            "ownerGoalStatus":"ACTUAL_WORKER_ROUTE","independentRunVerification":True}
+            "ownerGoalStatus":"ACTUAL_WORKER_ROUTE","independentRunVerification":True,
+            "gitReview":"EXACT_REVIEWED_COMMIT_CLOSURES_AND_STALE_HEAD_DENIED",
+            "gitChanges":"HARNESS_FIXTURE_WRITES"}
 
 
 def main():
