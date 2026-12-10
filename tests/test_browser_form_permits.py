@@ -1,8 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from hashlib import sha256
+from http.client import HTTPConnection, RemoteDisconnected
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Thread
+import sqlite3
 import unittest
 
 from dreaming_slp.browser import Browser
@@ -102,6 +106,80 @@ class BrowserFormPermitTests(unittest.TestCase):
         self.ledger.finish(self.peer,claim,receipt_digest="c"*64)
         self.assertEqual(kernel.goal_progress(reader,"R")["status"],"READY_FOR_LEAD")
         self.assertEqual(close()["data"]["status"],"COMPLETED")
+
+    def test_target_commit_with_lost_response_stays_uncertain_and_is_not_replayed(self):
+        reader, close = self.ready_to_close("R")
+        target = self.root/"independent-target.sqlite"
+        with closing(sqlite3.connect(target)) as db, db:
+            db.execute("CREATE TABLE delivered (op TEXT NOT NULL, digest TEXT NOT NULL)")
+        payload = b"synthetic fixture"
+        payload_digest = sha256(payload).hexdigest()
+        endpoint = "/lost-ack-fixture"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*_items):
+                pass
+
+            def do_POST(self):
+                if (self.path!=endpoint or self.headers.get_all("Host")!=[f"127.0.0.1:{self.server.server_port}"] or
+                        self.headers.get_all("Content-Length")!=[str(len(payload))]):
+                    self.send_error(400)
+                    return
+                body = self.rfile.read(len(payload))
+                if body!=payload:
+                    self.send_error(400)
+                    return
+                with closing(sqlite3.connect(target)) as db, db:
+                    db.execute("INSERT INTO delivered VALUES (?,?)",(endpoint,sha256(body).hexdigest()))
+                # Target committed durably, then closes without a response.
+                self.close_connection = True
+
+        with HTTPServer(("127.0.0.1",0),Handler) as server:
+            serving = Thread(target=server.serve_forever,kwargs={"poll_interval":.02},daemon=True)
+            serving.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                maker = Principal("human",frozenset({"browser.create@host/local"}))
+                profile = self.backend.create_profile(maker,host="local",allowed_origins=[origin])
+                approver = Principal("human",frozenset({"browser.form.approve@profile/"+profile}))
+                peer = Principal("peer",frozenset({"browser.host@host/local"} | {
+                    f"browser.{verb}@profile/{profile}" for verb in ("open","route","input","form.dispatch")}))
+                lease = self.backend.open_profile(peer,profile=profile,host="local")
+                tab = self.backend.open_tab(peer,profile_lease=lease,native_target="lost-ack-tab",run_id="R",url=origin)
+                scope = dict(profile_lease=lease,tab_lease=tab,destination=origin+endpoint,
+                             body_digest=payload_digest,expected_instance=self.scope["expected_instance"])
+                permit = self.ledger.approve(approver,key="lost-ack",expires=120,**scope)["permitId"]
+                claim = self.ledger.claim(peer,permit=permit,**scope)
+                responses=[]
+                def send(native):
+                    self.assertEqual(native,"lost-ack-tab")
+                    with closing(HTTPConnection("127.0.0.1",server.server_port,timeout=3)) as connection:
+                        connection.request("POST",endpoint,body=payload)
+                        try:
+                            connection.getresponse()
+                        except RemoteDisconnected:
+                            responses.append("lost")
+                            raise
+                status = self.ledger._dispatch_once(peer,claim,profile_lease=lease,tab_lease=tab,send=send)
+                self.assertEqual((status["status"],responses),("uncertain",["lost"]))
+                reopened = Store(self.store.path)
+                ledger = BrowserFormPermits(Browser(reopened,self.root/"profiles",clock=lambda:101))
+                with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+                    ledger.claim(peer,permit=permit,**scope)
+                with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+                    ledger._dispatch_once(peer,claim,profile_lease=lease,tab_lease=tab,send=send)
+                self.assertEqual(responses,["lost"])
+                self.assertEqual(Kernel(reopened).goal_progress(reader,"R")["browserWrites"],
+                                 {"inFlight":0,"unresolved":1})
+                with self.assertRaisesRegex(Rejected,"^RUN_BROWSER_WRITE_UNSETTLED$"):
+                    close()
+                with closing(sqlite3.connect(target.as_uri()+"?mode=ro",uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT op,digest FROM delivered").fetchall(),
+                                     [(endpoint,payload_digest)])
+            finally:
+                server.shutdown()
+                serving.join(5)
+                self.assertFalse(serving.is_alive())
 
     def test_exact_approval_rejects_changed_target_body_or_wrong_principal(self):
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
