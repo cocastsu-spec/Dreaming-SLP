@@ -185,11 +185,12 @@ class Browser:
         db.execute("CREATE TABLE IF NOT EXISTS browser_restore_fences (profile TEXT PRIMARY KEY)")
 
     @staticmethod
-    def _quarantine_form_claims(db, *, profile=None, tab=None):
-        """An invalidated browser lease cannot answer a claimed form."""
+    def _quarantine_form_claims(db, *, profile=None, tab=None, run=None):
+        """An invalidated browser lease or stopped Run cannot answer a claimed form."""
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_form_permits'").fetchone():
             db.execute("UPDATE browser_form_permits SET status='uncertain',token=NULL WHERE status='claimed' "
-                       "AND (? IS NULL OR profile=?) AND (? IS NULL OR tab=?)",(profile,profile,tab,tab))
+                       "AND (? IS NULL OR profile=?) AND (? IS NULL OR tab=?) AND (? IS NULL OR run=?)",
+                       (profile,profile,tab,tab,run,run))
 
     @classmethod
     def fence_restored(cls, store, actor):

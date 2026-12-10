@@ -310,6 +310,43 @@ class BrowserFormPermitTests(unittest.TestCase):
             self.ledger.claim(self.peer,permit=permit,**(self.scope|{"tab_lease":resumed}))
 
 
+    def test_run_stop_quarantines_only_its_claims_in_the_stop_transaction(self):
+        kernel = Kernel(self.store)
+        maker = Principal("human", frozenset({"CreateRun@run/neighbor"}))
+        kernel.command(maker,"neighbor","CreateRun",{"key":"create","version":0,"generation":1,
+            "payload":{"lead":"lead","supervisor":"supervisor","objective":"neighbor"}})
+        other_tab = self.backend.open_tab(self.peer,profile_lease=self.profile_lease,
+                                          native_target="neighbor-tab",run_id="neighbor",url=self.origin)
+        other_scope = self.scope | {"tab_lease":other_tab}
+        other = self.ledger.claim(self.peer,permit=self.approve(tab_lease=other_tab)["permitId"],**other_scope)
+        claim = self.ledger.claim(self.peer,permit=self.approve()["permitId"],**self.scope)
+        confirmed = self.ledger.approve(self.owner,key="confirmed",expires=120,**self.scope)["permitId"]
+        settled = self.ledger.claim(self.peer,permit=confirmed,**self.scope)
+        self.ledger.finish(self.peer,settled,receipt_digest="c"*64)
+        stopper = Principal("human",frozenset({"StopRun@run/R"}))
+        request = {"key":"stop","version":1,"generation":1,"payload":{}}
+
+        def permits():
+            with self.store.read_snapshot() as db:
+                return {row["id"]:(row["status"],row["token"]) for row in
+                        db.execute("SELECT id,status,token FROM browser_form_permits")}
+
+        with self.assertRaisesRegex(ValueError,"fixture rollback"):
+            with self.store.transaction() as db:
+                kernel.command(stopper,"R","StopRun",request,connection=db,settle_unsent_stop=True)
+                self.assertEqual(db.execute("SELECT status FROM browser_form_permits WHERE id=?",
+                                           (claim.permit,)).fetchone()[0],"uncertain")
+                raise ValueError("fixture rollback")
+        self.assertEqual(permits()[claim.permit],("claimed",claim.token))
+        receipt = kernel.command(stopper,"R","StopRun",request,settle_unsent_stop=True)
+        self.assertEqual(receipt["data"],{"status":"STOPPED","proof":"NO_NATIVE_LAUNCH"})
+        self.assertEqual(kernel.command(stopper,"R","StopRun",request,settle_unsent_stop=True),receipt)
+        self.assertEqual(permits(),{claim.permit:("uncertain",None),other.permit:("claimed",other.token),
+                                    confirmed:("confirmed",None)})
+        with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+            self.ledger.finish(self.peer,claim,receipt_digest="c"*64)
+        self.assertEqual(self.ledger.finish(self.peer,other,receipt_digest="c"*64)["status"],"confirmed")
+
     def test_deadline_and_run_stop_fence_unclaimed_intent(self):
         permit = self.approve()["permitId"]
         self.backend.clock=lambda:120

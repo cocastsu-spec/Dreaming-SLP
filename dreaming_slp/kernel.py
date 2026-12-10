@@ -543,6 +543,11 @@ class Kernel:
                     task["status"] = "STOPPED"
                     task["stopProof"] = "UNSENT_LAUNCH"
                     return state,{**result[1],"status":"STOPPED","proof":"UNSENT_LAUNCH"},None,False
+            if name == "StopRun":
+                from .browser import Browser
+                # Dispatch and Stop use the same write lock. Any claim that
+                # remains cannot be dispatched again after the Run is fenced.
+                Browser._quarantine_form_claims(db,run=run_id)
             if name == "StopRun" and settle_unsent_stop:
                 if all(proven_unsent_launch(db,stream,task_id,task,request["generation"],allow_pending=True)
                        for task_id,task in state["tasks"].items() if "peer" in task and task["status"]!="ACCEPTED"):
