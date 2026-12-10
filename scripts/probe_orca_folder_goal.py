@@ -6,7 +6,7 @@ import subprocess
 
 from dreaming_slp.cockpit import QuotaCache, QuotaReceipt, QuotaWindow
 from dreaming_slp.file_identity import UnsafeSQLiteFiles, checked_sqlite_files
-from dreaming_slp.kernel import Kernel
+from dreaming_slp.kernel import Kernel, git_review_digest
 from dreaming_slp.store import Principal, Rejected, Store, canonical
 from .check_panel_task_proof import UUID
 from .probe_orca_dev_worker import KEY, _ok, _rpc
@@ -16,6 +16,9 @@ from .probe_orca_owned_window import restore_fixture_window
 
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_GOAL_PROGRESS"
 QUOTA_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_QUOTA_POLICY_PREVIEWS"
+REVIEW_HISTORY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_REVIEW_HISTORY"
+REVIEW_HISTORY = "REVIEW_HISTORY"
+REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
 DIGEST = "3"*64
@@ -87,6 +90,63 @@ def exercise(store, run, neighbor, observe):
         return issue
     apply(lead,"CompleteRun",{"candidate":candidate})
     return observed(STATUSES[3],"PASS") or PASS
+
+
+def exercise_review_history(store, run, neighbor, ui):
+    runs = (run,neighbor)
+    owner = Principal("human",frozenset({"read@run/"+key for key in runs}))
+    kernel = Kernel(store)
+
+    def view(key):
+        return store.snapshot(owner,"run/"+key,owner_only=True,include_instance=True)
+    initial = [view(key) for key in runs]
+    if any(row["sequence"]!=1 or row["generation"]!=1 or row["state"]["tasks"] or
+           row["state"]["stopped"] or row["state"]["completed"] for row in initial):
+        return "REVIEW_HISTORY_BASELINE_UNCONFIRMED"
+    for key, commit in zip(runs,REVIEW_COMMITS):
+        lead = view(key)["state"]["lead"]
+        box = "fixture-history-box-"+key
+        def apply(actor, action, payload):
+            seq = view(key)["sequence"]
+            return kernel.command(Principal(actor,frozenset({action+"@run/"+key})),key,action,
+                                  {"version":seq,"generation":1,"key":"history-"+str(seq),"payload":payload})
+        apply(lead,"AddTask",{"taskId":TASK,"criteria":["check"],"contract":{
+            "goal":"fixture","scope":"local","output":"check"}})
+        apply(lead,"Assign",{"taskId":TASK,"peer":PEER,"reviewer":"fixture-reviewer","worktree":box})
+        item = {"taskId":TASK,"attempt":1}
+        apply("fixture-worker","ConfirmNativeBinding",{**item,"peer":PEER,"worktree":box,
+              "provider":"fixture","thread":"fixture-history-thread-"+key})
+        item["digest"] = git_review_digest(commit)
+        apply(PEER,"Handback",{**item,"gitCommit":commit,"evidence":["fixture-review"]})
+        apply("fixture-reviewer","Review",{**item,"checks":{"check":True}})
+    before = [view(key) for key in runs]
+    issue = ui(run,neighbor,REVIEW_HISTORY,before[0]["sequence"])
+    if [view(key) for key in runs] != before:
+        return "REVIEW_HISTORY_MUTATED_RUN"
+    return REVIEW_HISTORY_PASS if issue is None else "REVIEW_HISTORY_"+issue
+
+
+def inspect_installed_review_history(temp, env, handoff, *, ui):
+    try:
+        profile = temp/"primary"/"profile"
+        run, neighbor = handoff["run"], handoff["neighbor"]
+        if (not all(isinstance(key,str) and UUID.fullmatch(key) for key in (run,neighbor)) or
+                env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile):
+            return "REVIEW_HISTORY_PROFILE_UNCONFIRMED"
+        expected = handoff["baseline"]["storeInstance"]
+        if selection_readback(profile,run,expected,neighbor=neighbor)!="RUN_PREFERENCE_MATCHED":
+            return "REVIEW_HISTORY_SELECTION_UNCONFIRMED"
+        store = Store(profile/"dreaming-slp-runtime-v1"/"dreaming-slp.sqlite",initialize=False,expected_instance=expected)
+        for key,name in ((run,"baseline"),(neighbor,"neighbor_baseline")):
+            reader = Principal("human",frozenset({"read@run/"+key}))
+            if store.snapshot(reader,"run/"+key,owner_only=True,include_instance=True)!=handoff[name]:
+                return "REVIEW_HISTORY_BASELINE_UNCONFIRMED"
+        outcome = exercise_review_history(store,run,neighbor,ui)
+        if outcome==REVIEW_HISTORY_PASS and selection_readback(profile,run,expected,neighbor=neighbor)!="RUN_PREFERENCE_MATCHED":
+            return "REVIEW_HISTORY_FINAL_SELECTION_UNCONFIRMED"
+        return outcome
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
+        return "REVIEW_HISTORY_FIXTURE_FAILED"
 
 
 def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
@@ -223,7 +283,7 @@ def _quota_phase(stderr):
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY) or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY) or
             type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -248,7 +308,8 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
                 b"MOTION_UIA_MATCHED" if status in MOTION else
                 b"QUOTA_UIA_MATCHED" if status==QUOTA else
-                b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else b"GOAL_UIA_MATCHED")
+                b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else
+                b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else b"GOAL_UIA_MATCHED")
     # Each model gets its own bound, without retrying input or reopening the panel.
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():

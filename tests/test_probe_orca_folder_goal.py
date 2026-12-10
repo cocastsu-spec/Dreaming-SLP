@@ -259,3 +259,31 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
                                                           "VERIFICATION_FAILED", 8, identity=lambda: True),
                                      "UIA_GOAL_RUN_REFRESH_UNCONFIRMED")
+
+    def test_review_history_requires_two_exact_readbacks_and_unchanged_runs(self):
+        for issue in (None,"UIA_UNCONFIRMED","mutated"):
+            with self.subTest(issue=issue), TemporaryDirectory() as tmp:
+                store = proof.Store(Path(tmp)/"fixture.sqlite")
+                for run in (RUN,OTHER):
+                    owner = proof.Principal("human",frozenset({"CreateRun@run/"+run}))
+                    proof.Kernel(store).command(owner,run,"CreateRun",{"key":"create","version":0,"generation":1,
+                        "payload":{"lead":"lead","supervisor":"sup","objective":"history fixture"}})
+                calls=[]
+                def ui(a,b,status,sequence):
+                    calls.append((a,b,status,sequence))
+                    for run,commit in zip((a,b),proof.REVIEW_COMMITS):
+                        actor = proof.Principal("human",frozenset({"read@run/"+run}))
+                        with store.read_snapshot() as db:
+                            instance = store.instance(db)
+                        history=proof.Kernel(store).attempt_timeline(actor,run,
+                            {"taskId":proof.TASK,"attempt":1,"storeInstance":instance},owner_only=True)
+                        self.assertEqual(history["candidateGitCommit"],commit)
+                    if issue=="mutated":
+                        lead = proof.Principal("lead",frozenset({"StopRun@run/"+b}))
+                        proof.Kernel(store).command(lead,b,"StopRun",{"key":"unrelated","version":sequence,
+                            "generation":1,"payload":{}})
+                    return issue if issue!="mutated" else None
+                result=proof.exercise_review_history(store,RUN,OTHER,ui)
+                self.assertEqual(calls,[(RUN,OTHER,proof.REVIEW_HISTORY,6)])
+                self.assertEqual(result,proof.REVIEW_HISTORY_PASS if issue is None else (
+                    "REVIEW_HISTORY_MUTATED_RUN" if issue=="mutated" else "REVIEW_HISTORY_"+issue))

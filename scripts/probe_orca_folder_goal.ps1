@@ -5,7 +5,7 @@ $quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Nei
 if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY')) { exit 3 }
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -101,6 +101,49 @@ for ($attempt=0; $attempt -lt 24 -and @(Find-Exact ($Run + $selectedSuffix) $but
     Start-Sleep -Milliseconds 250
 }
 Assert-Selection
+if ($Status -ceq 'REVIEW_HISTORY') {
+    $firstRun = $Run
+    $otherRun = $Neighbor
+    $historyButton = Decode 'WGVtIGzhu4tjaCBz4butIGzhuqduIGzDoG0gMQ=='
+    $commitPrefix = Decode 'Q29tbWl0IEdpdCDEkcOjIMSR4buRaSBjaGnhur91OiA='
+    $overview = (Decode 'VHLhuqFuZyB0aMOhaSBSdW46IE9QRU4gwrcgU+G7sSBraeG7h24gIw==') + $Sequence
+    function Read-History($expected, $forbidden) {
+        $budget = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Assert-Selection
+            if ((Text-Count $overview @(Read-GoalText)) -ge 1) { break }
+            Start-Sleep -Milliseconds 250
+        } while ($budget.Elapsed.TotalSeconds -lt 8)
+        if ((Text-Count $overview @(Read-GoalText)) -lt 1) { exit 35 }
+        Press-Exact $historyButton
+        $budget.Restart()
+        do {
+            Assert-Selection
+            $texts = @(Read-GoalText)
+            if ((Text-Count ($commitPrefix + $forbidden) $texts) -ne 0) { exit 7 }
+            if ((Text-Count ($commitPrefix + $expected) $texts) -ge 1) { return }
+            Start-Sleep -Milliseconds 250
+        } while ($budget.Elapsed.TotalSeconds -lt 8)
+        exit 6
+    }
+    function Switch-HistoryRun($target, $previous) {
+        Press-Exact $target
+        $script:Run = $target
+        $script:Neighbor = $previous
+        for ($wait=0; $wait -lt 24 -and @(Find-Exact ($target + $selectedSuffix) $button).Count -eq 0; $wait++) {
+            Start-Sleep -Milliseconds 250
+        }
+        Assert-Selection
+    }
+    Press-Exact ($firstRun + $selectedSuffix)
+    Read-History ('c' * 40) ('d' * 40)
+    Switch-HistoryRun $otherRun $firstRun
+    Read-History ('d' * 40) ('c' * 40)
+    Switch-HistoryRun $firstRun $otherRun
+    Read-History ('c' * 40) ('d' * 40)
+    [Console]::WriteLine('REVIEW_HISTORY_UIA_MATCHED')
+    exit 0
+}
 if ($Status -cin @('MOTION_TOGGLE','MOTION_REFRESH')) {
     $motionLabel = Decode 'R2nhuqNtIGNodXnhu4NuIMSR4buZbmc='
     function Read-Motion {
