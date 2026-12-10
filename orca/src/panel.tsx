@@ -299,6 +299,11 @@ function dropLiveRun(run: string | null, error: unknown) {
   set(lastRunReceipt,stale)
   set(offlineRun,stale)
 }
+function retireRunSelection(storeInstance: string) {
+  set(retiredStores,new Set(read(retiredStores)).add(storeInstance))
+  clearRunSelection()
+  set(runPreferenceNotice,'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.')
+}
 async function selectRun(run: string, expectedInstance?: string) {
   set(goalStatus,null)
   set(browserControl,null)
@@ -385,9 +390,7 @@ async function openAndRememberRun(run:string) {
       throw new Error('UNVERIFIED_PREFERENCE')
   } catch (err) {
     if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') {
-      set(retiredStores,new Set(read(retiredStores)).add(selection.storeInstance))
-      dropLiveRun(run,err)
-      set(runPreferenceNotice,'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.')
+      retireRunSelection(selection.storeInstance)
       // In the Create flow do not acknowledge an intent from the retired store.
       throw err
     }
@@ -1115,8 +1118,12 @@ async function readTaskFileChanges(view: ReturnType<typeof summarizeRun>,
     if (active()) set(worktreeChanges,result)
   } catch (error) {
     if (!active()) return
+    if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+      retireRunSelection(view.storeInstance)
+      return
+    }
     set(worktreeChanges,null)
-    set(status,error instanceof Error && ['STORE_INSTANCE_CHANGED','STALE_WORKTREE_READ'].includes(error.message)
+    set(status,error instanceof Error && error.message === 'STALE_WORKTREE_READ'
       ? 'Dữ liệu của Run đã đổi. Tải lại trước khi đọc file.'
       : error instanceof Error && error.message === 'WORKTREE_INDEX_STATE_UNVERIFIED'
       ? 'Git có thể đang ẩn chỉnh sửa trong worktree này. Chưa thể xác minh danh sách file.'
@@ -1298,6 +1305,13 @@ function renderGoalStatus(run: string) {
           const snapshot = await plugin.request('dreaming.snapshot',{run,storeInstance:scope.storeInstance})
           return {run,storeInstance:snapshot.storeInstance,generation:snapshot.generation,sequence:snapshot.sequence}
         },
+      }).catch(error => {
+        if (!active()) return null
+        if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+          retireRunSelection(scope.storeInstance)
+          return null
+        }
+        throw error
       })
       if (!result || !active()) return
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||

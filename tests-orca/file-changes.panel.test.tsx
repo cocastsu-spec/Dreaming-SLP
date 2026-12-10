@@ -92,6 +92,44 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
   } finally { await view.unmount() }
 })
 
+test('Read-only views discard the selected Run when its store is explicitly replaced', async () => {
+  for (const [button,operation] of [['Xem file thay đổi','dreaming.worktreeChanges'],
+                                   ['Đọc trạng thái nghiệm thu','dreaming.goalStatus']]) {
+    let instance=storeInstance
+    let reads=0
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+      'dreaming.snapshot':({run})=>({...snapshot({run}),storeInstance:instance}),
+      'dreaming.rememberOpenRun':request=>request,
+      [operation]:request=>{
+        assert.equal(request.storeInstance,storeInstance)
+        reads++
+        throw new Error('STORE_INSTANCE_CHANGED')
+      },
+    }})
+    const view=await mount(panel,{host})
+    const selected=()=>view.find({type:'Button',text:'run-a (đang xem)'})
+    try {
+      await view.press({text:'run-a'})
+      assert.ok(selected())
+      await view.press({text:button})
+      assert.equal(reads,1)
+      assert.equal(selected(),null)
+      assert.equal(view.find({type:'Button',text:'Dừng toàn bộ Run'}),null)
+      assert.ok(view.find({type:'Text',text:'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'}))
+      await view.press({text:'run-a'})
+      assert.equal(selected(),null)
+      instance='b'.repeat(32)
+      await view.press({text:'run-a'})
+      assert.ok(selected())
+      assert.equal(reads,1)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})
+
 test('manual Peer observation stays separate from durable status and resets on Run switch', async () => {
   const calls = []
   const host = mockHost({requests:{
