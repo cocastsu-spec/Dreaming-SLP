@@ -26,7 +26,7 @@ from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
 from dreaming_slp.mcp import LocalMcp
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.runtime import LocalRuntime
-from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
+from dreaming_slp.playwright_adapter import BROWSER_LAUNCH_PHASES, BrowserLaunchFailure, HostConfig, PlaywrightBrowser
 from dreaming_slp.skills import package_digest
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
@@ -604,6 +604,22 @@ def _check_second_wake(path,owner,scheduled_run,skill):
             not _form_skill_readback(final,new,skill))
 
 
+_LAUNCH_POSITIONS = frozenset({"INITIAL_FIRST","INITIAL_SECOND","REOPEN_FIRST","REOPEN_SECOND"})
+
+
+class _FixtureLaunchFailure(BrowserLaunchFailure):
+    def __init__(self, phase, position):
+        super().__init__(phase)
+        self.position = position if position in _LAUNCH_POSITIONS else "UNKNOWN"
+
+
+def _diagnose_fixture_launch(failure):
+    return {
+        "launchPhase":failure.phase if failure.phase in BROWSER_LAUNCH_PHASES else "UNKNOWN",
+        "launchPosition":failure.position if failure.position in _LAUNCH_POSITIONS else "UNKNOWN",
+    }
+
+
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
@@ -627,9 +643,12 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
               for mark, profile in zip(("A","B"), profiles, strict=True)]
     flags["distinctProfiles"] = len(set(profiles)) == 2
 
-    def opening(stack, adapter):
-        for actor, profile in zip(owners, profiles, strict=True):
-            adapter.open_profile(actor, profile=profile)
+    def opening(stack, adapter, stage):
+        for actor, profile, ordinal in zip(owners, profiles, ("FIRST","SECOND"), strict=True):
+            try:
+                adapter.open_profile(actor, profile=profile)
+            except BrowserLaunchFailure as exc:
+                raise _FixtureLaunchFailure(exc.phase,stage+"_"+ordinal) from None
             stack.callback(close_if_open,adapter,actor,profile)
 
     def close_if_open(adapter,actor,profile):
@@ -646,7 +665,7 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
 
     adapter = adapter_type(policy, config)
     with ExitStack() as close:
-        opening(close, adapter)
+        opening(close, adapter,"INITIAL")
         first = tabs(adapter)
         flags["freshProfilesEmpty"] = all_observe(adapter, first, ("unset","unset"))
         for actor, profile, lease, mark in zip(owners,profiles,first,("a","b"),strict=True):
@@ -670,7 +689,7 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
     # cannot stand in for checking the persistent cookie too.
     reopened = adapter_type(Browser(Store(root / "fixture.sqlite"),root / "browser"), config)
     with ExitStack() as close:
-        opening(close, reopened)
+        opening(close, reopened,"REOPEN")
         leases = tabs(reopened)
         flags["persistenceAfterReopen"] = all_observe(reopened, leases, ("A","B"))
         flags["unapprovedFormPostBlockedBeforeTarget"] = _check_form_policy(
@@ -722,6 +741,9 @@ def probe(executable, expected_sha):
                          f"http://127.0.0.1:{server.server_port}{server.fixture_route}",flags,routes=routes,server=server,other=other)
     except PackageNotFoundError:
         return {**receipt,"status":"BLOCKED","reason":"PLAYWRIGHT_NOT_INSTALLED"}
+    except _FixtureLaunchFailure as exc:
+        return {**receipt,"status":"BLOCKED","reason":"SANDBOXED_BROWSER_LAUNCH_FAILED",
+                **_diagnose_fixture_launch(exc)}
     except Rejected as exc:
         code = str(exc)
         allowed = _FAILURES | {"BROWSER_BINARY_UNVERIFIED"}

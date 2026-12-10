@@ -73,6 +73,16 @@ def _start():
     return sync_playwright().start()
 
 
+BROWSER_LAUNCH_PHASES = frozenset({"DRIVER_START","CONTEXT_START","ROUTE_SETUP","INITIAL_PAGE_CLEANUP"})
+
+
+class BrowserLaunchFailure(Rejected):
+    """Stable launch rejection with only a safe phase for local diagnosis."""
+    def __init__(self, phase):
+        super().__init__("SANDBOXED_BROWSER_LAUNCH_FAILED")
+        self.phase = phase if phase in BROWSER_LAUNCH_PHASES else "UNKNOWN"
+
+
 class PlaywrightBrowser:
     """Local one-host adapter, one durable storage root per leased profile.
 
@@ -119,9 +129,11 @@ class PlaywrightBrowser:
         engine = self._engine
         owns_driver = engine is None
         context = None
+        phase = "DRIVER_START"
         try:
             if owns_driver:
                 engine = self.launch()
+            phase = "CONTEXT_START"
             context = engine.chromium.launch_persistent_context(
                 user_data_dir=str(lease.storage_root),
                 executable_path=str(self.config.executable),
@@ -134,12 +146,14 @@ class PlaywrightBrowser:
                 args=["--disable-background-networking", "--disable-component-update",
                       "--disable-sync", "--disable-extensions", "--disable-quic"],
             )
+            phase = "ROUTE_SETUP"
             profile = _Profile(lease, actor, allowlist, context)
             # Context scope is critical: page routes miss the first popup request.
             context.route("**/*", lambda route: self._route(profile, route))
             if not hasattr(context, "route_web_socket"):
                 raise Rejected("PLAYWRIGHT_WEBSOCKET_ROUTING_REQUIRED")
             context.route_web_socket("**/*", lambda socket: socket.close())
+            phase = "INITIAL_PAGE_CLEANUP"
             for pending in list(context.pages):
                 pending.close()
         except Exception as exc:
@@ -164,7 +178,7 @@ class PlaywrightBrowser:
                 self.policy.close_profile(actor, lease, process_exited=True)
             if isinstance(exc, Rejected):
                 raise
-            raise Rejected("SANDBOXED_BROWSER_LAUNCH_FAILED") from None
+            raise BrowserLaunchFailure(phase) from None
         self._engine = engine
         self._profiles[pid] = profile
         return profile

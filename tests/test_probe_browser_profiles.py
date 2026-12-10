@@ -35,6 +35,18 @@ class BrowserProfileProbeTests(unittest.TestCase):
         self.assertNotIn("private",repr(result))
         self.assertNotIn(str(self.binary),repr(result))
 
+    def test_launch_receipt_accepts_only_bounded_stage_and_profile_position(self):
+        failure = browser_probe._FixtureLaunchFailure("CONTEXT_START","REOPEN_SECOND")
+        with patch.object(browser_probe,"version",return_value="fixture"), patch.object(
+            browser_probe,"create_server",side_effect=failure
+        ):
+            result = browser_probe.probe(self.binary,self.hash)
+        self.assertEqual((result["status"],result["reason"],result["launchPhase"],result["launchPosition"]),
+                         ("BLOCKED","SANDBOXED_BROWSER_LAUNCH_FAILED","CONTEXT_START","REOPEN_SECOND"))
+        unknown = browser_probe._FixtureLaunchFailure("private stack path","private profile identifier")
+        self.assertEqual(browser_probe._diagnose_fixture_launch(unknown),
+                         {"launchPhase":"UNKNOWN","launchPosition":"UNKNOWN"})
+
     def test_separate_process_refuses_busy_profile_before_launch(self):
         root = self.binary.parent
         policy = browser_probe.Browser(Store(root/"fixture.sqlite"),root/"browser")

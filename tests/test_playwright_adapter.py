@@ -360,6 +360,32 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertEqual(calls, [True])
         self.open()  # A verified driver stop releases a pre-context launch failure.
 
+    def test_launch_failure_reports_only_the_stage_and_no_driver_details(self):
+        class BadRoute(_Context):
+            def route(self,*args):
+                raise RuntimeError("private route diagnostic")
+
+        class RouteEngine(_Engine):
+            def launch_persistent_context(self, **options):
+                self.context = BadRoute({})
+                return self.context
+
+        def fail_start():
+            raise RuntimeError("private driver executable path")
+
+        class ContextEngine(_Engine):
+            def launch_persistent_context(self, **options):
+                raise RuntimeError("private browser launch payload")
+
+        for stage, launch in (("DRIVER_START",fail_start),("CONTEXT_START",lambda:ContextEngine({})),
+                              ("ROUTE_SETUP",lambda:RouteEngine({}))):
+            with self.subTest(stage=stage):
+                adapter = PlaywrightBrowser(self.policy,HostConfig("H",Path(sys.executable)),launch=launch)
+                with self.assertRaisesRegex(Rejected,"^SANDBOXED_BROWSER_LAUNCH_FAILED$") as captured:
+                    adapter.open_profile(self.owner,profile=self.pid)
+                self.assertEqual(captured.exception.phase,stage)
+                self.assertNotIn("private",repr(captured.exception))
+
     def test_failed_second_profile_does_not_stop_the_first_profile_driver(self):
         state = self.open()
         engine = self.engines[0]
