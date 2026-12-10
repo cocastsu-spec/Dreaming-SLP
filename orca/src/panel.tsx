@@ -304,6 +304,14 @@ function retireRunSelection(storeInstance: string) {
   clearRunSelection()
   set(runPreferenceNotice,'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.')
 }
+function rejectRunRead(error: unknown, active: () => boolean, storeInstance: string) {
+  if (!active()) return null
+  if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+    retireRunSelection(storeInstance)
+    return null
+  }
+  throw error
+}
 async function selectRun(run: string, expectedInstance?: string) {
   set(goalStatus,null)
   set(browserControl,null)
@@ -1013,6 +1021,7 @@ function renderRunOverview() {
       {renderTaskSkillPins(view,row.taskId,row.attempt)}
       {row.peer && view.storeInstance ? <Button disabled={read(busy)} onPress={() => void act(async () => {
         if (read(selectedRun) !== view.runId || read(runOverview) !== view || !view.storeInstance) return
+        const instance = view.storeInstance
         const revision = read(peerToolsRevision) + 1
         set(peerToolsRevision,revision)
         set(peerTools,null)
@@ -1020,9 +1029,9 @@ function renderRunOverview() {
         const active = () => read(peerToolsRevision) === revision && read(runOverview) === view
         const report = await loadPeerTools({
           active,
-          observe: () => plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId,storeInstance:view.storeInstance}),
+          observe: () => plugin.request('dreaming.mcpPeerTools',{run:view.runId,taskId:row.taskId,storeInstance:instance}),
           confirm: async () => {
-            const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId})
+            const snapshot = await plugin.request('dreaming.snapshot',{run:view.runId,storeInstance:instance})
             const confirmed = summarizeRun(snapshot,view.runId,read(lastRunReceipt))
             const assigned = confirmed.taskRows.find(task => task.taskId === row.taskId)
             if (!assigned || row.peer !== assigned.peer || row.attempt !== assigned.attempt ||
@@ -1031,7 +1040,7 @@ function renderRunOverview() {
             return {run:confirmed.runId,taskId:assigned.taskId,peer:assigned.peer,attempt:assigned.attempt,
               generation:confirmed.generation,sequence:confirmed.sequence,storeInstance:confirmed.storeInstance}
           },
-        })
+        }).catch(error => rejectRunRead(error,active,instance))
         if (report && active()) set(peerTools,report)
       })}>Xem quyền MCP đã lưu</Button> : null}
       {renderPeerTools(view.runId,row.taskId)}
@@ -1276,8 +1285,10 @@ function renderBrowserControl(view: ReturnType<typeof summarizeRun>) {
     <Button disabled={read(busy)} onPress={() => void act(async () => {
       if (read(runOverview) !== view) return
       set(browserControl,null)
+      const active = () => read(runOverview) === view
       const reply = await plugin.request('dreaming.browserControlOverview',scope)
-      if (read(runOverview) === view && reply && same(reply)) set(browserControl,reply)
+        .catch(error => rejectRunRead(error,active,scope.storeInstance))
+      if (active() && reply && same(reply)) set(browserControl,reply)
     })}>Đọc trạng thái trình duyệt của Run</Button>
     {result && same(result) ? <Text>{result.state === 'NOT_CONFIGURED' ? 'Chưa có kho trạng thái trình duyệt.' :
       `Agent giữ quyền: ${result.assignedActor} tab. Chủ hồ sơ giữ quyền: ${result.ownerTakeover} tab.`}
@@ -1305,14 +1316,7 @@ function renderGoalStatus(run: string) {
           const snapshot = await plugin.request('dreaming.snapshot',{run,storeInstance:scope.storeInstance})
           return {run,storeInstance:snapshot.storeInstance,generation:snapshot.generation,sequence:snapshot.sequence}
         },
-      }).catch(error => {
-        if (!active()) return null
-        if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
-          retireRunSelection(scope.storeInstance)
-          return null
-        }
-        throw error
-      })
+      }).catch(error => rejectRunRead(error,active,scope.storeInstance))
       if (!result || !active()) return
       if (result.run !== run || !Object.hasOwn(goalLabels,result.status) || !Array.isArray(result.gates) ||
           !Number.isSafeInteger(result.uncertainEffectCount) || result.uncertainEffectCount < 0 ||

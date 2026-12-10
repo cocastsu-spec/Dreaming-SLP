@@ -94,7 +94,9 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
 
 test('Read-only views discard the selected Run when its store is explicitly replaced', async () => {
   for (const [button,operation] of [['Xem file thay đổi','dreaming.worktreeChanges'],
-                                   ['Đọc trạng thái nghiệm thu','dreaming.goalStatus']]) {
+                                   ['Đọc trạng thái nghiệm thu','dreaming.goalStatus'],
+                                   ['Đọc trạng thái trình duyệt của Run','dreaming.browserControlOverview'],
+                                   ['Xem quyền MCP đã lưu','dreaming.mcpPeerTools']]) {
     let instance=storeInstance
     let reads=0
     const host=mockHost({requests:{
