@@ -1,5 +1,6 @@
 """Read the scoped history of one scheduled Bot in installed Orca."""
 import base64
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -158,7 +159,7 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
     if (receipt["status"]!="claimed" or receipt["instant"]!=next_tick or receipt["runId"] is not None or
             history(a)!=after or history(b)!=before_b):
         return "BOT_PAUSE_CLAIM_SCOPE_UNCONFIRMED"
-    issue = observe(a,run,"pause")
+    issue = observe(a,run,"pause",fenced_tick=next_tick)
     if issue:
         return "PAUSE_"+issue
     paused = trigger()
@@ -177,7 +178,7 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
     if (suppressed["status"]!="suppressed" or suppressed["suppressReason"]!="generation-fenced" or
             suppressed["runId"] is not None or history(a)!=after or history(b)!=before_b):
         return "BOT_PAUSE_HISTORY_UNCONFIRMED"
-    issue = observe(a,run,"resume")
+    issue = observe(a,run,"resume",fenced_tick=next_tick)
     if issue:
         return "RESUME_"+issue
     resumed = trigger()
@@ -202,7 +203,7 @@ def exercise(store, bots, directory, data, env, *, configure, observe, clock=tim
             history(b)!=before_b):
         return "BOT_RESUME_HISTORY_UNCONFIRMED"
     for bot, stage in ((b,"neighbor"),(a,"resumed")):
-        issue = observe(bot,fresh,stage)
+        issue = observe(bot,fresh,stage,**({"fenced_tick":next_tick} if stage=="resumed" else {}))
         if issue:
             return stage.upper()+"_"+issue
     if history(a)!=final or history(b)!=before_b:
@@ -224,11 +225,20 @@ def inspect_bots(temp,env,handoff,*,ui):
         return "INSTALLED_BOT_FIXTURE_FAILED"
 
 
-def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
+def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=None):
     if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed"):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
+        return "UIA_SCOPE_UNCONFIRMED"
+    if stage in ("pause","resume","resumed"):
+        if type(fenced_tick) is not int or not 0 < fenced_tick <= 253370764799:
+            return "UIA_SCOPE_UNCONFIRMED"
+        tick = datetime(1970,1,1,tzinfo=timezone.utc) + timedelta(seconds=fenced_tick)
+        if (tick.hour,tick.minute,tick.second) != (DAILY.hour,DAILY.minute,0):
+            return "UIA_SCOPE_UNCONFIRMED"
+        pairs = [tick.isoformat(timespec="milliseconds").replace("+00:00","Z")]
+    elif fenced_tick is not None:
         return "UIA_SCOPE_UNCONFIRMED"
     encoded = [base64.b64encode(pair.encode()).decode("ascii") for pair in pairs]
     root = Path(env.get("SystemRoot",""))
@@ -254,4 +264,4 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=()):
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
             8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
             10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED",14:"UIA_BUDGET_UNCONFIRMED",
-            15:"UIA_RESUME_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

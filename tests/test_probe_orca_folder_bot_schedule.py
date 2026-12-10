@@ -1,8 +1,10 @@
+import base64
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from scripts import probe_orca_folder_bot_schedule as proof
 from scripts.stage_orca import stage
@@ -11,6 +13,32 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
+    def test_native_probe_binds_exact_utc_fenced_tick_and_requires_ui_receipt(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory).resolve()
+            powershell=root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            env={"SystemRoot":str(root)}
+            with (mock.patch.object(proof,"_rpc",return_value={}),
+                  mock.patch.object(proof,"_ok",return_value={"pluginKey":proof.KEY,"kind":"panel","panelId":"slp-control"}),
+                  mock.patch.object(proof,"restore_fixture_window",return_value=22),
+                  mock.patch.object(proof.subprocess,"run",
+                                    return_value=proof.subprocess.CompletedProcess([],0,b"BOT_UIA_MATCHED",b"")) as run):
+                def observe(stage, instant):
+                    return proof.observe_bot_ui("fixture",env,12,BOTS[0],"fixture-run",stage,
+                                                identity=lambda:True,fenced_tick=instant)
+                self.assertEqual(observe("pause",None),"UIA_SCOPE_UNCONFIRMED")
+                self.assertEqual(observe("resume",1700125201),"UIA_SCOPE_UNCONFIRMED")
+                self.assertEqual(observe("neighbor",1700125200),"UIA_SCOPE_UNCONFIRMED")
+                run.assert_not_called()
+                self.assertIsNone(observe("resumed",1700125200))
+                argv=run.call_args.args[0]
+                self.assertEqual(argv[-2],"resumed")
+                self.assertEqual(base64.b64decode(argv[-1]).decode(),"2023-11-16T09:00:00.000Z")
+                run.return_value=proof.subprocess.CompletedProcess([],16,b"",b"")
+                self.assertEqual(observe("pause",1700125200),"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED")
+
     def test_real_staged_scheduler_wakes_exact_bot_once_and_checks_both_panel_targets(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -22,8 +50,10 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
             for bot, name in zip(BOTS,proof.NAMES):
                 runtime.bots.create(proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),bot,name,budget=1)
             observed=[]
+            preview_ticks=[]
             clock=lambda: 1_700_000_000
             def configure(bot,plan,now):
+                preview_ticks.extend(tick["instant"] for tick in plan["ticks"])
                 result=runtime.automation.plan_bot_schedule(
                     proof.Principal("human",frozenset({"bot.manage@bot/"+bot})),
                     bot,proof.TRIGGER,proof.DAILY,now=now,expected_plan=plan["plan"])
@@ -32,8 +62,12 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                                     configure=lambda *_:"UIA_PREVIEW_UNCONFIRMED",
                                     observe=lambda *_:self.fail("unverified schedule"))
             self.assertEqual(declined,"BOT_SCHEDULE_UIA_PREVIEW_UNCONFIRMED")
-            def observe(bot,run,stage):
+            def observe(bot,run,stage,*,fenced_tick=None):
                 observed.append((bot,run,stage))
+                if stage in ("pause","resume","resumed"):
+                    self.assertEqual(fenced_tick,preview_ticks[1])
+                else:
+                    self.assertIsNone(fenced_tick)
                 if stage=="pause":
                     self.assertEqual(bot,BOTS[0])
                     human=proof.Principal("human",frozenset({"bot.manage@bot/"+bot}))

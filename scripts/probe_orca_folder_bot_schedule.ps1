@@ -6,6 +6,13 @@ if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
+$fenceLine = $null
+if ($Stage -cin @('pause','resume','resumed')) {
+    if (!$First -or $Second -or $Third) { exit 16 }
+    $fenceTime = Decode $First
+    if ($fenceTime -cnotmatch '^\d{4}-\d{2}-\d{2}T09:00:00\.000Z$') { exit 16 }
+    $fenceLine = $fenceTime + (Decode 'IMK3IMSQw6MgY2jhurduIHbDrCBs4buLY2ggxJHhu5VpIHRy4bqhbmcgdGjDoWk=')
+}
 $expectedProfile = $Bot + (Decode 'OiDEkMaw4bujYyBi4bqtdA==')
 $expectedWake = $Run + (Decode 'IMK3IFRoZW8gbOG7i2NoIMK3IFJ1biDEkWFuZyBt4buf')
 $expectedBudget = if ($Stage -ceq 'scheduled') {
@@ -72,8 +79,10 @@ if ($Stage -ceq 'pause') {
     $summaryText = $Run + (Decode 'IMK3IFJ1biDEkWFuZyBt4bufIMK3IEzGsOG7o3QgxJHDoW5oIHRo4bupYyAx')
     if ((Text-Count $expectedProfile) -ne 1 -or (Text-Count $expectedWake) -ne 1 -or
         (Text-Count $pausedText) -ne 0 -or (Text-Count $summaryText) -ne 0) { exit 12 }
+    if ((Text-Count $fenceLine) -ne 0) { exit 16 }
     Invoke-Button (Find-ReadyButton $pause 12) 12
     $null = Find-ReadyButton $resume 12
+    if ((Text-Count $fenceLine) -lt 1) { exit 16 }
     if ((Text-Count $pausedText) -ne 1 -or (Text-Count $expectedWake) -ne 1) { exit 12 }
     Invoke-Button (Find-ReadyButton $summary 13) 13
     for ($attempt=0; $attempt -lt 20; $attempt++) {
@@ -113,6 +122,7 @@ if ($Stage -ceq 'resume') {
         (Text-Count $expectedWake) -ne 1) { exit 14 }
     Invoke-Button $enable 15
     $null = Find-ReadyButton $pause 15
+    if ((Text-Count $fenceLine) -lt 1) { exit 16 }
     if ((Text-Count $resumeState) -ne 1 -or (Text-Count $pausedText) -ne 0 -or
         (Text-Count $expectedWake) -ne 1) { exit 15 }
     [Console]::WriteLine('BOT_UIA_MATCHED')
@@ -169,6 +179,7 @@ if ($Stage -ceq 'configure') {
 for ($attempt=0; $attempt -lt 20; $attempt++) {
     if ((Text-Count $expectedProfile) -eq 1 -and (Text-Count $expectedBudget) -eq 1 -and
         (Text-Count $expectedWake) -eq $expectedCount) {
+        if ($fenceLine -and (Text-Count $fenceLine) -lt 1) { exit 16 }
         [Console]::WriteLine('BOT_UIA_MATCHED')
         exit 0
     }
