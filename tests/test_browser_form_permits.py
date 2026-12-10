@@ -1,12 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import asdict
 from hashlib import sha256
 from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Thread
+import json
 import sqlite3
+import subprocess
+import sys
 import unittest
 
 from dreaming_slp.browser import Browser
@@ -14,6 +18,41 @@ from dreaming_slp.browser_form_permits import BrowserFormPermits
 from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
+
+
+_CRASH_AFTER_TARGET_COMMIT = """
+from contextlib import closing
+import json, os, sqlite3, sys
+from pathlib import Path
+
+from dreaming_slp.browser import Browser, ProfileLease, TabLease
+from dreaming_slp.browser_form_permits import BrowserFormPermits
+from dreaming_slp.store import Principal, Store
+
+root = Path(sys.argv[1])
+request = json.load(sys.stdin)
+profile = request.pop("profile_lease")
+profile["storage_root"] = Path(profile["storage_root"])
+profile = ProfileLease(**profile)
+tab = TabLease(**request.pop("tab_lease"))
+actor = Principal("peer", frozenset({
+    "browser.input@profile/" + profile.profile_id,
+    "browser.form.dispatch@profile/" + profile.profile_id,
+    "browser.host@host/local",
+}))
+ledger = BrowserFormPermits(Browser(Store(root / "fixture.sqlite"),root / "profiles",clock=lambda:100))
+claim = ledger.claim(actor,profile_lease=profile,tab_lease=tab,**request)
+
+def send(native):
+    assert native == "fixture-tab"
+    with closing(sqlite3.connect(root / "crash-target.sqlite")) as receiver, receiver:
+        receiver.execute("INSERT INTO deliveries VALUES (?)",(claim.body_digest,))
+    # Target commit succeeded; the sender never returns a receipt or settles its lock.
+    os._exit(23)
+
+ledger._dispatch_once(actor,claim,profile_lease=profile,tab_lease=tab,send=send)
+raise AssertionError("fixture did not terminate at the intended boundary")
+"""
 
 
 class BrowserFormPermitTests(unittest.TestCase):
@@ -309,6 +348,37 @@ class BrowserFormPermitTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
             self.ledger.claim(self.peer,permit=permit,**(self.scope|{"tab_lease":resumed}))
 
+
+    def test_process_death_after_target_commit_then_run_stop_does_not_replay(self):
+        target = self.root / "crash-target.sqlite"
+        with closing(sqlite3.connect(target)) as db, db:
+            # No uniqueness constraint: independent receiver detects duplicate writes.
+            db.execute("CREATE TABLE deliveries (digest TEXT NOT NULL)")
+        permit = self.approve()["permitId"]
+        request = self.scope | {"permit":permit, "profile_lease":asdict(self.profile_lease),
+                                "tab_lease":asdict(self.tab_lease)}
+        request["profile_lease"]["storage_root"] = str(self.profile_lease.storage_root)
+        child = subprocess.run([sys.executable,"-B","-c",_CRASH_AFTER_TARGET_COMMIT,str(self.root)],
+                               input=json.dumps(request),text=True,stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=15)
+        self.assertEqual(child.returncode,23)
+        reopened = Store(self.store.path)
+        kernel = Kernel(reopened)
+        actor = Principal("human",frozenset({"read@run/R","StopRun@run/R"}))
+        self.assertEqual(kernel.goal_progress(actor,"R")["browserWrites"],{"inFlight":1,"unresolved":0})
+        kernel.command(actor,"R","StopRun",{"key":"stop","version":1,"generation":1,"payload":{}},
+                       settle_unsent_stop=True)
+        progress = kernel.goal_progress(actor,"R")
+        self.assertEqual((progress["status"],progress["browserWrites"]),
+                         ("STOPPED",{"inFlight":0,"unresolved":1}))
+        with reopened.read_snapshot() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,token,outcome_digest FROM browser_form_permits").fetchone()),
+                             ("uncertain",None,None))
+        ledger = BrowserFormPermits(Browser(reopened,self.root/"profiles",clock=lambda:100))
+        with self.assertRaisesRegex(Rejected,"^FORM_RUN_NOT_OPEN$"):
+            ledger.claim(self.peer,permit=permit,**self.scope)
+        with closing(sqlite3.connect(target)) as db:
+            self.assertEqual(db.execute("SELECT digest FROM deliveries").fetchall(),[(self.scope["body_digest"],)])
 
     def test_run_stop_quarantines_only_its_claims_in_the_stop_transaction(self):
         kernel = Kernel(self.store)
