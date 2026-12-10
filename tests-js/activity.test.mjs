@@ -15,6 +15,9 @@ test('expired heartbeat and reduced motion both stop the pulse without changing 
   assert.equal(activityRows(live, 102)[0].pulse, true);
   assert.equal(activityRows(live, 102, {reducedMotion: true})[0].pulse, false);
   assert.equal(activityRows(live, 102, {reducedMotion: true})[0].execution, 'RUNNING');
+  assert.equal(activityRows(live, 10099)[0].pulse, true);
+  assert.equal(activityRows(live, 10100)[0].connectivity, 'DISCONNECTED');
+  assert.equal(activityRows(live, 10100)[0].pulse, false);
   assert.equal(activityRows(live, 1000000)[0].connectivity, 'DISCONNECTED');
   assert.equal(activityRows(disconnect(live), 102)[0].pulse, false);
 });

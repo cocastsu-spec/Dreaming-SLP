@@ -1,4 +1,8 @@
 from dataclasses import replace
+import json
+from pathlib import Path
+import shutil
+import subprocess
 from threading import Event, Thread
 import unittest
 
@@ -135,6 +139,31 @@ class TelemetryTests(unittest.TestCase):
                 self.assertEqual(result["verdict"], "FAIL")
                 self.assertEqual([name for name, valid in result["cases"].items() if not valid], [key])
 
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for the Orca reducer fixture")
+    def test_orca_pulse_and_independent_oracle_agree_at_exact_heartbeat_expiry(self):
+        # Exercise the shipped view projection; compute the expiry independently
+        # in the Python oracle rather than copying the JS outcome into expected.
+        script = '''
+import {start,useSnapshot,activityRows} from './orca/src/activity.mjs';
+const state = useSnapshot(start('scope'), {runId:'scope',sequence:1,agents:[
+  {id:'peer',generation:1,execution:'RUNNING',connected:true,observedAt:100},
+]});
+console.log(JSON.stringify([149,150,151].map(now=>activityRows(state,now,{maxAge:50})[0].pulse)));
+'''
+        reply = subprocess.run(["node","--input-type=module","-e",script],cwd=Path(__file__).resolve().parents[1],
+                               capture_output=True,check=True,timeout=10,encoding="utf-8")
+        pulses = json.loads(reply.stdout)
+        self.assertEqual(pulses,[True,False,False])
+        for as_of, pulse in zip((149,150,151),pulses):
+            expected = OracleInput("scope","a"*40,"account",100,50,as_of)
+            observed = Observation(pulse,1,"a"*40,"account",frozenset({"scope"}))
+            args = {"candidate":"b"*40,"suite_digest":"c"*64}
+            self.assertEqual(evaluate(expected,observed,**args)["verdict"],"PASS")
+            if as_of>=150:
+                broken = evaluate(expected,replace(observed,rendering_running=True),**args)
+                self.assertEqual(broken["verdict"],"FAIL")
+                self.assertEqual([case for case,valid in broken["cases"].items() if not valid],["stale_active"])
 
     def test_compare_fixture_baseline_reports_regression_even_if_verdict_stays_fail(self):
         expected = OracleInput("scope", "a"*40, "account", 100, 50, 150)

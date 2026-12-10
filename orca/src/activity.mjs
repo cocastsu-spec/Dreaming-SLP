@@ -66,7 +66,7 @@ export function activityRows(state, now, {maxAge = 10000, reducedMotion = false}
   return Array.from(state.agents.values()).map(agent => {
     const seenAt = Number.isFinite(agent.observedAt) ? agent.observedAt : null;
     const age = seenAt !== null && Number.isFinite(now) ? now - seenAt : null;
-    const fresh = age !== null && age >= 0 && age <= maxAge;
+    const fresh = age !== null && age >= 0 && age < maxAge;
     const connected = state.live && !state.gap && agent.connected === true && fresh;
     const execution = VALID.has(agent.execution) ? agent.execution : 'UNKNOWN';
     return {id: agent.id, runId: state.runId, kernelSequence: state.kernelSequence ?? null, storeInstance: verifiedInstance(state.storeInstance), generation: agent.generation, taskId: agent.taskId ?? null, peer: agent.peer ?? null, attempt: agent.attempt ?? null, execution,
