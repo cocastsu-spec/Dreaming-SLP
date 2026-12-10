@@ -173,14 +173,40 @@ class ToolFabricTests(unittest.TestCase):
         self.assertEqual(fresh["status"],"queued")
 
     def test_disable_and_enable_fences_pending_calls(self):
-        self.grant(self.ref_b)
+        self.grant(self.ref_a)
+        first_grant = self.grant(self.ref_b)
         queued = self.enqueue()
-        self.fabric.set_enabled(self.lead, self.scope, "B", False)
-        self.assertEqual(self.fabric.discover(self.peer, self.scope), [])
-        self.fabric.set_enabled(self.lead, self.scope, "B", True)
-        denied, claim = self.fabric.claim(self.peer, self.scope, queued["callId"], self.args)
-        self.assertIsNone(claim)
-        self.assertEqual(denied["status"], "denied")
+        neighbor = self.fabric.enqueue(self.peer,self.scope,self.ref_a,"neighbor",self.args)
+        used = self.fabric.enqueue(self.peer,self.scope,self.ref_b,"in-flight",self.args)
+        _, ticket = self.fabric.claim(self.peer,self.scope,used["callId"],self.args)
+        self.fabric.set_enabled(self.lead,self.scope,"B",False)
+        self.assertEqual([row["ref"] for row in self.fabric.discover(self.peer,self.scope)],[self.ref_a])
+        self.assertEqual(self.fabric.status(self.peer,self.scope,queued["callId"])["status"],"denied")
+        self.assertEqual(self.fabric.status(self.peer,self.scope,used["callId"])["status"],"in_flight")
+        self.fabric = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+        self.fabric.set_enabled(self.lead,self.scope,"B",True)
+        with self.assertRaisesRegex(Rejected,"^GRANT_DENIED$"):
+            self.fabric.enqueue(self.peer,self.scope,self.ref_b,"new-before-approval",self.args)
+        self.assertEqual(self.fabric.finish(self.worker,self.scope,used["callId"],ticket,
+                             outcome="completed",result="fixture result")["status"],"result_omitted")
+        self.assertGreater(self.grant(self.ref_b),first_grant)
+        self.assertEqual(self.enqueue()["status"],"denied")
+        self.assertEqual(self.fabric.enqueue(self.peer,self.scope,self.ref_b,"explicit-new",self.args)["status"],"queued")
+        self.assertEqual(self.fabric.status(self.peer,self.scope,neighbor["callId"])["status"],"queued")
+
+    def test_reenable_denies_legacy_grant_retained_while_disabled(self):
+        prior = self.grant(self.ref_b)
+        queued = self.enqueue()
+        with self.fabric.store.transaction() as db:
+            db.execute("UPDATE mcp_servers SET enabled=0,revision=revision+1 WHERE scope=? AND server='B'",
+                       (self.scope,))
+        reopened = ToolFabric(Store(self.path),now=lambda:self.policy_time)
+        reopened.set_enabled(self.lead,self.scope,"B",True)
+        self.assertEqual(reopened.discover(self.peer,self.scope),[])
+        self.assertEqual(reopened.status(self.peer,self.scope,queued["callId"])["status"],"denied")
+        new_revision = reopened.grant(self.lead,self.scope,self.peer.subject,self.ref_b,invoke=True)
+        self.assertGreater(new_revision,prior)
+        self.assertEqual(reopened.enqueue(self.peer,self.scope,self.ref_b,"explicit-legacy-new",self.args)["status"],"queued")
 
     def test_lost_ack_and_restart_never_reinvoke_write(self):
         ref, = self.fabric.register(self.lead, self.scope, "B", [self.tool(effect="write")], version="2")

@@ -308,6 +308,13 @@ class ToolFabric:
             revision = row["revision"] + int(bool(row["enabled"]) is not enabled)
             db.execute("UPDATE mcp_servers SET enabled=?,revision=? WHERE scope=? AND server=?",
                        (enabled, revision, scope, server))
+            if not enabled or not row["enabled"]:
+                # Re-enable must not restore old authority, including grants
+                # retained by an older runtime while the server was disabled.
+                db.execute("UPDATE mcp_grants SET enabled=0,revision=revision+1 "
+                           "WHERE scope=? AND server=? AND enabled=1", (scope, server))
+                db.execute("UPDATE mcp_calls SET status='denied' WHERE scope=? AND server=? AND status='queued'",
+                           (scope, server))
             self._audit(db, scope, actor, "enable" if enabled else "disable", server, revision)
             return revision
 
