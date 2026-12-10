@@ -4,6 +4,18 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: verified Run selection and full installed CI matrix
+
+On [`40f6c6e`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/40f6c6ed4e10d0673b9d11d7bccdcf1368d1b952), Linux and Windows CI completed: **967 portable checks** (841 Python, 126 Node, zero skips) and **17/17 installed Windows CI jobs**. The Windows default and spaces/Unicode staging paths matched.
+
+| Scope | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Package and test-count parity | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48625066092), artifact `16446425057` | `d2bb592bb881425139bc90d31d5a1a5dec8357cfba685bf2a1269db6d7e1be24` |
+| Windows Server x64 installed Goal UI, four exact sequenced fixture states | [Installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48625065994), artifact `16444458111` | `3e2b2a5a4671ffdf35c59cfcdf912a1c40bb458557640068d5f9f1eee9c91984` |
+| Windows Server x64 installed quota UI, both expected synthetic-cache decisions | [Installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48625065994), artifact `16442963667` | `01a598e650673a08e22c90b7e41fe8ab67c137c79b76fe86a91cceddc4372699` |
+
+The [Linux worker](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48625066045) and [portable Windows worker](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48625065946) also passed. A separate mocked panel regression verifies that an explicit store replacement during File Changes or Goal Status clears the old selection and Stop controls. The installed passes did not induce a store replacement during those reads, and the successful quota sample does not explain the earlier intermittent timeout. No authenticated provider or Windows 11 x64 acceptance row was verified; **0 of 89 are proven**.
+
 ### December 10: Stop Run does not stop the same assignment twice
 
 The [portable workflow for `d2a9a06`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48603045984) passed **840 Python + 125 Node** with no skips. Both Windows staging paths used the same package and test counts (artifact `16433531372`, receipt ZIP SHA-256 `38a26b4207592d7a8e4a05da6a7619bd53f94ea713d08054f3750f4c4f71e739`). With a trusted fixture adapter, Stop Run no longer sends a second request to a previously confirmed stopped assignment. Another assignment for that same Peer still receives one stop request and requires its own readback.
