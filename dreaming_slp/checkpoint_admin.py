@@ -34,10 +34,19 @@ def _source(data):
         raise Rejected("CHECKPOINT_SOURCE_UNAVAILABLE") from exc
     store = Store(path,initialize=False)
     with store.read_snapshot() as db:
-        if (db.execute("PRAGMA user_version").fetchone()[0] not in (1,2)
+        schema = db.execute("PRAGMA user_version").fetchone()[0]
+        if (schema not in (1,2)
                 or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aggregates'").fetchone()):
             raise Rejected("CHECKPOINT_SOURCE_UNSUPPORTED")
-    return store
+        has_identity = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_identity'").fetchone()
+        if not has_identity:
+            # Historical schema 1 snapshots may predate incarnation tracking.
+            if schema == 1:
+                return store
+            raise Rejected("CHECKPOINT_SOURCE_UNSUPPORTED")
+        instance = Store.instance(db)
+    return Store(path,initialize=False,expected_instance=instance)
 
 
 def main():

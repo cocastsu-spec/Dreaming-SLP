@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from dreaming_slp import checkpoint_admin
 
 from dreaming_slp.bots import Bots
 from dreaming_slp.store import Principal, Store
@@ -13,6 +18,57 @@ from scripts.stage_orca import stage
 
 
 class CheckpointAdminTests(unittest.TestCase):
+    def test_capture_cli_refuses_replaced_store_after_preflight(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data, backups = root / "source", root / "backups"
+            data.mkdir()
+            backups.mkdir()
+            active = Store(data / "dreaming-slp.sqlite")
+            replace = Principal("fixture", frozenset({"checkpoint.restore@system"}))
+            source = checkpoint_admin._source
+
+            def rotate_after_check(path):
+                selected = source(path)
+                active.rotate_restored_instance(replace)
+                return selected
+
+            output = StringIO()
+            with patch.object(checkpoint_admin, "_source", side_effect=rotate_after_check), patch.object(
+                    sys, "argv", ["checkpoint_admin", "--data", str(data), "--backups", str(backups),
+                                  "capture", "stale"]), redirect_stdout(output):
+                self.assertEqual(checkpoint_admin.main(), 2)
+            self.assertEqual(json.loads(output.getvalue()), {"ok": False, "error": "STORE_INSTANCE_CHANGED"})
+            self.assertFalse((backups / "stale" / "manifest.json").exists())
+
+    def test_cli_preserves_legacy_without_identity_but_not_invalid_modern_source(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data, backups = root / "source", root / "backups"
+            data.mkdir()
+            backups.mkdir()
+            active = Store(data / "dreaming-slp.sqlite")
+            with active.transaction() as db:
+                db.execute("DROP TABLE store_identity")
+
+            def capture(name):
+                output = StringIO()
+                with patch.object(sys, "argv", ["checkpoint_admin", "--data", str(data), "--backups",
+                                                str(backups), "capture", name]), redirect_stdout(output):
+                    code = checkpoint_admin.main()
+                return code, json.loads(output.getvalue())
+
+            self.assertEqual(capture("invalid"), (2, {"ok": False, "error": "CHECKPOINT_SOURCE_UNSUPPORTED"}))
+            self.assertFalse((backups / "invalid").exists())
+            with active.transaction() as db:
+                db.execute("PRAGMA user_version=1")
+            code, result = capture("legacy")
+            self.assertEqual((code, result["classification"]), (0, "LOCAL_DATABASE_ONLY"))
+            self.assertTrue((backups / "legacy" / "manifest.json").is_file())
+            with active.read_snapshot() as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='store_identity'").fetchone())
+
     def test_staged_capture_and_rehearsal_use_committed_state_without_a_writer_lock(self):
         with TemporaryDirectory(prefix="Kiểm thử phục hồi ") as tmp:
             root = Path(tmp).resolve()
