@@ -246,8 +246,10 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     with patch.object(proof.subprocess,"run",return_value=SimpleNamespace(
                             returncode=0,stdout=marker,stderr=b"")) as invocation:
                         self.assertEqual(proof.observe_goal_ui("unused",env,42,RUN,OTHER,
-                            proof.RUN_JOURNAL,2,identity=lambda: True),expected)
-                        self.assertEqual(invocation.call_args.args[0][-2:],[proof.RUN_JOURNAL,"2"])
+                            proof.RUN_JOURNAL,proof.RUN_JOURNAL_HEAD,identity=lambda: True),expected)
+                        self.assertEqual(invocation.call_args.args[0][-2:],[proof.RUN_JOURNAL,"51"])
+                self.assertEqual(proof.observe_goal_ui("unused",env,42,RUN,OTHER,proof.RUN_JOURNAL,
+                                                      2,identity=lambda: True),"UIA_SCOPE_UNCONFIRMED")
 
                 from subprocess import TimeoutExpired
                 for marker, phase in (
@@ -321,7 +323,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         return None
                     return issue
                 result = proof.exercise_run_journal(store,RUN,OTHER,ui)
-                self.assertEqual(calls,[(RUN,OTHER,proof.RUN_JOURNAL,2)])
+                self.assertEqual(calls,[(RUN,OTHER,proof.RUN_JOURNAL,51)])
                 self.assertEqual(result,proof.RUN_JOURNAL_PASS if issue is None else (
                     "RUN_JOURNAL_MUTATED_RUN" if issue=="mutated" else "RUN_JOURNAL_"+issue))
 

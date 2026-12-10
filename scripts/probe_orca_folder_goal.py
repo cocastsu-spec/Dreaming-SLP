@@ -21,7 +21,8 @@ QUOTA_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_QUOTA_POLICY_PREVIEWS"
 REVIEW_HISTORY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_REVIEW_HISTORY"
 REVIEW_HISTORY = "REVIEW_HISTORY"
 RUN_JOURNAL = "RUN_JOURNAL"
-RUN_JOURNAL_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_RUN_JOURNAL"
+RUN_JOURNAL_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_PAGED_RUN_JOURNAL"
+RUN_JOURNAL_HEAD = 51
 REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
@@ -178,20 +179,35 @@ def exercise_run_journal(store, run, neighbor, ui):
     if any((row["sequence"], row["generation"]) != (1,1) or row["state"]["tasks"] or
            row["state"]["stopped"] or row["state"]["completed"] for row in baseline):
         return "RUN_JOURNAL_BASELINE_UNCONFIRMED"
+    kernel = Kernel(store)
+    instance = baseline[0]["storeInstance"]
+    previous = baseline[0]["state"]["supervisor"]
+    replace = Principal("human",frozenset({"ReplaceSupervisor@run/"+run}))
+    for seq in range(2,RUN_JOURNAL_HEAD):
+        supervisor = "journal-supervisor-"+str(seq)
+        kernel.command(replace,run,"ReplaceSupervisor",{"version":seq-1,"generation":1,
+            "key":"journal-supervisor-"+str(seq),"payload":{"previous":previous,
+            "supervisor":supervisor,"reason":"Disposable journal fixture","storeInstance":instance}})
+        previous = supervisor
     lead = Principal(baseline[0]["state"]["lead"],frozenset({"AddTask@run/"+run}))
-    Kernel(store).command(lead,run,"AddTask",{"version":1,"generation":1,"key":"journal-add",
+    kernel.command(lead,run,"AddTask",{"version":RUN_JOURNAL_HEAD-1,"generation":1,"key":"journal-add",
         "payload":{"taskId":TASK,"criteria":["check"],"contract":{
             "goal":"fixture","scope":"local","output":"check"}}})
     before = snapshots()
-    instance = before[0]["storeInstance"]
-    def events(key):
-        return store.events(owner,"run/"+key,limit=50,owner_only=True,expected_instance=instance)
-    create = {"type":"CreateRun","sequence":1,"generation":1}
-    task = {"type":"AddTask","sequence":2,"generation":1}
-    if before[1] != baseline[1] or events(run) != [create,task] or events(neighbor) != [create]:
+    def events(key, after=0):
+        return store.events(owner,"run/"+key,after=after,limit=50,owner_only=True,expected_instance=instance)
+    def event(kind, seq):
+        return {"type":kind,"sequence":seq,"generation":1}
+    create = event("CreateRun",1)
+    first_page = [create]+[event("ReplaceSupervisor",seq) for seq in range(2,RUN_JOURNAL_HEAD)]
+    next_page = [event("AddTask",RUN_JOURNAL_HEAD)]
+    def exact_pages():
+        return (events(run)==first_page and events(run,50)==next_page and
+                events(run,RUN_JOURNAL_HEAD)==[] and events(neighbor)==[create] and events(neighbor,1)==[])
+    if before[1] != baseline[1] or not exact_pages():
         return "RUN_JOURNAL_EVENTS_UNCONFIRMED"
-    issue = ui(run,neighbor,RUN_JOURNAL,2)
-    if snapshots() != before or events(run) != [create,task] or events(neighbor) != [create]:
+    issue = ui(run,neighbor,RUN_JOURNAL,RUN_JOURNAL_HEAD)
+    if snapshots() != before or not exact_pages():
         return "RUN_JOURNAL_MUTATED_RUN"
     return RUN_JOURNAL_PASS if issue is None else "RUN_JOURNAL_"+issue
 
@@ -363,7 +379,7 @@ def _quota_phase(stderr):
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
     if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL) or
-            type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or run==neighbor or
+            type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
     root = Path(env.get("SystemRoot",""))

@@ -115,12 +115,14 @@ function Switch-ObservedRun($target, $previous) {
     Assert-Selection
 }
 if ($Status -ceq 'RUN_JOURNAL') {
-    if ($Sequence -ne 2) { exit 35 }
+    if ($Sequence -ne 51) { exit 35 }
     $firstRun = $Run
     $otherRun = $Neighbor
     $journalButton = Decode 'xJDhu41jIGhv4bqhdCDEkeG7mW5nIG3hu5tp'
     $created = Decode 'IzEgwrcgQ3JlYXRlUnVuIMK3IHRo4bq/IGjhu4cgMQ=='
-    $added = Decode 'IzIgwrcgQWRkVGFzayDCtyB0aOG6vyBo4buHIDE='
+    $second = Decode 'IzIgwrcgUmVwbGFjZVN1cGVydmlzb3IgwrcgdGjhur8gaOG7hyAx'
+    $boundary = Decode 'IzUwIMK3IFJlcGxhY2VTdXBlcnZpc29yIMK3IHRo4bq/IGjhu4cgMQ=='
+    $added = Decode 'IzUxIMK3IEFkZFRhc2sgwrcgdGjhur8gaOG7hyAx'
     $gap = Decode 'VGltZWxpbmUgdGhp4bq/dSBz4buxIGtp4buHbi4gQ8OhYyBkw7JuZyBjxakgY2jhu4kgxJHhu4MgdGhhbSBraOG6o28u'
     $overviewPrefix = Decode 'VHLhuqFuZyB0aMOhaSBSdW46IE9QRU4gwrcgU+G7sSBraeG7h24gIw=='
     function Read-Journal([int]$head) {
@@ -132,24 +134,46 @@ if ($Status -ceq 'RUN_JOURNAL') {
             Start-Sleep -Milliseconds 250
         } while ($budget.Elapsed.TotalSeconds -lt 8)
         if ((Text-Count ($overviewPrefix + $head) $texts) -lt 1) { exit 35 }
-        if ((Text-Count $created $texts) -ne 0 -or (Text-Count $added $texts) -ne 0) { exit 7 }
+        if ((Text-Count $created $texts) -ne 0 -or (Text-Count $second $texts) -ne 0 -or
+            (Text-Count $boundary $texts) -ne 0 -or (Text-Count $added $texts) -ne 0) { exit 7 }
         Press-Exact $journalButton
         $budget.Restart()
         do {
             Assert-Selection
             $texts = @(Read-GoalText)
-            if ((Text-Count $gap $texts) -ne 0 -or ($head -eq 1 -and (Text-Count $added $texts) -ne 0)) { exit 7 }
-            if ((Text-Count $created $texts) -ge 1 -and ($head -eq 1 -or (Text-Count $added $texts) -ge 1)) { return }
+            if ((Text-Count $gap $texts) -ne 0 -or (Text-Count $added $texts) -ne 0) { exit 7 }
+            $secondCount = Text-Count $second $texts
+            $boundaryCount = Text-Count $boundary $texts
+            if ($head -eq 1 -and ($secondCount -ne 0 -or $boundaryCount -ne 0)) { exit 7 }
+            $firstComplete = (Text-Count $created $texts) -ge 1 -and
+                ($head -eq 1 -or ($secondCount -ge 1 -and $boundaryCount -ge 1))
+            if ($firstComplete) { break }
+            Start-Sleep -Milliseconds 250
+        } while ($budget.Elapsed.TotalSeconds -lt 8)
+        if (!$firstComplete) { exit 6 }
+        if ($head -eq 1) { return }
+        # Read the next page once. The bounded list keeps rows 2–51.
+        Press-Exact $journalButton
+        $budget.Restart()
+        do {
+            Assert-Selection
+            $texts = @(Read-GoalText)
+            if ((Text-Count $gap $texts) -ne 0) { exit 7 }
+            if ((Text-Count $added $texts) -ge 1) {
+                if ((Text-Count $created $texts) -ne 0 -or (Text-Count $second $texts) -lt 1 -or
+                    (Text-Count $boundary $texts) -lt 1) { exit 7 }
+                return
+            }
             Start-Sleep -Milliseconds 250
         } while ($budget.Elapsed.TotalSeconds -lt 8)
         exit 6
     }
     Press-Exact ($firstRun + $selectedSuffix)
-    Read-Journal 2
+    Read-Journal $Sequence
     Switch-ObservedRun $otherRun $firstRun
     Read-Journal 1
     Switch-ObservedRun $firstRun $otherRun
-    Read-Journal 2
+    Read-Journal $Sequence
     [Console]::WriteLine('RUN_JOURNAL_UIA_MATCHED')
     exit 0
 }
