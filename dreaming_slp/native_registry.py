@@ -284,6 +284,10 @@ class NativeRegistry:
                 if peer not in expected or task["status"]=="ACCEPTED":
                     continue
                 seen.add(peer)
+                # An older Run Stop receipt can still list this Peer. A
+                # confirmed stopped assignment needs no second native action.
+                if task["status"]=="STOPPED":
+                    continue
                 target=known.get(task_id)
                 if not target or not self._matches_stop_target(db,target,task,generation-1):
                     if target is not None or not proven_unsent_launch(db,"run/"+run,task_id,task,generation-1):

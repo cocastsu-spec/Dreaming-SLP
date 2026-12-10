@@ -1026,7 +1026,8 @@ class Kernel:
         if actor not in {state["lead"], state["createdBy"]}:
             raise Rejected("SCOPE_DENIED")
         state["stopped"] = True
-        peers = sorted({t["peer"] for t in state["tasks"].values() if "peer" in t and t["status"] != "ACCEPTED"})
+        peers = sorted({t["peer"] for t in state["tasks"].values()
+                        if "peer" in t and t["status"] not in {"ACCEPTED","STOPPED"}})
         state["stopReceipt"] = {"status":"STOPPING","peers":peers}
         return state, {"status":"STOPPING"}, {"kind":"stop","peers":peers}, True
 

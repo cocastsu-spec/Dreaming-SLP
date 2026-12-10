@@ -532,6 +532,29 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.stop_registered_run_once(scoped,"R",stop)["status"],"applied")
         self.assertEqual(calls,[("agent-1",1,2)])
 
+    def test_run_stop_does_not_resend_stop_for_a_quiesced_assignment(self):
+        dispatcher = Dispatcher(self.store)
+        host = Principal(self.host.subject,self.host.grants |
+                         {"native.stop@run/R","native.bind@run/R","native.host@host/local"})
+        def launch(req):
+            box = req["worktree"]
+            return NativeLaunch(req["effectId"],req["peer"],box,"codex","thread-"+box,
+                                True,"local","paseo","agent-"+box)
+        self.assertEqual(dispatcher.launch_once(host,"R",launch)["status"],"applied")
+        self.send("human","StopPeer",4,taskId="job",peer="peer",attempt=1)
+        calls=[]
+        def stop(target,effect,generation):
+            calls.append((target.task,target.thread))
+            return NativeTargetStop(effect,generation,target,True)
+        self.assertEqual(dispatcher.stop_registered_peer_once(host,"R",stop)["status"],"applied")
+        self.send("lead","AddTask",6,taskId="sibling",criteria=["fixture"],
+                  contract={"goal":"check","scope":"local","output":"receipt"})
+        self.send("lead","Assign",7,taskId="sibling",peer="peer",reviewer="reviewer",worktree="box-2")
+        self.assertEqual(dispatcher.launch_once(host,"R",launch)["status"],"applied")
+        self.send("human","StopRun",9)
+        self.assertEqual(dispatcher.stop_registered_run_once(host,"R",stop)["status"],"applied")
+        self.assertEqual(calls,[("job","thread-box"),("sibling","thread-box-2")])
+
     def test_registered_run_stop_waits_when_revision_write_was_in_flight(self):
         dispatcher,scoped,_=self.prepare_revision()
         scoped=Principal(scoped.subject,scoped.grants | {"native.stop@run/R"})
