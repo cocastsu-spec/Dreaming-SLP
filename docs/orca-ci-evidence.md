@@ -4,6 +4,21 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: scheduled Bot and Chrome integration fixture
+
+At [`c7a2620`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/c7a26203a039b9772bd20b207994aa19ac45a693), both component and portable CI workflows passed. The Windows default and spaces/Unicode paths produced matching packages and test counts: **827 Python + 124 Node**, with no skips.
+
+| Verified check | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Windows Server x64 signed Chrome, using the staged plugin and disposable profiles | [Browser component](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48555210760), artifact `16410761264` | `b7d38476adef0e500d6ff6d7ca40300ae90a88b39246a4b4c16d7257efe87f4b` |
+| Windows staging parity and 951 portable checks | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48555210674), artifact `16411037031` | `6d7f40b03aedc12439dbe2d18907819fc805c62f8b9081e5d050dd509950f8d6` |
+
+- One scheduled Run used the exact reviewed skill pin and selected one of two same-name local MCP tools. The other tool was not invoked; revoking the selected grant blocked a further call.
+- An unapproved submission did not reach the test server. A one-time approval allowed one loopback form post. The exact Run retained a confirmed receipt, the intended Bot recalled it after reopening, and synthetic reviewers and Lead closed that same Run with the MCP, form and skill evidence.
+- An independent signed in-process webhook created one separate Run even when delivered again. The new Run did not inherit the old skill pin, the scheduled result remained unchanged, and the neighboring Bot did not wake.
+
+This is partial E05 evidence: signed Chrome and local stdio were real, but the form endpoint and webhook were fixtures, the review participants were synthetic, and no installed Orca product workflow or authenticated provider was used. E05 remains **NOT_RUN** for Windows 11 x64 desktop acceptance. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: 949 portable checks and 17 installed Windows CI jobs
 
 On [`9bb14f8`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/9bb14f8c5e7c89f42bdda57d4e5e6397f865dd69), all four workflows passed, including all **17 installed Windows CI jobs** and **825 Python + 124 Node** portable checks with zero skips. The Windows default and spaces/Unicode staging paths matched in package and test counts.
