@@ -4,6 +4,15 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: Bot memory fails closed when its store is missing or replaced
+
+On [`e5c46d2`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/e5c46d293b94f6c4894d811cb53eb4d3211df7c1), the [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48674934020) passed **973 checks** (846 Python, zero skips; 127 Node). The Windows default and spaces/Unicode paths matched the reference package (artifact `16469731438`, ZIP SHA-256 `ab38cdd543429a165ceea20b436d9c8ea1cd6d3a7c3b69bacd4e204754f7cdcc`).
+
+- The mocked Orca panel test verifies that Search, Open, and Compare clear the selected Bot and its old notes when the worker reports a replaced store. Reopening requires an explicit selection. If correction finds the store unavailable, the old note and edit draft disappear.
+- A staged bridge test starts with no database and then with a Bot database that has no memory tables. Stale correction and deletion requests fail in both cases without creating a file or changing existing bytes. Separate worker tests still pass valid owner-authorized corrections and deletes, and reject stale confirmations.
+
+Both the [Linux runtime](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48674934035) and [Windows portable runtime](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48674934034) workflows passed. The [hosted installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48674934027) passed **18/19**; the quota fixture timed out after returning its supported-model accessibility tree, before it verified the expected preview (artifact `16469885490`, ZIP SHA-256 `6c959ea1821ac95a4c2df2916db38a001f34bf440d1b48150313f55c9532a32c`). This is packaged and mocked-renderer memory evidence, not an installed Orca memory journey or Windows 11 x64 workstation acceptance. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: installed Run journal across the 50-row boundary
 
 On [`1a1f826`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/1a1f826537b37799255e52f370a2aecf2b4e7b0b), the [Windows Server x64 journal job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48661239470/job/149562414676) read a seeded Run’s first 50 events and crossed to event 51. The panel exposed boundary labels #1, #2 and #50 on the first page and #2, #50 and #51 after reading the second; #1 was then absent. Run B did not expose A’s boundary labels, and switching back to A restarted the read. The fixture independently checked both saved journals and verified neither Run changed. Artifact `16462073502`, ZIP SHA-256 `82607aa2dfd94876cfcfb0c9d94432506e29446f3397aadfa8d8a4aa017fd921`.
