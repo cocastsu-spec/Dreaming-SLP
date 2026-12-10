@@ -154,6 +154,15 @@ def _audit(db):
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aggregates','events','receipts')")}
     if core != {"aggregates", "events", "receipts"}:
         raise Rejected("CHECKPOINT_KERNEL_INTEGRITY")
+    # Store appends one event at each committed aggregate version.
+    if (db.execute(
+        "SELECT 1 FROM aggregates a LEFT JOIN events e ON e.stream=a.stream "
+        "GROUP BY a.stream,a.version HAVING MIN(e.seq) IS NOT 1 "
+        "OR MAX(e.seq) IS NOT a.version OR COUNT(e.seq) != a.version LIMIT 1"
+    ).fetchone() or db.execute(
+        "SELECT 1 FROM events e LEFT JOIN aggregates a ON a.stream=e.stream WHERE a.stream IS NULL LIMIT 1"
+    ).fetchone()):
+        raise Rejected("CHECKPOINT_KERNEL_INTEGRITY")
     try:
         artifacts = audit_stored_artifacts(db)
     except sqlite3.DatabaseError as exc:
