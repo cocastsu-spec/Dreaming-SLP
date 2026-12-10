@@ -188,6 +188,8 @@ class Checkpoints:
             fd = os.open(db_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             os.close(fd)
             with closing(sqlite3.connect(actual.as_uri()+"?mode=ro",uri=True,timeout=5)) as source, closing(sqlite3.connect(db_file)) as candidate:
+                source.row_factory = candidate.row_factory = sqlite3.Row
+                self.store._require_instance(source)
                 page_size = source.execute("PRAGMA page_size").fetchone()[0]
                 max_pages = _MAX // page_size
                 if source.execute("PRAGMA page_count").fetchone()[0] > max_pages:
@@ -199,6 +201,9 @@ class Checkpoints:
                         raise Rejected("CHECKPOINT_TOO_LARGE")
 
                 source.backup(candidate,pages=min(64,max_pages),progress=check_progress)
+                # SQLite can copy a newer incarnation between the preliminary
+                # check and backup. Only publish bytes from the expected store.
+                self.store._require_instance(candidate)
                 if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise Rejected("CHECKPOINT_INVALID")
                 schema = candidate.execute("PRAGMA user_version").fetchone()[0]

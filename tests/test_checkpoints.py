@@ -30,6 +30,46 @@ class CheckpointTests(unittest.TestCase):
         self.memory.source(self.actor,source_id="seed",scope="bot/B",reference="synthetic",
                            digest=sha256(b"source").hexdigest())
 
+    def test_capture_honors_expected_source_store_instance(self):
+        with self.store.read_snapshot() as db:
+            instance = Store.instance(db)
+        scoped = Checkpoints(Store(self.store.path, initialize=False, expected_instance=instance),
+                             self.root / "scoped-backups")
+        healthy = scoped.capture(self.actor, "current")
+        self.assertEqual(len(healthy["sha256"]), 64)
+        self.store.rotate_restored_instance(self.actor)
+        original = self.store.path.read_bytes()
+        with self.assertRaisesRegex(Rejected, "^STORE_INSTANCE_CHANGED$"):
+            scoped.capture(self.actor, "stale")
+        self.assertFalse((self.root / "scoped-backups" / "stale" / "manifest.json").exists())
+        self.assertEqual(self.store.path.read_bytes(), original)
+
+    def test_capture_checks_copy_if_store_incarnation_changes_during_backup(self):
+        with self.store.read_snapshot() as db:
+            instance = Store.instance(db)
+        scoped = Checkpoints(Store(self.store.path, initialize=False, expected_instance=instance),
+                             self.root / "scoped-backups")
+        connect = sqlite3.connect
+        src_uri = self.store.path.as_uri() + "?mode=ro"
+        store, actor = self.store, self.actor
+
+        class RotatedSource(sqlite3.Connection):
+            def backup(self, destination, **options):
+                store.rotate_restored_instance(actor)
+                return super().backup(destination, **options)
+
+        def opener(path, *args, **kwargs):
+            if path == src_uri:
+                kwargs["factory"] = RotatedSource
+            return connect(path, *args, **kwargs)
+
+        with patch("dreaming_slp.checkpoints.sqlite3.connect", side_effect=opener):
+            with self.assertRaisesRegex(Rejected, "^STORE_INSTANCE_CHANGED$"):
+                scoped.capture(actor, "rotated")
+        self.assertFalse((self.root / "scoped-backups" / "rotated" / "manifest.json").exists())
+        with store.read_snapshot() as db:
+            self.assertNotEqual(Store.instance(db), instance)
+
     def test_capture_does_not_publish_manifest_after_flush_failure(self):
         original = self.store.path.read_bytes()
         failed = self.root / "backups" / "full"
