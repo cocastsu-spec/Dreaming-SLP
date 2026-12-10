@@ -93,10 +93,16 @@ class Handler(BaseHTTPRequestHandler):
         path = self.server.fixture_route.removesuffix("index.html") + "submit"
         length = self.headers.get_all("Content-Length")
         expected = b"synthetic fixture only"
-        # Consume only the one fixed-size fixture payload, even on a denied
-        # route. Closing with those bytes unread can reset the TCP response.
-        body = self.rfile.read(len(expected)) if length == [str(len(expected))] else None
-        if self.headers.get_all("Host") != [host] or self.path != path:
+        admitted = self.headers.get_all("Host") == [host] and self.path == path
+        # Closing with unread request bytes can reset the TCP response.
+        # At the exact loopback endpoint, drain a short invalid test body as
+        # well. Never read an oversized, ambiguous, or off-route short body.
+        size = len(expected) if length == [str(len(expected))] else 0
+        if not size and admitted and len(length or ()) == 1:
+            bounded_lengths = {str(n): n for n in range(1, len(expected))}
+            size = bounded_lengths.get(length[0], 0)
+        body = self.rfile.read(size) if size else None
+        if not admitted:
             self._send(404, b"", "text/plain")
             return
         self.server.post_hits += 1

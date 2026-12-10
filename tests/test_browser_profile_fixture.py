@@ -58,6 +58,21 @@ class BrowserProfileFixtureTests(unittest.TestCase):
         status, _, payload = self.request(target,"POST",body=literal)
         self.assertEqual((status,payload,self.server.post_hits),(200,b"fixture only",2))
 
+    def test_short_wrong_body_at_fixture_endpoint_is_drained_before_rejection(self):
+        target = self.server.fixture_route.removesuffix("index.html") + "submit"
+        host = f"127.0.0.1:{self.server.server_port}"
+        oversized = "100000"
+        for size, read in ((["3"], 3), ([oversized], 0), (["3", "3"], 0)):
+            with self.subTest(size=size):
+                body = BytesIO(b"bad")
+                headers = {"Content-Length":size, "Host":[host]}
+                handler = SimpleNamespace(server=self.server,path=target,
+                    headers=Mock(get_all=lambda name: headers.get(name, [])),rfile=body,_send=Mock())
+                Handler.do_POST(handler)
+                handler._send.assert_called_once_with(400,b"","text/plain")
+                self.assertEqual(body.tell(),read)
+        self.assertEqual(self.server.post_hits,3)
+
     def test_rejected_route_drains_only_the_exact_fixture_length(self):
         literal = b"synthetic fixture only"
         for length, expected_read in (([str(len(literal))],len(literal)), (["100000"],0),
