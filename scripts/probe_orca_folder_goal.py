@@ -216,7 +216,7 @@ def _quota_phase(stderr):
     phases = {prefix + (model + "_" + step).encode("ascii")
               for model in ("SUPPORTED", "UNSUPPORTED")
               for step in ("PROCESS_STARTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
-                           "FOCUSED", "EDITED", "SENT", "BUSY")}
+                           "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "BUSY")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
                  if line in phases), None)
 
@@ -297,4 +297,5 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
             45:"UIA_QUOTA_POLICY_STILL_BUSY_NO_RESULT",
             46:"UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT",
             47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED",
-            48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED",
+            49:"UIA_QUOTA_POLICY_FIXTURE_INPUT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -159,7 +159,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
             "ROOT_OBTAINED": "function Find-Exact",
             "WINDOW_VERIFIED": "$inputs = @(Find-Exact $modelLabel",
             "INPUT_VERIFIED": "$node.SetFocus()",
-            "FOCUSED": "SendWait('^a')",
+            "FOCUSED": "[QuotaFixtureFocus]::EnterFixtureModel(",
         }
         for stage, next_step in boundaries.items():
             for model in ("SUPPORTED", "UNSUPPORTED"):
@@ -181,6 +181,21 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         self.assertEqual(poll.count("Read-QuotaPreview"), 1)
         self.assertNotIn("$target.Current.", poll)
         self.assertNotIn("Find-Exact", poll)
+
+    def test_fixture_enters_only_one_guarded_batch_and_requires_readback(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        self.assertNotIn("SendWait(", source)
+        self.assertIn("public static bool EnterFixtureModel", source)
+        native = source.split("public static bool EnterFixtureModel", 1)[1].split("\n'@", 1)[0]
+        self.assertEqual(native.count("SendInput("), 1)
+        self.assertIn('model != "supported-fixture-model" && model != "unsupported-fixture-model"', native)
+        self.assertLess(native.index("GetForegroundWindow() != window"), native.index("SendInput("))
+        self.assertIn("== count", native)
+        edit = source.index("[QuotaFixtureFocus]::EnterFixtureModel(")
+        self.assertLess(source.index("_FOCUSED"), edit)
+        self.assertLess(edit, source.index("$value.Current.Value -ceq $check.Value"))
+        self.assertIsNone(proof._quota_phase(b"QUOTA_POLICY_SUPPORTED_INPUT_QUEUED arbitrary"))
+        self.assertEqual(proof._quota_phase(b"QUOTA_POLICY_SUPPORTED_INPUT_QUEUED"), "SUPPORTED_INPUT_QUEUED")
 
     def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace

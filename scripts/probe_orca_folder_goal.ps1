@@ -202,13 +202,56 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
     try {
-        Add-Type -AssemblyName System.Windows.Forms
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class QuotaFixtureFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Kind; public Payload Data; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct Payload {
+        [FieldOffset(0)] public Keyboard Key;
+        // The native union's mouse member determines INPUT size even for keyboard input.
+        [FieldOffset(0)] public Mouse UnusedMouse;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Keyboard { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Mouse { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+
+    private static Input Key(ushort key, ushort scan, uint flags) {
+        return new Input { Kind = 1, Data = new Payload {
+            Key = new Keyboard { Key = key, Scan = scan, Flags = flags }
+        }};
+    }
+    public static bool EnterFixtureModel(IntPtr window, uint pid, string model) {
+        if (model != "supported-fixture-model" && model != "unsupported-fixture-model") return false;
+        int size = Marshal.SizeOf(typeof(Input));
+        if (size != (IntPtr.Size == 8 ? 40 : 28)) return false;
+        Input[] events = new Input[4 + 2 * model.Length];
+        events[0] = Key(0x11, 0, 0);
+        events[1] = Key(0x41, 0, 0);
+        events[2] = Key(0x41, 0, 2);
+        events[3] = Key(0x11, 0, 2);
+        for (int i = 0; i < model.Length; i++) {
+            events[4 + 2*i] = Key(0, model[i], 4);
+            events[5 + 2*i] = Key(0, model[i], 6);
+        }
+        foreach (int modifier in new[] {0x10, 0x11, 0x12, 0x5b, 0x5c}) {
+            if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return false;
+        }
+        uint actualPid;
+        if (GetWindowThreadProcessId(window, out actualPid) == 0 || actualPid != pid ||
+            GetForegroundWindow() != window) return false;
+        uint count = (uint)events.Length;
+        return SendInput(count, events, size) == count;
+    }
 }
 '@
     } catch { exit 39 }
@@ -343,11 +386,10 @@ public static class QuotaFixtureFocus {
         }
         Assert-QuotaFocus $node
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FOCUSED") }
-        [System.Windows.Forms.SendKeys]::SendWait('^a')
-        Assert-QuotaFocus $node
-        [System.Windows.Forms.SendKeys]::SendWait($check.Value)
-        # SendWait can return before Chromium processes cross-process input.
-        # Observe the same focused field; never repeat an edit to get a pass.
+        # Queue one exact edit, without waiting on the target's message pump.
+        if (![QuotaFixtureFocus]::EnterFixtureModel($handle,[uint32]$OwnerId,$check.Value)) { exit 49 }
+        [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_INPUT_QUEUED")
+        # Enqueue is not readback and partial insertion is never replayed.
         $editMatches = $false
         for ($editWait=0; $editWait -lt 12; $editWait++) {
             Assert-QuotaFocus $node
