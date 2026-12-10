@@ -111,6 +111,30 @@ class ToolFabricTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "NOT_FOUND"):
             self.fabric.result(self.other, self.scope, queued["callId"])
 
+    def test_discovery_matches_the_granted_catalog_before_applying_the_result_cap(self):
+        rule = self.tool().input_schema
+        for index in range(4):
+            refs = self.fabric.register(self.lead,self.scope,f"C{index}",
+                [Tool(f"tool-{i:03d}", "unrelated", rule, "read") for i in range(128)],version="1")
+            for ref in refs:
+                self.grant(ref)
+        refs = self.fabric.register(self.lead,self.scope,"Z",
+            [Tool(name,"Tình TRẠNG ß %",rule,"read") for name in ("allowed","expired","ungranted","disabled")],version="1")
+        allowed, disabled, expired, ungranted = refs
+        self.grant(allowed)
+        self.grant(expired,expires=self.policy_time+1)
+        self.grant(ungranted,actor=self.other)
+        self.grant(disabled)
+        self.fabric.revoke(self.lead,self.scope,self.peer.subject,"Z",disabled.name)
+        self.policy_time += 1
+        self.assertEqual(len(self.fabric.discover(self.peer,self.scope)),500)
+        self.assertEqual([item["ref"] for item in self.fabric.discover(self.peer,self.scope,"trạng SS %")],[allowed])
+        with self.fabric.store.transaction():
+            report = self.fabric.discover(self.peer,self.scope,"trạng SS %")
+        self.assertEqual([item["ref"] for item in report],[allowed])
+        self.assertEqual([item["ref"] for item in self.fabric.discover(self.other,self.scope,"trạng ss %")],[ungranted])
+        self.assertEqual(self.fabric.discover(self.peer,self.scope,"trạng ss _"),[])
+
     def test_empty_permission_view_is_read_only_under_a_concurrent_writer(self):
         from dreaming_slp.bridge import dispatch
         from dreaming_slp.kernel import Kernel

@@ -373,19 +373,21 @@ class ToolFabric:
         if not isinstance(query, str) or len(query) > 200:
             raise Rejected("VALIDATION")
         q = query.casefold()
-        with self.store.transaction() as db:
+        with self.store.read_snapshot() as db:
+            db.create_function("mcp_casefold", 1, str.casefold, deterministic=True)
             rows = db.execute(
                 "SELECT t.*,g.invokable FROM mcp_tools t JOIN mcp_servers s ON t.scope=s.scope AND t.server=s.server"
                 " JOIN mcp_grants g ON t.scope=g.scope AND t.server=g.server AND t.name=g.name AND t.schema=g.schema"
                 " WHERE t.scope=? AND g.subject=? AND s.enabled=1 AND g.enabled=1 AND (g.expires IS NULL OR g.expires>?)"
-                " ORDER BY t.server,t.name LIMIT 500", (scope, actor.subject, self.now()))
+                " AND (?='' OR instr(mcp_casefold(t.server || ' ' || t.name || ' ' || "
+                " coalesce(json_extract(t.advertisement,'$.description'),'')),?)>0)"
+                " ORDER BY t.server,t.name LIMIT 500", (scope, actor.subject, self.now(), q, q))
             items = []
             for row in rows:
                 ad = json.loads(row["advertisement"])
-                if q in (" ".join((row["server"], row["name"], ad["description"]))).casefold():
-                    items.append({"ref": ToolRef(row["server"], row["name"], row["schema"]),
-                                  "description": ad["description"], "effect": ad["effect"],
-                                  "invoke": bool(row["invokable"]) and f"mcp.invoke@{scope}" in actor.grants})
+                items.append({"ref": ToolRef(row["server"], row["name"], row["schema"]),
+                              "description": ad["description"], "effect": ad["effect"],
+                              "invoke": bool(row["invokable"]) and f"mcp.invoke@{scope}" in actor.grants})
             return items
 
     def task_grant_summary(self, actor, run, task_id, *, storeInstance):
