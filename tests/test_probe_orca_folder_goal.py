@@ -103,7 +103,8 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 temp = Path(tmp).resolve()
                 profile = temp / "primary" / "profile"
                 data = profile / "dreaming-slp-runtime-v1"
-                data.mkdir(parents=True)
+                profile.mkdir(parents=True)
+                self.assertFalse(data.exists())
                 calls = []
 
                 def ui(*args):

@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 
 from dreaming_slp.cockpit import QuotaCache, QuotaReceipt, QuotaWindow
+from dreaming_slp.file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store, canonical
 from .check_panel_task_proof import UUID
@@ -167,6 +168,7 @@ def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
 
 def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
     """Test the installed profile-level quota panel without creating a Run."""
+    phase = "PROFILE"
     try:
         profile = temp / "primary" / "profile"
         if env.get("ORCA_USER_DATA_PATH") != str(profile) or profile.resolve(strict=True) != profile:
@@ -174,8 +176,13 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
         if runs_at(profile):
             return "QUOTA_PROFILE_NOT_FRESH"
         prior = plugin_data(profile, "storage.json")
+        phase = "CACHE_SETUP"
         data = profile / "dreaming-slp-runtime-v1"
-        store = Store(data / "dreaming-slp.sqlite")
+        # Activation is lazy on a fresh install. Seed the exact disposable
+        # directory before the worker first needs this cache.
+        data.mkdir(mode=0o700, exist_ok=True)
+        db_path = checked_sqlite_files(data / "dreaming-slp.sqlite", allow_missing=True)
+        store = Store(db_path)
         policy = data / "quota-policy.json"
         payload = canonical([{"alias": ALIAS, "accountId": ACCOUNT, "models": [CASES[0][0]],
                               "priority": 0, "authenticated": True, "excluded": False}]).encode("utf-8")
@@ -189,16 +196,18 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
         baseline = _quota_state(store)
         if len(baseline) != 1 or baseline[0][:3] != ("human", ALIAS, QUOTA_AT):
             return "QUOTA_BASELINE_UNCONFIRMED"
+        phase = "WINDOW_READBACK"
         issue = ui("NO_RUN", "NO_RUN", QUOTA_POLICY, 0)
         if issue:
             return QUOTA_POLICY + "_" + issue
+        phase = "STATE_READBACK"
         current = Store(store.path, initialize=False, expected_instance=instance)
         if (runs_at(profile) or plugin_data(profile, "storage.json") != prior or
                 _quota_state(current) != baseline or policy.read_bytes() != payload):
             return "QUOTA_FIXTURE_CHANGED"
         return QUOTA_PASS
-    except (OSError, Rejected, sqlite3.Error, TypeError, ValueError, subprocess.SubprocessError):
-        return "INSTALLED_QUOTA_FIXTURE_FAILED"
+    except (OSError, Rejected, UnsafeSQLiteFiles, sqlite3.Error, TypeError, ValueError, subprocess.SubprocessError):
+        return "INSTALLED_QUOTA_" + phase + "_FAILED"
 
 
 def _quota_phase(stderr):
