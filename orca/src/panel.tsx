@@ -1527,12 +1527,12 @@ function renderBot() {
         throw err
       }
     })}>{bot.enabled ? 'Pause Bot' : 'Bật lại Bot'}</Button>
-    {renderBotMemory(bot.botId)}
+    {renderBotMemory(bot.botId,clearReplacedSelection)}
     {renderScheduleDraft(bot,clearReplacedSelection)}
   </Stack>
 }
 
-function renderBotMemory(bot: string) {
+function renderBotMemory(bot: string, clearReplacedSelection: () => void) {
   const query = read(memoryQuery)
   const date = read(memoryDate).trim()
   const dateMs = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date + 'T23:59:59Z') : NaN
@@ -1541,6 +1541,21 @@ function renderBotMemory(bot: string) {
   const selection = read(selectedBot)
   const storeInstance = selection?.botId === bot ? selection.storeInstance : null
   const active = () => !!storeInstance && read(selectedBot) === selection
+  async function readMemoryView<T>(observe: () => Promise<T>): Promise<T | undefined> {
+    try {
+      const reply = await observe()
+      if (!active()) return
+      if (reply == null) throw new Error('UNVERIFIED_MEMORY')
+      return reply
+    } catch (error) {
+      if (!active()) return
+      if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+        clearReplacedSelection()
+        return
+      }
+      throw error
+    }
+  }
   const results = read(memoryResults)
   const openedRecord = read(memoryRecord)
   const record = openedRecord?.bot === bot && openedRecord.storeInstance === storeInstance ? openedRecord : null
@@ -1568,7 +1583,8 @@ function renderBotMemory(bot: string) {
         clearMemory()
         try {
           const input = {bot,query,storeInstance}
-          const view = await plugin.request('dreaming.botMemorySearch', asOf === undefined ? input : {...input,asOf})
+          const view = await readMemoryView(() => plugin.request('dreaming.botMemorySearch', asOf === undefined ? input : {...input,asOf}))
+          if (view === undefined) return
           if (view.storeInstance !== storeInstance || !Array.isArray(view.items) || !Number.isSafeInteger(view.count) ||
               (asOf !== undefined && view.as_of !== asOf)) throw new Error('UNVERIFIED_MEMORY')
           if (active()) set(memoryResults, {bot,storeInstance,count:view.count,items:view.items,asOf})
@@ -1589,8 +1605,9 @@ function renderBotMemory(bot: string) {
           if (!active() || read(memoryResults) !== results) return
           clearMemory()
           const input = {bot,recordId:item.record_id,storeInstance:results.storeInstance}
-          const opened = await plugin.request('dreaming.botMemoryOpen',
-            results.asOf === undefined ? input : {...input,asOf:results.asOf})
+          const opened = await readMemoryView(() => plugin.request('dreaming.botMemoryOpen',
+            results.asOf === undefined ? input : {...input,asOf:results.asOf}))
+          if (opened === undefined) return
           if (opened.storeInstance !== results.storeInstance || opened.record_id !== item.record_id || opened.scope !== 'bot/' + bot ||
               opened.content_trust !== 'untrusted-data') throw new Error('UNVERIFIED_MEMORY')
           if (active()) set(memoryRecord, {
@@ -1613,11 +1630,12 @@ function renderBotMemory(bot: string) {
         const input = {bot,recordId:record.recordId,storeInstance:record.storeInstance}
         let view
         try {
-          view = await plugin.request('dreaming.botMemoryCompare',
-            record.asOf === undefined ? input : {...input,asOf:record.asOf})
+          view = await readMemoryView(() => plugin.request('dreaming.botMemoryCompare',
+            record.asOf === undefined ? input : {...input,asOf:record.asOf}))
+          if (view === undefined) return
         } catch (error) {
           if (read(memoryRecord) === record && error instanceof Error &&
-              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED|STORE_INSTANCE_CHANGED/.test(error.message)) {
+              /NOT_FOUND|SCOPE_DENIED|MEMORY_HOST_UNCONFIGURED/.test(error.message)) {
             clearMemory()
             set(status,'Ghi chú không còn khả dụng với quyền hiện tại.')
             return
