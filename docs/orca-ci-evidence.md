@@ -4,6 +4,19 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: 949 portable checks and 17 installed Windows CI jobs
+
+On [`9bb14f8`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/9bb14f8c5e7c89f42bdda57d4e5e6397f865dd69), all four workflows passed, including all **17 installed Windows CI jobs** and **825 Python + 124 Node** portable checks with zero skips. The Windows default and spaces/Unicode staging paths matched in package and test counts.
+
+| Verified check | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Windows staging parity and 949 portable checks | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48531062454), artifact `16400170892` | `256b34e28e66cd7ad7feb53e62e27a0558c29fee0c892e1e9a96bfa3b3324190` |
+| Windows Server x64 installed quota panel showed both expected cache-only previews | [Quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48531062569/job/149098284780), artifact `16397204674` | `ca15b5fc5a8c7cce5705a4994ff49be55f61b2529f56168b28232ddf91b39c5b` |
+| Windows Server x64 installed review history read back exact commit labels after Run A → B → A | [Review history job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48531062569/job/149098285223), artifact `16398932262` | `65f40a34c057b53787df3d266b4290d14dfc5ba727117a73252535361cd18d6f` |
+| Linux x64 installed plugin panel and scoped two-Run Task, Stop, and File Changes checks | [Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48531062499), artifact `16399985728` | `060988d466779784fc08c6711a92427b4253654fe59332952078b92f41782382` |
+
+The quota check used synthetic cached data and did not change accounts or call a live provider. The [previous Windows run](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48529138729) timed out after its first supported-model accessibility read returned. The new success confirms the observed path for this run, not a fix for the intermittent timeout. The review-history check read labels from fixture Runs; it did not execute a new native provider review. **0 of 89 mandatory product acceptance rows are closed.** A clean Windows 11 x64 desktop installation and live-provider end-to-end evidence are still missing; neither Windows Server x64 nor Windows 11 ARM64 CI is a substitute.
+
 ### December 10: 937 portable checks and 16 installed CI jobs
 
 At [`ba22c42`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/ba22c42feaa3d7eded85a35edfd90b0a98517339), all four workflows succeeded, including **16 of 16** installed Orca jobs and **813 Python + 124 Node** portable checks without skips. The Windows default and spaces/Unicode staging paths matched the reference preview package and each other.
