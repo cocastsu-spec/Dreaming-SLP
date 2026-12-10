@@ -54,6 +54,24 @@ test('twenty peers keep pulses off until a snapshot covers the highest observed 
   assert.equal(activityRows(joined,50000).some(row=>row.pulse),false);
 });
 
+test('a newer cursor cannot turn an older Peer attempt back into the active row', () => {
+  const prior={...observation,peer:'Peer',attempt:1};
+  const others=Array.from({length:19},(_,i)=>({...observation,id:'neighbor-'+i}));
+  const first=snapshot(start('run-A'),5,[prior,...others]);
+  const newer={...prior,attempt:2,execution:'WAITING',observedAt:110};
+  const active=delta(first,6,newer);
+  const late=delta(active,7,{...prior,observedAt:111});
+  assert.equal(late.cursor,7);
+  assert.equal(late.agents.get(prior.id).attempt,2);
+  assert.equal(late.agents.get(prior.id).execution,'WAITING');
+  assert.equal(activityRows(late,112).find(row=>row.id===prior.id).pulse,false);
+  const withoutAttempt=delta(late,8,{...prior,attempt:undefined,observedAt:112});
+  assert.equal(withoutAttempt.cursor,8);
+  assert.equal(withoutAttempt.agents.get(prior.id).attempt,2);
+  assert.equal(snapshot(late,8,[{...prior,observedAt:112},...others]),late);
+  assert.equal(snapshot(late,8,[...others,newer]).agents.size,20);
+});
+
 test('a kernel task in progress is not provider heartbeat evidence', () => {
   const projected = fromKernelSnapshot({stream: 'run/run-A', sequence: 5, generation: 1, state: {
     tasks: {A: {peer: 'peer-A', status: 'IN_PROGRESS'}}

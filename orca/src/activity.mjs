@@ -27,8 +27,11 @@ export function start(runId) {
 }
 
 function regresses(current, incoming) {
-  return current && (incoming.generation < current.generation ||
-    (incoming.generation === current.generation && current.execution === 'STOPPED' && incoming.execution !== 'STOPPED'));
+  if (!current) return false;
+  if (incoming.generation !== current.generation) return incoming.generation < current.generation;
+  if (Number.isSafeInteger(current.attempt) && current.attempt > 0 &&
+      (!Number.isSafeInteger(incoming.attempt) || incoming.attempt < current.attempt)) return true;
+  return current.execution === 'STOPPED' && incoming.execution !== 'STOPPED';
 }
 
 export function useSnapshot(state, snapshot) {
