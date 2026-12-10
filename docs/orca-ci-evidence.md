@@ -4,6 +4,22 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10 checkpoint: quota, File Changes, and recovery
+
+The [portable workflow for `d8ad556`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48444484546) passed **798 Python + 124 Node checks**, zero skips. The Windows default and spaces/Unicode paths produced matching 55-file payloads and the same preview ZIP SHA-256 as the Linux reference: `79cae527ca98f9507c99982d06a99884105680c28a6786da50258bd771a90620`.
+
+| Verified check | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Portable package parity and 922 checks | [`d8ad556` portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48444484546), artifact `16353424992` | `5bd98bfa1620e2a128cc3788ba25146e99ac5042595cca2005a39d5296278504` |
+| Pinned Linux Orca Electron dev worker returned both exact quota decisions | [`d485cf3` Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48424480210), artifact `16342389554` | `970e677ad22ab02ae570efceb404c740c6a5df7e7ad168293a8010333b5c0641` |
+| Pinned Windows Server x64 Orca portable dev worker returned both exact quota decisions | [`a79ca8f` Windows portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48426147375), artifact `16346330308` | `9b924c45fd10ce24672dc54ccd57e610f90e582685b2ff1314ed8ae4e7fd173c` |
+| Normally installed Linux plugin read exact File Changes rows after reopening independent Runs | [`2b0c6d6` Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48429398761), artifact `16347328244` | `55a27d0c326e96d9755acb33395f1e7437538f7bf40b8b2017490b9b8b9936d6` |
+| Checkpoints refuse an oversize database without publishing it, including growth during backup | [`d9ba5b9` portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48420825913), artifact `16342023045` | `f224ee53a4a61b856ae91092ccc3973b3cf3d865b3983d5a0e2119a2a9d9fb21` |
+
+The quota worker used a synthetic profile. A configured model with stale quota and a model absent from the policy both returned no eligible account, with different exact reasons. Neither call refreshed credentials, reserved an account, or moved a session. That does not establish that the installed Windows panel displays the result.
+
+The [installed matrix for `d8ad556`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48444484463) passed **14 of 16** jobs. The isolated quota-model case did not observe the expected supported-model result (artifact `16354360407`, SHA-256 `152fa5b8874072265a0b84ef1410f0719139e6cde36d25fc3f78a29567f3a2ae`). The Server File Changes accessibility case also failed on this commit (artifact `16352873477`, SHA-256 `80f91279f2725ceed59828f0a194994beedf3f4897a34cafb5395182adb37feb`); the ARM64 case passed. No installed Windows 11 x64, live provider, or full product acceptance is claimed.
+
 ### Verified preview archive to installed folder
 
 At [`0118a0e`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/0118a0ebfbb62434ce220d904029040657e1a923), clean Orca 1.4.290 CI profiles installed a normal local folder built solely from verified preview ZIP bytes. Each recorded `VERIFIED_ZIP_TO_LOCAL_FOLDER` and rejected installation with missing or stale approval before approving the exact folder. The folder plugin panel was observed on all three platforms; this was not a native provider test or a claim that Orca installs directly from ZIP.
