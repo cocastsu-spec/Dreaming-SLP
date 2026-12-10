@@ -134,8 +134,8 @@ test('Read-only views discard the selected Run when its store is explicitly repl
   }
 })
 
-test('Run timeline retires a replaced store on page read or gap recovery', async () => {
-  for (const gap of [false,true]) {
+test('Run timeline retires a replaced store on page read, confirmation or gap recovery', async () => {
+  for (const failure of ['page','confirmation','gap']) {
     let instance=storeInstance
     let events=0
     let pinnedSnapshots=0
@@ -147,7 +147,7 @@ test('Run timeline retires a replaced store on page read or gap recovery', async
         if (expected) {
           pinnedSnapshots++
           assert.equal(expected,storeInstance)
-          throw new Error('STORE_INSTANCE_CHANGED')
+          if (failure !== 'gap' || pinnedSnapshots === 2) throw new Error('STORE_INSTANCE_CHANGED')
         }
         return {...snapshot({run}),storeInstance:instance}
       },
@@ -155,7 +155,8 @@ test('Run timeline retires a replaced store on page read or gap recovery', async
       'dreaming.events':request=>{
         assert.deepEqual(request,{run:'run-a',storeInstance,after:0})
         events++
-        if (gap) return []
+        if (failure === 'gap') return []
+        if (failure === 'confirmation') return [{type:'CreateRun',sequence:1,generation:1}]
         throw new Error('STORE_INSTANCE_CHANGED')
       },
     }})
@@ -165,10 +166,11 @@ test('Run timeline retires a replaced store on page read or gap recovery', async
       await view.press({text:'run-a'})
       assert.ok(selected())
       await view.press({text:'Đọc hoạt động mới'})
-      if (gap) await view.press({text:'Tải lại trạng thái Run'})
+      if (failure === 'gap') await view.press({text:'Tải lại trạng thái Run'})
       assert.equal(events,1)
-      assert.equal(pinnedSnapshots,gap?1:0)
+      assert.equal(pinnedSnapshots,failure === 'gap' ? 2 : failure === 'confirmation' ? 1 : 0)
       assert.equal(selected(),null)
+      assert.equal(view.find({type:'Text',text:'#1 · CreateRun · thế hệ 1'}),null)
       assert.ok(view.find({type:'Text',text:'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'}))
       await view.press({text:'run-a'})
       assert.equal(selected(),null)

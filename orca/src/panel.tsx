@@ -2015,7 +2015,15 @@ function renderTimeline() {
       }
       try {
         const rows = await plugin.request('dreaming.events', {run, storeInstance, after: current.cursor})
-        if (sameSelection()) set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
+        if (!sameSelection()) return
+        // A page may have finished just before the store was replaced.
+        const snapshot = await plugin.request('dreaming.snapshot',{run,storeInstance})
+        if (!sameSelection()) return
+        const confirmed = summarizeRun(snapshot,run,read(lastRunReceipt))
+        if (confirmed.storeInstance !== storeInstance || confirmed.generation !== overview.generation ||
+            confirmed.sequence < overview.sequence ||
+            (Array.isArray(rows) && rows.some(row => row?.sequence > confirmed.sequence))) throw new Error('RUN_SNAPSHOT_STALE')
+        set(timeline, appendTimelinePage(read(timeline), {runId: run, after: current.cursor, rows}))
       } catch (err) {
         rejectRunRead(err,sameSelection,storeInstance)
       }
