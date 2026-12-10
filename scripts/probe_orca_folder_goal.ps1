@@ -1,8 +1,9 @@
-param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Status, [int]$Sequence)
+param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Status, [int]$Sequence, [string]$QuotaModel = '')
 $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 $quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Neighbor -ceq 'NO_RUN' -and $Sequence -eq 0
-if ($WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
+if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
+    $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
     $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -286,6 +287,7 @@ public static class QuotaFixtureFocus {
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
+        if ($QuotaModel -cne '' -and $QuotaModel -cne $check.Phase) { continue }
         Assert-Selection
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
@@ -293,6 +295,12 @@ public static class QuotaFixtureFocus {
         $value = $null
         if (!$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
             $value.Current.IsReadOnly -or $check.Value -cnotin @('supported-fixture-model','unsupported-fixture-model')) { exit 15 }
+        if ($QuotaModel -ceq 'UNSUPPORTED') {
+            $prior = @(Read-GoalText)
+            if ($value.Current.Value -cne 'supported-fixture-model' -or
+                (Text-Count $stale $prior) -lt 1 -or (Text-Count $none $prior) -lt 1 -or
+                (Text-Count $unsupported $prior) -ne 0) { exit 48 }
+        }
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) {
             Assert-Selection
             if (![QuotaFixtureFocus]::SetForegroundWindow($handle)) { exit 16 }
@@ -363,7 +371,8 @@ public static class QuotaFixtureFocus {
             exit $check.Missing
         }
     }
-    [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED')
+    if ($QuotaModel -ceq '') { [Console]::WriteLine('QUOTA_POLICY_UIA_MATCHED') }
+    else { [Console]::WriteLine("QUOTA_POLICY_${QuotaModel}_UIA_MATCHED") }
     exit 0
 }
 if ($Status -ceq 'LEAD_FOCUS_DEFAULT_DENIED') {

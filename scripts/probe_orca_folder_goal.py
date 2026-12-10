@@ -241,22 +241,31 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     hwnd = restore_fixture_window(pid)
     if not hwnd or not identity():
         return "WINDOW_IDENTITY_UNCONFIRMED"
-    try:
-        reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
-            Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),run,neighbor,status,str(sequence)],
-            env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
-    except subprocess.TimeoutExpired as exc:
-        if not identity():
-            return "WINDOW_IDENTITY_UNCONFIRMED"
-        phase = _quota_phase(exc.stderr) if status == QUOTA_POLICY else None
-        return "UIA_TIMEOUT" + ("_" + phase if phase else "")
-    if not identity():
-        return "WINDOW_IDENTITY_UNCONFIRMED"
+    command = [powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
+               Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),run,neighbor,status,str(sequence)]
     expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
                 b"MOTION_UIA_MATCHED" if status in MOTION else
                 b"QUOTA_UIA_MATCHED" if status==QUOTA else
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else b"GOAL_UIA_MATCHED")
-    if reply.returncode==0 and reply.stdout.strip()==expected:
+    # Each model gets its own bound, without retrying input or reopening the panel.
+    for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
+        if not identity():
+            return "WINDOW_IDENTITY_UNCONFIRMED"
+        try:
+            reply = subprocess.run(command + ([model] if model else []),
+                                   env=env,stdin=subprocess.DEVNULL,capture_output=True,
+                                   timeout=35 if model else 50,check=False)
+        except subprocess.TimeoutExpired as exc:
+            if not identity():
+                return "WINDOW_IDENTITY_UNCONFIRMED"
+            phase = _quota_phase(exc.stderr) if status == QUOTA_POLICY else None
+            return "UIA_TIMEOUT" + ("_" + phase if phase else ("_" + model if model else ""))
+        if not identity():
+            return "WINDOW_IDENTITY_UNCONFIRMED"
+        marker = f"QUOTA_POLICY_{model}_UIA_MATCHED".encode("ascii") if model else expected
+        if reply.returncode or reply.stdout.strip() != marker:
+            break
+    else:
         return None
     if status == QUOTA_POLICY and reply.returncode in (30, 31):
         phase = _quota_phase(reply.stderr)
@@ -285,4 +294,5 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
             44:"UIA_QUOTA_POLICY_RESULT_MARKER_WITHOUT_EXACT_LABELS",
             45:"UIA_QUOTA_POLICY_STILL_BUSY_NO_RESULT",
             46:"UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT",
-            47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED",
+            48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

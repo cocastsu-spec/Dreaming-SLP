@@ -121,6 +121,37 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(calls, [("NO_RUN", "NO_RUN", proof.QUOTA_POLICY, 0)])
                 self.assertEqual(proof.runs_at(profile), [])
 
+    def test_quota_models_have_separate_bounds_and_require_both_exact_receipts(self):
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            powershell = root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            env = {"SystemRoot": str(root)}
+            panel = {"pluginKey": proof.KEY, "kind": "panel", "panelId": "slp-control"}
+            worker = {"pluginKey": proof.KEY, "plugin": {"pluginKey": proof.KEY, "isDev": False, "hasWorker": True}}
+            supported = b"QUOTA_POLICY_SUPPORTED_UIA_MATCHED"
+            unsupported = b"QUOTA_POLICY_UNSUPPORTED_UIA_MATCHED"
+            for first, second, phases, expected in (
+                (supported, unsupported, ["SUPPORTED", "UNSUPPORTED"], None),
+                (unsupported, supported, ["SUPPORTED"], "UIA_UNCONFIRMED"),
+                (supported, supported, ["SUPPORTED", "UNSUPPORTED"], "UIA_UNCONFIRMED"),
+            ):
+                with self.subTest(first=first, second=second), patch.object(
+                    proof, "_rpc", side_effect=[(0, {"ok": True, "result": result}) for result in (worker, panel)]
+                ), patch.object(proof, "restore_fixture_window", return_value=123), patch.object(
+                    proof.subprocess, "run", side_effect=[SimpleNamespace(returncode=0, stdout=marker, stderr=b"")
+                                                          for marker in (first, second)]
+                ) as run:
+                    self.assertEqual(proof.observe_goal_ui("unused", env, 42, "NO_RUN", "NO_RUN", proof.QUOTA_POLICY,
+                                                          0, identity=lambda: True), expected)
+                    self.assertEqual([(call.args[0][-1], call.kwargs["timeout"]) for call in run.call_args_list],
+                                     [(phase, 35) for phase in phases])
+                    self.assertTrue(all(call.args[0][-7:-1] == ["123", "42", "NO_RUN", "NO_RUN",
+                                                               proof.QUOTA_POLICY, "0"] for call in run.call_args_list))
+
     def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace
 
