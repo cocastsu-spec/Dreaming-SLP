@@ -4,6 +4,21 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: isolated Run journal and ARM64 Stop
+
+On [`3cd3604`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/3cd36040336a4c677c620161a2c76091351c35f7), the portable and Linux runtime CI workflows passed. **971 portable checks passed** (844 Python, 127 Node, zero skips); the default and spaces/Unicode Windows staging paths matched. **18/19 hosted Windows installed jobs passed.**
+
+| Scope | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Portable tests and package parity | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48655846628), artifact `16461191441` | `c52c532ae8afa5074f6c74877ccec48aaf6c5a0bbb60824468faf792ea684990` |
+| First journal page follows Run A → B → A on the normal-folder plugin, Windows Server x64 | [Run journal job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48655846684/job/149543302814), artifact `16460186284` | `824486587676eea92f06dfeb6106033d4c5fa656e5fc5da1e2728a4bbc2ec7ad` |
+| Cancel unchanged; Confirm stops only selected Run with no native launch, Windows 11 ARM64 | [ARM64 Stop job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48655846684/job/149543302468), artifact `16460437717` | `e3249f639861b91ac4353ec6d187b33ea7517c0eb994789cef62009e805d1325` |
+| Cached quota UI timed out after its first supported-model read returned | [Quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48655846684/job/149543302536), artifact `16460671759` | `68e319de058ced6791c7e355689355fcab266221fd6cb4cf2ae7411fd670a12d` |
+
+The journal check also passed on [`d43f1d5`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48653945596/job/149536536681) (artifact `16458398244`, ZIP SHA-256 `788bc777bc7a4fcb305aee3122a9dd1bf3ae3a6a9fd7cade7418bfba1779a111`). It verifies scoped first-page labels for seeded Runs and no writes to either Run, not live store replacement or later pages. A mocked regression separately covers clearing the old selection when a journal read or gap recovery reports a replaced store.
+
+On `d43f1d5`, the ARM64 Stop capture had pending requests after Confirm. The probe on `3cd3604` can read the panel once with no actions in that case and still requires the exact durable Stop receipt and unchanged neighboring Run. The passing receipt does not establish that the extra read was needed. Neither Stop case proves active-provider cancellation. No authenticated provider or Windows 11 x64 workstation was tested; **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: whole-Run Stop on installed Windows Server x64
 
 On [`53d0585`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/53d0585810b509ce23497b9b2bd07d46c4854524), **969 portable checks passed** (842 Python, 127 Node, zero skips), and **17/18 installed Windows CI jobs passed**. The Windows default and spaces/Unicode staging paths matched.

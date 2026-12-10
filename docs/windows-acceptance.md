@@ -71,6 +71,8 @@ The [GitHub Server 2025 runner](https://github.com/actions/runner-images/blob/ma
 
 The [two-Run Stop job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48642609019/job/149495980031) on installed Server x64 separately verified that Cancel changed neither Run and Confirm stopped only the selected Run with no native launch. Its `CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH` receipt is not a provider acknowledgment or a Windows 11 x64 acceptance result.
 
+The [Run journal job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48655846684/job/149543302814) also checked that the first page showed the selected Run’s exact fixture labels after A → B → A and did not write to either Run. That does not cover later pages, live store replacement, or physical input on a Windows 11 x64 workstation.
+
 ### Establish a Windows Orca binary reference
 
 1. Select the matching architecture in the [official Orca v1.4.290 release assets](https://github.com/stablyai/orca/releases/expanded_assets/v1.4.290). Compare `Get-FileHash -Algorithm SHA256 -LiteralPath $Setup` to the published digest before attempting extraction or installation:
