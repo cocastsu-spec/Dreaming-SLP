@@ -88,9 +88,15 @@ class BrowserProfileProbeTests(unittest.TestCase):
         tool_call=browser_probe._scoped_form_mcp_read(runtime,run,root)
         self.assertIsInstance(tool_call,str)
         self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,digest,tool_call="wrong-call"))
-        self.assertTrue(browser_probe._review_form_run(runtime,owner,run,permit,digest,tool_call=tool_call))
+        binding=browser_probe._pin_form_skill(runtime,run)
+        self.assertTrue(browser_probe._form_skill_readback(runtime,run,binding))
+        self.assertFalse(browser_probe._form_skill_readback(runtime,neighbor,binding))
+        self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,digest,
+                                                       tool_call=tool_call,skill_digest="0"*64))
+        self.assertTrue(browser_probe._review_form_run(runtime,owner,run,permit,digest,
+                                                      tool_call=tool_call,skill_digest=binding))
         reader=Principal(owner.subject,owner.grants|{"read@run/"+run})
-        self.assertEqual(runtime.bots.history(reader,"fixture-A")["runs"][0]["evidence"],[permit,tool_call])
+        self.assertEqual(runtime.bots.history(reader,"fixture-A")["runs"][0]["evidence"],[permit,tool_call,binding])
         self.assertEqual(runtime.bots.history(owner,"fixture-B")["runs"],[])
         observed=runtime.bots.run_overview(Store(runtime.store.path),owner,"fixture-A",run)
         self.assertEqual((observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]),("COMPLETED",1,True))

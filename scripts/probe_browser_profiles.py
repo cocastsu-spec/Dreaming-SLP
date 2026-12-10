@@ -25,6 +25,7 @@ from dreaming_slp.mcp import LocalMcp
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.playwright_adapter import HostConfig, PlaywrightBrowser
+from dreaming_slp.skills import package_digest
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
 from .probe_orca_worktree_changes import SHARED, _git, create_repo
@@ -38,7 +39,7 @@ _FLAGS = (
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
-    "scheduledBotReviewedFormReceipt", "scheduledBotScopedMcpRead",
+    "scheduledBotReviewedFormReceipt", "scheduledBotScopedMcpRead", "scheduledBotPinnedFormSkill",
     "openBrowserProfilesWithIsolatedRunboxChildren",
     "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
     "chromeProfileCloseFencesSyntheticPartial",
@@ -453,7 +454,52 @@ def _scoped_form_mcp_read(runtime,run,root):
     return call
 
 
-def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None):
+_FORM_SKILL = "form-fixture-guide"
+_FORM_SKILL_SCOPE = "browser-fixture"
+_FORM_SKILL_FILES = {"SKILL.md":b"Verify one approved local form receipt in the scheduled Run."}
+
+
+def _form_skill_actor(subject,*verbs,run=None):
+    grants = {"skill."+verb+"@skills/"+_FORM_SKILL_SCOPE for verb in verbs}
+    if run is not None:
+        grants.add("skill.use@run/"+run)
+    return Principal(subject,frozenset(grants))
+
+
+def _pin_form_skill(runtime,run):
+    manifest = {"id":_FORM_SKILL,"version":"1.0.0","source":"synthetic-form-fixture","entry":"SKILL.md",
+                "resources":["SKILL.md"],"runtimes":["codex"],"requires":[],"dependencies":{},
+                "trust":"reviewed-source","license":"MIT"}
+    digest = package_digest(manifest,_FORM_SKILL_FILES)
+    author = _form_skill_actor("fixture-skill-author","register","propose")
+    reviewer = _form_skill_actor("fixture-skill-reviewer","inspect","review")
+    registry = runtime.skills
+    scope = _FORM_SKILL_SCOPE
+    registry.register(author,scope,manifest,_FORM_SKILL_FILES,expected_digest=digest)
+    suite = sha256(b"synthetic document check").hexdigest()
+    proposal = registry.propose(author,scope,_FORM_SKILL,digest,suite_digest=suite,objective="Read a fixed fixture note")
+    review = registry.inspect_proposal(reviewer,scope,proposal)
+    registry.review(reviewer,scope,proposal,suite_digest=suite,candidate_digest=digest,
+                    baseline_digest=review["parent"],result_digest=sha256(_FORM_SKILL_FILES["SKILL.md"]).hexdigest(),
+                    passed=True)
+    registry.promote(_form_skill_actor("fixture-skill-owner","promote"),scope,proposal)
+    peer = _form_skill_actor("fixture-form-peer","pin","load",run=run)
+    return registry.pin(peer,scope,run,_FORM_SKILL,runtime="codex").digest
+
+
+def _form_skill_readback(runtime,run,digest):
+    peer = _form_skill_actor("fixture-form-peer","load",run=run)
+    scope = _FORM_SKILL_SCOPE
+    try:
+        with runtime.store.read_snapshot() as db:
+            pins = runtime.skills.dispatch_bindings(peer,scope,run,(_FORM_SKILL,),runtime="codex",connection=db)
+        return (pins==((_FORM_SKILL,digest),) and runtime.skills.load_resource(
+            peer,scope,run,_FORM_SKILL,"SKILL.md")==_FORM_SKILL_FILES["SKILL.md"])
+    except Rejected:
+        return False
+
+
+def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None,skill_digest=None):
     """Bind a confirmed fixture permit to review and to the exact scheduled Run."""
     expected = {"run":run,"epoch":1,"wakeOrigin":"schedule"}
     if runtime.bots.history(owner,"fixture-A")["runs"] != [expected]:
@@ -468,6 +514,10 @@ def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None):
             if call is None or tuple(call)!=("run/"+run,"fixture-form-peer","selected","read","read","completed"):
                 return False
     evidence = [permit] if tool_call is None else [permit,tool_call]
+    if skill_digest is not None:
+        if not _form_skill_readback(runtime,run,skill_digest):
+            return False
+        evidence.append(skill_digest)
 
     scope = "run/"+run
     lead,supervisor = "lead-"+run,"supervisor-"+run
@@ -505,6 +555,10 @@ def _review_form_run(runtime,owner,run,permit,digest,*,tool_call=None):
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
+    skill_digest = _pin_form_skill(runtime,run)
+    flags["scheduledBotPinnedFormSkill"] = _form_skill_readback(runtime,run,skill_digest)
+    if not flags["scheduledBotPinnedFormSkill"]:
+        raise Rejected("BROWSER_BOT_SCOPE_UNCONFIRMED")
     tool_call = _scoped_form_mcp_read(runtime,run,root)
     flags["scheduledBotScopedMcpRead"] = tool_call is not None
     if not flags["scheduledBotScopedMcpRead"]:
@@ -588,7 +642,8 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         path,receipt_record,run,receipt_digest)
     if flags["browserReceiptRecalledByExactBot"]:
         flags["scheduledBotReviewedFormReceipt"] = _review_form_run(
-            runtime,bot_owner,run,receipt_permit,receipt_digest,tool_call=tool_call)
+            LocalRuntime(path),bot_owner,run,receipt_permit,receipt_digest,
+            tool_call=tool_call,skill_digest=skill_digest)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 
