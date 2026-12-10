@@ -152,6 +152,24 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     self.assertTrue(all(call.args[0][-7:-1] == ["123", "42", "NO_RUN", "NO_RUN",
                                                                proof.QUOTA_POLICY, "0"] for call in run.call_args_list))
 
+    def test_preinput_markers_are_exact_allowlisted_and_emitted_before_input(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        boundaries = {
+            "PROCESS_STARTED": "Add-Type -AssemblyName UIAutomationClient",
+            "ROOT_OBTAINED": "function Find-Exact",
+            "WINDOW_VERIFIED": "$inputs = @(Find-Exact $modelLabel",
+            "INPUT_VERIFIED": "$node.SetFocus()",
+            "FOCUSED": "SendWait('^a')",
+        }
+        for stage, next_step in boundaries.items():
+            for model in ("SUPPORTED", "UNSUPPORTED"):
+                with self.subTest(stage=stage, model=model):
+                    marker = f"QUOTA_POLICY_{model}_{stage}".encode()
+                    self.assertEqual(proof._quota_phase(b"private details\n" + marker + b"\r\n"),
+                                     f"{model}_{stage}")
+                    self.assertIsNone(proof._quota_phase(marker+b" private details"))
+            self.assertLess(source.index("_" + stage + '"'), source.index(next_step))
+
     def test_desktop_receipt_keeps_failures_distinct_and_requires_marker(self):
         from types import SimpleNamespace
 

@@ -6,9 +6,11 @@ if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED'
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
     $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY')) { exit 3 }
+if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
 $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
+if ($QuotaModel -cne '' -and $null -ne $root) { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_ROOT_OBTAINED") }
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
 $selectedSuffix = Decode 'ICjEkWFuZyB4ZW0p'
 $goalButton = Decode 'xJDhu41jIHRy4bqhbmcgdGjDoWkgbmdoaeG7h20gdGh1'
@@ -289,12 +291,14 @@ public static class QuotaFixtureFocus {
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
         if ($QuotaModel -cne '' -and $QuotaModel -cne $check.Phase) { continue }
         Assert-Selection
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_WINDOW_VERIFIED") }
         $inputs = @(Find-Exact $modelLabel ([Windows.Automation.ControlType]::Edit))
         if ($inputs.Count -ne 1 -or !$inputs[0].Current.IsEnabled) { exit 15 }
         $node = $inputs[0]
         $value = $null
         if (!$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
             $value.Current.IsReadOnly -or $check.Value -cnotin @('supported-fixture-model','unsupported-fixture-model')) { exit 15 }
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_INPUT_VERIFIED") }
         if ($QuotaModel -ceq 'UNSUPPORTED') {
             $prior = @(Read-GoalText)
             if ($value.Current.Value -cne 'supported-fixture-model' -or
@@ -312,6 +316,7 @@ public static class QuotaFixtureFocus {
             Start-Sleep -Milliseconds 100
         }
         Assert-QuotaFocus $node
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FOCUSED") }
         [System.Windows.Forms.SendKeys]::SendWait('^a')
         Assert-QuotaFocus $node
         [System.Windows.Forms.SendKeys]::SendWait($check.Value)
