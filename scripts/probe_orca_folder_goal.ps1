@@ -197,49 +197,13 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
     try {
-        Add-Type -AssemblyName System.Windows.Forms, WindowsBase
+        Add-Type -AssemblyName System.Windows.Forms
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class QuotaFixtureFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Point {
-        public int X, Y;
-        public Point(int x, int y) { X = x; Y = y; }
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MouseInput {
-        public int X, Y;
-        public uint Data, Flags, Time;
-        public UIntPtr Extra;
-        public MouseInput(uint flags) {
-            X = 0; Y = 0; Data = 0; Time = 0; Extra = UIntPtr.Zero; Flags = flags;
-        }
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Input {
-        public uint Type; // INPUT_MOUSE has the largest member of the native union.
-        public MouseInput Mouse;
-        public Input(uint flags) { Type = 0; Mouse = new MouseInput(flags); }
-    }
-
-    public static bool ClickOwnedPoint(IntPtr owner, int x, int y) {
-        Point at = new Point(0, 0);
-        if (GetForegroundWindow() != owner || !GetCursorPos(out at) || at.X != x || at.Y != y)
-            return false;
-        if (GetAncestor(WindowFromPoint(at), 2) != owner) // GA_ROOT
-            return false;
-        var pair = new Input[] { new Input(0x0002), new Input(0x0004) }; // left down/up
-        return SendInput(2, pair, Marshal.SizeOf(typeof(Input))) == 2;
-    }
 }
 '@
     } catch { exit 39 }
@@ -248,15 +212,6 @@ public static class QuotaFixtureFocus {
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
             !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
             $inputNode.Current.IsOffscreen) { exit 16 }
-    }
-    function Matches-QuotaHit($target, $point) {
-        $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
-        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-        for ($depth=0; $depth -lt 5 -and $null -ne $hit; $depth++) {
-            if ([Windows.Automation.Automation]::Compare($target,$hit)) { return $true }
-            $hit = $walker.GetParent($hit)
-        }
-        return $false
     }
     function Press-QuotaPreview($phase, $oldReason, $edit, $expectedModel) {
         # On the second valid model, the old model's button is already
@@ -310,43 +265,20 @@ public static class QuotaFixtureFocus {
         if (!$target.Current.IsEnabled) { exit 33 }
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
             !$target.Current.HasKeyboardFocus -or $target.Current.Name -cne $preview) { exit 29 }
-        # The Orca Button is a native DOM click target. Prove the cursor
-        # intersects this exact accessible button (or one of its text leaves),
-        # then enqueue one mouse click, never a fallback or an action replay.
+        # Invoke the unique verified accessible button. Unlike pointer or
+        # keyboard activation this does not depend on the CI desktop hit map.
+        $invoke = $null
         try {
-            $buttonBounds = $target.Current.BoundingRectangle
-            $windowBounds = $root.Current.BoundingRectangle
-            if ($buttonBounds.IsEmpty -or $windowBounds.IsEmpty -or
-                $buttonBounds.Width -lt 2 -or $buttonBounds.Height -lt 2) { exit 40 }
-            $points = @()
-            $point = [Windows.Point]::new(0.0,0.0)
-            if ($target.TryGetClickablePoint([ref]$point)) { $points += $point }
-            # A provider can expose a rendered button without ClickablePoint.
-            # Its center is only an alternate candidate for exact hit testing.
-            $points += [Windows.Point]::new($buttonBounds.Left+$buttonBounds.Width/2,
-                                            $buttonBounds.Top+$buttonBounds.Height/2)
-            $chosen = $null
-            foreach ($candidate in $points) {
-                if ([double]::IsNaN($candidate.X) -or [double]::IsNaN($candidate.Y) -or
-                    $candidate.X -lt [int]::MinValue -or $candidate.X -gt [int]::MaxValue -or
-                    $candidate.Y -lt [int]::MinValue -or $candidate.Y -gt [int]::MaxValue) { continue }
-                $rounded = [Windows.Point]::new([int]$candidate.X,[int]$candidate.Y)
-                if ($buttonBounds.Contains($rounded) -and $windowBounds.Contains($rounded) -and
-                    (Matches-QuotaHit $target $rounded)) { $chosen = $rounded; break }
+            if (!$target.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
+                exit 37
             }
-            if ($null -eq $chosen) { exit 41 }
-            $x = [int]$chosen.X
-            $y = [int]$chosen.Y
-            Assert-Selection
-            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-                ![QuotaFixtureFocus]::SetCursorPos($x,$y)) { exit 42 }
-            if (!(Matches-QuotaHit $target $chosen) -or $target.Current.Name -cne $preview -or
-                !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { exit 41 }
-            Assert-Selection
         } catch { exit 37 }
-        try {
-            if (![QuotaFixtureFocus]::ClickOwnedPoint($handle,$x,$y)) { exit 38 }
-        } catch { exit 38 }
+        Assert-Selection
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+            !$target.Current.IsEnabled -or $target.Current.Name -cne $preview -or $target.Current.IsOffscreen) {
+            exit 37
+        }
+        try { $invoke.Invoke() } catch { exit 38 }
         return $target
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; Phase='SUPPORTED'},
