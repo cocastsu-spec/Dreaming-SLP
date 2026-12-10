@@ -134,6 +134,47 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((failed / "state.sqlite").stat().st_size, 0)
         self.assertEqual(self.store.path.read_bytes(), original)
 
+    def test_checkpoint_requires_kernel_journal_before_initializing_copy(self):
+        from dreaming_slp.kernel import Kernel
+
+        actor = Principal("fixture", self.actor.grants | {"CreateRun@run/fixture"})
+        Kernel(self.store).command(actor, "fixture", "CreateRun", {"key": "create", "version": 0,
+            "generation": 1, "payload": {"lead": "lead", "supervisor": "sup", "objective": "Synthetic backup"}})
+        original = self.store.path.read_bytes()
+        self.checkpoints.capture(actor, "healthy")
+        restored = self.root / "healthy.sqlite"
+        self.assertEqual(self.checkpoints.restore(actor, "healthy", destination=restored)["status"], "restored")
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("SELECT event FROM events").fetchall(), [("CreateRun",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone(), (1,))
+
+        for table in ("aggregates", "events", "receipts"):
+            with self.subTest(table=table):
+                self.checkpoints.capture(actor, table)
+                backup = self.root / "backups" / table / "state.sqlite"
+                with closing(sqlite3.connect(backup)) as db, db:
+                    db.execute(f"DROP TABLE {table}")
+                backup_bytes = backup.read_bytes()
+                marker = backup.with_name("manifest.json")
+                manifest = json.loads(marker.read_bytes())
+                manifest.update(size=len(backup_bytes), sha256=sha256(backup_bytes).hexdigest())
+                marker.write_text(json.dumps(manifest), encoding="utf-8")
+                dest = self.root / (table + ".sqlite")
+                for verb in (self.checkpoints.rehearse, self.checkpoints.restore):
+                    with self.assertRaisesRegex(Rejected, "^CHECKPOINT_KERNEL_INTEGRITY$"):
+                        verb(actor, table, destination=dest)
+                    self.assertFalse(dest.exists())
+                self.assertEqual(backup.read_bytes(), backup_bytes)
+        self.assertEqual(self.store.path.read_bytes(), original)
+
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE events")
+        incomplete = self.store.path.read_bytes()
+        with self.assertRaisesRegex(Rejected, "^CHECKPOINT_KERNEL_INTEGRITY$"):
+            self.checkpoints.capture(actor, "incomplete")
+        self.assertFalse((self.root / "backups" / "incomplete" / "manifest.json").exists())
+        self.assertEqual(self.store.path.read_bytes(), incomplete)
+
     def test_capture_aborts_a_copy_that_runs_past_its_deadline(self):
         with self.store.transaction() as db:
             db.execute("CREATE TABLE synthetic_payload (body BLOB)")

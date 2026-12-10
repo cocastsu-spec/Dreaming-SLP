@@ -149,6 +149,11 @@ def _private_create(path, flags):
 
 
 def _audit(db):
+    # Initialization can recreate these tables, concealing lost Run history.
+    core = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aggregates','events','receipts')")}
+    if core != {"aggregates", "events", "receipts"}:
+        raise Rejected("CHECKPOINT_KERNEL_INTEGRITY")
     try:
         artifacts = audit_stored_artifacts(db)
     except sqlite3.DatabaseError as exc:
