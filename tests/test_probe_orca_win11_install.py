@@ -58,7 +58,7 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         ):
             with self.subTest(observations=observations), patch.object(proof,"inspect_desktop_panel") as panel, \
                  patch.object(proof,"local_status",side_effect=observations) as status, \
-                 patch.object(proof.time,"sleep") as pause:
+                 patch("scripts.probe_orca_windows_runtime.time.sleep") as pause:
                 panel.return_value=proof.TASK_PASS
                 result=proof.task_desktop("cli",{},None,desktop_identity=owned,candidate="a"*40)
                 self.assertEqual(result,proof.TASK_PASS if success else "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED")

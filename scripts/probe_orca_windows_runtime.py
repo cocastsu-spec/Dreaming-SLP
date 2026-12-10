@@ -33,6 +33,15 @@ def profile_env(root, parent):
     return env
 
 
+def reobserve_primary(read):
+    observed = read()
+    if observed == ("RUNTIME_UNREACHABLE", None):
+        # Only re-read a transient absence. Never refresh an observed identity.
+        time.sleep(.25)
+        observed = read()
+    return observed
+
+
 def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_identity=False,
                     reopen_worker=None, reopen_after=None, additional_reopens=()):
     if bind_desktop_identity and (desktop is None or worker is None):
@@ -89,8 +98,10 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                         try:
                             if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
                                 return "OTHER_PROFILE_NOT_ISOLATED"
-                            if local_status(cli,env) != (state,identity):
-                                return "RUNTIME_CHANGED"
+                            observed = reobserve_primary(lambda: local_status(cli,env))
+                            if observed != (state,identity):
+                                return ("WINDOWS_PRE_WORKER_RUNTIME_CHANGED" if observed[0]=="RUNTIME_REACHABLE"
+                                        else "WINDOWS_PRE_WORKER_STATUS_UNCONFIRMED")
                         except subprocess.TimeoutExpired:
                             return "WINDOWS_PROFILE_READBACK_TIMEOUT"
                         if phase_worker is not None:
@@ -98,7 +109,11 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                             outcome = (phase_worker(cli,env,temp,desktop_identity=identity) if bind_desktop_identity
                                        else phase_worker(cli,env,temp))
                             try:
-                                return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"
+                                observed = reobserve_primary(lambda: local_status(cli,env))
+                                if observed == (state,identity):
+                                    return outcome
+                                return ("WINDOWS_POST_WORKER_RUNTIME_CHANGED" if observed[0]=="RUNTIME_REACHABLE"
+                                        else "WINDOWS_POST_WORKER_STATUS_UNCONFIRMED")
                             except subprocess.TimeoutExpired:
                                 return "WINDOWS_POST_WORKER_STATUS_TIMEOUT"
                         return "WINDOWS_PORTABLE_RUNTIME_OBSERVED"

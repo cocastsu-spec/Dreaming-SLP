@@ -9,11 +9,10 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, digest, inspect_runtime,
-                                         local_status, profile_env)
+                                         local_status, profile_env, reobserve_primary)
 from .probe_orca_windows_worker import inspect_windows_worker
 from .probe_orca_folder_native_stop import PASS as SERVER_NATIVE_STOP_PASS
 from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS, QUOTA_PASS as SERVER_QUOTA_PASS
@@ -91,13 +90,7 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
     ready = ("RUNTIME_REACHABLE", desktop_identity)
-    observed = local_status(cli, env)
-    if observed == ("RUNTIME_UNREACHABLE", None):
-        # No panel operation has begun. Re-observe the same identity once;
-        # never adopt a different runtime, even if it reports the same PID.
-        time.sleep(.25)
-        observed = local_status(cli, env)
-    if observed != ready:
+    if reobserve_primary(lambda: local_status(cli, env)) != ready:
         return "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED"
     desktop_pid = desktop_identity[1]
 

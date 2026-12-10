@@ -225,6 +225,34 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
         temp.cleanup.assert_called_once_with()
         wait.assert_not_called()
 
+    def test_owned_status_recheck_distinguishes_unreachable_from_replacement(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        yes = ("RUNTIME_REACHABLE", ("owned", 321))
+        replaced = ("RUNTIME_REACHABLE", ("different", 321))
+        for tail, verdict, calls, waits in (
+            ([no, yes, no, yes], "PANEL", 1, 2),
+            ([no, no], "WINDOWS_PRE_WORKER_STATUS_UNCONFIRMED", 0, 1),
+            ([replaced], "WINDOWS_PRE_WORKER_RUNTIME_CHANGED", 0, 0),
+            ([yes, no, no], "WINDOWS_POST_WORKER_STATUS_UNCONFIRMED", 1, 1),
+            ([yes, replaced], "WINDOWS_POST_WORKER_RUNTIME_CHANGED", 1, 0),
+        ):
+            with self.subTest(verdict=verdict), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                system = root / "Windows"
+                helper = system / "System32" / "taskkill.exe"
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                worker=Mock(return_value="PANEL")
+                with patch.object(probe,"local_status",side_effect=[no,yes,no,*tail]) as check, \
+                     patch.object(probe.subprocess,"Popen",return_value=Mock(pid=321,poll=Mock(return_value=None))) as start, \
+                     patch.object(probe.subprocess,"run"),patch.object(probe.time,"sleep") as wait:
+                    self.assertEqual(probe.inspect_runtime("cli",root,{"SystemRoot":str(system)},
+                        group_flag=512,worker=worker,desktop="Orca",bind_desktop_identity=True),verdict)
+                self.assertEqual(worker.call_count,calls)
+                start.assert_called_once()
+                self.assertEqual(check.call_count,3+len(tail))
+                self.assertEqual(wait.call_count,waits)
+
     def test_startup_status_retry_never_restarts_or_repeats_the_worker(self):
         no = ("RUNTIME_UNREACHABLE", None)
         yes = ("RUNTIME_REACHABLE", ("owned", 321))
