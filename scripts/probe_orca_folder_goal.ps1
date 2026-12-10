@@ -247,6 +247,15 @@ public static class QuotaFixtureFocus {
             !$inputNode.Current.IsEnabled -or !$inputNode.Current.HasKeyboardFocus -or
             $inputNode.Current.IsOffscreen) { exit 16 }
     }
+    function Matches-QuotaHit($target, $point) {
+        $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
+        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+        for ($depth=0; $depth -lt 5 -and $null -ne $hit; $depth++) {
+            if ([Windows.Automation.Automation]::Compare($target,$hit)) { return $true }
+            $hit = $walker.GetParent($hit)
+        }
+        return $false
+    }
     function Press-QuotaPreview($phase, $oldReason, $edit, $expectedModel) {
         # On the second valid model, the old model's button is already
         # enabled. Wait for the panel to clear the prior result, not just
@@ -303,22 +312,34 @@ public static class QuotaFixtureFocus {
         # intersects this exact accessible button (or one of its text leaves),
         # then enqueue one mouse click, never a fallback or an action replay.
         try {
+            $buttonBounds = $target.Current.BoundingRectangle
+            $windowBounds = $root.Current.BoundingRectangle
+            if ($buttonBounds.IsEmpty -or $windowBounds.IsEmpty -or
+                $buttonBounds.Width -lt 2 -or $buttonBounds.Height -lt 2) { exit 40 }
+            $points = @()
             $point = [Windows.Point]::new(0.0,0.0)
-            if (!$target.TryGetClickablePoint([ref]$point)) { exit 37 }
-            $x = [int]$point.X
-            $y = [int]$point.Y
+            if ($target.TryGetClickablePoint([ref]$point)) { $points += $point }
+            # A provider can expose a rendered button without ClickablePoint.
+            # Its center is only an alternate candidate for exact hit testing.
+            $points += [Windows.Point]::new($buttonBounds.Left+$buttonBounds.Width/2,
+                                            $buttonBounds.Top+$buttonBounds.Height/2)
+            $chosen = $null
+            foreach ($candidate in $points) {
+                if ([double]::IsNaN($candidate.X) -or [double]::IsNaN($candidate.Y) -or
+                    $candidate.X -lt [int]::MinValue -or $candidate.X -gt [int]::MaxValue -or
+                    $candidate.Y -lt [int]::MinValue -or $candidate.Y -gt [int]::MaxValue) { continue }
+                $rounded = [Windows.Point]::new([int]$candidate.X,[int]$candidate.Y)
+                if ($buttonBounds.Contains($rounded) -and $windowBounds.Contains($rounded) -and
+                    (Matches-QuotaHit $target $rounded)) { $chosen = $rounded; break }
+            }
+            if ($null -eq $chosen) { exit 41 }
+            $x = [int]$chosen.X
+            $y = [int]$chosen.Y
             Assert-Selection
             if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-                ![QuotaFixtureFocus]::SetCursorPos($x,$y)) { exit 37 }
-            $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
-            $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-            $same = $false
-            for ($depth=0; $depth -lt 5 -and $null -ne $hit; $depth++) {
-                if ([Windows.Automation.Automation]::Compare($target,$hit)) { $same = $true; break }
-                $hit = $walker.GetParent($hit)
-            }
-            if (!$same -or $target.Current.Name -cne $preview -or
-                !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { exit 37 }
+                ![QuotaFixtureFocus]::SetCursorPos($x,$y)) { exit 42 }
+            if (!(Matches-QuotaHit $target $chosen) -or $target.Current.Name -cne $preview -or
+                !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { exit 41 }
             Assert-Selection
         } catch { exit 37 }
         try {
