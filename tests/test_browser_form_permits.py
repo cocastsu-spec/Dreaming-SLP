@@ -11,6 +11,7 @@ import unittest
 
 from dreaming_slp.browser import Browser
 from dreaming_slp.browser_form_permits import BrowserFormPermits
+from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
 
@@ -180,6 +181,46 @@ class BrowserFormPermitTests(unittest.TestCase):
                 server.shutdown()
                 serving.join(5)
                 self.assertFalse(serving.is_alive())
+
+    def test_checkpoint_copy_quarantines_only_unsettled_form_claims(self):
+        reader, _close = self.ready_to_close("R")
+
+        def approve(key):
+            return self.ledger.approve(self.owner,key=key,expires=120,**self.scope)["permitId"]
+
+        approved, claimed, uncertain, confirmed = [approve(key) for key in ("unused","pending","lost","done")]
+        claim = self.ledger.claim(self.peer,permit=claimed,**self.scope)
+        for permit, digest in ((uncertain,None),(confirmed,"c"*64)):
+            active = self.ledger.claim(self.peer,permit=permit,**self.scope)
+            self.ledger.finish(self.peer,active,receipt_digest=digest)
+
+        curator = Principal("curator",frozenset({"checkpoint.capture@system","checkpoint.restore@system",
+                                                   "memory.backup@system"}))
+        checkpoint = Checkpoints(self.store,self.root/"checkpoints")
+        checkpoint.capture(curator,"form-claim")
+        path = self.root/"restored.sqlite"
+        result = checkpoint.restore(curator,"form-claim",destination=path)
+
+        def rows(store):
+            with store.read_snapshot() as db:
+                return {row["id"]:tuple(row)[1:] for row in db.execute(
+                    "SELECT id,status,token,outcome_digest FROM browser_form_permits")}
+
+        fresh = Store(path)
+        self.assertEqual(rows(fresh),{
+            approved:("approved",None,None), claimed:("uncertain",None,None),
+            uncertain:("uncertain",None,None), confirmed:("confirmed",None,"c"*64),
+        })
+        self.assertEqual(result["browserFormWritesNeedingReview"],2)
+        self.assertEqual(rows(self.store)[claimed],("claimed",claim.token,None))
+        self.assertEqual(Kernel(fresh).goal_progress(reader,"R")["browserWrites"],{"inFlight":0,"unresolved":2})
+        restored = BrowserFormPermits(Browser(fresh,self.root/"profiles",clock=lambda:101))
+        with self.assertRaisesRegex(Rejected,"^STORE_INSTANCE_CHANGED$"):
+            restored.finish(self.peer,claim,receipt_digest="c"*64)
+        with fresh.read_snapshot() as db:
+            fresh_scope = self.scope | {"expected_instance":fresh.instance(db)}
+        with self.assertRaisesRegex(Rejected,"^STALE_PROFILE_LEASE$"):
+            restored.claim(self.peer,permit=approved,**fresh_scope)
 
     def test_exact_approval_rejects_changed_target_body_or_wrong_principal(self):
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):

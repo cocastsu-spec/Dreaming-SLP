@@ -189,11 +189,12 @@ class Browser:
         """Fence copied browser metadata without opening or touching profile storage."""
         store._authorize(actor, "checkpoint.restore", "system")
         with store.transaction() as db:
+            core = {"browser_profiles","browser_tabs","browser_downloads"}
             tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-                AND name IN ('browser_profiles','browser_tabs','browser_downloads')""")}
-            if tables and len(tables) != 3:
+                AND name IN ('browser_profiles','browser_tabs','browser_downloads','browser_form_permits')""")}
+            if tables and not core <= tables:
                 raise Rejected("BROWSER_CHECKPOINT_INCOMPLETE")
-            profiles = unavailable = 0
+            profiles = unavailable = unresolved_forms = 0
             if tables:
                 cls._restore_schema(db)
                 db.execute("INSERT OR IGNORE INTO browser_restore_fences SELECT id FROM browser_profiles")
@@ -204,7 +205,15 @@ class Browser:
                 db.execute("UPDATE browser_downloads SET state='unavailable_after_restore' WHERE state='complete'")
                 unavailable = db.execute("""SELECT COUNT(*) FROM browser_downloads
                     WHERE state='unavailable_after_restore'""").fetchone()[0]
-            return {"browserProfilesNeedingReplacement":profiles,"browserArtifactsUnavailable":unavailable}
+            if "browser_form_permits" in tables:
+                # A copied claim belongs to the old instance and closed tab.
+                # It may already have reached the target: never reapprove it.
+                db.execute("UPDATE browser_form_permits SET status='uncertain',token=NULL "
+                           "WHERE status='claimed'")
+                unresolved_forms = db.execute("SELECT COUNT(*) FROM browser_form_permits "
+                                              "WHERE status='uncertain'").fetchone()[0]
+            return {"browserProfilesNeedingReplacement":profiles,"browserArtifactsUnavailable":unavailable,
+                    "browserFormWritesNeedingReview":unresolved_forms}
 
     @staticmethod
     def run_control_overview(store, actor, run, selection):
