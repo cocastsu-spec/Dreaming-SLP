@@ -235,7 +235,7 @@ export async function loadRunSelection(runId, previous, retired, readSnapshot) {
 /** Keep a noninteractive, content-free receipt only for a known transport interruption. */
 export function staleRunReceipt(receipt, requestedRun, error) {
   if (!receipt || receipt.runId !== requestedRun ||
-      !['BRIDGE_UNAVAILABLE','OUTCOME_UNCERTAIN','RUN_SNAPSHOT_STALE','STORE_INSTANCE_CHANGED','STORE_INSTANCE_UNVERIFIED'].includes(error?.message)) return null;
+      !['BRIDGE_UNAVAILABLE','OUTCOME_UNCERTAIN','RUN_SNAPSHOT_STALE'].includes(error?.message)) return null;
   return receipt;
 }
 

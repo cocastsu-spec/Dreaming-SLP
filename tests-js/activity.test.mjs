@@ -301,7 +301,8 @@ test('Run receipt survives a known transport failure but not scope or identity l
   assert.equal(staleRunReceipt(receipt,'A',new Error('OUTCOME_UNCERTAIN')),receipt);
   assert.equal(staleRunReceipt(receipt,'A',new Error('RUN_SNAPSHOT_STALE')),receipt);
   assert.equal(staleRunReceipt(receipt,'B',new Error('OUTCOME_UNCERTAIN')),null);
-  for (const code of ['SCOPE_DENIED','NOT_FOUND','RUN_SCOPE_MISMATCH','INVALID_BRIDGE_RESPONSE'])
+  for (const code of ['SCOPE_DENIED','NOT_FOUND','RUN_SCOPE_MISMATCH','INVALID_BRIDGE_RESPONSE',
+                      'STORE_INSTANCE_CHANGED','STORE_INSTANCE_UNVERIFIED'])
     assert.equal(staleRunReceipt(receipt,'A',new Error(code)),null);
   assert.equal(staleRunReceipt(null,'A',new Error('OUTCOME_UNCERTAIN')),null);
   assert.throws(() => summarizeRun({stream:'run/A',sequence:8,state:{tasks:{}}},'A',receipt),/RUN_SNAPSHOT_STALE/);

@@ -341,6 +341,7 @@ test('Offline Run summary hides actions and rejects older or unauthorized readba
   let online=true
   let allowed=ids
   let sequence=3
+  let replaced=false
   const reads=[]
   const host=mockHost({requests:{
     'dreaming.health':()=>{
@@ -354,6 +355,7 @@ test('Offline Run summary hides actions and rejects older or unauthorized readba
     'dreaming.rememberOpenRun':request=>request,
     'dreaming.snapshot':request=>{
       reads.push(request.run)
+      if (replaced) throw new Error('STORE_INSTANCE_CHANGED')
       return {...snapshot(request),sequence}
     },
     'dreaming.worktreeChanges':request=>({...request,committed:[],pending:[modified(files[0])]}),
@@ -399,6 +401,16 @@ test('Offline Run summary hides actions and rejects older or unauthorized readba
     assert.equal(button('Stop Peer'),null)
     assert.deepEqual(reads,readsBeforeRemoval)
     assert.deepEqual(new Set(reads),new Set(['run-a']))
+
+    allowed=ids
+    await view.press({text:'Tải lại'})
+    await view.press({text:'run-a'})
+    assert.ok(button('Stop Peer'))
+    replaced=true
+    await view.press({text:'Tải lại'})
+    assert.equal(text(summary),null)
+    assert.equal(button('Stop Peer'),null)
+    assert.equal(view.find({type:'Heading',text:'Gửi yêu cầu Task cho Lead'}),null)
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
