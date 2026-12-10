@@ -4,6 +4,12 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: installed Run journal across the 50-row boundary
+
+On [`1a1f826`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/1a1f826537b37799255e52f370a2aecf2b4e7b0b), the [Windows Server x64 journal job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48661239470/job/149562414676) read a seeded Run’s first 50 events and crossed to event 51. The panel exposed boundary labels #1, #2 and #50 on the first page and #2, #50 and #51 after reading the second; #1 was then absent. Run B did not expose A’s boundary labels, and switching back to A restarted the read. The fixture independently checked both saved journals and verified neither Run changed. Artifact `16462073502`, ZIP SHA-256 `82607aa2dfd94876cfcfb0c9d94432506e29446f3397aadfa8d8a4aa017fd921`.
+
+The [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48661239526) passed **971 checks** (844 Python, zero skips; 127 Node), with matching Windows default and spaces/Unicode staging paths (artifact `16461993983`, ZIP SHA-256 `eef549670fe436a05fff5eaaf8dfd514e4eb6b780fd7f3ff53dc7dfd25ae49d4`). The installed workflow passed **18/19** jobs; the separate [quota UI check](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48661239470/job/149562413595) timed out after obtaining its accessibility root, before confirming the window or preview. This is scoped boundary readback, not an input latency, authenticated-provider, or Windows 11 x64 workstation result. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: isolated Run journal and ARM64 Stop
 
 On [`3cd3604`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/3cd36040336a4c677c620161a2c76091351c35f7), the portable and Linux runtime CI workflows passed. **971 portable checks passed** (844 Python, 127 Node, zero skips); the default and spaces/Unicode Windows staging paths matched. **18/19 hosted Windows installed jobs passed.**
