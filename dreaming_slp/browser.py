@@ -184,6 +184,13 @@ class Browser:
     def _restore_schema(db):
         db.execute("CREATE TABLE IF NOT EXISTS browser_restore_fences (profile TEXT PRIMARY KEY)")
 
+    @staticmethod
+    def _quarantine_form_claims(db, *, profile=None, tab=None):
+        """An invalidated browser lease cannot answer a claimed form."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_form_permits'").fetchone():
+            db.execute("UPDATE browser_form_permits SET status='uncertain',token=NULL WHERE status='claimed' "
+                       "AND (? IS NULL OR profile=?) AND (? IS NULL OR tab=?)",(profile,profile,tab,tab))
+
     @classmethod
     def fence_restored(cls, store, actor):
         """Fence copied browser metadata without opening or touching profile storage."""
@@ -208,8 +215,7 @@ class Browser:
             if "browser_form_permits" in tables:
                 # A copied claim belongs to the old instance and closed tab.
                 # It may already have reached the target: never reapprove it.
-                db.execute("UPDATE browser_form_permits SET status='uncertain',token=NULL "
-                           "WHERE status='claimed'")
+                cls._quarantine_form_claims(db)
                 unresolved_forms = db.execute("SELECT COUNT(*) FROM browser_form_permits "
                                               "WHERE status='uncertain'").fetchone()[0]
             return {"browserProfilesNeedingReplacement":profiles,"browserArtifactsUnavailable":unavailable,
@@ -320,6 +326,7 @@ class Browser:
                        (lease.profile_id,))
             db.execute("UPDATE browser_downloads SET state='interrupted' WHERE profile=? AND state='pending'",
                        (lease.profile_id,))
+            self._quarantine_form_claims(db,profile=lease.profile_id)
             db.execute("UPDATE browser_profiles SET token=NULL WHERE id=?", (lease.profile_id,))
 
     @staticmethod
@@ -409,6 +416,7 @@ class Browser:
                 raise Rejected("BROWSER_TAB_EXIT_UNCONFIRMED")
             db.execute("UPDATE browser_tabs SET state='closed',generation=generation+1 WHERE id=?", (tab["id"],))
             db.execute("UPDATE browser_downloads SET state='interrupted' WHERE tab=? AND state='pending'", (tab["id"],))
+            self._quarantine_form_claims(db,profile=profile["id"],tab=tab["id"])
             return {"status": "closed"}
 
     def _control(self, actor, profile_lease, tab_lease, action):
@@ -432,6 +440,7 @@ class Browser:
                        (tab["id"], generation, action, actor.subject, tab["owner"], new_owner, int(self.clock())))
             # A partially written download started by the previous owner cannot finish under the new lease.
             db.execute("UPDATE browser_downloads SET state='interrupted' WHERE tab=? AND state='pending'", (tab["id"],))
+            self._quarantine_form_claims(db,profile=profile["id"],tab=tab["id"])
             return TabLease(tab["id"], generation, new_owner)
 
     def control_status(self, actor, *, profile_lease, tab_lease, run_id, native_target):

@@ -222,6 +222,44 @@ class BrowserFormPermitTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,"^STALE_PROFILE_LEASE$"):
             restored.claim(self.peer,permit=approved,**fresh_scope)
 
+    def test_confirmed_tab_close_quarantines_only_that_tabs_claim(self):
+        first = self.ledger.claim(self.peer,permit=self.approve()["permitId"],**self.scope)
+        second_tab = self.backend.open_tab(self.peer,profile_lease=self.profile_lease,
+                                            native_target="neighbor-tab",run_id="R",url=self.origin)
+        second_scope = self.scope | {"tab_lease":second_tab}
+        second_id = self.ledger.approve(self.owner,key="second",expires=120,**second_scope)["permitId"]
+        second = self.ledger.claim(self.peer,permit=second_id,**second_scope)
+
+        def states():
+            with self.store.read_snapshot() as db:
+                return {row[0]:tuple(row)[1:] for row in db.execute(
+                    "SELECT id,status,token FROM browser_form_permits")}
+
+        close = dict(profile_lease=self.profile_lease,tab_lease=self.tab_lease)
+        with self.assertRaisesRegex(Rejected,"^BROWSER_TAB_EXIT_UNCONFIRMED$"):
+            self.backend.close_tab(self.peer,**close,close_native=lambda _target:False)
+        self.assertEqual(states(),{first.permit:("claimed",first.token),second.permit:("claimed",second.token)})
+        self.backend.close_tab(self.peer,**close,close_native=lambda _target:True)
+        self.assertEqual(states(),{first.permit:("uncertain",None),second.permit:("claimed",second.token)})
+        with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+            self.ledger.finish(self.peer,first,receipt_digest="c"*64)
+
+    def test_confirmed_profile_close_quarantines_claim_without_authorizing_retry(self):
+        reader, close = self.ready_to_close("R")
+        permit = self.approve()["permitId"]
+        claim = self.ledger.claim(self.peer,permit=permit,**self.scope)
+        with self.assertRaisesRegex(Rejected,"^PROCESS_EXIT_UNCONFIRMED$"):
+            self.backend.close_profile(self.peer,self.profile_lease,process_exited=False)
+        self.assertEqual(Kernel(self.store).goal_progress(reader,"R")["browserWrites"],{"inFlight":1,"unresolved":0})
+        self.backend.close_profile(self.peer,self.profile_lease,process_exited=True)
+        progress = Kernel(Store(self.store.path)).goal_progress(reader,"R")
+        self.assertEqual((progress["status"],progress["browserWrites"]),
+                         ("NEEDS_EFFECT_RECONCILIATION",{"inFlight":0,"unresolved":1}))
+        with self.assertRaisesRegex(Rejected,"^FORM_PERMIT_UNAVAILABLE$"):
+            self.ledger.finish(self.peer,claim,receipt_digest="c"*64)
+        with self.assertRaisesRegex(Rejected,"^RUN_BROWSER_WRITE_UNSETTLED$"):
+            close()
+
     def test_exact_approval_rejects_changed_target_body_or_wrong_principal(self):
         with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
             self.ledger.approve(self.intruder,key="fixture-key",expires=120,**self.scope)
@@ -299,4 +337,8 @@ class BrowserFormPermitTests(unittest.TestCase):
         self.backend.take_over(self.owner,profile_lease=self.profile_lease,tab_lease=self.tab_lease)
         with self.assertRaisesRegex(Rejected,"^STALE_INPUT_LEASE$"):
             self.ledger._dispatch_once(self.peer,claim,**args)
+        with self.store.read_snapshot() as db:
+            states = {row[0]:tuple(row)[1:] for row in db.execute(
+                "SELECT id,status,token FROM browser_form_permits")}
+        self.assertEqual(states,{permit:("confirmed",None),stale:("uncertain",None)})
         self.assertEqual(calls,["fixture-tab"])
