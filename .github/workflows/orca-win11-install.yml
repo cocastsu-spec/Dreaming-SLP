@@ -63,7 +63,8 @@ jobs:
           New-Item -ItemType Directory -Path $inputDirectory | Out-Null
           $asset = if ($env:FIXTURE_CHECK.StartsWith('server-x64', [StringComparison]::Ordinal)) { 'orca-windows-setup.exe' } else { 'orca-windows-setup-arm64.exe' }
           $setup = Join-Path $inputDirectory $asset
-          curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 100 --output $setup "https://github.com/stablyai/orca/releases/download/v1.4.290/$asset"
+          # One bounded retry of a transient release download, never an install retry.
+          curl.exe --fail --silent --show-error --location --max-redirs 4 --max-time 75 --retry 1 --retry-delay 1 --retry-max-time 77 --output $setup "https://github.com/stablyai/orca/releases/download/v1.4.290/$asset"
           if ($LASTEXITCODE -ne 0) { throw 'Pinned setup download failed.' }
           $codexExe = Join-Path $inputDirectory 'codex-fixture.exe'
           if ($env:FIXTURE_CHECK -ceq 'server-x64-native-peer-stop') {
