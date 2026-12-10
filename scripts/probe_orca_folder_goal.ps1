@@ -5,7 +5,7 @@ $quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Nei
 if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY')) { exit 3 }
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -19,6 +19,7 @@ $knownGate = @{
     NEEDS_VERIFICATION = 'aW50ZWdyYXRpb246IENoxrBhIHjDoWMgbWluaA=='
     VERIFICATION_FAILED = 'aW50ZWdyYXRpb246IENoxrBhIMSR4bqhdA=='
     READY_FOR_LEAD = 'aW50ZWdyYXRpb246IMSQ4bqhdA=='
+    WAITING_TOOL_WRITE = 'aW50ZWdyYXRpb246IMSQ4bqhdA=='
     COMPLETED = 'aW50ZWdyYXRpb246IMSQ4bqhdA=='
 }
 $knownLabel = @{
@@ -26,11 +27,13 @@ $knownLabel = @{
     VERIFICATION_FAILED = 'S2nhu4NtIHRo4butIHTDrWNoIGjhu6NwIGNoxrBhIMSR4bqhdA=='
     READY_FOR_LEAD = 'xJDDoyDEkeG6oXQga2nhu4NtIHRo4butLCBjaOG7nSBMZWFkIGvhur90IHRow7pjIFJ1bg=='
     COMPLETED = 'UnVuIMSRw6MgaG/DoG4gdGjDoG5o'
+    WAITING_TOOL_WRITE = 'Q2jhu50gbMaw4bujdCBnaGkgY+G7p2EgY8O0bmcgY+G7pQ=='
 }
-if ($Status -cin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','COMPLETED')) {
+if ($Status -cin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED')) {
     $expected = (Decode $knownLabel[$Status]) + (Decode 'IMK3IFPhu7Ega2nhu4duICM=') + $Sequence
     $gate = Decode $knownGate[$Status]
 }
+$pendingForm = Decode 'Rm9ybSB0csOsbmggZHV54buHdCDEkWFuZyBjaOG7nSBwaOG6o24gaOG7k2k6IDEu'
 $counter = Decode 'VGFzayDEkcOjIG5naGnhu4dtIHRodTogMS8xIMK3IFnDqnUgY+G6p3UgY2jhu50gTGVhZDogMA=='
 $button = [Windows.Automation.ControlType]::Button
 $labels = [Windows.Automation.PropertyCondition]::new(
@@ -532,7 +535,9 @@ do {
     $goalCount = Text-Count $expected $texts
     $gateCount = Text-Count $gate $texts
     $counterCount = Text-Count $counter $texts
-    if ($goalCount -eq 1 -and $gateCount -eq 1 -and $counterCount -eq 1) {
+    $formCount = Text-Count $pendingForm $texts
+    $formMatches = if ($Status -ceq 'WAITING_TOOL_WRITE') { $formCount -ge 1 } else { $formCount -eq 0 }
+    if ($goalCount -eq 1 -and $gateCount -eq 1 -and $counterCount -eq 1 -and $formMatches) {
         Assert-Selection
         [Console]::WriteLine('GOAL_UIA_MATCHED')
         exit 0
@@ -542,4 +547,5 @@ do {
 if ($goalCount -ne 1) { exit 9 }
 if ($gateCount -ne 1) { exit 10 }
 if ($counterCount -ne 1) { exit 11 }
+if (!$formMatches) { exit 51 }
 exit 6

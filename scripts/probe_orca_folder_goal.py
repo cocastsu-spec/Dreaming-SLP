@@ -4,6 +4,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 
+from dreaming_slp.browser import Browser
+from dreaming_slp.browser_form_permits import BrowserFormPermits
 from dreaming_slp.cockpit import QuotaCache, QuotaReceipt, QuotaWindow
 from dreaming_slp.file_identity import UnsafeSQLiteFiles, checked_sqlite_files
 from dreaming_slp.kernel import Kernel, git_review_digest
@@ -28,7 +30,28 @@ MOTION_KEY = "portable.reduced-motion.v1"
 QUOTA = "QUOTA_CACHED_AGE"
 QUOTA_POLICY = "QUOTA_MODEL_POLICY"
 QUOTA_AT = 1700000000
-STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED","READY_FOR_LEAD","COMPLETED")
+FORM_WAIT = "WAITING_TOOL_WRITE"
+STATUSES = ("NEEDS_VERIFICATION","VERIFICATION_FAILED",FORM_WAIT,"READY_FOR_LEAD","COMPLETED")
+
+
+def _fixture_form_claim(store, run):
+    """Create a real ledger claim without starting a browser or sending input."""
+    origin = "http://127.0.0.1:21125"
+    browser = Browser(store,Path(store.path).parent/"goal-fixture-browser",clock=lambda:100)
+    ledger = BrowserFormPermits(browser)
+    maker = Principal("human",frozenset({"browser.create@host/fixture"}))
+    profile = browser.create_profile(maker,host="fixture",allowed_origins=[origin])
+    approver = Principal("human",frozenset({"browser.form.approve@profile/"+profile}))
+    peer = Principal(PEER,frozenset({"browser.host@host/fixture"} | {
+        "browser."+verb+"@profile/"+profile for verb in ("open","route","input","form.dispatch")}))
+    lease = browser.open_profile(peer,profile=profile,host="fixture")
+    tab = browser.open_tab(peer,profile_lease=lease,native_target="goal-form-fixture",run_id=run,url=origin)
+    with store.read_snapshot() as db:
+        instance = store.instance(db)
+    scope = dict(profile_lease=lease,tab_lease=tab,destination=origin+"/fixture/submit",
+                 body_digest=sha256(b"fixture").hexdigest(),expected_instance=instance)
+    approved = ledger.approve(approver,key="goal-form",expires=120,**scope)
+    return ledger,peer,ledger.claim(peer,permit=approved["permitId"],**scope)
 
 
 def exercise(store, run, neighbor, observe):
@@ -56,7 +79,8 @@ def exercise(store, run, neighbor, observe):
         current = view(run)
         actual = kernel.goal_progress(owner,run,selection={k:current[k] for k in ("sequence","generation","storeInstance")})
         if (actual["status"]!=stage or actual["gates"]!=[{"id":"integration","status":gate}]
-                or actual["acceptedTaskCount"]!=1 or view(neighbor)!=unrelated):
+                or actual["acceptedTaskCount"]!=1 or view(neighbor)!=unrelated or
+                actual.get("browserWrites")!=({"inFlight":1,"unresolved":0} if stage==FORM_WAIT else None)):
             return stage+"_STORE_UNCONFIRMED"
         result = observe(run,neighbor,stage,current["sequence"])
         if result is not None:
@@ -85,11 +109,26 @@ def exercise(store, run, neighbor, observe):
     if issue:
         return issue
     apply("fixture-reviewer","VerifyRun",{**proof,"checks":{"integration":True}})
-    issue = observed(STATUSES[2],"PASS")
+    ledger, peer, claim = _fixture_form_claim(store,run)
+    issue = observed(FORM_WAIT,"PASS")
+    if issue:
+        return issue
+    try:
+        apply(lead,"CompleteRun",{"candidate":candidate})
+    except Rejected as exc:
+        if str(exc)!="RUN_BROWSER_WRITE_UNSETTLED":
+            return "FORM_WAIT_WRONG_COMPLETION_VERDICT"
+    else:
+        return "FORM_WAIT_COMPLETION_NOT_FENCED"
+    # A synthetic receipt proves readback only; no request or native input was sent.
+    settled = ledger.finish(peer,claim,receipt_digest=sha256(b"synthetic form receipt").hexdigest())
+    if settled!= {"permitId":claim.permit,"status":"confirmed"}:
+        return "FORM_WAIT_SETTLEMENT_UNCONFIRMED"
+    issue = observed("READY_FOR_LEAD","PASS")
     if issue:
         return issue
     apply(lead,"CompleteRun",{"candidate":candidate})
-    return observed(STATUSES[3],"PASS") or PASS
+    return observed("COMPLETED","PASS") or PASS
 
 
 def exercise_review_history(store, run, neighbor, ui):
@@ -360,4 +399,4 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
             46:"UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT",
             47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED",
             48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED",
-            49:"UIA_QUOTA_POLICY_FIXTURE_INPUT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            49:"UIA_QUOTA_POLICY_FIXTURE_INPUT_UNCONFIRMED", 51:"UIA_FORM_WAIT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -13,8 +13,8 @@ OTHER = "22222222-2222-2222-2222-222222222222"
 
 
 class InstalledGoalFixtureTests(unittest.TestCase):
-    def test_fixture_requires_all_four_exact_states_and_leaves_neighbor_untouched(self):
-        for failed in (None,"VERIFICATION_FAILED",proof.JUMP):
+    def test_fixture_requires_exact_states_and_form_wait_and_leaves_neighbor_untouched(self):
+        for failed in (None,"VERIFICATION_FAILED",proof.FORM_WAIT,proof.JUMP):
             with self.subTest(failed=failed), TemporaryDirectory() as tmp:
                 store = proof.Store(Path(tmp)/"fixture.sqlite")
                 for run in (RUN,OTHER):
@@ -29,11 +29,17 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                     self.assertEqual(store.snapshot(read,"run/"+RUN)["sequence"],sequence)
                     self.assertEqual(store.snapshot(read,"run/"+OTHER),before)
                     calls.append((status,sequence))
+                    if status=="WAITING_TOOL_WRITE":
+                        current=proof.Kernel(store).goal_progress(read,RUN)
+                        self.assertEqual(current["browserWrites"],{"inFlight":1,"unresolved":0})
+                        self.assertNotIn("browserWrites",proof.Kernel(store).goal_progress(read,OTHER))
                     return "UIA_TEST_MISSING" if status==failed else None
                 outcome = proof.exercise(store,RUN,OTHER,ui)
                 self.assertEqual(store.snapshot(read,"run/"+OTHER),before)
-                goal_states = () if failed==proof.JUMP else proof.STATUSES if failed is None else proof.STATUSES[:2]
-                self.assertEqual(calls,[(proof.JUMP,1)]+[(stage,index+7) for index,stage in enumerate(goal_states)])
+                goal_states = () if failed==proof.JUMP else proof.STATUSES if failed is None else proof.STATUSES[:proof.STATUSES.index(failed)+1]
+                self.assertEqual(calls,[(proof.JUMP,1)]+list(zip(goal_states,(7,8,9,9,10))))
+                if failed is None:
+                    self.assertIn(("WAITING_TOOL_WRITE",9),calls)
                 self.assertEqual(outcome,proof.PASS if failed is None else failed+"_UIA_TEST_MISSING")
                 self.assertEqual(store.snapshot(read,"run/"+RUN)["state"]["completed"],failed is None)
 

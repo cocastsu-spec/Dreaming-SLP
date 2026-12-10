@@ -348,6 +348,7 @@ def main():
         "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botSchedulePause": "CLAIM_FENCED_OLD_RUN_STILL_OPEN" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botScheduleResume": "FRESH_GENERATION_WAKE_NO_CATCH_UP" if outcome==SERVER_BOT_PASS else "NOT_RUN",
+        "goalBrowserWrite": "SYNTHETIC_CLAIM_DISPLAYED_AND_COMPLETION_FENCED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "botScheduleFenceLabel": "EXACT_CANCELLED_TICK_ON_PAUSE_RESUME_AND_RESELECT" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "pluginRollback": "SAME_SCHEMA_INVALID_REJECTED_NEW_DATA_RETAINED" if outcome==SERVER_ROLLBACK_PASS else "NOT_RUN",
         "reviewHistory": "TWO_RUNS_A_B_A_EXACT_COMMIT_LABELS" if review_history and success else "NOT_RUN",
