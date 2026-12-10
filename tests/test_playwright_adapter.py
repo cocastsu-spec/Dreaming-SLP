@@ -1,5 +1,6 @@
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -385,6 +386,27 @@ class PlaywrightAdapterTests(unittest.TestCase):
                     adapter.open_profile(self.owner,profile=self.pid)
                 self.assertEqual(captured.exception.phase,stage)
                 self.assertNotIn("private",repr(captured.exception))
+
+    def test_chromium_launch_distinguishes_driver_timeout_without_parsing_error_text(self):
+        class DriverError(Exception):
+            pass
+        class DriverTimeout(DriverError):
+            pass
+        api = SimpleNamespace(Error=DriverError,TimeoutError=DriverTimeout)
+        for error, category in ((DriverTimeout("private payload"),"TIMEOUT"),
+                                (DriverError("Timeout in a private payload"),"DRIVER_ERROR"),
+                                (OSError("private executable path"),"OS_ERROR"),
+                                (RuntimeError("Timed out but not a driver timeout"),"OTHER")):
+            class FailingEngine(_Engine):
+                def launch_persistent_context(self, **options):
+                    raise error
+            with self.subTest(category=category), patch.dict(sys.modules,{"playwright.sync_api":api}):
+                adapter = PlaywrightBrowser(self.policy,HostConfig("H",Path(sys.executable)),
+                                            launch=lambda:FailingEngine({}))
+                with self.assertRaisesRegex(Rejected,"^SANDBOXED_BROWSER_LAUNCH_FAILED$") as caught:
+                    adapter.open_profile(self.owner,profile=self.pid)
+                self.assertEqual((caught.exception.phase,caught.exception.category),("CONTEXT_START",category))
+                self.assertNotIn("private",repr(caught.exception))
 
     def test_failed_second_profile_does_not_stop_the_first_profile_driver(self):
         state = self.open()

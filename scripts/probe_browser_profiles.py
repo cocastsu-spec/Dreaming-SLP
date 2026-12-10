@@ -26,7 +26,8 @@ from dreaming_slp.browser_loopback_form import LoopbackFormBrowser
 from dreaming_slp.mcp import LocalMcp
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.runtime import LocalRuntime
-from dreaming_slp.playwright_adapter import BROWSER_LAUNCH_PHASES, BrowserLaunchFailure, HostConfig, PlaywrightBrowser
+from dreaming_slp.playwright_adapter import (BROWSER_LAUNCH_CATEGORIES, BROWSER_LAUNCH_PHASES,
+                                            BrowserLaunchFailure, HostConfig, PlaywrightBrowser)
 from dreaming_slp.skills import package_digest
 from dreaming_slp.store import Principal, Rejected, Store
 from .browser_profile_fixture import create_server, prepare_policy_routes
@@ -608,14 +609,15 @@ _LAUNCH_POSITIONS = frozenset({"INITIAL_FIRST","INITIAL_SECOND","REOPEN_FIRST","
 
 
 class _FixtureLaunchFailure(BrowserLaunchFailure):
-    def __init__(self, phase, position):
-        super().__init__(phase)
+    def __init__(self, phase, position, category="UNKNOWN"):
+        super().__init__(phase,category)
         self.position = position if position in _LAUNCH_POSITIONS else "UNKNOWN"
 
 
 def _diagnose_fixture_launch(failure):
     return {
         "launchPhase":failure.phase if failure.phase in BROWSER_LAUNCH_PHASES else "UNKNOWN",
+        "launchCategory":failure.category if failure.category in BROWSER_LAUNCH_CATEGORIES else "UNKNOWN",
         "launchPosition":failure.position if failure.position in _LAUNCH_POSITIONS else "UNKNOWN",
     }
 
@@ -648,7 +650,7 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
             try:
                 adapter.open_profile(actor, profile=profile)
             except BrowserLaunchFailure as exc:
-                raise _FixtureLaunchFailure(exc.phase,stage+"_"+ordinal) from None
+                raise _FixtureLaunchFailure(exc.phase,stage+"_"+ordinal,exc.category) from None
             stack.callback(close_if_open,adapter,actor,profile)
 
     def close_if_open(adapter,actor,profile):

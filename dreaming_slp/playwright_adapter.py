@@ -74,13 +74,29 @@ def _start():
 
 
 BROWSER_LAUNCH_PHASES = frozenset({"DRIVER_START","CONTEXT_START","ROUTE_SETUP","INITIAL_PAGE_CLEANUP"})
+BROWSER_LAUNCH_CATEGORIES = frozenset({"TIMEOUT","DRIVER_ERROR","OS_ERROR","OTHER"})
+
+
+def _launch_error_category(error):
+    if isinstance(error, TimeoutError):
+        return "TIMEOUT"
+    if isinstance(error, OSError):
+        return "OS_ERROR"
+    try:
+        from playwright.sync_api import Error, TimeoutError as DriverTimeout
+    except ImportError:
+        return "OTHER"
+    if isinstance(error, DriverTimeout):
+        return "TIMEOUT"
+    return "DRIVER_ERROR" if isinstance(error, Error) else "OTHER"
 
 
 class BrowserLaunchFailure(Rejected):
     """Stable launch rejection with only a safe phase for local diagnosis."""
-    def __init__(self, phase):
+    def __init__(self, phase, category="UNKNOWN"):
         super().__init__("SANDBOXED_BROWSER_LAUNCH_FAILED")
         self.phase = phase if phase in BROWSER_LAUNCH_PHASES else "UNKNOWN"
+        self.category = category if category in BROWSER_LAUNCH_CATEGORIES else "UNKNOWN"
 
 
 class PlaywrightBrowser:
@@ -178,7 +194,7 @@ class PlaywrightBrowser:
                 self.policy.close_profile(actor, lease, process_exited=True)
             if isinstance(exc, Rejected):
                 raise
-            raise BrowserLaunchFailure(phase) from None
+            raise BrowserLaunchFailure(phase,_launch_error_category(exc)) from None
         self._engine = engine
         self._profiles[pid] = profile
         return profile
