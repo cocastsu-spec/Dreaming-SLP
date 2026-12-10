@@ -132,6 +132,56 @@ test('Read-only views discard the selected Run when its store is explicitly repl
   }
 })
 
+test('Stop never adopts a replacement store without a new explicit selection', async () => {
+  for (const [start,confirm,operation,acknowledged] of [
+    ['Stop Peer','Xác nhận dừng Peer','dreaming.stopPeer'],
+    ['Dừng toàn bộ Run','Xác nhận dừng toàn bộ Run','dreaming.stop'],
+    ['Dừng toàn bộ Run','Xác nhận dừng toàn bộ Run','dreaming.stop',true],
+  ]) {
+    let instance=storeInstance
+    let snapshots=0
+    const replacement='b'.repeat(32)
+    const requests=[]
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.reducedMotion':{enabled:true},
+      'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+      'dreaming.snapshot':({run,storeInstance:expected})=>{
+        snapshots++
+        if (expected && expected !== instance) throw new Error('STORE_INSTANCE_CHANGED')
+        return {...snapshot({run}),storeInstance:instance}
+      },
+      'dreaming.rememberOpenRun':request=>request,
+      [operation]:request=>{
+        requests.push(request)
+        instance=replacement
+        if (acknowledged) return {status:'STOPPED'}
+        throw new Error('STORE_INSTANCE_CHANGED')
+      },
+    }})
+    const view=await mount(panel,{host})
+    const find=text=>view.find({type:'Button',text})
+    try {
+      await view.press({text:'run-a'})
+      await view.press({text:start})
+      const beforeConfirm=snapshots
+      await view.press({text:confirm})
+      assert.equal(requests.length,1)
+      assert.equal(requests[0].storeInstance,storeInstance)
+      assert.equal(snapshots,beforeConfirm+(acknowledged ? 1 : 0))
+      assert.equal(find('run-a (đang xem)'),null)
+      assert.equal(find(confirm),null)
+      assert.ok(view.find({type:'Text',text:'Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'}))
+      await view.press({text:'run-a'})
+      assert.ok(find('run-a (đang xem)'))
+      assert.ok(snapshots>beforeConfirm+(acknowledged ? 1 : 0))
+      assert.equal(requests.length,1)
+      assert.equal(find(confirm),null)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})
+
 test('manual Peer observation stays separate from durable status and resets on Run switch', async () => {
   const calls = []
   const host = mockHost({requests:{

@@ -312,6 +312,16 @@ function rejectRunRead(error: unknown, active: () => boolean, storeInstance: str
   }
   throw error
 }
+async function refreshRunAfterStop(run: string, storeInstance: string) {
+  try {
+    await selectRun(run,storeInstance)
+    return true
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'STORE_INSTANCE_CHANGED') throw error
+    retireRunSelection(storeInstance)
+    return false
+  }
+}
 async function selectRun(run: string, expectedInstance?: string) {
   set(goalStatus,null)
   set(browserControl,null)
@@ -609,12 +619,16 @@ export default function Panel() {
             let reply
             try { reply = await plugin.request('dreaming.stopPeer', target) }
             catch (err) {
-              if (!(err instanceof Error) || !['STORE_INSTANCE_CHANGED','STALE_PEER_TARGET'].includes(err.message)) throw err
-              await selectRun(target.run)
-              set(status, 'Dữ liệu hoặc lần giao đã đổi. Chưa dừng Peer. Chọn lại nếu vẫn cần dừng.')
+              if (err instanceof Error && err.message === 'STORE_INSTANCE_CHANGED') {
+                retireRunSelection(target.storeInstance)
+                return
+              }
+              if (!(err instanceof Error) || err.message !== 'STALE_PEER_TARGET') throw err
+              if (await refreshRunAfterStop(target.run,target.storeInstance))
+                set(status, 'Dữ liệu hoặc lần giao đã đổi. Chưa dừng Peer. Chọn lại nếu vẫn cần dừng.')
               return
             }
-            await selectRun(target.run)
+            if (!await refreshRunAfterStop(target.run,target.storeInstance)) return
             set(status, reply.proof === 'UNSENT_LAUNCH' ? 'Đã chặn Peer trước khi gửi lệnh khởi chạy.' :
               reply.status === 'STOPPED' ? 'Đã xác nhận dừng Peer.' : 'Đã gửi lệnh Stop Peer; chờ provider xác nhận.')
           })}>Xác nhận dừng Peer</Button>
@@ -912,13 +926,17 @@ function renderRunStop() {
         let reply
         try { reply = await plugin.request('dreaming.stop',input) }
         catch (error) {
-          if (!(error instanceof Error) || !['STALE_RUN_STOP_TARGET','STORE_INSTANCE_CHANGED','VERSION_CONFLICT','STALE_GENERATION'].includes(error.message)) throw error
-          await selectRun(input.run)
-          set(status,'Trạng thái Run đã đổi. Chưa xác nhận dừng; chọn lại nếu vẫn cần.')
+          if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+            retireRunSelection(input.storeInstance)
+            return
+          }
+          if (!(error instanceof Error) || !['STALE_RUN_STOP_TARGET','VERSION_CONFLICT','STALE_GENERATION'].includes(error.message)) throw error
+          if (await refreshRunAfterStop(input.run,input.storeInstance))
+            set(status,'Trạng thái Run đã đổi. Chưa xác nhận dừng; chọn lại nếu vẫn cần.')
           return
         }
         if (!['STOPPED','STOPPING'].includes(reply?.status)) throw new Error('UNVERIFIED_STOP')
-        await selectRun(input.run)
+        if (!await refreshRunAfterStop(input.run,input.storeInstance)) return
         set(status, reply.proof === 'NO_NATIVE_LAUNCH' ? 'Đã chặn Run; không có lệnh khởi chạy cần hủy.' :
           reply.status === 'STOPPED' ? 'Đã xác nhận dừng toàn bộ Run.' : 'Đã ghi yêu cầu dừng Run; chưa có xác nhận provider.')
       })}>Xác nhận dừng toàn bộ Run</Button>
