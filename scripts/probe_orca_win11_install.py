@@ -37,6 +37,7 @@ SERVER_FILES = {FILE_VIEW_PASS: SERVER_FILE_VIEW_PASS, FILE_TREE_PASS: SERVER_FI
 FOLDER_TWO_STOP_PASS = "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
 SERVER_TWO_TASK_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"
+SERVER_TWO_STOP_PASS = SERVER_PREFIX + "_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 SERVER_PINS = (
     "orca-windows-setup.exe",
     "3b5ce75890158f4fcccddda3b2f9487f3bd2b621f4107fb98b52354273546b8d",
@@ -174,7 +175,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
-    if server_x64 and (task_form or folder_plugin or folder_task or stop or runbox or (two_runs and file_view)):
+    if server_x64 and (task_form or folder_plugin or folder_task or runbox or (two_runs and file_view)):
         raise ValueError("Unsupported Windows Server probe mode")
     if (goal or quota_model or bot_schedule or rollback or review_history) and not server_x64:
         raise ValueError("Unsupported goal probe host")
@@ -241,10 +242,12 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
                                   worker=worker, desktop=desktop, bind_desktop_identity=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or rollback or quota_model, **reopen)
         if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
             outcome = SERVER_TWO_TASK_PASS
+        if server_x64 and stop and outcome == FOLDER_TWO_STOP_PASS:
+            outcome = SERVER_TWO_STOP_PASS
         if server_x64 and file_view:
             outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -269,6 +272,7 @@ def main():
     mode.add_argument("--folder-two-run-stop", action="store_true")
     mode.add_argument("--server-x64", action="store_true")
     mode.add_argument("--server-x64-two-run-task", action="store_true")
+    mode.add_argument("--server-x64-folder-two-run-stop", action="store_true")
     mode.add_argument("--server-x64-folder-file-view", action="store_true")
     mode.add_argument("--server-x64-native-peer-stop", type=Path)
     mode.add_argument("--server-x64-folder-goal", action="store_true")
@@ -283,7 +287,8 @@ def main():
     bot_schedule = args.server_x64_folder_bot_schedule
     rollback = args.server_x64_folder_rollback
     review_history = args.server_x64_folder_review_history
-    server = review_history or rollback or bot_schedule or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_file_view
+    server = review_history or rollback or bot_schedule or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_two_run_stop or args.server_x64_folder_file_view
+    stop = args.folder_two_run_stop or args.server_x64_folder_two_run_stop
     file_view = args.folder_file_view or args.server_x64_folder_file_view
     two_runs = args.folder_two_run_task or args.server_x64_two_run_task
     installed = False
@@ -295,11 +300,11 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=args.folder_two_run_stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history)
+                                       two_runs=two_runs, stop=stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
-    success = outcome == (SERVER_ROLLBACK_PASS if rollback else SERVER_BOT_PASS if bot_schedule else SERVER_GOAL_PASS if goal else SERVER_QUOTA_PASS if quota_model else SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_PASS if server
+    success = outcome == (SERVER_ROLLBACK_PASS if rollback else SERVER_BOT_PASS if bot_schedule else SERVER_GOAL_PASS if goal else SERVER_QUOTA_PASS if quota_model else SERVER_NATIVE_STOP_PASS if native_stop is not None else SERVER_TWO_TASK_PASS if args.server_x64_two_run_task else SERVER_TWO_STOP_PASS if args.server_x64_folder_two_run_stop else SERVER_PASS if server
                           else FOLDER_TWO_STOP_PASS if args.folder_two_run_stop
                           else FOLDER_TWO_TASK_PASS if args.folder_two_run_task
                           else FOLDER_TASK_PASS if args.folder_task else TASK_PASS if args.task_form
@@ -324,7 +329,7 @@ def main():
                       else "LIVE_PANEL_OS_ACCESSIBILITY_REVIEW_HISTORY" if review_history
                       else "LIVE_PANEL_OS_ACCESSIBILITY_GOAL_PROGRESS" if goal
                       else "LIVE_PANEL_OS_ACCESSIBILITY_PEER_STOP" if native_stop is not None
-                      else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if args.folder_two_run_stop
+                      else "LIVE_PANEL_SCRIPTED_STOP_ACTIONS" if stop
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
@@ -333,18 +338,18 @@ def main():
         "reducedMotionPreference": "UIA_TOGGLE_PERSISTED_AFTER_WORKER_RESTART" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaAge": "UIA_AGED_ORIGINAL_OBSERVATION_NO_LEASE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaModel": "CI_UIA_TWO_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE" if outcome==SERVER_QUOTA_PASS else "NOT_RUN",
-        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_REVIEW_HISTORY_PASS) and success else "NOT_RUN",
-        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
-        "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome == FOLDER_TWO_STOP_PASS else "NOT_RUN",
+        "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_REVIEW_HISTORY_PASS) and success else "NOT_RUN",
+        "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
+        "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome in (FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS) else "NOT_RUN",
         "runboxSetup": "EXACT_REPOSITORY_BOUND_AFTER_RESTART" if files_observed or outcome == RUNBOX_PASS else "NOT_RUN",
         "fileChanges": "TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if file_tree_only else
                        "TWO_RUN_FILE_LIST_ACCESSIBILITY" if files_observed else "NOT_RUN",
         "peerRuntimeFallback": "DISPLAYED_UNAVAILABLE_NO_OBSERVER" if files_observed else "NOT_RUN",
-        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or args.folder_two_run_stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
+        "pluginMode": ("INSTALLED_LOCAL_FOLDER" if args.folder_plugin or args.folder_runbox or file_view or args.folder_task or two_runs or stop or server else "DEV_PLUGIN") if success else "NOT_VERIFIED",
         "previewArchiveInstall": ("VERIFIED_ZIP_TO_LOCAL_FOLDER" if success and
                                    (args.folder_plugin or args.folder_runbox or file_view or args.folder_task or
-                                    two_runs or args.folder_two_run_stop or server) else "NOT_RUN"),
-        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
+                                    two_runs or stop or server) else "NOT_RUN"),
+        "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
         "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botSchedulePause": "CLAIM_FENCED_OLD_RUN_STILL_OPEN" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botScheduleResume": "FRESH_GENERATION_WAKE_NO_CATCH_UP" if outcome==SERVER_BOT_PASS else "NOT_RUN",
@@ -355,7 +360,7 @@ def main():
         "goalProgress": "FOUR_EXACT_SEQUENCED_FIXTURE_STATES" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "peerStop": "EXACT_TARGET_INTERRUPTED_SIBLING_COMPLETED" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
         "peerStopAdapter": "TRUSTED_LOOPBACK_FIXTURE_ONLY" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
-        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS) else "NOT_RUN",
+        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_TWO_STOP_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_ROLLBACK_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2

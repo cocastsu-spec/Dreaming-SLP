@@ -118,6 +118,48 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
         self.assertTrue(runtime.call_args.kwargs["bind_desktop_identity"])
 
+    def test_server_two_run_stop_uses_owned_reopen_and_server_only_receipt(self):
+        outcome = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            setup = temp / "orca-install-input" / proof.SERVER_PINS[0]
+            setup.parent.mkdir()
+            setup.touch()
+
+            def install(_command, **kwargs):
+                destination = kwargs["cwd"] / "Orca Install"
+                cli = destination / "resources" / "bin" / "orca.exe"
+                cli.parent.mkdir(parents=True)
+                for path in (cli, destination / "Orca.exe", destination / "Uninstall Orca.exe"):
+                    path.touch()
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(proof,"digest",side_effect=proof.SERVER_PINS[1:]), \
+                    patch.object(proof.subprocess,"CREATE_NEW_PROCESS_GROUP",512,create=True), \
+                    patch.object(proof.subprocess,"run",side_effect=install), \
+                    patch.object(proof,"inspect_runtime",return_value=proof.FOLDER_TWO_STOP_PASS) as runtime:
+                self.assertEqual(proof.probe(setup,temp,{"GITHUB_SHA":"a"*40},server_x64=True,stop=True),
+                                 (outcome,True))
+            self.assertTrue(runtime.call_args.kwargs["worker"].keywords["two_runs"])
+            self.assertTrue(runtime.call_args.kwargs["reopen_worker"].keywords["stop"])
+            self.assertTrue(runtime.call_args.kwargs["bind_desktop_identity"])
+        with patch("sys.argv",["fixture","--server-x64-folder-two-run-stop","setup.exe"]), \
+                patch.object(proof.sys,"platform","win32"), \
+                patch.object(proof.sys,"getwindowsversion",return_value=SimpleNamespace(),create=True), \
+                patch.object(proof,"machine_pair",return_value=(0,0x8664)), \
+                patch.object(proof,"admitted_server",return_value=True), \
+                patch.dict(proof.os.environ,{"RUNNER_TEMP":"fixture","GITHUB_SHA":"a"*40}), \
+                patch.object(proof,"probe",return_value=(outcome,True)) as probe, \
+                redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(proof.main(),0)
+        row=json.loads(stdout.getvalue())
+        self.assertTrue(probe.call_args.kwargs["server_x64"])
+        self.assertTrue(probe.call_args.kwargs["stop"])
+        self.assertEqual(row["runStop"],"CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH")
+        for key,value in (("installedX64","WINDOWS_SERVER_ONLY"),("provider","NOT_RUN"),
+                          ("windows11X64Workstation","NOT_RUN"),("windowsAcceptance","NOT_RUN")):
+            self.assertEqual(row[key],value)
+
     def test_server_file_view_uses_server_installer_and_all_three_owned_reopens(self):
         from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
 
