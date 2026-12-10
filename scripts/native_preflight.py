@@ -114,6 +114,40 @@ def _probe_windows_pipe(native_platform):
     return {"status":"blocked","stage":"probe_unavailable","errno":None}
 
 
+def machine_pair():
+    # IsWow64Process2 reports process emulation separately from native OS.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    call = kernel.IsWow64Process2
+    call.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort), ctypes.POINTER(ctypes.c_ushort))
+    call.restype = ctypes.c_int
+    process, native = ctypes.c_ushort(), ctypes.c_ushort()
+    if not call(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+        raise OSError("Native machine not confirmed")
+    return process.value, native.value
+
+
+def _windows_11_x64_host(native_platform):
+    if native_platform != "windows":
+        return "not_applicable"
+    try:
+        version = sys.getwindowsversion()
+        if version.product_type not in (1, 2, 3):
+            return "unknown"
+        if version.product_type != 1:
+            return "not_workstation"
+        if version.major != 10 or version.build < 22000:
+            return "not_windows_11"
+        process, native = machine_pair()
+    except (AttributeError, OSError):
+        return "unknown"
+    if native == 0:
+        return "unknown"
+    if native != 0x8664:
+        return "not_x64_host"
+    return "not_native_process" if process else "native_x64_workstation"
+
+
 def _windows_display(loader=None):
     """Classify this process's window station, not the presence of an Orca GUI."""
     class UserObjectFlags(ctypes.Structure):
@@ -191,6 +225,7 @@ def inspect(*, orca=None, orca_sha256=None, codex=None, paseo=None, cockpit=None
         "executables": {name: "present" if path else "missing" for name,path in cli.items()},
         "transport": sockets,
         "display": display,
+        "windows11X64Host": _windows_11_x64_host(native_platform),
         "orca_manifest": "not_run",
         "orca_identity": "not_checked",
         "release": "not_verified",

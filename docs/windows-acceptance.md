@@ -650,7 +650,12 @@ the same-profile local runtime identity, and the exact Lead pane in separate
 steps. This output cannot pass M02-T01.
 
 Before the native GUI journey, run `python -m scripts.native_preflight` from
-the actual test worker's user session. The read-only
+the actual test worker's user session. Require
+`windows11X64Host: native_x64_workstation` for the Windows 11 x64 matrix.
+The host probe distinguishes Windows Server from workstation builds, Windows
+10 from Windows 11, and native x64 Python from emulation. If it returns
+`unknown`, the host requirement is unverified. A matching host label alone
+proves neither ownership nor authorization to run an installer. The read-only
 [Windows station visibility check](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-userobjectflags)
 reports `display: missing` when that process has no visible window station,
 and `unknown` if the station cannot be queried. A `possible` result is only

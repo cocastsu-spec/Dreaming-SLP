@@ -115,3 +115,31 @@ class NativePreflightTests(TestCase):
         self.assertEqual(report["display"],"unknown")
         self.assertEqual(report["transport"]["unix"]["status"],"not_applicable")
         self.assertEqual(report["release"],"not_verified")
+
+    def test_only_native_windows_11_x64_workstation_is_candidate_host(self):
+        def version(build, product_type):
+            return mock.Mock(major=10, build=build, product_type=product_type)
+
+        cases = [
+            (version(26100, 1), (0, 0x8664), "native_x64_workstation"),
+            (version(26100, 3), (0, 0x8664), "not_workstation"),
+            (version(26100, 2), (0, 0x8664), "not_workstation"),
+            (version(19045, 1), (0, 0x8664), "not_windows_11"),
+            (version(26100, 1), (0, 0xAA64), "not_x64_host"),
+            (version(26100, 1), (0x8664, 0xAA64), "not_x64_host"),
+            (version(26100, 1), (0x014C, 0x8664), "not_native_process"),
+            (version(26100, 1), OSError("sensitive outcome"), "unknown"),
+        ]
+        for release, machines, expected in cases:
+            with self.subTest(expected=expected):
+                with (mock.patch("scripts.native_preflight.platform.system",return_value="Windows"),
+                      mock.patch("scripts.native_preflight.sys.getwindowsversion",return_value=release,create=True),
+                      mock.patch("scripts.native_preflight.machine_pair",
+                                 return_value=machines,side_effect=machines if isinstance(machines,Exception) else None),
+                      mock.patch("scripts.native_preflight._windows_display",return_value="missing"),
+                      mock.patch("scripts.native_preflight._probe_windows_pipe",return_value={"status":"available"})):
+                    report = inspect(lookup=lambda _:None)
+                self.assertEqual(report["windows11X64Host"],expected)
+                self.assertEqual(report["display"],"missing")
+                self.assertEqual(report["release"],"not_verified")
+                self.assertNotIn("sensitive outcome",str(report))

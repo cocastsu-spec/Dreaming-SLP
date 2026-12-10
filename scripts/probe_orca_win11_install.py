@@ -1,6 +1,5 @@
 """Exercise pinned Orca installers in isolated GitHub-hosted Windows VMs."""
 import argparse
-import ctypes
 from functools import partial
 import json
 import os
@@ -10,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from .native_preflight import machine_pair
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, digest, inspect_runtime,
                                          local_status, profile_env, reobserve_primary)
@@ -62,19 +62,6 @@ def admitted_server(env, version, process_machine, native_machine):
     return (all(env.get(key) == value for key, value in expected.items())
             and (version.major, version.product_type, version.build) == (10, 3, 26100)
             and (process_machine, native_machine) == (0, 0x8664))
-
-
-def machine_pair():
-    # IsWow64Process2 reports process emulation separately from native OS.
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.GetCurrentProcess.restype = ctypes.c_void_p
-    call = kernel.IsWow64Process2
-    call.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort), ctypes.POINTER(ctypes.c_ushort))
-    call.restype = ctypes.c_int
-    process, native = ctypes.c_ushort(), ctypes.c_ushort()
-    if not call(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
-        raise OSError("Native machine not confirmed")
-    return process.value, native.value
 
 
 def installer_command(setup, destination):
