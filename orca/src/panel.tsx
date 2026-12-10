@@ -1337,6 +1337,7 @@ const suppressionLabels: Record<string,string> = {
   BOT_PAUSED:'Bot đang tạm dừng', BUDGET_EXHAUSTED:'Hết lượt Run',
   BOT_POLICY_CHANGED:'Cấu hình Bot đã đổi', BOT_POLICY_UNKNOWN:'Chưa xác minh cấu hình Bot',
   RETRY_EXHAUSTED:'Đã hết số lần thử lại', RECOVERY_FENCED:'Đã chặn khi khôi phục',
+  SCHEDULE_CHANGED:'Đã chặn vì lịch đổi trạng thái',
   UNVERIFIED:'Chưa xác minh lý do',
 }
 
@@ -1425,7 +1426,7 @@ function renderBot() {
         </Button>)}
       </Stack> : null}
       {schedule.recentSuppressions?.length ? <Stack gap="sm">
-        <Text>Lần chặn gần nhất của lịch hiện tại (tối đa 3, UTC):</Text>
+        <Text>Các mốc lịch bị chặn gần nhất (tối đa 3, UTC):</Text>
         {schedule.recentSuppressions.map(({instant,reason}) =>
           <Text key={instant}>{new Date(instant * 1000).toISOString()} · {suppressionLabels[reason] ?? suppressionLabels.UNVERIFIED}</Text>)}
       </Stack> : null}

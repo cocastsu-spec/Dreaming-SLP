@@ -28,6 +28,7 @@ _SCHEDULE_SUPPRESSION_LABELS = {
     "wake_target_epoch_unknown":"BOT_POLICY_UNKNOWN",
     "retry-limit":"RETRY_EXHAUSTED",
     "recovery_event_fenced":"RECOVERY_FENCED",
+    "generation-fenced":"SCHEDULE_CHANGED",
 }
 _MAX_TIMESTAMP = 253370764799  # 9998-12-31T23:59:59Z; leaves room for timezone/calendar math.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -696,11 +697,14 @@ class Automation:
                   FROM automation_triggers t
                   WHERE t.target_bot=? AND t.owner=? AND t.kind='schedule'
                   ORDER BY t.id LIMIT 30""", (bot,actor.subject)).fetchall()
+            # Keep schedule-change cancellations visible after pause/resume,
+            # without carrying earlier runtime denials into the current generation.
             recent = {row["id"]: db.execute("""SELECT instant,suppress_reason
                       FROM automation_occurrences
-                      WHERE trigger_id=? AND generation=? AND state='suppressed'
+                      WHERE trigger_id=? AND state='suppressed'
+                        AND (generation=? OR (generation<? AND suppress_reason='generation-fenced'))
                       ORDER BY instant DESC,event_key DESC LIMIT 3""",
-                      (row["id"],row["generation"])).fetchall() for row in rows}
+                      (row["id"],row["generation"],row["generation"])).fetchall() for row in rows}
             active_runs = {row["id"]: Bots._active_schedule_runs(db,bot,row["id"]) for row in rows}
             instance = self.store.instance(db) if include_instance else None
         result = []

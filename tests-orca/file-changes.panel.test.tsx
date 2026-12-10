@@ -434,7 +434,8 @@ test('Schedule pause never adopts a replacement Bot store or claims mismatched r
         return {botId,storeInstance:instance,epoch:1,enabled:true,consumed:0,budget:2,remaining:2,
           runCount:0,nextBefore:null,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,runs:[],
           schedules:[{triggerId,storeInstance:instance,status:first?(resuming?'PAUSED':'SCHEDULED'):(resuming?'PREVIEW_UNAVAILABLE':'PAUSED'),
-            generation:first?1:2,timezone:'UTC',next:null,pendingCount:0,claimedCount:0,lastSkipped:null}]}
+            generation:first?1:2,timezone:'UTC',next:null,pendingCount:0,claimedCount:0,lastSkipped:null,
+            recentSuppressions:first?[]:[{instant:1765281600,reason:'SCHEDULE_CHANGED'}]}]}
       },
       'dreaming.botScheduleSetEnabled':request=>{
         writes.push(request)
@@ -453,6 +454,7 @@ test('Schedule pause never adopts a replacement Bot store or claims mismatched r
       assert.equal(!!button('Tạm dừng lịch '+triggerId),resuming,outcome)
       assert.equal(!!text('Đã bật lịch. Không chạy bù thời gian đã tạm dừng.'),resuming,outcome)
       assert.equal(!!text('Đã tạm dừng lịch. Các Run đã mở vẫn tiếp tục.'),outcome==='verified',outcome)
+      assert.equal(!!text('2025-12-09T12:00:00.000Z · Đã chặn vì lịch đổi trạng thái'),verified,outcome)
       if (!verified) assert.ok(text('Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.'),outcome)
       assert.equal(reads,outcome==='rejected'?1:2,outcome)
       assert.deepEqual(view.errors,[])

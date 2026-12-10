@@ -470,6 +470,15 @@ class AutomationTests(unittest.TestCase):
         paused, = reopened.bot_schedules(owner, "B", now=after_sleep)
         self.assertEqual((paused["status"], paused["pendingCount"], paused["claimedCount"]), ("PAUSED", 0, 0))
         self.assertEqual(paused["lastSkipped"], view["lastSkipped"])
+        self.assertEqual(paused["recentSuppressions"], [
+            {"instant":item["instant"], "reason":"SCHEDULE_CHANGED"}
+            for item in reversed(collected["occurrences"])
+        ])
+        reopened.set_bot_schedule_enabled(owner, "B", "schedule", True, now=after_sleep,
+                                          expected_generation=2)
+        active, = Automation(Store(self.path)).bot_schedules(owner, "B", now=after_sleep)
+        self.assertEqual(active["recentSuppressions"], paused["recentSuppressions"])
+        self.assertEqual((active["pendingCount"], active["claimedCount"]), (0, 0))
         self.assertEqual(self.count_runs(), 0)
 
     def test_paused_schedule_projects_only_its_own_open_or_stopping_runs(self):
