@@ -36,6 +36,7 @@ _FLAGS = (
     "sameOriginRedirectFollowed", "foreignOriginRequestsBlocked",
     "unapprovedFormPostBlockedBeforeTarget", "approvedLoopbackFormSentOnce",
     "scheduledBotFormReceiptBoundToRun", "browserReceiptRecalledByExactBot",
+    "scheduledBotReviewedFormReceipt",
     "openBrowserProfilesWithIsolatedRunboxChildren",
     "unboundPopupClosedWithoutTargetRequest", "attachmentBlockedWithoutPublication",
     "chromeProfileCloseFencesSyntheticPartial",
@@ -263,7 +264,7 @@ def _check_approved_form(adapter, actor, profile, tab, server, run):
         proof = db.execute("SELECT run,profile,tab,status,outcome_digest FROM browser_form_permits WHERE id=?",
                            (approved["permitId"],)).fetchone()
         expected = (run,profile,tab.tab_id,"confirmed",submit["response_digest"])
-        return True,proof["outcome_digest"] if proof is not None and tuple(proof)==expected else None
+        return True,(approved["permitId"],proof["outcome_digest"]) if proof is not None and tuple(proof)==expected else None
 
 
 def _scheduled_fixture(path):
@@ -391,12 +392,55 @@ def _read_browser_receipt(path,record,run,digest):
                 lambda: memory.fetch(b,record_id=record,scopes=["bot/fixture-B"]),"NOT_FOUND"))
 
 
+def _review_form_run(runtime,owner,run,permit,digest):
+    """Bind a confirmed fixture permit to review and to the exact scheduled Run."""
+    expected = {"run":run,"epoch":1,"wakeOrigin":"schedule"}
+    if runtime.bots.history(owner,"fixture-A")["runs"] != [expected]:
+        return False
+    with runtime.store.read_snapshot() as db:
+        form = db.execute("SELECT run,status,outcome_digest FROM browser_form_permits WHERE id=?", (permit,)).fetchone()
+        if form is None or tuple(form)!=(run,"confirmed",digest):
+            return False
+
+    scope = "run/"+run
+    lead,supervisor = "lead-"+run,"supervisor-"+run
+    peer,verifier = "fixture-form-peer","fixture-form-reviewer"
+    reader = Principal(owner.subject,owner.grants | {"read@"+scope,"bot.record@bot/fixture-A"})
+    sequence = runtime.store.snapshot(reader,scope)["sequence"]
+    if sequence != 1:
+        return False
+
+    def issue(subject, action, **payload):
+        nonlocal sequence
+        reply = runtime.kernel.command(Principal(subject,frozenset({action+"@"+scope})),run,action,
+            {"version":sequence,"generation":1,"key":"form-proof-"+action,"payload":payload})
+        sequence = reply["sequence"]
+
+    task = {"taskId":"form-proof"}
+    issue(lead,"AddTask",**task,criteria=["form"],contract={"goal":"review confirmed fixture form",
+          "scope":"local fixture","output":"receipt"})
+    issue(lead,"Assign",**task,peer=peer,reviewer=verifier,worktree="fixture-form-tree")
+    # A synthetic binding exercises the review reducer, not a provider session.
+    issue("fixture-form-adapter","ConfirmNativeBinding",**task,peer=peer,worktree="fixture-form-tree",
+          provider="codex",thread="fixture-form-thread",attempt=1)
+    issue(peer,"Handback",**task,attempt=1,digest=digest,evidence=[permit])
+    issue(verifier,"Review",**task,attempt=1,digest=digest,checks={"form":True})
+    issue(lead,"AcceptTask",**task,attempt=1,digest=digest)
+    candidate = runtime.kernel._accepted_digest(runtime.store.snapshot(reader,scope)["state"])
+    issue(supervisor,"VerifyRun",candidate=candidate,checks={"integration":True},evidence=[permit])
+    issue(lead,"CompleteRun",candidate=candidate)
+    runtime.bots.record_result(reader,"fixture-A",run,[permit])
+    reopened = Store(runtime.store.path)
+    observed = runtime.bots.run_overview(reopened,owner,"fixture-A",run)
+    return (observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]) == ("COMPLETED",1,True)
+
+
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
     runs = (run,_independent_run(runtime))
     policy = Browser(runtime.store, root / "browser")
-    receipt_record = receipt_digest = None
+    receipt_record = receipt_digest = receipt_permit = None
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
     profiles = [policy.create_profile(maker, host="fixture", allowed_origins=[origin(url)])
                 for _ in range(2)]
@@ -455,11 +499,12 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
         flags["unapprovedFormPostBlockedBeforeTarget"] = _check_form_policy(
             reopened,owners[0],profiles[0],leases[0],server) and _observe(
                 reopened,owners[1],profiles[1],leases[1],"B")
-        sent, receipt_digest = _check_approved_form(reopened,owners[0],profiles[0],leases[0],server,run)
+        sent, form_receipt = _check_approved_form(reopened,owners[0],profiles[0],leases[0],server,run)
         flags["approvedLoopbackFormSentOnce"] = sent and _observe(reopened,owners[1],profiles[1],leases[1],"B")
-        flags["scheduledBotFormReceiptBoundToRun"] = receipt_digest is not None and not runtime.bots.history(
+        flags["scheduledBotFormReceiptBoundToRun"] = form_receipt is not None and not runtime.bots.history(
             bot_owner,"fixture-B")["runs"]
         if flags["scheduledBotFormReceiptBoundToRun"]:
+            receipt_permit,receipt_digest = form_receipt
             receipt_record = _record_browser_receipt(runtime,run,receipt_digest)
         _check_takeover(reopened,owners[0],profiles[0],leases[0],flags,run)
         _check_popup_and_attachment(reopened,owners[0],profiles[0],
@@ -470,6 +515,9 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
             reopened,owners,profiles,runs,url)
     flags["browserReceiptRecalledByExactBot"] = bool(receipt_record) and _read_browser_receipt(
         path,receipt_record,run,receipt_digest)
+    if flags["browserReceiptRecalledByExactBot"]:
+        flags["scheduledBotReviewedFormReceipt"] = _review_form_run(
+            runtime,bot_owner,run,receipt_permit,receipt_digest)
     if not all(flags.values()):
         raise Rejected("PROFILE_ISOLATION_UNVERIFIED")
 

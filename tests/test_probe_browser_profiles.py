@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from dreaming_slp.browser_form_permits import BrowserFormPermits
 from dreaming_slp.store import Principal, Rejected, Store
 from scripts import probe_browser_profiles as browser_probe
 
@@ -58,6 +59,40 @@ class BrowserProfileProbeTests(unittest.TestCase):
         record = browser_probe._record_browser_receipt(runtime,run,digest)
         self.assertTrue(browser_probe._read_browser_receipt(path,record,run,digest))
         self.assertFalse(browser_probe._read_browser_receipt(path,record,"other-run",digest))
+
+    def test_review_binds_only_a_confirmed_form_receipt_to_its_scheduled_run(self):
+        root=self.binary.parent
+        runtime,owner,run=browser_probe._scheduled_fixture(root/"review.sqlite")
+        neighbor=browser_probe._independent_run(runtime)
+        browser=browser_probe.Browser(runtime.store,root/"profiles",clock=lambda:100)
+        ledger=BrowserFormPermits(browser)
+        origin="http://127.0.0.1:21123"
+        maker=Principal("fixture-owner",frozenset({"browser.create@host/fixture"}))
+        profile=browser.create_profile(maker,host="fixture",allowed_origins=[origin])
+        human=Principal(maker.subject,frozenset({"browser.form.approve@profile/"+profile}))
+        peer=Principal("fixture-peer",frozenset({"browser.host@host/fixture"} |
+            {"browser."+verb+"@profile/"+profile for verb in ("open","route","input","form.dispatch")}))
+        lease=browser.open_profile(peer,profile=profile,host="fixture")
+        tab=browser.open_tab(peer,profile_lease=lease,native_target="local-fixture",run_id=run,url=origin)
+        with runtime.store.read_snapshot() as db:
+            instance=runtime.store.instance(db)
+        scope=dict(profile_lease=lease,tab_lease=tab,destination=origin+"/submit",
+                   body_digest=sha256(b"fixture").hexdigest(),expected_instance=instance)
+        permit=ledger.approve(human,key="receipt",expires=120,**scope)["permitId"]
+        digest=sha256(b"fixture receipt").hexdigest()
+        self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,digest))
+        claim=ledger.claim(peer,permit=permit,**scope)
+        self.assertEqual(ledger.finish(peer,claim,receipt_digest=digest)["status"],"confirmed")
+        self.assertFalse(browser_probe._review_form_run(runtime,owner,neighbor,permit,digest))
+        self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,"0"*64))
+        self.assertTrue(browser_probe._review_form_run(runtime,owner,run,permit,digest))
+        self.assertEqual(runtime.bots.history(owner,"fixture-B")["runs"],[])
+        observed=runtime.bots.run_overview(Store(runtime.store.path),owner,"fixture-A",run)
+        self.assertEqual((observed["phase"],observed["acceptedTaskCount"],observed["evidenceRecorded"]),("COMPLETED",1,True))
+        self.assertNotIn(permit,repr(observed))
+        self.assertFalse(browser_probe._review_form_run(runtime,owner,run,permit,digest))
+        reader=Principal("fixture-owner",frozenset({"read@run/"+neighbor}))
+        self.assertEqual(runtime.store.snapshot(reader,"run/"+neighbor)["sequence"],1)
 
     def test_isolated_worktree_children_and_exact_second_run(self):
         root = self.binary.parent
