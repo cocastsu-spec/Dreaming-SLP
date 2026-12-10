@@ -4,6 +4,19 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 10: 937 portable checks and 16 installed CI jobs
+
+At [`ba22c42`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/ba22c42feaa3d7eded85a35edfd90b0a98517339), all four workflows succeeded, including **16 of 16** installed Orca jobs and **813 Python + 124 Node** portable checks without skips. The Windows default and spaces/Unicode staging paths matched the reference preview package and each other.
+
+| Verified check | Exact workflow and artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Windows staging parity and 937 portable checks | [Portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48493490039), artifact `16375727489` | `fb28fc43ebe970e1bceb9752773c93b9dbfa0fe5093028a2c5a02f9bf08ca23e` |
+| Windows Server x64 installed panel displayed both quota preview results | [Installed quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48493490051/job/148969910596), artifact `16376230925` | `555d570dcd7592ed873ef6d3673f1e7b656a8bf703f11235a81d0b66ee749e2f` |
+| Windows Server x64 installed Bot schedule previewed, saved, paused and resumed | [Installed schedule job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48493490051/job/148969910829), artifact `16376691294` | `e6b54035df9750ab5a55a86ddfb4cf6e20f73d4633e521ef3af580a1d862a7b4` |
+| Linux pinned Orca renderer cleared stale memory after a rejected correction using a mock host | [Linux runtime](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48493489993), artifact `16374874373` | `6920b7245ce2110b8829b7b46783324e48b2bfd7b99b1d4d1e9720e87d1fdfa7` |
+
+The quota panel readback used synthetic cached data with no account change or live provider call. The preceding [`81bf7a2` installed run](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48490871159) timed out after submitting the supported model without confirming the result. The new pass establishes that the UI path was observed on this candidate, not why the prior run timed out or that it cannot recur. Bot schedule readback verified one wake, fencing of an already claimed old generation, and a fresh wake after resume without backfill. No Windows 11 x64 workstation, real provider account, or full installed product acceptance row was verified. **0 of 89 mandatory acceptance rows closed.**
+
 ### December 10: 935 checks and checkpoint integrity
 
 The [portable workflow for `b352553`](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48471290983) passed **811 Python + 124 Node checks**, zero skips. The Windows default and spaces/Unicode paths matched the Linux preview ZIP SHA-256: `fdbc00644f5149a22db0a203d2112eab1c0b458396ec5622f597e9bd682237d1`. The checkpoint regressions cover a missing core table, missing or orphaned journal events, and lost or mis-scoped command receipts. Those cases reject the backup rather than publish an incomplete restore. These are portable regression checks, not an installed desktop migration test.
