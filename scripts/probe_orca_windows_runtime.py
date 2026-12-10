@@ -33,11 +33,11 @@ def profile_env(root, parent):
     return env
 
 
-def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_pid=False,
+def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_identity=False,
                     reopen_worker=None, reopen_after=None, additional_reopens=()):
-    if bind_desktop_pid and (desktop is None or worker is None):
+    if bind_desktop_identity and (desktop is None or worker is None):
         raise ValueError("An owned desktop and worker are required")
-    if reopen_worker is not None and (not bind_desktop_pid or not reopen_after):
+    if reopen_worker is not None and (not bind_desktop_identity or not reopen_after):
         raise ValueError("Reopen requires a pinned desktop and first-phase result")
     if additional_reopens and (reopen_worker is None or len(additional_reopens) > 2):
         raise ValueError("Additional reopen phases require an exact owned profile")
@@ -95,7 +95,7 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                             return "WINDOWS_PROFILE_READBACK_TIMEOUT"
                         if phase_worker is not None:
                             phase_pid.append(server.pid)
-                            outcome = (phase_worker(cli,env,temp,desktop_pid=server.pid) if bind_desktop_pid
+                            outcome = (phase_worker(cli,env,temp,desktop_identity=identity) if bind_desktop_identity
                                        else phase_worker(cli,env,temp))
                             try:
                                 return outcome if local_status(cli,env) == (state,identity) else "RUNTIME_CHANGED"

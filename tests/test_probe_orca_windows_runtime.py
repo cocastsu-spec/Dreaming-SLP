@@ -100,12 +100,12 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                      patch.object(probe.subprocess, "Popen", side_effect=opened) as start, \
                      patch.object(probe.subprocess, "run") as stop:
                     actual = probe.inspect_runtime("cli", root, {"SystemRoot":str(system)},
-                        group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                        group_flag=512, worker=seed, desktop="Orca", bind_desktop_identity=True,
                         reopen_worker=observe, reopen_after="SEEDED")
                 self.assertEqual(actual, expected)
-                self.assertEqual(seed.call_args.kwargs["desktop_pid"], 321)
+                self.assertEqual(seed.call_args.kwargs["desktop_identity"], first[1])
                 if between == no:
-                    self.assertEqual(observe.call_args.kwargs["desktop_pid"], 654)
+                    self.assertEqual(observe.call_args.kwargs["desktop_identity"], second[1])
                     self.assertEqual(start.call_args_list[0].kwargs["env"], start.call_args_list[1].kwargs["env"])
                     self.assertEqual([x.args[0][2] for x in stop.call_args_list], ["321", "654"])
                 else:
@@ -131,7 +131,7 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                  patch.object(probe.subprocess, "Popen", side_effect=opened) as start, \
                  patch.object(probe.subprocess, "run") as stop:
                 verdict = probe.inspect_runtime("cli", root, {"SystemRoot":str(helper.parent.parent)},
-                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_identity=True,
                     reopen_worker=observe, reopen_after="SEEDED",
                     additional_reopens=(("B_VERIFIED", next_stage), ("A_VERIFIED", never)))
             self.assertEqual(verdict, "UNVERIFIED")
@@ -246,13 +246,13 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                         patch.object(probe.subprocess, "Popen", return_value=owned) as start, \
                         patch.object(probe.subprocess, "run") as stop, patch.object(probe.time, "sleep") as wait:
                     result = probe.inspect_runtime("cli", root, {"SystemRoot": str(system)},
-                        group_flag=512, worker=worker, desktop="Orca", bind_desktop_pid=True)
+                        group_flag=512, worker=worker, desktop="Orca", bind_desktop_identity=True)
                 self.assertEqual(result, verdict)
                 self.assertEqual(status.call_count, len(startup) + 1)
                 self.assertEqual(worker.call_count, calls)
                 self.assertEqual(wait.call_count, int(startup[0] is timeout))
                 if calls:
-                    self.assertEqual(worker.call_args.kwargs["desktop_pid"], 321)
+                    self.assertEqual(worker.call_args.kwargs["desktop_identity"], yes[1])
                 start.assert_called_once()
                 self.assertEqual(stop.call_args.args[0], [helper, "/PID", "321", "/T", "/F"])
 
@@ -272,7 +272,7 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                     patch.object(probe.subprocess, "Popen", side_effect=owned) as start, \
                     patch.object(probe.subprocess, "run") as stop, patch.object(probe.time, "sleep"):
                 result = probe.inspect_runtime("cli", root, {"SystemRoot": str(system)},
-                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_pid=True,
+                    group_flag=512, worker=seed, desktop="Orca", bind_desktop_identity=True,
                     reopen_worker=observe, reopen_after="SEEDED")
             self.assertEqual(result, "WINDOWS_REOPEN_STATUS_TIMEOUT")
             seed.assert_called_once()

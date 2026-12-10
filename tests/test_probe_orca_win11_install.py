@@ -45,17 +45,29 @@ class InstalledWindowsProbeTests(unittest.TestCase):
                 proof.probe(setup, temp, {}, server_x64=True, task_form=True)
             launch.assert_not_called()
 
-    def test_task_actions_require_the_owned_desktop_and_live_task_receipt(self):
-        with patch.object(proof, "inspect_desktop_panel") as panel, \
-                patch.object(proof, "local_status", return_value=("RUNTIME_REACHABLE", ("fixture", 25))) as status:
-            self.assertEqual(proof.task_desktop("cli", {}, None, desktop_pid=22, candidate="a"*40),
-                             "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED")
-            panel.assert_not_called()
-            status.return_value = ("RUNTIME_REACHABLE", ("fixture", 22))
-            panel.return_value = proof.TASK_PASS
-            self.assertEqual(proof.task_desktop("cli", {}, None, desktop_pid=22, candidate="a"*40), proof.TASK_PASS)
-            self.assertEqual(panel.call_args.kwargs["worker_success"], "CI_LIVE_PANEL_TASK_HANDOFF_OBSERVED")
-            self.assertTrue(panel.call_args.kwargs["worker_probe"].keywords["configured"])
+    def test_task_actions_require_exact_owned_identity_and_live_task_receipt(self):
+        owned = ("fixture",22)
+        ready = ("RUNTIME_REACHABLE",owned)
+        offline = ("RUNTIME_UNREACHABLE",None)
+        for observations, success in (
+            ([ready], True),
+            ([offline,ready], True),
+            ([offline,offline], False),
+            ([("RUNTIME_REACHABLE",("different-runtime",22))], False),
+            ([("RUNTIME_REACHABLE",("fixture",25))], False),
+        ):
+            with self.subTest(observations=observations), patch.object(proof,"inspect_desktop_panel") as panel, \
+                 patch.object(proof,"local_status",side_effect=observations) as status, \
+                 patch.object(proof.time,"sleep") as pause:
+                panel.return_value=proof.TASK_PASS
+                result=proof.task_desktop("cli",{},None,desktop_identity=owned,candidate="a"*40)
+                self.assertEqual(result,proof.TASK_PASS if success else "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED")
+                self.assertEqual(panel.call_count,int(success))
+                self.assertEqual(status.call_count,len(observations))
+                self.assertEqual(pause.call_count,int(len(observations)==2))
+                if success:
+                    self.assertEqual(panel.call_args.kwargs["worker_success"],"CI_LIVE_PANEL_TASK_HANDOFF_OBSERVED")
+                    self.assertTrue(panel.call_args.kwargs["worker_probe"].keywords["configured"])
 
     def test_nsis_destination_is_absolute_last_and_unquoted(self):
         exe = PureWindowsPath(r"C:\Fixture Source\Orca Setup.exe")
@@ -104,7 +116,7 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertTrue(first.keywords["folder_task"])
         self.assertTrue(second.keywords["reopened"])
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
-        self.assertTrue(runtime.call_args.kwargs["bind_desktop_pid"])
+        self.assertTrue(runtime.call_args.kwargs["bind_desktop_identity"])
 
     def test_server_file_view_uses_server_installer_and_all_three_owned_reopens(self):
         from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
@@ -131,7 +143,7 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertEqual(result, (proof.SERVER_FILE_VIEW_PASS, True))
         self.assertEqual(pin.call_count, 3)
         args = runtime.call_args.kwargs
-        self.assertTrue(args["bind_desktop_pid"])
+        self.assertTrue(args["bind_desktop_identity"])
         self.assertIs(args["worker"].func, proof.task_desktop)
         self.assertTrue(args["worker"].keywords["file_view"])
         self.assertEqual(args["reopen_after"], REOPEN_READY)

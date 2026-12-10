@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_windows_runtime import (OwnedProcessNotStopped, _cleanup, digest, inspect_runtime,
@@ -85,13 +86,20 @@ def installer_command(setup, destination):
     return f'"{setup}" /S /D={destination}'
 
 
-def task_desktop(cli, env, temp, *, desktop_pid, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False):
+def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
-    ready = local_status(cli, env)
-    if ready[0] != "RUNTIME_REACHABLE" or ready[1] is None or ready[1][1] != desktop_pid:
+    ready = ("RUNTIME_REACHABLE", desktop_identity)
+    observed = local_status(cli, env)
+    if observed == ("RUNTIME_UNREACHABLE", None):
+        # No panel operation has begun. Re-observe the same identity once;
+        # never adopt a different runtime, even if it reports the same PID.
+        time.sleep(.25)
+        observed = local_status(cli, env)
+    if observed != ready:
         return "LIVE_TASK_DESKTOP_IDENTITY_UNCONFIRMED"
+    desktop_pid = desktop_identity[1]
 
     def prepare():
         return (local_status(cli, env) == ready and minimize_fixture_window(desktop_pid)
@@ -246,7 +254,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
-                                  worker=worker, desktop=desktop, bind_desktop_pid=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or rollback or quota_model, **reopen)
+                                  worker=worker, desktop=desktop, bind_desktop_identity=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or rollback or quota_model, **reopen)
         if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
             outcome = SERVER_TWO_TASK_PASS
         if server_x64 and file_view:
