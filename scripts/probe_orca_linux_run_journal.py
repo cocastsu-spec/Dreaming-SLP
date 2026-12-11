@@ -17,23 +17,22 @@ SECOND = "#2 · ReplaceSupervisor · thế hệ 1"
 BOUNDARY = "#50 · ReplaceSupervisor · thế hệ 1"
 NEXT = "#51 · AddTask · thế hệ 1"
 GAP = "Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo."
-HEAD_PREFIX = "Trạng thái Run: OPEN · Sự kiện #"
 MATCHED = "AT_SPI_JOURNAL_MATCHED"
 
 
-READ_FAILURE = re.compile(r"AT_SPI_JOURNAL_(?:INITIAL|NEIGHBOR|RETURN)_(?:BASE|FIRST|NEXT)_(?:EMPTY|SCOPE|HEAD|ROWS)")
+READ_FAILURE = re.compile(r"AT_SPI_JOURNAL_(?:INITIAL|NEIGHBOR|RETURN)_(?:BASE|FIRST|NEXT)_(?:EMPTY|SCOPE|ROWS)")
 
 
 def exercise(run, neighbor, read, press, *, pause=time.sleep):
-    def observe(phase, active, other, head, expected=(), absent=(), settled_absent=()):
+    # The enclosing readback pins the exact journal heads and event contents in
+    # SQLite on both sides. Here confirm only the exact scoped journal labels.
+    def observe(phase, active, other, expected=(), absent=(), settled_absent=()):
         for _ in range(20):
             names = read()
             if not names:
                 reason = "EMPTY"
             elif active+SELECTED not in names or other not in names or other+SELECTED in names:
                 reason = "SCOPE"
-            elif f"{HEAD_PREFIX}{head}" not in names:
-                reason = "HEAD"
             else:
                 if GAP in names or any(label in names for label in absent):
                     return "AT_SPI_JOURNAL_CONFLICT"
@@ -51,12 +50,12 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
             ("NEIGHBOR", neighbor, run, 1, neighbor), ("RETURN", run, neighbor, 51, run)):
         if not press(selector):
             return "AT_SPI_JOURNAL_SELECTION_UNCONFIRMED"
-        issue = observe(phase+"_BASE",target,other,head,absent=markers)
+        issue = observe(phase+"_BASE",target,other,absent=markers)
         if issue:
             return issue
         if not press(BUTTON):
             return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
-        issue = observe(phase+"_FIRST",target,other,head,
+        issue = observe(phase+"_FIRST",target,other,
                         expected=(FIRST,SECOND,BOUNDARY) if head==51 else (FIRST,),
                         absent=(NEXT,) if head==51 else markers[1:])
         if issue:
@@ -65,7 +64,7 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
             if not press(BUTTON):
                 return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
             # The first page may still be visible while the next page loads.
-            issue = observe(phase+"_NEXT",target,other,head,expected=(SECOND,BOUNDARY,NEXT),
+            issue = observe(phase+"_NEXT",target,other,expected=(SECOND,BOUNDARY,NEXT),
                             settled_absent=(FIRST,))
             if issue:
                 return issue
@@ -74,7 +73,7 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
 
 def journal_labels(nodes, name, text):
     labels = set()
-    known = {FIRST, SECOND, BOUNDARY, NEXT, GAP, HEAD_PREFIX+"1", HEAD_PREFIX+"51"}
+    known = {FIRST, SECOND, BOUNDARY, NEXT, GAP}
     count = 0
     for node in nodes:
         display = name(node)

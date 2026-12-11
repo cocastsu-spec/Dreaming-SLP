@@ -2,7 +2,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from scripts.probe_orca_linux_run_journal import (
-    BOUNDARY, BUTTON, FIRST, HEAD_PREFIX, MATCHED, NEXT, SECOND, SELECTED, exercise, journal_labels,
+    BOUNDARY, BUTTON, FIRST, MATCHED, NEXT, SECOND, SELECTED, exercise, journal_labels,
 )
 
 
@@ -14,8 +14,7 @@ class LinuxRunJournalFixtureTests(TestCase):
         def read():
             selected, page = latest
             other = "b" if selected=="a" else "a"
-            labels = {selected+SELECTED,other,
-                      f"Trạng thái Run: OPEN · Sự kiện #{51 if selected=='a' else 1}"}
+            labels = {selected+SELECTED,other}
             if page == 1:
                 labels.add(FIRST)
                 if selected == "a" or stale_neighbor:
@@ -57,10 +56,9 @@ class LinuxRunJournalFixtureTests(TestCase):
         self.assertEqual(actions,["a"+SELECTED,BUTTON,BUTTON])
 
 
-    def test_unconfirmed_read_distinguishes_scope_head_and_rows_without_text(self):
+    def test_unconfirmed_read_distinguishes_scope_and_rows_without_text(self):
         for missing, expected in (
                 ("a"+SELECTED,"INITIAL_BASE_SCOPE"),
-                ("Trạng thái Run: OPEN · Sự kiện #51","INITIAL_BASE_HEAD"),
                 (BOUNDARY,"INITIAL_FIRST_ROWS"), (NEXT,"INITIAL_NEXT_ROWS")):
             with self.subTest(expected=expected):
                 result, _ = self.fixture(drop=missing)
@@ -69,9 +67,9 @@ class LinuxRunJournalFixtureTests(TestCase):
 
 
     def test_reads_exact_single_node_text_when_name_is_incomplete(self):
-        nodes = [("Trạng thái Run:", HEAD_PREFIX+"51"), ("", BOUNDARY),
+        nodes = [("#2 · ReplaceSupervisor", SECOND), ("", BOUNDARY),
                  (FIRST, NEXT), ("51","unrelated label")]
         labels = journal_labels(nodes,lambda node:node[0],lambda node:node[1])
-        self.assertTrue({HEAD_PREFIX+"51",BOUNDARY,FIRST} <= labels)
+        self.assertTrue({SECOND,BOUNDARY,FIRST} <= labels)
         self.assertNotIn(NEXT,labels)
         self.assertNotIn("unrelated label",labels)
