@@ -117,10 +117,25 @@ test('native activation uses only the configured Python and the active profile, 
   const snapshot = await call('snapshot',{run});
   const context = {run,sequence:snapshot.sequence,generation:snapshot.generation,storeInstance:snapshot.storeInstance};
   assert.deepEqual(await call('browserControlOverview',context),{...context,
-    source:'RECORDED_CONTROL_ONLY',state:'NOT_CONFIGURED',assignedActor:0,ownerTakeover:0,nativeProcess:'NOT_TESTED'});
+    source:'RECORDED_CONTROL_ONLY',state:'NOT_CONFIGURED',assignedActor:0,ownerTakeover:0,nativeProcess:'NOT_TESTED',pluginRegistry:null});
   await assert.rejects(call('browserControlOverview',{...context,run:'neighbor'}),/SCOPE_DENIED/);
   await assert.rejects(call('browserControlOverview',{...context,sequence:context.sequence+1}),/STALE_BROWSER_STATUS/);
 
+  execFileSync(python,['-B','-c',`
+import sys
+from pathlib import Path
+from dreaming_slp.plugins import Plugins
+from dreaming_slp.store import Principal, Store
+registry = Plugins(Store(Path(sys.argv[1])))
+admin = Principal("fixture", frozenset({"plugin.manage@plugin/slp-browser"}))
+registry.prepare(admin, {"id":"slp-browser","api":1,"version":"1.0.0","schema":1,
+                        "owns":["browser"],"depends":["slp-runbox"],"grants":[],"commands":[]}, "a"*64)
+`,join(data,'dreaming-slp.sqlite')],{cwd:join(stage.plugin,'runtime'),timeout:10000});
+  const browser = await call('browserControlOverview',context);
+  assert.deepEqual(browser.pluginRegistry,{epoch:0,active:null,backend:'NOT_PROBED',
+    candidate:{registry:'DEPENDENCIES_UNAVAILABLE',blockedDependencies:['slp-runbox']}});
+  assert.equal(browser.nativeProcess,'NOT_TESTED');
+  await assert.rejects(call('browserControlOverview',{...context,plugin:'other'}),/SCOPE_DENIED/);
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
   assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion','codexProbeSha256']);

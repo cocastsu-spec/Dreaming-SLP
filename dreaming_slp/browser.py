@@ -248,10 +248,23 @@ class Browser:
                     """, (run,actor.subject)).fetchone()
                 if invalid:
                     raise Rejected("INVALID_CONTROL_STATE")
-        return {"run":run,"generation":snap["generation"],"sequence":snap["sequence"],
-                "storeInstance":snap["storeInstance"],"source":"RECORDED_CONTROL_ONLY",
-                "state":"RECORDED" if tables else "NOT_CONFIGURED","assignedActor":agents,
-                "ownerTakeover":takeovers,"nativeProcess":"NOT_TESTED"}
+            info = {"run":run,"generation":snap["generation"],"sequence":snap["sequence"],
+                    "storeInstance":snap["storeInstance"],"source":"RECORDED_CONTROL_ONLY",
+                    "state":"RECORDED" if tables else "NOT_CONFIGURED","assignedActor":agents,
+                    "ownerTakeover":takeovers,"nativeProcess":"NOT_TESTED"}
+            # A host may project the one built-in contribution's metadata
+            # after verifying the Run owner. This grants no browser actions.
+            if "plugin.read@plugin/slp-browser" in actor.grants:
+                from .plugins import Plugins
+                info["pluginRegistry"] = None
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_routes'").fetchone():
+                    try:
+                        info["pluginRegistry"] = Plugins(store, initialize=False).readiness(
+                            actor, "slp-browser", connection=db)
+                    except Rejected as exc:
+                        if str(exc) != "NOT_FOUND":
+                            raise
+            return info
 
     @staticmethod
     def _auth(actor, action, profile):

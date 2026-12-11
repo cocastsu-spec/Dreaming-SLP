@@ -12,9 +12,9 @@ from .verify_worker_install import StageVerificationError, _snapshot
 
 KEY = "local.slp-control"
 CAPABILITIES = {"workspace:read","storage:own","settings:own"}
-STAGE_SHA = "3e45e322c88d06f7848dde9abbef021a5790d461499438a7e6ce2f218ce9a4e6"
-CONTENT_SHA = "dee4ddfbc3d442fda089707d32945550c3d8bb0f9cfd295b1e5a60190dfbc1d6"
-GENERATED_TYPES_CONTENT_SHA = "3572661108dc06b0971fd011fb152ec8a08a2443c5f3b698a1f3d388bc68ef6e"
+STAGE_SHA = "ec317f84422d3381dc8fc4fca35c3fc3af41cc7722480c7656b782716e71529d"
+CONTENT_SHA = "45211b859fd35b9d605cdb6cca1510b2b1cb8ca7c469d283ce786439282bbabf"
+GENERATED_TYPES_CONTENT_SHA = "38b043fbba702f4d22f3f96468a21e50e11f9a4d1aea8753a2f580819d835687"
 METHOD = "dreaming.orcaHostReadiness"
 # Public built-ins in the pinned Linux Orca package, verified by its own inspect
 # command. Recipes never receive consent, and no bundle can start a worker.

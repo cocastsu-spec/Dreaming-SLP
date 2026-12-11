@@ -92,6 +92,33 @@ test('File Changes are cleared on Run switch and only show the chosen Run', asyn
   } finally { await view.unmount() }
 })
 
+test('Browser status separates a blocked staged dependency from recorded tab control', async () => {
+  const host=mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.reducedMotion':{enabled:true},
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':snapshot, 'dreaming.rememberOpenRun':request=>request,
+    'dreaming.browserControlOverview':request=>({...request,source:'RECORDED_CONTROL_ONLY',state:'RECORDED',
+      assignedActor:1,ownerTakeover:0,nativeProcess:'NOT_TESTED',pluginRegistry:{epoch:1,backend:'NOT_PROBED',
+        active:{registry:'DEPENDENCIES_READY',blockedDependencies:[]},
+        candidate:{registry:'DEPENDENCIES_UNAVAILABLE',blockedDependencies:['slp-runbox']}}}),
+  }})
+  const view=await mount(panel,{host})
+  const find=text=>view.find({type:'Text',text})
+  const blocked='Bản chờ bật: Thành phần chưa sẵn sàng: slp-runbox.'
+  try {
+    await view.press({text:'run-a'})
+    assert.equal(find(blocked),null)
+    await view.press({text:'Đọc trạng thái trình duyệt của Run'})
+    assert.ok(find(blocked))
+    assert.ok(find('Bản đang bật: Đủ thành phần phụ thuộc trong sổ đăng ký.'))
+    assert.ok(find('Chưa xác minh trình duyệt đang chạy.'))
+    await view.press({text:'run-b'})
+    assert.equal(find(blocked),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
+
 test('Read-only views discard the selected Run when its store is explicitly replaced', async () => {
   for (const [button,operation] of [['Xem file thay đổi','dreaming.worktreeChanges'],
                                    ['Đọc trạng thái nghiệm thu','dreaming.goalStatus'],

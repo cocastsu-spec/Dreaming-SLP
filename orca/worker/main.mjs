@@ -122,6 +122,7 @@ export async function bridge(cfg, run, operation, body, signal) {
   if (Buffer.byteLength(input) > 64 * 1024) throw new Error('TOO_LARGE');
   const args = [...PYTHON_FLAGS, '-m', 'dreaming_slp.bridge', '--data', cfg.data, '--subject', 'human',
                 '--grant', grants[operation] + '@' + stream];
+  if (operation === 'OwnerBrowserControlOverview') args.push('--grant','plugin.read@plugin/slp-browser');
   if (['BotMemorySearch','BotMemoryOpen','BotMemoryCompare','BotMemoryCorrect','BotMemoryDelete'].includes(operation)) {
     const manages = cfg.botMemoryManage === run;
     if (['BotMemoryDelete','BotMemoryCorrect'].includes(operation) && !manages) throw new Error('SCOPE_DENIED');
@@ -939,9 +940,18 @@ export function register(orca, cfg, {readLeadAuthority, readPeerObservation} = {
       const result = await bridge(cfg,run,'OwnerBrowserControlOverview',scope,ctx.signal);
       checkContext(ctx);
       if (!result || Object.keys(result).sort().join() !==
-          'assignedActor,generation,nativeProcess,ownerTakeover,run,sequence,source,state,storeInstance' ||
+          'assignedActor,generation,nativeProcess,ownerTakeover,pluginRegistry,run,sequence,source,state,storeInstance' ||
           result.run !== run || Object.keys(scope).some(key=>result[key]!==scope[key]) ||
           result.source !== 'RECORDED_CONTROL_ONLY' || result.nativeProcess !== 'NOT_TESTED' ||
+          (result.pluginRegistry !== null && (!result.pluginRegistry ||
+            Object.keys(result.pluginRegistry).sort().join() !== 'active,backend,candidate,epoch' ||
+            result.pluginRegistry.backend !== 'NOT_PROBED' ||
+            !Number.isSafeInteger(result.pluginRegistry.epoch) || result.pluginRegistry.epoch < 0 ||
+            ![result.pluginRegistry.active,result.pluginRegistry.candidate].every(entry =>
+              entry === null || (entry && Object.keys(entry).sort().join() === 'blockedDependencies,registry' &&
+                Array.isArray(entry.blockedDependencies) && entry.blockedDependencies.length <= 100 &&
+                entry.blockedDependencies.every(dep => typeof dep === 'string' && /^[a-z][a-z0-9.-]{0,79}$/.test(dep)) &&
+                entry.registry === (entry.blockedDependencies.length ? 'DEPENDENCIES_UNAVAILABLE' : 'DEPENDENCIES_READY'))))) ||
           !['RECORDED','NOT_CONFIGURED'].includes(result.state) ||
           !['assignedActor','ownerTakeover'].every(key=>Number.isSafeInteger(result[key]) && result[key]>=0) ||
           (result.state === 'NOT_CONFIGURED' && (result.assignedActor || result.ownerTakeover)))

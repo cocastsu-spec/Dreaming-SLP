@@ -107,7 +107,9 @@ type GoalStatus = {run: string, storeInstance: string, sequence: number, generat
   mcpWrites?: {inFlight: number, unresolved: number}, browserWrites?: {inFlight: number, unresolved: number}, gates: {id: string, status: string}[]}
 type BrowserControlView = {run:string; generation:number; sequence:number; storeInstance:string;
   state:'RECORDED' | 'NOT_CONFIGURED'; assignedActor:number; ownerTakeover:number}
-const browserControl = atom<BrowserControlView | null>(null)
+type BrowserRegistryEntry = {registry:'DEPENDENCIES_READY'|'DEPENDENCIES_UNAVAILABLE'; blockedDependencies:string[]}
+type BrowserRegistryView = {active:BrowserRegistryEntry|null; candidate:BrowserRegistryEntry|null; backend:'NOT_PROBED'; epoch:number}
+const browserControl = atom<(BrowserControlView & {pluginRegistry:BrowserRegistryView|null}) | null>(null)
 const goalStatus = atom<GoalStatus | null>(null)
 const goalViewRevision = atom(0)
 type WorktreeChanges = {run: string, taskId: string, sequence: number, generation: number, attempt: number,
@@ -1333,9 +1335,15 @@ function renderBrowserControl(view: ReturnType<typeof summarizeRun>) {
         .catch(error => rejectRunRead(error,active,scope.storeInstance))
       if (active() && reply && same(reply)) set(browserControl,reply)
     })}>Đọc trạng thái trình duyệt của Run</Button>
-    {result && same(result) ? <Text>{result.state === 'NOT_CONFIGURED' ? 'Chưa có kho trạng thái trình duyệt.' :
-      `Agent giữ quyền: ${result.assignedActor} tab. Chủ hồ sơ giữ quyền: ${result.ownerTakeover} tab.`}
-      {' '}Chưa xác minh trình duyệt đang chạy.</Text> : null}
+    {result && same(result) ? <Stack gap="sm">
+      <Text>{result.state === 'NOT_CONFIGURED' ? 'Chưa có kho trạng thái trình duyệt.' :
+        `Agent giữ quyền: ${result.assignedActor} tab. Chủ hồ sơ giữ quyền: ${result.ownerTakeover} tab.`}</Text>
+      {([[result.pluginRegistry?.active, 'Bản đang bật'], [result.pluginRegistry?.candidate, 'Bản chờ bật']] as const)
+        .map(([entry,label]) => entry ? <Text key={label}>{entry.registry === 'DEPENDENCIES_READY' ?
+          `${label}: Đủ thành phần phụ thuộc trong sổ đăng ký.` :
+          `${label}: Thành phần chưa sẵn sàng: ${entry.blockedDependencies.join(', ')}.`}</Text> : null)}
+      <Text>Chưa xác minh trình duyệt đang chạy.</Text>
+    </Stack> : null}
   </Stack>
 }
 

@@ -1,4 +1,5 @@
 """Contribution lifecycle. A registered manifest alone never exposes capabilities."""
+from contextlib import nullcontext
 import json
 import re
 
@@ -319,10 +320,10 @@ class Plugins:
                            (max(epoch, live.get(plugin, epoch)) + 1, plugin))
             return review
 
-    def readiness(self, actor, plugin):
+    def readiness(self, actor, plugin, *, connection=None):
         """Read registry dependencies without executing a worker or claiming backend health."""
         self._authorize(actor, "read", plugin)
-        with self.store.read_snapshot() as db:
+        with (self.store.read_snapshot() if connection is None else nullcontext(connection)) as db:
             route = self._route(db, plugin)
 
             def observe(digest):
