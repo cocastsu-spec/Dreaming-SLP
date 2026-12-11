@@ -236,6 +236,55 @@ test('native activation uses only the configured Python and the active profile, 
     assert.equal(diag.profiles[0].capabilities.transport.state,'degraded');
     deactivate();
   }
+  const memoryPolicy=join(data,'bot-memory-read-sources.json');
+  execFileSync(python,['-B','-E','-s','-X','utf8','-c',[
+    'from pathlib import Path',
+    'from dreaming_slp.bots import Bots',
+    'from dreaming_slp.memory import Memory',
+    'from dreaming_slp.store import Principal, Store',
+    'import sys',
+    'store=Store(Path(sys.argv[1])/"dreaming-slp.sqlite")',
+    'scope="bot/B"',
+    'actor=Principal("human",frozenset({"bot.manage@"+scope, "memory.manage@"+scope, "memory.write@"+scope, "memory.read@"+scope} | {"memory.source."+verb+"@source/"+source for verb in ("read", "manage") for source in ("chosen", "other")}))',
+    'Bots(store).create(actor,"B","Disposable memory fixture")',
+    'memory=Memory(store)',
+    'for source in ("chosen","other"):',
+    '    memory.source(actor,source_id=source,scope=scope,reference="fixture",digest="e"*64)',
+    '    memory.ingest(actor,scope=scope,kind="semantic",subject="nhật ký",source_id=source,content="nhật ký "+source)',
+  ].join('\n'),data],{cwd:join(stage.plugin,'runtime'),timeout:10000});
+  storage.set('portable.bots.v1',['B']);
+  await activate(host);
+  const memoryScope={bot:'B',storeInstance:(await call('botHistory',{bot:'B'})).storeInstance};
+  const query={...memoryScope,query:'nhật ký'};
+  await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
+  const grant=JSON.stringify([['B',['chosen']]]);
+  const externalMemoryPolicy=join(neighbor,'memory-policy-fixture.json');
+  await writeFile(externalMemoryPolicy,grant);
+  await link(externalMemoryPolicy,memoryPolicy);
+  await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
+  await rm(memoryPolicy);
+  await rm(externalMemoryPolicy);
+  for (const denied of ['{"B":["chosen"]}', JSON.stringify([['B',['chosen']],['B',['other']]]),
+                        JSON.stringify([['B',['*']]]),JSON.stringify([['C',['chosen']]]),'x'.repeat(8193)]) {
+    await writeFile(memoryPolicy,denied);
+    await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
+  }
+  await writeFile(memoryPolicy,grant);
+  await assert.rejects(call('botMemorySearch',{...query,sources:['other']}),/SCOPE_DENIED/);
+  const notes=await call('botMemorySearch',query);
+  assert.deepEqual(notes.items.map(note=>note.snippet),['nhật ký chosen']);
+  const target={...memoryScope,recordId:notes.items[0].record_id};
+  const opened=await call('botMemoryOpen',target);
+  assert.equal(opened.content,'nhật ký chosen');
+  assert.equal(opened.delete_confirmation,undefined);
+  assert.equal(opened.correction_confirmation,undefined);
+  const compared=await call('botMemoryCompare',target);
+  assert.equal(compared.alternative_count,0);
+  await assert.rejects(call('botMemoryDelete',{bot:'B',recordId:target.recordId,confirmation:'a'.repeat(64)}),/SCOPE_DENIED/);
+  // Revocation is checked against the private file again, without a worker restart.
+  await rm(memoryPolicy);
+  await assert.rejects(call('botMemoryOpen',target),/MEMORY_HOST_UNCONFIGURED/);
+  deactivate();
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;
   await activate(host);

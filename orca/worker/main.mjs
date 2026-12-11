@@ -1,6 +1,7 @@
 import { peerActivityObservation } from '../src/activity.mjs';
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -48,7 +49,45 @@ function validMemoryTime(value) {
   return Number.isSafeInteger(value) && value >= 0 && value <= 253402300799;
 }
 
-function botMemorySources(cfg, bot) {
+async function ownerMemorySources(policy, bot) {
+  // This fixed private-profile file is the local owner's read opt-in.
+  // It contains only Bot/source IDs, no note content or write grants.
+  const same = (a,b) => a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
+    ['dev','ino','size','mtimeNs','ctimeNs'].every(key=>a[key]===b[key]);
+  try {
+    if (relative(policy,await realpath(policy))) throw new Error();
+    const before = await lstat(policy,{bigint:true});
+    if (!before.isFile() || before.nlink !== 1n || before.size < 2n || before.size > 8192n) throw new Error();
+    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 :
+      constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await open(policy,flags);
+    let entries;
+    try {
+      if (!same(before,await file.stat({bigint:true})) || relative(policy,await realpath(policy))) throw new Error();
+      const bytes=Buffer.alloc(8193);
+      const result=await file.read(bytes,0,bytes.length,0);
+      if (BigInt(result.bytesRead)!==before.size || !same(before,await file.stat({bigint:true})) ||
+          !same(before,await lstat(policy,{bigint:true})) || relative(policy,await realpath(policy))) throw new Error();
+      entries=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,result.bytesRead)));
+    } finally { await file.close(); }
+    if (!Array.isArray(entries) || entries.length>64) throw new Error();
+    const sourcesByBot=new Map();
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length!==2 ||
+          typeof entry[0]!=='string' || !ID.test(entry[0]) || sourcesByBot.has(entry[0]) ||
+          !Array.isArray(entry[1]) || !entry[1].length || entry[1].length>32 ||
+          !entry[1].every(id=>typeof id==='string' && ID.test(id)) ||
+          new Set(entry[1]).size!==entry[1].length) throw new Error();
+      sourcesByBot.set(entry[0],entry[1]);
+    }
+    const allowed=sourcesByBot.get(bot);
+    if (!allowed) throw new Error();
+    return allowed;
+  } catch { throw new Error('MEMORY_HOST_UNCONFIGURED'); }
+}
+
+async function botMemorySources(cfg, bot) {
+  if (cfg.memoryReadPolicyFile) return ownerMemorySources(cfg.memoryReadPolicyFile,bot);
   const raw = cfg.botMemorySources;
   if (typeof raw !== 'string' || raw.length > 8192) throw new Error('MEMORY_HOST_UNCONFIGURED');
   let map;
@@ -87,7 +126,7 @@ export async function bridge(cfg, run, operation, body, signal) {
     const manages = cfg.botMemoryManage === run;
     if (['BotMemoryDelete','BotMemoryCorrect'].includes(operation) && !manages) throw new Error('SCOPE_DENIED');
     args.push('--grant', 'memory.read@' + stream);
-    const sources = botMemorySources(cfg,run);
+    const sources = await botMemorySources(cfg,run);
     if (['BotMemoryOpen','BotMemoryDelete','BotMemoryCorrect'].includes(operation) && manages)
       args.push('--grant','memory.manage@'+stream);
     const correction = cfg.botMemoryCorrectionSource;
@@ -1425,7 +1464,8 @@ async function profileRuntime(orca) {
     const [runbox,codex,quota]=await Promise.all([
       profileRunbox(orca,root,data), profileCodexProbe(orca),profileQuotaPreview(data),
     ]);
-    return Object.freeze({python, source, data,...runbox,...codex,...quota});
+    return Object.freeze({python, source, data,...runbox,...codex,...quota,
+      memoryReadPolicyFile:resolve(data,'bot-memory-read-sources.json')});
   } catch { return {}; }
 }
 
