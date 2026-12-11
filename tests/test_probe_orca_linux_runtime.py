@@ -87,6 +87,9 @@ class LinuxOrcaProbeTests(unittest.TestCase):
         absent = ("RUNTIME_UNREACHABLE", None)
         running = ("RUNTIME_REACHABLE", ("fixture", 12))
         deadline = TimeoutExpired("private fixture process", 4)
+        # The Linux behavior is mocked even on Windows. The probe still
+        # checks executable paths using the test host's pathlib flavor.
+        fixture_node = Path(__file__).resolve().with_name("fixture-node")
         for waits, expected in (
             ([deadline, 0], "FIXTURE_COMPLETED"),
             ([deadline, deadline], "LOCAL_RUNTIME_CLEANUP_UNCONFIRMED"),
@@ -95,7 +98,7 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                     patch.object(probe.platform,"system",return_value="Linux")), (
                     patch.object(probe.platform,"machine",return_value="x86_64")), (
                     patch.object(probe,"digest",side_effect=[probe.PACKAGE_SHA,probe.ELECTRON_SHA,probe.CLI_SHA])), (
-                    patch.object(probe.shutil,"which",return_value="/fixture/node")), (
+                    patch.object(probe.shutil,"which",return_value=str(fixture_node))), (
                     patch.object(probe.socket,"socket")), (
                     patch.object(probe,"_display",return_value={"DISPLAY":":99"})), (
                     patch.object(probe,"local_status",side_effect=[absent,running,absent,running,running])), (
