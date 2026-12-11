@@ -1,5 +1,38 @@
 # Orca integration evidence
 
+
+## December 11: installed CI results are not interchangeable
+
+The [Windows hosted run for e3fb75c](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48759176832)
+verified both cache-only quota previews in one Windows Server 2025 x64
+installation. Both showed the requested model and did not select an account.
+Artifact 16510245625, ZIP SHA-256
+`2112628cbcb86bcc29263a3a771eaf0ed9f3908ff47d58b31e00cd66d7beb05c`.
+That run passed 18/20 installed jobs; Journal and Bot Memory were unconfirmed.
+
+The [Windows hosted run for ff6ae87](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48760901446)
+passed 19/20 jobs. It verified Journal pagination for Run A, isolation when
+switching to B, and a fresh read when returning to A. It independently
+verified scoped Bot Memory search, open, and permission revocation without
+a restart. The exact ZIPs were:
+
+| Check | Artifact | ZIP SHA-256 |
+|---|---:|---|
+| Run Journal | 16510938771 | `f5abfe4cd4581beff6e2a8cce6f494f91f843b7bda8e02a48a47ae162c014696` |
+| Bot Memory | 16509998967 | `0df4257c8feb7904813ae120f20bc21fb8cb54e9712022aaaf68f5b9eb149879` |
+
+The [Windows hosted run for a032749](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48762381974)
+also passed 19/20. The quota observer did not catch the pending label or a
+matching result before its deadline, even with one guarded keyboard
+activation. This is not proof of failed dispatch or a provider issue.
+Artifact 16511023780, ZIP SHA-256
+`825823575a6a437ef2abb77ee0f9accd8cf74d9d64a213b0ecc4606ff247db20`.
+
+These results must not be combined into a clean run for one commit. The
+fixtures did not authenticate a provider or use a Windows 11 x64 workstation.
+They do not change the mandatory installed product acceptance count.
+
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
