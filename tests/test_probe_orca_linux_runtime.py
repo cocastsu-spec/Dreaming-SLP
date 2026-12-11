@@ -87,20 +87,8 @@ class LinuxOrcaProbeTests(unittest.TestCase):
         absent = ("RUNTIME_UNREACHABLE", None)
         running = ("RUNTIME_REACHABLE", ("fixture", 12))
         deadline = TimeoutExpired("private fixture process", 4)
-        # The Linux behavior is mocked even on Windows. The probe still
-        # checks executable paths using the test host's pathlib flavor.
-        fixture_node = Path(__file__).resolve().with_name("fixture-node")
-        for waits, expected in (
-            ([deadline, 0], "FIXTURE_COMPLETED"),
-            ([deadline, deadline], "LOCAL_RUNTIME_CLEANUP_UNCONFIRMED"),
-        ):
-            with self.subTest(expected=expected), (
-                    patch.object(probe.platform,"system",return_value="Linux")), (
-                    patch.object(probe.platform,"machine",return_value="x86_64")), (
-                    patch.object(probe,"digest",side_effect=[probe.PACKAGE_SHA,probe.ELECTRON_SHA,probe.CLI_SHA])), (
-                    patch.object(probe.shutil,"which",return_value=str(fixture_node))), (
-                    patch.object(probe.socket,"socket")), (
-                    patch.object(probe,"_display",return_value={"DISPLAY":":99"})), (
+        for waits, reaped in (([deadline, 0], True), ([deadline, deadline], False)):
+            with self.subTest(reaped=reaped), TemporaryDirectory() as folder, (
                     patch.object(probe,"local_status",side_effect=[absent,running,absent,running,running])), (
                     patch.object(probe.subprocess,"Popen")) as start, (
                     patch.object(probe.os,"killpg",create=True)) as kill, (
@@ -108,7 +96,15 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 process = Mock(pid=12,poll=Mock(return_value=None),wait=Mock(side_effect=waits))
                 start.return_value = process
                 worker = Mock(return_value="FIXTURE_COMPLETED")
-                self.assertEqual(probe.probe(Path("/fixture/orca.deb"),worker=worker,electron=True,desktop=True),expected)
+
+                def inspect():
+                    return probe.inspect_runtime("fixture",Path(folder),"/fixture/node",worker)
+
+                if reaped:
+                    self.assertEqual(inspect(),"FIXTURE_COMPLETED")
+                else:
+                    with self.assertRaises(probe.RuntimeCleanupUnconfirmed):
+                        inspect()
                 self.assertEqual([args.args for args in kill.call_args_list],
                                  [(12,probe.signal.SIGTERM),(12,probe.signal.SIGKILL)])
                 self.assertEqual(process.wait.call_count,2)
