@@ -145,6 +145,24 @@ class TelemetryTests(unittest.TestCase):
             self.buffer.export(replace(self.viewer, grants=frozenset({"trace.read@run/R"})), "R",
                                candidate="b" * 40)
 
+    def test_export_preserves_joins_only_inside_one_run(self):
+        common = replace(self.trace, account="shared_account", artifact="shared_artifact")
+        self.assertTrue(self.buffer.emit(common))
+        self.assertTrue(self.buffer.emit(replace(common,attempt=2)))
+        self.assertTrue(self.buffer.emit(replace(common,run="another")))
+        reader = replace(self.viewer, grants=self.viewer.grants | {
+            "trace.read@run/another", "trace.export@run/another",
+            "artifact.read@run/R", "artifact.read@run/another",
+        })
+        first, second = self.buffer.export(reader,"R",candidate="a"*40)["report"]["records"]
+        other, = self.buffer.export(reader,"another",candidate="a"*40)["report"]["records"]
+        repeat, = self.buffer.export(reader,"R",candidate="a"*40,attempt=2)["report"]["records"]
+        for name in ("run","task","correlation","operation","account","artifact"):
+            with self.subTest(alias=name):
+                self.assertEqual(first[name],second[name])
+                self.assertEqual(second[name],repeat[name])
+                self.assertNotEqual(first[name],other[name])
+
     def test_m14_t02_independent_fixture_mutations(self):
         expected = OracleInput("scope", "a" * 40, "account", 100, 50, 150)
         observed = Observation(False, 1, "a" * 40, "account", frozenset({"scope"}))

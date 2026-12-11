@@ -205,7 +205,10 @@ class TraceBuffer:
         rows = self._snapshot(actor, run, **filters)
 
         def alias(field, value):
-            return (hmac.digest(self._redaction_key, (field + "\0" + value).encode("ascii"), "sha256").hex()[:24]
+            # A shareable export preserves joins within its Run, not across
+            # separately shared Runs that happen to use the same account.
+            return (hmac.digest(self._redaction_key, (run + "\0" + field + "\0" + value).encode("ascii"),
+                                "sha256").hex()[:24]
                     if value is not None else None)
 
         records = []
