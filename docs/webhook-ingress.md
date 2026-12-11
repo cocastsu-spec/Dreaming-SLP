@@ -37,3 +37,19 @@ already-started Runs alone, and retains their dedup receipts across keys.
 Deliveries timestamped before rotation are rejected even when signed with
 the replacement key. The rotation record stores only scope, actor, time,
 generation and suppression count, not a secret or its reference.
+
+## Cross-platform verification
+
+[Portable CI for 1846df8](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48752838918)
+passed 876 Python and 127 Node checks with no skips. The Windows staging
+receipt confirmed equal package hashes and test counts in the default and
+Unicode paths. The tests start the packaged loopback listener in a fresh
+process, persist the signed occurrence, and verify that replay returns
+the same durable wake after restarting the process. A rotation test
+also confirms that a stale listener refuses delivery, the previous key
+is rejected, and re-signing a suppressed event does not create a Run.
+The new key can still wake the Bot for a genuinely new event.
+
+This evidence uses synthetic events and a fixture vault. It does not
+verify a public webhook, a third-party sender, an installed Orca panel
+configuration flow, or Windows 11 x64 Desktop product acceptance.
