@@ -4,6 +4,20 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: saved Bot schedule readback on Windows Server and panel readback on Linux
+
+On `b7b443504158e91ee572b7b4acdcdc8ea3ff1803`, the [Windows Server x64 schedule job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48708979813/job/149727208024) verified the saved missed-tick policy and next UTC instant on the installed local-folder plugin. The label distinguished the saved policy from the form default. The fixture also confirmed one wake of the intended Bot, pause fencing a claimed occurrence, and resume without replaying the canceled occurrence. The full installed matrix passed 18/20 jobs: the installed quota and Bot Memory UI checks did not pass.
+
+On the separate diagnostic-only candidate `55c2d409e122d267a5902d819e53d58aefa9693b`, the [Linux Electron job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48711009600/job/149734011553) observed the desktop panel and the normal local-folder plugin in fresh profiles. It passed after an earlier desktop-panel probe failed on `b7b4435`; this does not establish why that earlier check failed or that the issue cannot recur.
+
+| Exact scope | Artifact | Receipt ZIP SHA-256 |
+|---|---|---|
+| Windows Server saved Bot schedule: exact policy and UTC tick, `b7b4435` | `16485520605` | `e04d4d6df1ad08a0d29083e4b01e3a2043f197a3d181faa195d95e56aea49602` |
+| Linux Electron desktop and installed folder panels, `55c2d40` | `16486118854` | `6f8a0ed7f674afca189e0f6a629336844827e2494e9feeb4e7003c6fb98ef475` |
+| [Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48711009608), `55c2d40`: 855 Python, zero skips; 127 Node; same package and counts on both paths | `16485984233` | `12489874a62fd25ff00ccef460f1dfe586e43e90b8fe0163713d652ecf594c4c` |
+
+The installed schedule fixture uses a synthetic Bot and a packaged one-shot scheduler. It does not verify a continuously running scheduler, an authenticated provider turn, or a Windows 11 x64 workstation. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 11: opt-in memory reads through packaged Orca activation
 
 On [`8abda1b`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/8abda1bb5b12aaab5b4e2b50e68d749e6f4b5d93), the packaged activation test searched, opened, and compared synthetic notes from the opted-in source while hiding the neighboring source. The same running worker refused the next read once the private allowlist was removed. The default, malformed, hard-linked, and unapproved cases remained blocked. No write grant was enabled. This test runs the staged worker and bridge with a mocked Orca host; it is not an installed memory panel result.
