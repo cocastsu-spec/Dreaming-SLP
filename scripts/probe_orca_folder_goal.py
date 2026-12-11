@@ -24,6 +24,7 @@ REVIEW_HISTORY = "REVIEW_HISTORY"
 RUN_JOURNAL = "RUN_JOURNAL"
 RUN_JOURNAL_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_PAGED_RUN_JOURNAL"
 RUN_JOURNAL_HEAD = 51
+BROWSER_DEPENDENCY_UI = ("BROWSER_DEPENDENCY_BLOCKED", "BROWSER_DEPENDENCY_READY")
 REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
 PEER = "goal-fixture-peer"
@@ -392,9 +393,13 @@ def _journal_phase(stderr):
 
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL) or
-            type(sequence) is not int or (not quota_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or run==neighbor or
+    dependency_only = (status in BROWSER_DEPENDENCY_UI and isinstance(run, str) and UUID.fullmatch(run)
+                       is not None and (neighbor, sequence) == ("NO_NEIGHBOR", 1))
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL,*BROWSER_DEPENDENCY_UI) or
+            type(sequence) is not int or (not quota_only and not dependency_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
+        return "UIA_SCOPE_UNCONFIRMED"
+    if status in BROWSER_DEPENDENCY_UI and not dependency_only:
         return "UIA_SCOPE_UNCONFIRMED"
     root = Path(env.get("SystemRoot",""))
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -451,7 +456,8 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                 b"QUOTA_UIA_MATCHED" if status==QUOTA else
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else
                 b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else
-                b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else b"GOAL_UIA_MATCHED")
+                b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else
+                (status + "_UIA_MATCHED").encode("ascii") if status in BROWSER_DEPENDENCY_UI else b"GOAL_UIA_MATCHED")
     # Each model gets one whole-process bound, including startup and readback.
     # Do not let setup consume the 16-second result allowance or replay input.
     # A → B → A can consume eight independently bounded 8s journal reads,

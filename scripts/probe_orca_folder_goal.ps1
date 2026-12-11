@@ -81,12 +81,14 @@ if ($CompileQuotaHelper -cne '') {
 }
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 $quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Neighbor -ceq 'NO_RUN' -and $Sequence -eq 0
+$dependencyOnly = $Status -cin @('BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')
+if ($dependencyOnly -and ($Neighbor -cne 'NO_NEIGHBOR' -or $Run -cnotmatch $uuid -or $Sequence -ne 1)) { exit 3 }
 if (($QuotaHelper -cne '' -and ($QuotaModel -ceq '' -or $QuotaHelperSha -cnotmatch '^[a-f0-9]{64}$')) -or
     ($QuotaHelper -ceq '' -and ($QuotaHelperSha -cne '' -or $QuotaModel -cne '')) -or
     ($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
-    $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
+    $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and !$dependencyOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL','BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')) { exit 3 }
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -194,6 +196,27 @@ function Switch-ObservedRun($target, $previous) {
         Start-Sleep -Milliseconds 250
     }
     Assert-Selection
+}
+if ($dependencyOnly) {
+    $blocked = Decode 'QuG6o24gY2jhu50gYuG6rXQ6IFRow6BuaCBwaOG6p24gY2jGsGEgc+G6tW4gc8Ogbmc6IHNscC1ydW5ib3gu'
+    $ready = Decode 'QuG6o24gxJFhbmcgYuG6rXQ6IMSQ4bunIHRow6BuaCBwaOG6p24gcGjhu6UgdGh14buZYyB0cm9uZyBz4buVIMSRxINuZyBrw70u'
+    $backendUnverified = Decode 'Q2jGsGEgeMOhYyBtaW5oIHRyw6xuaCBkdXnhu4d0IMSRYW5nIGNo4bqheS4='
+    $expectedLabel = if ($Status -ceq 'BROWSER_DEPENDENCY_BLOCKED') { $blocked } else { $ready }
+    $staleLabel = if ($Status -ceq 'BROWSER_DEPENDENCY_BLOCKED') { $ready } else { $blocked }
+    Press-Exact (Decode 'xJDhu41jIHRy4bqhbmcgdGjDoWkgdHLDrG5oIGR1eeG7h3QgY+G7p2EgUnVu')
+    for ($i=0; $i -lt 24; $i++) {
+        Assert-Selection
+        $texts = @(Read-GoalText)
+        if (@($texts | Where-Object { $_ -ceq $expectedLabel }).Count -eq 1 -and
+            @($texts | Where-Object { $_ -ceq $staleLabel }).Count -eq 0 -and
+            @($texts | Where-Object { $_ -ceq $backendUnverified }).Count -eq 1) {
+            Assert-Selection
+            [Console]::WriteLine("${Status}_UIA_MATCHED")
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    exit 43
 }
 if ($Status -ceq 'RUN_JOURNAL') {
     if ($Sequence -ne 51) { exit 35 }
