@@ -50,6 +50,20 @@ Bot memory reads are off unless the local owner selects sources. In the current 
 
 Each entry is a pair: one Bot ID, then the list of source IDs it can read. Don't duplicate Bot entries or source IDs, and don't put notes, credentials, or file paths in this policy. Keep it out of source control. This file limits reads; it cannot register a source, override ownership, or grant correction or deletion. To stop future reads, remove the Bot or source from the policy, or delete the policy file; the next read checks it again without a worker restart. Close any already displayed note if you no longer want it on screen.
 
+### Optional: inspect a Task's pinned skills in Orca
+
+Skill inspection is off by default. In the current private Orca profile's `dreaming-slp-runtime-v1` directory, put a regular UTF-8 file named `run-skill-inspection.json`. Each entry pairs an existing Run ID with its skill registry scope ID. Use IDs, not display names or paths. For example:
+
+```json
+[
+  ["review-run", "review-registry"]
+]
+```
+
+Use one entry per Run, up to 64 entries and 8 KiB total. Keep this file out of source control and do not put credentials or skill contents in it. Remove the Run entry (or delete the file) to disable its next inspection without restarting the worker.
+
+For a Task with required skills, choose **Xem phiên bản skill của Task** to see its pinned versions. **Kiểm tra package** checks the pinned package and its dependencies against the recorded digest. This opt-in does not register skills, grant writes, or load skills into a provider. A matching digest is not evidence that a provider loaded the skill.
+
 ## Verify a checkpoint without certifying an installation
 
 From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass its JSON to `python scripts/export_acceptance.py --fixtures-stdin`. The result binds the observations to the full commit and execution OS; the 89 product verdicts remain separate. Linux staging and component preview are not Windows/Orca Desktop acceptance. See `docs/checkpoint.md`, `docs/windows-acceptance.md` and `docs/dependency-boundaries.md`.
