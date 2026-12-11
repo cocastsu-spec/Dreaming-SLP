@@ -29,6 +29,17 @@ public static class QuotaFixtureFocus {
             Key = new Keyboard { Key = key, Scan = scan, Flags = flags }
         }};
     }
+    public static bool PressFixtureButton(IntPtr window, uint pid) {
+        int size = Marshal.SizeOf(typeof(Input));
+        if (size != (IntPtr.Size == 8 ? 40 : 28)) return false;
+        foreach (int key in new[] {0x10, 0x11, 0x12, 0x20, 0x5b, 0x5c}) {
+            if ((GetAsyncKeyState(key) & 0x8000) != 0) return false;
+        }
+        uint actualPid;
+        if (GetWindowThreadProcessId(window, out actualPid) == 0 || actualPid != pid ||
+            GetForegroundWindow() != window) return false;
+        return SendInput(2, new[] { Key(0x20, 0, 0), Key(0x20, 0, 2) }, size) == 2;
+    }
     public static bool EnterFixtureModel(IntPtr window, uint pid, string model) {
         if (model != "supported-fixture-model" && model != "unsupported-fixture-model") return false;
         int size = Marshal.SizeOf(typeof(Input));
@@ -473,7 +484,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
                 $scroll.ScrollIntoView()
             }
         }
-        # Keep Enter within the exact disposable window and focused button.
+        # Keep keyboard activation within the exact disposable window and button.
         try { $target.SetFocus() }
         catch {
             if ($target.Current.IsOffscreen) { exit 34 }
@@ -488,21 +499,14 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
         if (!$target.Current.IsEnabled) { exit 33 }
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
             !$target.Current.HasKeyboardFocus -or $target.Current.Name -cne $preview) { exit 29 }
-        # Invoke the unique verified accessible button. Unlike pointer or
-        # keyboard activation this does not depend on the CI desktop hit map.
-        $invoke = $null
-        try {
-            if (!$target.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
-                exit 37
-            }
-        } catch { exit 37 }
+        # UIA Invoke can return without a visible pending state or result.
+        # Send a single standard button key press instead. Do not replay input.
         Assert-Selection
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-            !$target.Current.IsEnabled -or $target.Current.Name -cne $preview -or $target.Current.IsOffscreen) {
-            exit 37
-        }
+            !$target.Current.HasKeyboardFocus -or !$target.Current.IsEnabled -or
+            $target.Current.Name -cne $preview -or $target.Current.IsOffscreen) { exit 29 }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
-        try { $invoke.Invoke() } catch { exit 38 }
+        if (![QuotaFixtureFocus]::PressFixtureButton($handle,[uint32]$OwnerId)) { exit 52 }
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'; OtherModel='unsupported-fixture-model'},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'; OtherModel='supported-fixture-model'})) {
