@@ -71,6 +71,48 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("Snapshot", {})["result"]["state"]["objective"], "Kiểm thử")
         self.assertEqual(len(self.request("Events", {"after": 0})["result"]), 1)
 
+    def test_trusted_host_can_activate_browser_only_after_runbox_is_ready(self):
+        self.assertTrue(self.request("CreateRun", {"key": "start", "version": 0, "generation": 1,
+                        "payload": {"lead": "lead", "supervisor": "supervisor", "objective": "Fixture"}})["ok"])
+        db = Path(self.command[self.command.index("--data") + 1]) / "dreaming-slp.sqlite"
+        with Store(db, initialize=False).read_snapshot() as tx:
+            instance = Store.instance(tx)
+        browser, runbox = "slp-browser", "slp-runbox"
+        first, second = "a" * 64, "b" * 64
+
+        def manifest(name, depends=()):
+            return {"id":name,"api":1,"version":"1.0.0","schema":1,
+                    "owns":[name],"commands":[],"grants":[],"depends":list(depends)}
+
+        def prepare(target, doc, digest):
+            return self.request("PluginPrepare", {"storeInstance":instance,"manifest":doc,"digest":digest},
+                                "plugin/" + target)
+
+        def activate(target, digest, proven=None):
+            return self.request("PluginActivate", {"storeInstance":instance,"epoch":0,"digest":digest,
+                    "provenDigest":digest if proven is None else proven,"granted":[]}, "plugin/" + target)
+
+        doc = manifest(browser, [runbox])
+        self.assertEqual(prepare(browser, doc, first), {"ok":False,"error":"SCOPE_DENIED"})
+        self.command.extend(["--grant","plugin.manage@plugin/"+browser,"--grant","plugin.read@plugin/"+browser])
+        self.assertEqual(self.request("PluginPrepare", {"storeInstance":"0"*32,"manifest":doc,"digest":first},
+                                      "plugin/"+browser), {"ok":False,"error":"STORE_INSTANCE_CHANGED"})
+        with Store(db, initialize=False).read_snapshot() as tx:
+            self.assertIsNone(tx.execute("SELECT name FROM sqlite_master WHERE name='plugin_routes'").fetchone())
+        self.assertEqual(prepare(browser, manifest(runbox), first), {"ok":False,"error":"SCOPE_DENIED"})
+        self.assertEqual(prepare(browser, doc, first), {"ok":True,"result":{"candidate":first,"epoch":0}})
+        self.assertEqual(activate(browser, first), {"ok":False,"error":"SCOPE_DENIED"})
+        self.command.extend(["--grant","plugin.attest@plugin/"+browser,"--grant","plugin.manage@plugin/"+runbox,
+                             "--grant","plugin.attest@plugin/"+runbox])
+        self.assertEqual(activate(browser, first, proven=second), {"ok":False,"error":"NOT_READY"})
+        self.assertEqual(activate(browser, first), {"ok":False,"error":"DEPENDENCY_UNAVAILABLE"})
+        self.assertEqual(prepare(runbox, manifest(runbox), second), {"ok":True,"result":{"candidate":second,"epoch":0}})
+        self.assertEqual(activate(runbox, second), {"ok":True,"result":{"active":second,"epoch":1}})
+        self.assertEqual(activate(browser, first), {"ok":True,"result":{"active":first,"epoch":1}})
+        view = self.request("PluginReadiness", {"storeInstance":instance}, "plugin/"+browser)["result"]
+        self.assertEqual(view, {"epoch":1,"active":{"registry":"DEPENDENCIES_READY","blockedDependencies":[]},
+                                "candidate":None,"backend":"NOT_PROBED"})
+
     def test_plugin_mcp_control_requires_host_grants_and_current_store(self):
         stream, scope = "plugin/tools", "run/R"
         self.assertTrue(self.request("CreateRun", {"key": "test-run", "version": 0, "generation": 1,

@@ -137,6 +137,7 @@ class Plugins:
     def activate(self, actor, plugin, digest, *, epoch, proven_digest, granted=(), migrated_from=None):
         self._authorize(actor, "manage", plugin)
         self._authorize(actor, "attest", plugin)
+        _match(digest, _HASH)
         if type(epoch) is not int or digest != proven_digest:
             raise Rejected("NOT_READY")
         with self.store.transaction() as db:

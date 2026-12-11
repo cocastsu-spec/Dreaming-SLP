@@ -256,3 +256,11 @@ retains the previous schema and epoch checks.
 `PluginReadiness` projects active and staged dependencies independently.
 It reports the directly declared dependency when any link in its chain
 is unavailable. A registry-ready result is not a backend probe.
+
+`PluginPrepare` and `PluginActivate` are the matching trusted-host
+registration steps, not panel actions. The manifest ID must equal the
+authorized plugin stream. Activation requires management and attestation
+for that exact stream, an already staged digest, the current epoch and
+the explicit approved grants. It does not accept a migration attestation
+or run plugin code; a host needing a reviewed data migration uses the
+separate registry migration guard.

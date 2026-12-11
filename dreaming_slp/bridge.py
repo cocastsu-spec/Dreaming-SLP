@@ -33,6 +33,8 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "Bo
 # Explicit admin-only host operations; do not add to the panel grant map.
 PLUGIN_MCP_OPERATIONS = {"PluginStatus": ("read", {"storeInstance"}),
                          "PluginReadiness": ("read", {"storeInstance"}),
+                         "PluginPrepare": ("manage", {"storeInstance", "manifest", "digest"}),
+                         "PluginActivate": ("attest", {"storeInstance", "epoch", "digest", "provenDigest", "granted"}),
                          "PluginMcpBind": ("manage", {"storeInstance", "run", "server", "epoch", "serverRevision"}),
                          "PluginDisable": ("manage", {"storeInstance", "epoch"}),
                          "PluginRemove": ("manage", {"storeInstance", "epoch", "retention"})}
@@ -51,11 +53,23 @@ def _plugin_control(store, principal, stream, action, body):
     if not isinstance(instance, str) or not re.fullmatch(r"[a-f0-9]{32}", instance):
         raise Rejected("VALIDATION")
     plugin = stream.removeprefix("plugin/")
-    service = Plugins(Store(store.path, initialize=False, expected_instance=instance), initialize=False)
+    selected = Store(store.path, initialize=False, expected_instance=instance)
+    service = Plugins(selected, initialize=False)
     if action == "PluginStatus":
         return service.status(principal, plugin)
     if action == "PluginReadiness":
         return service.readiness(principal, plugin)
+    if action == "PluginPrepare":
+        if not isinstance(body["manifest"], dict) or body["manifest"].get("id") != plugin:
+            raise Rejected("SCOPE_DENIED")
+        return Plugins(selected).prepare(principal, body["manifest"], body["digest"])
+    if action == "PluginActivate":
+        granted = body["granted"]
+        if (not isinstance(granted, list) or len(granted) > 100 or
+                any(not isinstance(cap, str) or len(cap) > 80 for cap in granted)):
+            raise Rejected("VALIDATION")
+        return service.activate(principal, plugin, body["digest"], epoch=body["epoch"],
+                                proven_digest=body["provenDigest"], granted=granted)
     if action == "PluginDisable":
         return service.disable(principal, plugin, epoch=body["epoch"])
     if action == "PluginRemove":
