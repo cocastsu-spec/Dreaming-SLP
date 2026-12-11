@@ -460,6 +460,7 @@ class AutomationTests(unittest.TestCase):
         reopened = Automation(Store(self.path))
         view, = reopened.bot_schedules(owner, "B", now=after_sleep)
         self.assertEqual((view["triggerId"], view["pendingCount"], view["claimedCount"]), ("schedule", 1, 1))
+        self.assertEqual((view["missed"],view["catchUpLimit"],view["graceSeconds"]),("catch-up",2,60))
         self.assertEqual(view["lastSkipped"],
                          {"count": 4, "latestInstants": collected["skipped"][-3:]})
         self.assertNotIn(claim.token, str(view))

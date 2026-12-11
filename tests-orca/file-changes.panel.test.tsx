@@ -1066,3 +1066,33 @@ test('Skill pin inspection drops obsolete evidence after revocation or store rep
     } finally { await view.unmount() }
   }
 })
+
+test('Saved Bot schedules show their configured missed-tick policy and UTC, not form defaults', async () => {
+  const bots=['schedule-bot-a','schedule-bot-b']
+  const host=mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':bots,
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+    'dreaming.botHistory':({bot})=>({botId:bot,storeInstance,epoch:1,enabled:true,consumed:0,budget:2,remaining:2,
+      runs:[],runCount:0,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,
+      schedules:[{triggerId:'saved',storeInstance,generation:1,status:'SCHEDULED',pendingCount:0,claimedCount:0,lastSkipped:null,
+        ...(bot===bots[0]?{missed:'catch-up',catchUpLimit:7,timezone:'Asia/Ho_Chi_Minh',
+          next:{instant:1765504800,local:'2025-12-12T09:00:00+07:00'}}:
+          {missed:'skip',graceSeconds:12,timezone:'UTC',next:null})}],
+    }),
+  }})
+  const view=await mount(panel,{host})
+  const find=text=>view.find({type:'Text',text})
+  try {
+    await view.press({text:bots[0]})
+    assert.ok(find('saved · Asia/Ho_Chi_Minh · Giờ dự kiến: 2025-12-12T09:00:00+07:00'))
+    assert.ok(find('Mốc tiếp theo (UTC): 2025-12-12T02:00:00.000Z'))
+    assert.ok(find('Khi lỡ lịch: Chạy bù tối đa 7 lần'))
+    assert.equal(find('Khi lỡ lịch: Bỏ qua sau 12 giây'),null)
+    await view.press({text:bots[1]})
+    assert.ok(find('Khi lỡ lịch: Bỏ qua sau 12 giây'))
+    assert.equal(find('Khi lỡ lịch: Chạy bù tối đa 7 lần'),null)
+    assert.equal(find('Mốc tiếp theo (UTC): 2025-12-12T02:00:00.000Z'),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

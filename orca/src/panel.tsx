@@ -11,9 +11,19 @@ const pendingBot = atom<{bot: string, objective: string, budget: number, recover
 const bots = atom<string[]>([])
 type ScheduleSummary = {triggerId: string, generation: number, storeInstance:string, status: 'PAUSED' | 'SCHEDULED' | 'PREVIEW_UNAVAILABLE',
   timezone: string, next: {instant: number, local: string} | null,
+  missed?: string, catchUpLimit?: number, graceSeconds?: number,
   pendingCount: number, claimedCount: number, lastSkipped: {count: number, latestInstants: number[]} | null,
   activeRunCount?: number, activeRuns?: {run: string, phase: 'OPEN' | 'STOPPING'}[],
   recentSuppressions?: {instant: number, reason: string}[]}
+function savedSchedulePolicy(schedule: ScheduleSummary) {
+  const {missed,catchUpLimit,graceSeconds} = schedule
+  if (missed === 'coalesce') return 'Chỉ chạy lần gần nhất'
+  if (missed === 'skip' && typeof graceSeconds === 'number' && Number.isInteger(graceSeconds) &&
+      graceSeconds >= 0 && graceSeconds <= 3600) return 'Bỏ qua sau ' + graceSeconds + ' giây'
+  if (missed === 'catch-up' && typeof catchUpLimit === 'number' && Number.isInteger(catchUpLimit) &&
+      catchUpLimit >= 1 && catchUpLimit <= 30) return 'Chạy bù tối đa ' + catchUpLimit + ' lần'
+  return 'Chưa xác minh chính sách đã lưu'
+}
 type BotSelection = {botId: string, storeInstance: string, epoch: number, enabled: boolean, consumed: number,
   budget: number, remaining: number, runCount: number, nextBefore: string | null,
   openRunCount: number, stoppingRunCount: number, unverifiedRunCount: number,
@@ -1465,6 +1475,10 @@ function renderBot() {
     {(bot.schedules ?? []).map(schedule => <Stack key={schedule.triggerId} gap="sm">
       <Text>{schedule.triggerId} · {schedule.timezone} · {schedule.status === 'PAUSED' ? 'Lịch đang tạm dừng' :
         schedule.next ? 'Giờ dự kiến: ' + schedule.next.local : 'Chưa xem được mốc tiếp theo'}</Text>
+      {schedule.status === 'SCHEDULED' && schedule.next && Number.isSafeInteger(schedule.next.instant) &&
+        schedule.next.instant >= 0 && schedule.next.instant <= 253370764799 ?
+        <Text>Mốc tiếp theo (UTC): {new Date(schedule.next.instant * 1000).toISOString()}</Text> : null}
+      <Text>Khi lỡ lịch: {savedSchedulePolicy(schedule)}</Text>
       {schedule.pendingCount > 0 || schedule.claimedCount > 0
         ? <Text>Chờ xử lý: {schedule.pendingCount} · Worker đã nhận: {schedule.claimedCount}</Text> : null}
       {schedule.activeRuns?.length ? <Stack gap="sm">

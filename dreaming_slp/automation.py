@@ -721,6 +721,7 @@ class Automation:
             skipped = json.loads(row["last_skipped"]) if row["last_skipped"] else []
             result.append({"triggerId":row["id"],"generation":row["generation"],"status":status,
                            "timezone":rule.timezone,"missed":rule.missed,"next":future,
+                           "catchUpLimit":rule.catch_up_limit,"graceSeconds":rule.grace_seconds,
                            **active_runs[row["id"]], **({"storeInstance":instance} if include_instance else {}),
                            "pendingCount":row["pending"],"claimedCount":row["claimed"],
                            "lastSkipped": {"count":len(skipped),"latestInstants":skipped[-3:]} if skipped else None,
