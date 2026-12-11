@@ -119,6 +119,22 @@ The [standard GitHub-hosted Windows runners](https://docs.github.com/en/actions/
 
 Do not mark the complete harness DONE from this runbook or its staging receipt. Native GUI and product acceptance require distinct, observed Windows evidence.
 
+### Preflight a copied SLP-Orca 1.3.0 project
+
+On an authorized lab, with the old app stopped before taking the copy, run
+from the exact Dreaming-SLP checkout:
+
+```powershell
+python -B -m scripts.inspect_legacy_copy --workspace 'D:\Handoff\CopiedProject' --isolated-copy
+```
+
+The workspace must already exist. A successful receipt reports compatible
+schema and task counts and checks that referenced artifacts exist. It does
+not read companion contents, expose legacy hashes, open the legacy app,
+write a lock, migrate a project, or count toward installed acceptance.
+A missing referenced artifact stops with `LEGACY_MISSING_ARTIFACT`; do not
+repair or replace files in the original project based on this preflight.
+
 ### E04 Stop during quota failback
 
 The local integration fixture reopens the database after Stop. An old quota

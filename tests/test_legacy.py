@@ -1,6 +1,8 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -142,6 +144,43 @@ class LegacyInspectorTests(unittest.TestCase):
             self.skipTest("symlinks unavailable in this environment")
         with self.assertRaisesRegex(Rejected, "^LEGACY_UNSAFE_PATH$"):
             inspect_legacy_workspace(self.workspace)
+
+
+    def invoke_copy_cli(self, *flags):
+        return subprocess.run(
+            [sys.executable, "-E", "-s", "-B", "-m", "scripts.inspect_legacy_copy",
+             "--workspace", str(self.workspace), *flags],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True,
+            text=True, encoding="utf-8", timeout=15,
+        )
+
+    def test_copy_cli_finishes_read_only_without_publishing_fingerprints(self):
+        self.write()
+        before = {p.relative_to(self.workspace): p.read_bytes()
+                  for p in self.state.rglob("*") if p.is_file()}
+        result = self.invoke_copy_cli("--isolated-copy")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["outcome"], receipt["tasks_schema_version"],
+                          receipt["counts"]["tasks"], receipt["migration_executed"]),
+                         ("OBSERVED", 2, 1, False))
+        for rejected in ("sha256", "private", "fixture-project", "auth.json", "T1"):
+            self.assertNotIn(rejected, result.stdout)
+        self.assertEqual(before, {p.relative_to(self.workspace): p.read_bytes()
+                                  for p in self.state.rglob("*") if p.is_file()})
+
+    def test_copy_cli_reports_consent_and_missing_artifact_distinctly(self):
+        # Missing files cannot be probed until isolated-copy scope is affirmed.
+        for flags, expected in (((), "ISOLATED_COPY_REQUIRED"),
+                                (("--isolated-copy",), "LEGACY_MISSING_ARTIFACT")):
+            self.write()
+            self.contract.unlink(missing_ok=True)
+            result = self.invoke_copy_cli(*flags)
+            self.assertEqual((result.returncode, result.stderr), (1, ""))
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt, {"outcome": "DENIED", "reason": expected,
+                                      "validation": "read_only_preflight",
+                                      "migration_executed": False})
 
 
 if __name__ == "__main__":
