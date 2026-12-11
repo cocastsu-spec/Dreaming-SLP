@@ -30,6 +30,36 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "Bo
                   "BotScheduleSave": "bot.manage", "BotSetBudget": "bot.budget"}
 
 
+# Explicit admin-only host operations; do not add to the panel grant map.
+PLUGIN_MCP_OPERATIONS = {"PluginStatus": ("read", {"storeInstance"}),
+                         "PluginMcpBind": ("manage", {"storeInstance", "run", "server", "epoch", "serverRevision"}),
+                         "PluginDisable": ("manage", {"storeInstance", "epoch"})}
+
+
+def _plugin_control(store, principal, stream, action, body):
+    from .plugins import Plugins
+
+    if action not in PLUGIN_MCP_OPERATIONS:
+        raise Rejected("UNSUPPORTED")
+    grant, fields = PLUGIN_MCP_OPERATIONS[action]
+    store._authorize(principal, "plugin." + grant, stream)
+    if set(body) != fields:
+        raise Rejected("VALIDATION")
+    instance = body["storeInstance"]
+    if not isinstance(instance, str) or not re.fullmatch(r"[a-f0-9]{32}", instance):
+        raise Rejected("VALIDATION")
+    plugin = stream.removeprefix("plugin/")
+    service = Plugins(Store(store.path, initialize=False, expected_instance=instance), initialize=False)
+    if action == "PluginStatus":
+        return service.status(principal, plugin)
+    if action == "PluginDisable":
+        return service.disable(principal, plugin, epoch=body["epoch"])
+    scope = "run/" + identifier(body["run"])
+    service.bind_mcp_server(principal, plugin, scope, body["server"], epoch=body["epoch"],
+                            server_revision=body["serverRevision"])
+    return {"bound": True}
+
+
 ORCA_LAUNCH_OPERATIONS = {"OrcaLeadBegin", "OrcaLeadAcknowledge", "OrcaLeadReadAck", "OrcaLeadRegister", "OrcaLeadResolve", "OrcaLeadCheckOwner"}
 ORCA_FOCUS_READS = frozenset({"OrcaLeadResolve", "OrcaLeadCheckOwner"})
 ROLE_READ_ONLY = frozenset({"LeadRequests", "SupervisorOverview"})
@@ -111,6 +141,8 @@ def dispatch(store, principal, request, *, native_activity_host=None, runbox_hos
     stream, action, body = request["stream"], request["operation"], request["body"]
     if not isinstance(stream, str) or not isinstance(body, dict) or not isinstance(action, str):
         raise Rejected("VALIDATION")
+    if stream.startswith("plugin/"):
+        return _plugin_control(store, principal, stream, action, body)
     if stream.startswith("quota/"):
         if action!="QuotaOverview" or body:
             raise Rejected("UNSUPPORTED")
@@ -481,7 +513,8 @@ def main():
     for grant in args.grant:
         action, mark, target = grant.partition("@")
         kind, slash, resource = target.partition("/")
-        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus","skill.inspect_task","GitReviewHead"})) or
+        if not mark or not slash or not ((kind == "run" and (action in OPERATIONS or action in WORKTREE_READS or action in PROFILE_OPERATIONS.values() or action in {"mcp.manage","mcp.inspect_assignment","mcp.revoke_assignment","orca.launch.record","orca.launch.focus","skill.inspect_task","GitReviewHead"})) or
+                                        (kind == "plugin" and action in {"plugin.read","plugin.manage","plugin.attest"}) or
                                         (kind == "host" and resource == "local" and action == "orca.launch.record") or
                                         (kind == "bot" and (action in BOT_OPERATIONS.values() or action in {"memory.read","memory.manage","memory.write"})) or
                                         (kind == "source" and action == "memory.source.read") or
@@ -527,13 +560,14 @@ def main():
         read_operation = operation
         stream = request.get("stream") if isinstance(request, dict) else None
         quota_view = isinstance(stream, str) and stream.startswith("quota/")
+        plugin_control = isinstance(stream, str) and stream.startswith("plugin/")
         # A scoped panel operation must not initialize a store that vanished
         # after the panel read its Run identity.
         body = request.get("body") if isinstance(request, dict) else None
         existing_run = (operation in ("OwnerStopRun", "OwnerStopPeer") or
                         isinstance(operation, str) and operation in TASK_SUBMISSIONS or
                         operation == "RequestTask" and isinstance(body, dict) and "storeInstance" in body)
-        existing_read = existing_run or quota_view or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | BOT_MEMORY_WRITES | {
+        existing_read = existing_run or quota_view or plugin_control or git_review or isinstance(read_operation,str) and read_operation in ROLE_READ_ONLY | ORCA_LAUNCH_OPERATIONS | WORKTREE_READS | BOT_MEMORY_READS | BOT_MEMORY_WRITES | {
             "BotHistory","BotRunOverview","BotCreationState","BotCreate","BotSetBudget","BotPause","BotSchedulePreview","OwnerCreateRun","RunCreationState","InspectTaskSkillPins","OwnerRunboxPreflight","McpPeerTools","McpRevokePeerTool","OwnerAttemptTimeline","OwnerSnapshot","OwnerPeerActivity","OwnerGoalStatus","GoalStatus","OwnerEvents","ReplaceSupervisor","OwnerSupervisorHistory","OwnerBrowserControlOverview",*PROFILE_OPERATIONS}
         def catalog():
             if args.codex is None or args.codex_version is None:
@@ -551,6 +585,7 @@ def main():
             if not existing_read:
                 raise
             reason = ("QUOTA_STORE_UNAVAILABLE" if quota_view else
+                      "PLUGIN_STORE_UNAVAILABLE" if plugin_control else
                       "ROLE_STORE_UNAVAILABLE" if read_operation in ROLE_READ_ONLY or read_operation in PROFILE_OPERATIONS else
                       "ORCA_LEAD_STORE_UNAVAILABLE" if read_operation in ORCA_LAUNCH_OPERATIONS else
                       "MEMORY_STORE_UNAVAILABLE" if read_operation in BOT_MEMORY_READS | BOT_MEMORY_WRITES else

@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 
-from dreaming_slp.store import Store
+from dreaming_slp.mcp import Tool, ToolFabric
+from dreaming_slp.plugins import Plugins
+from dreaming_slp.store import Principal, Rejected, Store
 
 
 class BridgeTests(unittest.TestCase):
@@ -68,6 +70,49 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("CreateRun", create), first)
         self.assertEqual(self.request("Snapshot", {})["result"]["state"]["objective"], "Kiểm thử")
         self.assertEqual(len(self.request("Events", {"after": 0})["result"]), 1)
+
+    def test_plugin_mcp_control_requires_host_grants_and_current_store(self):
+        stream, scope = "plugin/tools", "run/R"
+        self.assertTrue(self.request("CreateRun", {"key": "test-run", "version": 0, "generation": 1,
+                        "payload": {"lead": "lead", "supervisor": "supervisor", "objective": "Fixture"}})["ok"])
+        db = Path(self.command[self.command.index("--data") + 1]) / "dreaming-slp.sqlite"
+        store = Store(db)
+        with store.read_snapshot() as tx:
+            instance = Store.instance(tx)
+        host_grants = [f"plugin.manage@{stream}", f"plugin.attest@{stream}",
+                       f"plugin.read@{stream}", f"mcp.manage@{scope}"]
+        admin = Principal("owner", frozenset(host_grants))
+        peer = Principal("peer", frozenset({f"mcp.invoke@{scope}"}))
+        registry, tools = Plugins(store), ToolFabric(store)
+        artifact = "a" * 64
+        manifest = {"id": "tools", "version": "1.0.0", "api": 1, "schema": 1, "owns": ["tools"],
+                    "grants": ["mcp.contribute"], "commands": [], "depends": []}
+        registry.prepare(admin, manifest, artifact)
+        registry.activate(admin, "tools", artifact, epoch=0, proven_digest=artifact, granted=["mcp.contribute"])
+        ref, = tools.register(admin, scope, "fixture", [
+            Tool("read", "read a benign fixture", {"type": "object", "properties": {}}, "read")], version="1")
+        tools.grant(admin, scope, peer.subject, ref, invoke=True)
+        queued = tools.enqueue(peer, scope, ref, "queued", {})["callId"]
+
+        bind = {"storeInstance": instance, "run": "R", "server": "fixture", "epoch": 1, "serverRevision": 1}
+        disable = {"storeInstance": instance, "epoch": 1}
+        self.assertEqual(self.request("PluginMcpBind", bind, stream), {"ok": False, "error": "SCOPE_DENIED"})
+        for grant in host_grants[:-1]:
+            self.command.extend(["--grant", grant])
+        self.assertEqual(self.request("PluginMcpBind", bind, stream), {"ok": False, "error": "SCOPE_DENIED"})
+        self.command.extend(["--grant", host_grants[-1]])
+        self.assertEqual(self.request("PluginMcpBind", bind, stream), {"ok": True, "result": {"bound": True}})
+        self.assertEqual(self.request("PluginDisable", dict(disable, epoch=True), stream),
+                         {"ok": False, "error": "VALIDATION"})
+        self.assertEqual(self.request("PluginDisable", dict(disable, storeInstance="0" * 32), stream),
+                         {"ok": False, "error": "STORE_INSTANCE_CHANGED"})
+        self.assertEqual(tools.status(peer, scope, queued)["status"], "queued")
+        self.assertEqual(self.request("PluginDisable", disable, stream),
+                         {"ok": True, "result": {"epoch": 2, "dataRetained": True}})
+        self.assertEqual(self.request("PluginStatus", {"storeInstance": instance}, stream)["result"]["active"], None)
+        self.assertEqual(tools.status(peer, scope, queued)["status"], "denied")
+        with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
+            tools.enqueue(peer, scope, ref, "old-panel", {})
 
     def test_supervisor_handoff_reopens_through_distinct_stdio_principals(self):
         create = {"key":"create","version":0,"generation":1,

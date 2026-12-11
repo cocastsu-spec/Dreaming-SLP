@@ -41,8 +41,10 @@ def _manifest(value):
 
 
 class Plugins:
-    def __init__(self, store):
+    def __init__(self, store, *, initialize=True):
         self.store = store
+        if not initialize:
+            return
         with store.transaction() as db:
             for sql in (
                 "CREATE TABLE IF NOT EXISTS plugin_artifact(plugin TEXT,digest TEXT,manifest TEXT NOT NULL,"
@@ -215,6 +217,8 @@ class Plugins:
 
     def disable(self, actor, plugin, *, epoch):
         self._authorize(actor, "manage", plugin)
+        if type(epoch) is not int:
+            raise Rejected("VALIDATION")
         with self.store.transaction() as db:
             route = self._route(db, plugin)
             if route["epoch"] != epoch:

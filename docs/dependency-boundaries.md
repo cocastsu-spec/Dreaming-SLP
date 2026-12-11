@@ -235,3 +235,15 @@ asking for its catalog and rechecks before claiming the operation. A Stop
 during catalog review denies dispatch; after a claim, a late successful
 reply is recorded without retaining its payload if the Run has closed.
 This does not cancel a call already handed to a provider or claim it had no effect.
+
+### Host-only plugin MCP controls
+
+The local stdio bridge accepts `PluginStatus`, `PluginMcpBind` and
+`PluginDisable` on `plugin/<id>` for an existing store. The trusted host
+supplies the principal and its scoped grants outside request JSON. Binding
+also requires plugin attestation and MCP management rights for the exact
+Run, along with the current plugin epoch and server catalog revision.
+Disable requires management rights for every affected scope. Each operation
+rechecks the store instance; moving or restoring the store does not silently
+retarget the request. These operations are not exposed to the Orca panel's
+ordinary grant map.
