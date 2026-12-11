@@ -60,6 +60,29 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 stop.assert_called_once_with(123,probe.signal.SIGTERM)
 
 
+    def test_lifecycle_failures_report_safe_phase_without_action_replay(self):
+        absent = ("RUNTIME_UNREACHABLE",None)
+        running = ("RUNTIME_REACHABLE",("fixture",12))
+        def private_error():
+            return OSError(probe.errno.EIO,"private fixture text")
+        cases = (
+            ([private_error()], "PROFILE_BASELINE_IO_UNCONFIRMED", 0, 0),
+            ([absent,running,private_error()], "SIBLING_STATUS_IO_UNCONFIRMED", 1, 0),
+            ([absent,running,absent,private_error()], "PRIMARY_STATUS_IO_UNCONFIRMED", 1, 0),
+            ([absent,running,absent,running,private_error()], "POST_WORKER_STATUS_IO_UNCONFIRMED", 1, 1),
+        )
+        for sequence, result, launches, calls in cases:
+            with self.subTest(result=result), TemporaryDirectory() as folder, (
+                 patch.object(probe,"local_status",side_effect=sequence)) as status, (
+                 patch.object(probe.subprocess,"Popen")) as start, (
+                 patch.object(probe.os,"killpg",create=True)) as stop, (
+                 patch.object(probe.signal,"SIGKILL",9,create=True)):
+                start.return_value = Mock(pid=12,poll=Mock(return_value=None))
+                worker = Mock(return_value="FIXTURE_COMPLETED")
+                self.assertEqual(probe.inspect_runtime("fixture",Path(folder),"/fixture/node",worker),result)
+                self.assertEqual((start.call_count,stop.call_count,worker.call_count),(launches,launches,calls))
+                self.assertEqual(status.call_count,len(sequence))
+
     def test_startup_observation_timeout_can_recover_without_relaunch(self):
         absent = ("RUNTIME_UNREACHABLE", None)
         running = ("RUNTIME_REACHABLE", ("fixture", 12))

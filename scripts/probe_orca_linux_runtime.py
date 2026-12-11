@@ -74,6 +74,18 @@ def local_status(cli, env):
     return "RUNTIME_REACHABLE",(identity,app["pid"])
 
 
+def _status_for_phase(cli, env, phase):
+    """Return bounded diagnostics without copying child output or exception text."""
+    try:
+        return local_status(cli,env), None
+    except subprocess.TimeoutExpired:
+        return None, phase + "_TIMEOUT"
+    except OSError:
+        return None, phase + "_IO_UNCONFIRMED"
+    except (ValueError, subprocess.SubprocessError):
+        return None, phase + "_PROTOCOL_UNCONFIRMED"
+
+
 def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configured=False, desktop=None, reopen=None, additional_reopens=()):
     env = profile_env(temp/"primary",node_dir)
     sibling = profile_env(temp/"negative",node_dir)
@@ -89,8 +101,9 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
         sibling.update(display)
         if desktop is None:
             env["ORCA_SERVE_RUNTIME"] = sibling["ORCA_SERVE_RUNTIME"] = "electron"
-    if local_status(cli,env)[0] != "RUNTIME_UNREACHABLE":
-        return "PROFILE_BASELINE_UNCONFIRMED"
+    baseline, problem = _status_for_phase(cli,env,"PROFILE_BASELINE")
+    if problem or baseline[0] != "RUNTIME_UNREACHABLE":
+        return problem or "PROFILE_BASELINE_UNCONFIRMED"
     command = ([desktop,"--user-data-dir="+env["ORCA_USER_DATA_PATH"]] if desktop is not None else
                [cli,"serve","--bind","127.0.0.1","--port",PORT,"--refuse-public","--no-pairing","--json"])
     if desktop is not None and "DBUS_SESSION_BUS_ADDRESS" in env:
@@ -100,9 +113,11 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
     for trigger, after in (() if reopen is None else (reopen, *additional_reopens)):
         if initial != trigger:
             return initial
-        if (desktop is None or len(observed_pid) != 1
-                or local_status(cli,env)[0] != "RUNTIME_UNREACHABLE"):
+        if desktop is None or len(observed_pid) != 1:
             return "DESKTOP_REOPEN_BASELINE_UNCONFIRMED"
+        baseline, problem = _status_for_phase(cli,env,"DESKTOP_REOPEN_BASELINE")
+        if problem or baseline[0] != "RUNTIME_UNREACHABLE":
+            return problem or "DESKTOP_REOPEN_BASELINE_UNCONFIRMED"
         initial = _run_once(cli, temp, env, sibling, command, after, desktop=desktop,
                             observed_pid=observed_pid, previous_pid=observed_pid[0])
     return initial
@@ -128,14 +143,17 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
                 if state == "RUNTIME_REACHABLE":
                     if desktop is not None and (identity[1] != server.pid or identity[1] == previous_pid):
                         return "DESKTOP_RUNTIME_PID_MISMATCH"
-                    if local_status(cli,sibling)[0] != "RUNTIME_UNREACHABLE":
-                        return "OTHER_PROFILE_NOT_ISOLATED"
-                    if local_status(cli,env) != (state,identity):
-                        return "RUNTIME_CHANGED"
+                    sibling_status, problem = _status_for_phase(cli,sibling,"SIBLING_STATUS")
+                    if problem or sibling_status[0] != "RUNTIME_UNREACHABLE":
+                        return problem or "OTHER_PROFILE_NOT_ISOLATED"
+                    primary_status, problem = _status_for_phase(cli,env,"PRIMARY_STATUS")
+                    if problem or primary_status != (state,identity):
+                        return problem or "RUNTIME_CHANGED"
                     if worker is not None:
                         outcome = worker(cli,env,temp)
-                        if local_status(cli,env) != (state,identity):
-                            return "RUNTIME_CHANGED"
+                        post_status, problem = _status_for_phase(cli,env,"POST_WORKER_STATUS")
+                        if problem or post_status != (state,identity):
+                            return problem or "RUNTIME_CHANGED"
                         observed_pid[:] = [identity[1]]
                         return outcome
                     return "LOCAL_HEADLESS_RUNTIME_OBSERVED"
