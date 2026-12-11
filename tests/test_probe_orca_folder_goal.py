@@ -275,7 +275,8 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                      (45, b"", "UIA_QUOTA_POLICY_STILL_BUSY_NO_RESULT"),
                      (46, b"", "UIA_QUOTA_POLICY_RETURNED_IDLE_WITHOUT_RESULT"),
                      (47, b"", "UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED"),
-                     (52, b"", "UIA_QUOTA_POLICY_KEY_DISPATCH_UNCONFIRMED"),
+                     (52, b"", "UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED"),
+                     (53, b"", "UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"),
                      (0, b"", "UIA_UNCONFIRMED"),
                      (0, b"QUOTA_POLICY_UIA_MATCHED", None))
             with patch.object(proof, "_rpc", return_value=(0, {"ok": True, "result": panel})), \
@@ -392,19 +393,21 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(result,proof.RUN_JOURNAL_PASS if issue is None else (
                     "RUN_JOURNAL_MUTATED_RUN" if issue=="mutated" else "RUN_JOURNAL_"+issue))
 
-    def test_quota_uses_single_guarded_keyboard_activation(self):
+    def test_quota_uses_single_guarded_hit_tested_activation(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
-        native = source.split("public static bool PressFixtureButton",1)[1].split("public static bool EnterFixtureModel",1)[0]
+        native = source.split("public static bool ClickFixtureButton",1)[1].split("public static bool EnterFixtureModel",1)[0]
         self.assertEqual(native.count("SendInput("),1)
         dispatch = native.index("SendInput(")
-        for guard in ("actualPid != pid", "GetForegroundWindow() != window", "GetAsyncKeyState"):
+        for guard in ("actualPid != pid", "GetForegroundWindow() != window", "GetAsyncKeyState",
+                      "GetAncestor(WindowFromPoint(current), 2) != window", "current.X != x", "current.Y != y"):
             self.assertLess(native.index(guard),dispatch)
         activation = source.split("function Press-QuotaPreview",1)[1].split("foreach ($check",1)[0]
-        self.assertEqual(activation.count("::PressFixtureButton("),1)
+        self.assertEqual(activation.count("::ClickFixtureButton("),1)
         self.assertNotIn(".Invoke()",activation)
-        dispatch = activation.index("::PressFixtureButton(")
-        for guard in ("$target.Current.HasKeyboardFocus", "$target.Current.Name -cne $preview",
-                      "$edit.Current.Value -cne $expectedModel"):
+        dispatch = activation.index("::ClickFixtureButton(")
+        for guard in ("$target.TryGetClickablePoint", "AutomationElement]::FromPoint",
+                      "Automation]::Compare($hit,$target)", "if (!$matched) { exit 53 }",
+                      "$target.Current.Name -cne $preview", "$edit.Current.Value -cne $expectedModel"):
             self.assertLess(activation.rindex(guard),dispatch)
 
     def test_journal_timeout_markers_are_exact_and_staged(self):

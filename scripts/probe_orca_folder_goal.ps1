@@ -10,14 +10,19 @@ public static class QuotaFixtureFocus {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Input { public uint Kind; public Payload Data; }
     [StructLayout(LayoutKind.Explicit)]
     private struct Payload {
         [FieldOffset(0)] public Keyboard Key;
-        // The native union's mouse member determines INPUT size even for keyboard input.
-        [FieldOffset(0)] public Mouse UnusedMouse;
+        [FieldOffset(0)] public Mouse Pointer;
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Keyboard { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
@@ -29,16 +34,24 @@ public static class QuotaFixtureFocus {
             Key = new Keyboard { Key = key, Scan = scan, Flags = flags }
         }};
     }
-    public static bool PressFixtureButton(IntPtr window, uint pid) {
+    public static bool ClickFixtureButton(IntPtr window, uint pid, int x, int y) {
         int size = Marshal.SizeOf(typeof(Input));
         if (size != (IntPtr.Size == 8 ? 40 : 28)) return false;
-        foreach (int key in new[] {0x10, 0x11, 0x12, 0x20, 0x5b, 0x5c}) {
+        foreach (int key in new[] {0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5b, 0x5c}) {
             if ((GetAsyncKeyState(key) & 0x8000) != 0) return false;
         }
         uint actualPid;
         if (GetWindowThreadProcessId(window, out actualPid) == 0 || actualPid != pid ||
             GetForegroundWindow() != window) return false;
-        return SendInput(2, new[] { Key(0x20, 0, 0), Key(0x20, 0, 2) }, size) == 2;
+        Point target = new Point { X = x, Y = y };
+        if (GetAncestor(WindowFromPoint(target), 2) != window || !SetCursorPos(x, y)) return false;
+        Point current;
+        if (!GetCursorPos(out current) || current.X != x || current.Y != y ||
+            GetAncestor(WindowFromPoint(current), 2) != window || GetForegroundWindow() != window) return false;
+        return SendInput(2, new[] {
+            new Input { Kind = 0, Data = new Payload { Pointer = new Mouse { Flags = 0x0002 } } },
+            new Input { Kind = 0, Data = new Payload { Pointer = new Mouse { Flags = 0x0004 } } }
+        }, size) == 2;
     }
     public static bool EnterFixtureModel(IntPtr window, uint pid, string model) {
         if (model != "supported-fixture-model" && model != "unsupported-fixture-model") return false;
@@ -507,29 +520,26 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
                 $scroll.ScrollIntoView()
             }
         }
-        # Keep keyboard activation within the exact disposable window and button.
-        try { $target.SetFocus() }
-        catch {
-            if ($target.Current.IsOffscreen) { exit 34 }
-            exit 29
-        }
-        for ($focusWait=0; $focusWait -lt 10 -and !$target.Current.HasKeyboardFocus; $focusWait++) {
-            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 29 }
-            Start-Sleep -Milliseconds 100
-        }
+        # Use a single hit-tested click. Do not replay a key or guess a point.
         Assert-Selection
         if ($target.Current.IsOffscreen) { exit 34 }
         if (!$target.Current.IsEnabled) { exit 33 }
-        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-            !$target.Current.HasKeyboardFocus -or $target.Current.Name -cne $preview) { exit 29 }
-        # UIA Invoke can return without a visible pending state or result.
-        # Send a single standard button key press instead. Do not replay input.
-        Assert-Selection
-        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
-            !$target.Current.HasKeyboardFocus -or !$target.Current.IsEnabled -or
-            $target.Current.Name -cne $preview -or $target.Current.IsOffscreen) { exit 29 }
+        if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or $target.Current.Name -cne $preview) { exit 29 }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
-        if (![QuotaFixtureFocus]::PressFixtureButton($handle,[uint32]$OwnerId)) { exit 52 }
+        $point = [Windows.Point]::new(0,0)
+        if (!$target.TryGetClickablePoint([ref]$point)) { exit 53 }
+        $x = [int]$point.X; $y = [int]$point.Y
+        $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
+        $matched = $false
+        for ($depth=0; $null -ne $hit -and $depth -lt 8; $depth++) {
+            if ([Windows.Automation.Automation]::Compare($hit,$target)) { $matched = $true; break }
+            $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+        }
+        if (!$matched) { exit 53 }
+        Assert-Selection
+        if (!$target.Current.IsEnabled -or $target.Current.IsOffscreen -or $target.Current.Name -cne $preview) { exit 29 }
+        if ($edit.Current.Value -cne $expectedModel) { exit 42 }
+        if (![QuotaFixtureFocus]::ClickFixtureButton($handle,[uint32]$OwnerId,$x,$y)) { exit 52 }
     }
     foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'; OtherModel='unsupported-fixture-model'},
                          @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'; OtherModel='supported-fixture-model'})) {
