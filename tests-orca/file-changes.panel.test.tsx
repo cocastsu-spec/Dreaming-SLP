@@ -1021,3 +1021,48 @@ test('Goal Status shows browser write uncertainty only for the selected Run', as
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Skill pin inspection drops obsolete evidence after revocation or store replacement', async () => {
+  const skillId='fixture-skill', digest='c'.repeat(64)
+  for (const failure of ['SKILL_HOST_UNCONFIGURED','STORE_INSTANCE_CHANGED']) {
+    const calls=[]
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[],
+      'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+      'dreaming.snapshot':request=>{
+        const row=snapshot(request)
+        return {...row,state:{...row.state,tasks:{'same-task':{
+          ...row.state.tasks['same-task'],requiredSkills:[skillId],
+        }}}}
+      },
+      'dreaming.rememberOpenRun':({run,storeInstance})=>({run,storeInstance}),
+      'dreaming.taskSkillPins':request=>{
+        calls.push(request)
+        if (calls.length===3) throw new Error(failure)
+        return {...request,skills:[{skillId,state:'PINNED',version:'1.0.0',digest,runtime:'codex',
+          packageIntegrity:request.verifySkill?'VERIFIED':'NOT_TESTED'}]}
+      },
+    }})
+    const view=await mount(panel,{host})
+    const find=text=>view.find({type:'Text',text})
+    try {
+      await view.press({text:ids[0]})
+      await view.press({text:'Xem phiên bản skill của Task'})
+      await view.press({text:'Kiểm tra package '+skillId})
+      assert.ok(find('SHA-256 và gói phụ thuộc khớp.'))
+      await view.press({text:'Kiểm tra package '+skillId})
+      assert.deepEqual(calls,[scope(ids[0]),...Array(2).fill({...scope(ids[0]),verifySkill:skillId,verifyDigest:digest})])
+      assert.equal(find('SHA-256 và gói phụ thuộc khớp.'),null,failure)
+      assert.equal(find('SHA-256 '+digest),null,failure)
+      if (failure==='STORE_INSTANCE_CHANGED') {
+        assert.ok(find('Kho dữ liệu đã đổi. Chọn lại Run muốn xem.'))
+        assert.equal(view.find({type:'Button',text:'Xem phiên bản skill của Task'}),null)
+      } else {
+        assert.ok(find('Host chưa cấp registry skill cho Run này.'))
+        assert.ok(view.find({type:'Button',text:'Xem phiên bản skill của Task'}))
+      }
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})

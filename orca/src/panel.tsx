@@ -1019,21 +1019,22 @@ function renderRunOverview() {
         : null}
       {row.requiredSkills?.length && view.storeInstance ? <Button disabled={read(busy)}
         onPress={() => void act(async () => {
-          if (read(selectedRun) !== view.runId || read(runOverview) !== view || !view.storeInstance) return
+          const active = () => read(selectedRun) === view.runId && read(runOverview) === view
+          const storeInstance = view.storeInstance
+          if (!active() || !storeInstance) return
           set(taskSkillPins,null)
           try {
             const report = await plugin.request('dreaming.taskSkillPins',{run:view.runId,taskId:row.taskId,
               attempt:row.attempt,generation:view.generation,sequence:view.sequence,storeInstance:view.storeInstance})
-            if (read(runOverview) !== view || read(selectedRun) !== view.runId) return
+            if (!active()) return
             if (report?.taskId !== row.taskId || report?.run !== view.runId ||
                 report?.storeInstance !== view.storeInstance || report?.attempt !== row.attempt ||
                 report?.generation !== view.generation || report?.sequence !== view.sequence ||
                 !Array.isArray(report.skills)) throw new Error('UNVERIFIED_SKILL_PINS')
             set(taskSkillPins,report)
           } catch (error) {
-            if (error instanceof Error && error.message.includes('SKILL_HOST_UNCONFIGURED'))
-              set(status,'Host chưa cấp registry skill cho Run này.')
-            else throw error
+            if (!active()) return
+            rejectSkillPinRead(error,active,storeInstance)
           }
         })}>Xem phiên bản skill của Task</Button> : null}
       {renderTaskSkillPins(view,row.taskId,row.attempt)}
@@ -1828,6 +1829,20 @@ function renderOrcaHostCheck() {
   </Stack>
 }
 
+function rejectSkillPinRead(error: unknown, active: () => boolean, storeInstance: string) {
+  if (!active()) return
+  if (error instanceof Error && error.message === 'STORE_INSTANCE_CHANGED') {
+    retireRunSelection(storeInstance)
+    return
+  }
+  set(taskSkillPins,null)
+  if (error instanceof Error && error.message.includes('SKILL_HOST_UNCONFIGURED')) {
+    set(status,'Host chưa cấp registry skill cho Run này.')
+    return
+  }
+  throw error
+}
+
 function renderTaskSkillPins(view: ReturnType<typeof summarizeRun>, taskId: string, attempt: number) {
   const report = read(taskSkillPins)
   if (!report || report.run !== view.runId || report.taskId !== taskId || report.attempt !== attempt ||
@@ -1845,17 +1860,22 @@ function renderTaskSkillPins(view: ReturnType<typeof summarizeRun>, taskId: stri
         row.packageIntegrity === 'FAILED' ? <Text>Package không đạt: {row.integrityReason ?? 'chưa xác minh'}.</Text> : null}
       {row.state === 'PINNED' && row.digest ? <Button disabled={read(busy)}
         onPress={() => void act(async () => {
-          if (read(runOverview) !== view || read(taskSkillPins) !== report || !row.digest) return
+          const active = () => read(selectedRun) === report.run && read(runOverview) === view && read(taskSkillPins) === report
+          if (!active() || !row.digest) return
           const input = {run:report.run,taskId,attempt,generation:report.generation,
             sequence:report.sequence,storeInstance:report.storeInstance,verifySkill:row.skillId,verifyDigest:row.digest}
-          const checked = await plugin.request('dreaming.taskSkillPins',input)
-          if (read(runOverview) !== view || read(taskSkillPins) !== report) return
-          if (checked?.verifySkill !== input.verifySkill || checked?.verifyDigest !== input.verifyDigest ||
-              checked?.run !== input.run || checked?.taskId !== taskId || checked?.attempt !== attempt ||
-              checked?.generation !== input.generation || checked?.storeInstance !== input.storeInstance ||
-              checked?.sequence !== input.sequence || !Array.isArray(checked.skills))
-            throw new Error('UNVERIFIED_SKILL_PINS')
-          set(taskSkillPins,checked)
+          try {
+            const checked = await plugin.request('dreaming.taskSkillPins',input)
+            if (!active()) return
+            if (checked?.verifySkill !== input.verifySkill || checked?.verifyDigest !== input.verifyDigest ||
+                checked?.run !== input.run || checked?.taskId !== taskId || checked?.attempt !== attempt ||
+                checked?.generation !== input.generation || checked?.storeInstance !== input.storeInstance ||
+                checked?.sequence !== input.sequence || !Array.isArray(checked.skills))
+              throw new Error('UNVERIFIED_SKILL_PINS')
+            set(taskSkillPins,checked)
+          } catch (error) {
+            rejectSkillPinRead(error,active,report.storeInstance)
+          }
         })}>Kiểm tra package {row.skillId}</Button> : null}
     </Stack>)}
   </Stack>
