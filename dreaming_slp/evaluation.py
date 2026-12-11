@@ -158,11 +158,11 @@ class TraceBuffer:
             return {"size": len(self._rows), "capacity": self.capacity, "dropped": dropped}
 
     def metrics(self, actor, run, **filters):
-        rows = [r for _, r in self._snapshot(actor, run, **filters) if r.outcome == "confirmed"]
+        rows = [r for _, r in self._snapshot(actor, run, **filters)]
         def group(kind):
             observations = {}
             for row in rows:
-                if row.kind == kind:
+                if row.kind == kind and (kind == "review" or row.outcome == "confirmed"):
                     key = (row.task, row.attempt, row.generation, row.operation)
                     observations.setdefault(key, []).append(row)
             return observations.values()
@@ -182,7 +182,11 @@ class TraceBuffer:
             return {"unit": unit, "observations": len(turns), "known": len(known),
                     "unknown": len(turns) - len(known), "total": sum(known) if known else None}
 
-        return {"definitionVersion": 2, "source": "confirmed_trace_observations_partial",
+        reviews = [reconciled(samples, "outcome") for samples in group("review")]
+        return {"definitionVersion": 3, "source": "trace_observations_partial",
+                "reviewOutcomes": {"observations": len(reviews), "passed": reviews.count("confirmed"),
+                                   "failed": reviews.count("failed"), "denied": reviews.count("denied"),
+                                   "unknown": reviews.count(None)},
                 "usage": measure("usage_tokens", "tokens"),
                 "cost": measure("cost_microunits", "microunits"),
                 "continuity": {"native": modes.count("native"), "logical": modes.count("logical"),

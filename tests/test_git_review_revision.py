@@ -178,6 +178,10 @@ class GitReviewRevisionTests(unittest.TestCase):
             self.assertEqual([(row["task"],row["attempt"],row["generation"],row["kind"],row["outcome"])
                               for row in observations],
                              [("T",1,1,"review","failed"),("T",2,1,"review","confirmed")])
+            self.assertEqual(runtime.telemetry.metrics(viewer,"R")["reviewOutcomes"],
+                             {"observations":2,"passed":1,"failed":1,"denied":0,"unknown":0})
+            self.assertEqual(runtime.telemetry.metrics(viewer,"R",task="T",attempt=1)["reviewOutcomes"]["failed"],1)
+            self.assertEqual(runtime.telemetry.metrics(viewer,"R",task="T",attempt=2)["reviewOutcomes"]["passed"],1)
             self.assertTrue(all("artifact" not in row for row in observations))
             self.assertNotEqual(observations[0]["operation"],observations[1]["operation"])
             detailed = Principal("viewer",viewer.grants | {"artifact.read@run/R"})

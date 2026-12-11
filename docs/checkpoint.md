@@ -122,7 +122,14 @@ A trusted runtime adapter can stage a pinned document-only skill in a fresh priv
 
 A Lead can declare a bounded list of required skill IDs on a task. The dispatcher checks that the trusted host configured a matching runtime, that the exact Run has current authorized pins, and that neither the skill nor its dependencies have been revoked. Without those checks the launch remains unclaimed. Once a launch is attempted, an adapter reply must identify every loaded digest and the matching runtime or the effect remains uncertain. The portable test simulates that reply; there is no installed native skill readback yet.
 
-The telemetry metric definition is now version 2. It reconciles duplicate confirmed observations of the same operation, attempt and generation without relying on arrival order. Missing fields do not erase known values; conflicting usage, cost, continuity modes or Stop latencies stay unknown. Different attempts and generations remain separate. Sample counts and unknown counts are explicit; usage and cost totals sum only known observations, and high-percentile latency stays unset below its sample threshold. These are process-local measurements, not billing or installed acceptance evidence.
+Version 2 of the telemetry metrics reconciles duplicate confirmed observations of the same operation, attempt and generation without relying on arrival order. Missing fields do not erase known values; conflicting usage, cost, continuity modes or Stop latencies stay unknown. Different attempts and generations remain separate. Sample counts and unknown counts are explicit; usage and cost totals sum only known observations, and high-percentile latency stays unset below its sample threshold. These are process-local measurements, not billing or installed acceptance evidence.
+
+Version 3 adds review outcomes from the same scoped, time-filtered buffer.
+It counts each operation once per Task, attempt and generation. Passed,
+failed and denied observations are separate; conflicting outcomes or an
+unconfirmed outcome remain unknown. These are review observations, not
+accepted Tasks, completed Runs or overall quality scores. The source label
+is now `trace_observations_partial`; older version 2 reports remain separate.
 
 The fixture evaluator can compare a baseline and candidate only when the suite and frozen oracle-input digests match. It reports case-level improvements and regressions even if both overall verdicts are FAIL. Each input report and the comparison are hashed without exporting the raw input; hashes permit consistency checks, not authentication. This comparison neither runs installed acceptance nor changes its ledger.
 

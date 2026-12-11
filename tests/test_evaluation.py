@@ -64,11 +64,35 @@ class TelemetryTests(unittest.TestCase):
                 for row in rows:
                     self.assertTrue(trace.emit(row))
                 data = trace.metrics(self.viewer,"R")
-                self.assertEqual(data["definitionVersion"],2)
+                self.assertEqual(data["definitionVersion"],3)
                 self.assertEqual(data["usage"],dict(unit="tokens",observations=1,known=1,unknown=0,total=0))
                 self.assertEqual(data["cost"],dict(unit="microunits",observations=1,known=0,unknown=1,total=None))
                 self.assertEqual(data["continuity"],dict(native=0,logical=1,unknown=1,observations=2))
                 self.assertEqual(data["stopLatency"],dict(unit="ms",observations=2,known=1,unknown=1,p50=12,p95=None))
+
+    def test_review_metrics_reconcile_outcomes_with_exact_scope_and_window(self):
+        review = replace(self.trace, kind="review", operation="review", outcome="confirmed")
+        observations = (
+            review, review, replace(review, outcome="unknown"),
+            replace(review, attempt=2, outcome="failed"),
+            replace(review, attempt=3), replace(review, attempt=3, outcome="failed"),
+            replace(review, generation=2, outcome="unknown"),
+            replace(review, operation="denied", outcome="denied"),
+            replace(review, run="other", operation="foreign"),
+            replace(review, observed_at_ms=51, operation="late"),
+        )
+        for rows in (observations, reversed(observations)):
+            buffer = TraceBuffer()
+            for row in rows:
+                self.assertTrue(buffer.emit(row))
+            metrics = buffer.metrics(self.viewer, "R", start=35, end=50)
+            self.assertEqual(metrics["reviewOutcomes"], {
+                "observations": 5, "passed": 1, "failed": 1, "denied": 1, "unknown": 2,
+            })
+            self.assertEqual(buffer.metrics(self.viewer, "R", attempt=2)["reviewOutcomes"]["failed"], 1)
+            self.assertEqual(buffer.metrics(self.viewer, "R", start=52)["reviewOutcomes"]["observations"], 0)
+            with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+                buffer.metrics(self.viewer, "other")
 
     def test_m14_t04_blocked_exporter_does_not_block_writer(self):
         started = Event()
