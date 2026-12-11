@@ -2,7 +2,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from scripts.probe_orca_linux_run_journal import (
-    BOUNDARY, BUTTON, FIRST, MATCHED, NEXT, SECOND, SELECTED, exercise,
+    BOUNDARY, BUTTON, FIRST, HEAD_PREFIX, MATCHED, NEXT, SECOND, SELECTED, exercise, journal_labels,
 )
 
 
@@ -66,3 +66,12 @@ class LinuxRunJournalFixtureTests(TestCase):
                 result, _ = self.fixture(drop=missing)
                 self.assertEqual(result,"AT_SPI_JOURNAL_"+expected)
                 self.assertNotIn(missing,result)
+
+
+    def test_reads_exact_single_node_text_when_name_is_incomplete(self):
+        nodes = [("Trạng thái Run:", HEAD_PREFIX+"51"), ("", BOUNDARY),
+                 (FIRST, NEXT), ("51","unrelated label")]
+        labels = journal_labels(nodes,lambda node:node[0],lambda node:node[1])
+        self.assertTrue({HEAD_PREFIX+"51",BOUNDARY,FIRST} <= labels)
+        self.assertNotIn(NEXT,labels)
+        self.assertNotIn("unrelated label",labels)

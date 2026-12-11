@@ -17,6 +17,7 @@ SECOND = "#2 · ReplaceSupervisor · thế hệ 1"
 BOUNDARY = "#50 · ReplaceSupervisor · thế hệ 1"
 NEXT = "#51 · AddTask · thế hệ 1"
 GAP = "Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo."
+HEAD_PREFIX = "Trạng thái Run: OPEN · Sự kiện #"
 MATCHED = "AT_SPI_JOURNAL_MATCHED"
 
 
@@ -31,7 +32,7 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
                 reason = "EMPTY"
             elif active+SELECTED not in names or other not in names or other+SELECTED in names:
                 reason = "SCOPE"
-            elif f"Trạng thái Run: OPEN · Sự kiện #{head}" not in names:
+            elif f"{HEAD_PREFIX}{head}" not in names:
                 reason = "HEAD"
             else:
                 if GAP in names or any(label in names for label in absent):
@@ -71,6 +72,27 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
     return MATCHED
 
 
+def journal_labels(nodes, name, text):
+    labels = set()
+    known = {FIRST, SECOND, BOUNDARY, NEXT, GAP, HEAD_PREFIX+"1", HEAD_PREFIX+"51"}
+    count = 0
+    for node in nodes:
+        display = name(node)
+        if display:
+            labels.add(display)
+        # An accessibility name is not always the node's rendered Text.
+        # Read the single node, never concatenate labels across the tree.
+        if display in known or (display and not any(value.startswith(display) for value in known)):
+            continue
+        count += 1
+        if count > 160:
+            raise TreeBounds
+        observed = text(node)
+        if observed:
+            labels.add(observed)
+    return labels
+
+
 def read_owned_tree(pid, run, neighbor):
     import gi
     gi.require_version("Atspi", "2.0")
@@ -90,12 +112,24 @@ def read_owned_tree(pid, run, neighbor):
                 apps.append(child)
         return list(descendants(apps[0])) if len(apps)==1 else []
 
+    def normalized(value):
+        return " ".join(normalize("NFC",value or "").split())
+
     def label(node):
-        return " ".join(normalize("NFC",node.get_name() or "").split())
+        return normalized(node.get_name())
+
+    def node_text(node):
+        if node.get_role() not in {Atspi.Role.TEXT,Atspi.Role.LABEL,Atspi.Role.PARAGRAPH,Atspi.Role.STATIC}:
+            return ""
+        interface = node.get_text_iface()
+        if interface is None:
+            return ""
+        chars = Atspi.Text.get_character_count(interface)
+        return normalized(Atspi.Text.get_text(interface,0,chars)) if 0 < chars <= 120 else ""
 
     def read():
         try:
-            return {label(node) for node in tree()}
+            return journal_labels(tree(),label,node_text)
         except GLib.Error:
             return set()
 
