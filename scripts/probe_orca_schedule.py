@@ -12,6 +12,10 @@ SAVE = "dreaming.botScheduleSave"
 TRIGGER = "orca-ci-daily"
 
 
+class TickFailure(ValueError):
+    """Carries a fixed diagnostic label, never subprocess output."""
+
+
 def inspect_schedule(call, directory, data, env, *, python=None):
     phase = "SETUP"
 
@@ -30,14 +34,30 @@ def inspect_schedule(call, directory, data, env, *, python=None):
             raise ValueError("Wrong Bot history")
         return row
 
-    def tick(bot, instant, *, code=0):
+    def tick(stage, bot, instant, *, code=0):
         script = directory / "runtime" / "scripts" / "run_local_schedule.py"
-        result = subprocess.run([str(PYTHON if python is None else python), "-B", "-E", "-s", "-X", "utf8",
-                                 str(script), "--data", str(data), "--bot", bot, "--trigger", TRIGGER,
-                                 "--at", str(instant), "tick"], env=env, capture_output=True, timeout=10)
-        if result.returncode != code or result.stderr or not 0 < len(result.stdout) <= 32768:
-            raise ValueError("Unconfirmed scheduler result")
-        return json.loads(result.stdout)
+        label = "SCHEDULE_TICK_" + stage
+        try:
+            result = subprocess.run([str(PYTHON if python is None else python), "-B", "-E", "-s", "-X", "utf8",
+                                     str(script), "--data", str(data), "--bot", bot, "--trigger", TRIGGER,
+                                     "--at", str(instant), "tick"], env=env, capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            raise TickFailure(label + "_TIMEOUT") from None
+        except (OSError, subprocess.SubprocessError):
+            raise TickFailure(label + "_PROCESS") from None
+        if result.returncode != code:
+            raise TickFailure(label + "_EXIT")
+        if result.stderr:
+            raise TickFailure(label + "_STDERR")
+        try:
+            if not 0 < len(result.stdout) <= 32768:
+                raise ValueError
+            response = json.loads(result.stdout)
+            if not isinstance(response, dict):
+                raise ValueError
+            return response
+        except (ValueError, RecursionError):
+            raise TickFailure(label + "_INVALID_RESPONSE") from None
 
     try:
         if read("dreaming.bots", {}) != []:
@@ -66,10 +86,10 @@ def inspect_schedule(call, directory, data, env, *, python=None):
         if [row["triggerId"] for row in history(a)["schedules"]] != [TRIGGER] or history(b) != before_b:
             return "SCHEDULE_SAVE_SCOPE_DIVERGED"
         phase = "DISPATCH"
-        if (tick(b, instant, code=2) != {"ok": False, "error": "SCHEDULE_TARGET_MISMATCH"}
-                or tick(a, instant - 1) != {"ok": True, "result": {"triggerId": TRIGGER, "collected": 0, "receipts": []}}):
+        if (tick("WRONG_BOT", b, instant, code=2) != {"ok": False, "error": "SCHEDULE_TARGET_MISMATCH"}
+                or tick("EARLY", a, instant - 1) != {"ok": True, "result": {"triggerId": TRIGGER, "collected": 0, "receipts": []}}):
             return "SCHEDULE_SCOPE_OR_EARLY_TICK_DIVERGED"
-        response = tick(a, instant)
+        response = tick("DUE", a, instant)
         receipts = response["result"]["receipts"]
         if response["ok"] is not True or response["result"]["collected"] != 1 or len(receipts) != 1:
             return "SCHEDULE_WAKE_COUNT_DIVERGED"
@@ -82,9 +102,11 @@ def inspect_schedule(call, directory, data, env, *, python=None):
                 after["runs"] != [{"run": run, "epoch": 1, "wakeOrigin": "schedule", "phase": "OPEN"}]
                 or history(b) != before_b):
             return "SCHEDULE_HISTORY_DIVERGED"
-        if (tick(a, instant) != {"ok": True, "result": {"triggerId": TRIGGER, "collected": 0, "receipts": []}}
+        if (tick("REPLAY", a, instant) != {"ok": True, "result": {"triggerId": TRIGGER, "collected": 0, "receipts": []}}
                 or history(a) != after or history(b) != before_b):
             return "SCHEDULE_REPLAY_DIVERGED"
         return PASS
+    except TickFailure as error:
+        return str(error)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
         return "SCHEDULE_" + phase + "_FAILED"

@@ -1,8 +1,10 @@
 import os
+import subprocess
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from dreaming_slp.store import Store
@@ -14,8 +16,16 @@ from tests.test_probe_orca_reopen import denial, result
 
 class ScheduleProbeTests(unittest.TestCase):
     def test_staged_scheduler_is_observed_and_false_history_is_rejected(self):
-        for mislabel in (False, True):
-            with self.subTest(mislabel=mislabel), TemporaryDirectory() as folder:
+        scenarios = {
+            "normal": probe.PASS,
+            "wrong_history": "SCHEDULE_HISTORY_DIVERGED",
+            "early_stderr": "SCHEDULE_TICK_EARLY_STDERR",
+            "due_timeout": "SCHEDULE_TICK_DUE_TIMEOUT",
+            "due_stdout": "SCHEDULE_TICK_DUE_INVALID_RESPONSE",
+            "replay_exit": "SCHEDULE_TICK_REPLAY_EXIT",
+        }
+        for scenario, expected in scenarios.items():
+            with self.subTest(scenario=scenario), TemporaryDirectory() as folder:
                 root = Path(folder).resolve()
                 data, package = root / "test-data", root / "package"
                 data.mkdir()
@@ -45,9 +55,31 @@ class ScheduleProbeTests(unittest.TestCase):
                     if not reply["ok"]:
                         return denial(method, reply["error"])
                     row = reply["result"]
-                    if mislabel and method == probe.HISTORY and row["runs"]:
+                    if scenario == "wrong_history" and method == probe.HISTORY and row["runs"]:
                         row["runs"][0]["wakeOrigin"] = "unknown"
                     return result(method, row)
 
-                self.assertEqual(probe.inspect_schedule(call, package, data, os.environ, python=sys.executable),
-                                 "SCHEDULE_HISTORY_DIVERGED" if mislabel else probe.PASS)
+                run = subprocess.run
+                ticks = []
+
+                def observe(argv, **kwargs):
+                    if Path(argv[6]).name != "run_local_schedule.py":
+                        return run(argv, **kwargs)
+                    ticks.append(argv)
+                    if scenario == "early_stderr" and len(ticks) == 2:
+                        return subprocess.CompletedProcess(argv, 0, b"{}", b"private test diagnostic")
+                    if scenario == "due_timeout" and len(ticks) == 3:
+                        raise subprocess.TimeoutExpired(argv, 10, stderr=b"private test diagnostic")
+                    if scenario == "due_stdout" and len(ticks) == 3:
+                        return subprocess.CompletedProcess(argv, 0, b"bad private response", b"")
+                    if scenario == "replay_exit" and len(ticks) == 4:
+                        return subprocess.CompletedProcess(argv, 2, b"{}", b"")
+                    return run(argv, **kwargs)
+
+                with patch.object(subprocess, "run", side_effect=observe):
+                    self.assertEqual(probe.inspect_schedule(call, package, data, os.environ, python=sys.executable),
+                                     expected)
+                self.assertEqual(len(ticks), {
+                    "normal": 4, "wrong_history": 3, "early_stderr": 2,
+                    "due_timeout": 3, "due_stdout": 3, "replay_exit": 4,
+                }[scenario])
