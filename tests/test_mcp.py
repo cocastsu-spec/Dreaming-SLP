@@ -1,5 +1,8 @@
+import json
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +21,7 @@ class ToolFabricTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.tempdir = Path(temp.name).resolve()
-        self.path = self.tempdir / "mcp.sqlite"
+        self.path = self.tempdir / "dreaming-slp.sqlite"
         self.scope = "run/R"
         self.policy_time = 100.0
         self.fabric = ToolFabric(Store(self.path), now=lambda: self.policy_time)
@@ -428,6 +431,13 @@ for line in sys.stdin:
             sys.exit(0)
         if behavior == "sleep":
             time.sleep(4)
+        if behavior == "hold":
+            release = Path(logfile).with_suffix(".release")
+            until = time.monotonic() + 10
+            while not release.is_file() and time.monotonic() < until:
+                time.sleep(0.02)
+            if not release.is_file():
+                sys.exit(0)
         if behavior == "duplicate":
             print('{"jsonrpc":"2.0","id":%d,"result":{"content":[{"text":"ignored","text":"fixture"}]}}'
                   % message["id"],flush=True)
@@ -472,6 +482,68 @@ for line in sys.stdin:
                              [{"type": "text", "text": "B"}])
         self.assertFalse(a_log.exists())
         self.assertEqual(b_log.read_text(encoding="utf-8").splitlines(), ["B"])
+
+    def test_plugin_disable_while_real_stdio_read_is_in_flight(self):
+        stream = "plugin/tools"
+        grants = {f"plugin.manage@{stream}", f"plugin.attest@{stream}", f"mcp.manage@{self.scope}"}
+        admin = Principal("lead", frozenset(grants))
+        registry = Plugins(self.fabric.store)
+        digest = "a" * 64
+        registry.prepare(admin, {"id": "tools", "version": "1.0.0", "api": 1, "schema": 1, "owns": ["tools"],
+                                 "grants": ["mcp.contribute"], "commands": [], "depends": []}, digest)
+        registry.activate(admin, "tools", digest, epoch=0, proven_digest=digest, granted=["mcp.contribute"])
+        with self.fabric.store.read_snapshot() as db:
+            instance = Store.instance(db)
+        args = [sys.executable, "-B", "-m", "dreaming_slp.bridge", "--data", str(self.tempdir), "--subject", "lead"]
+        for grant in sorted(grants):
+            args.extend(("--grant", grant))
+
+        def control(operation, **fields):
+            request = {"schemaVersion": 1, "stream": stream, "operation": operation,
+                       "body": {"storeInstance": instance, "epoch": 1, **fields}}
+            reply = subprocess.run(args, input=json.dumps(request).encode() + b"\n",
+                                   capture_output=True, check=True, timeout=5)
+            return json.loads(reply.stdout)
+
+        a_log, a = self.connect("A")
+        b_log, b = self.connect("B", behavior="hold", timeout=10)
+        with a, b, ThreadPoolExecutor(max_workers=1) as worker:
+            ref_a, = self.fabric.refresh_local(admin, self.scope, a, expected_version="1")
+            ref_b, = self.fabric.refresh_local(admin, self.scope, b, expected_version="1")
+            # B's catalog description changes but its schema, version and enabled flag do not.
+            with self.fabric.store.read_snapshot() as db:
+                revision = db.execute("SELECT revision FROM mcp_servers WHERE scope=? AND server='B'",
+                                      (self.scope,)).fetchone()[0]
+            self.assertEqual(control("PluginMcpBind", run="R", server="B", serverRevision=revision),
+                             {"ok": True, "result": {"bound": True}})
+            self.grant(ref_a)
+            self.grant(ref_b)
+            active = self.fabric.enqueue(self.peer, self.scope, ref_b, "active", self.args)["callId"]
+            pending = self.fabric.enqueue(self.peer, self.scope, ref_b, "pending", self.args)["callId"]
+            neighbor = self.fabric.enqueue(self.peer, self.scope, ref_a, "neighbor", self.args)["callId"]
+            call = worker.submit(self.fabric.dispatch_local, self.peer, self.worker, self.scope, active, self.args, b)
+            try:
+                until = time.monotonic() + 3
+                while not b_log.is_file() and time.monotonic() < until:
+                    time.sleep(0.02)
+                self.assertTrue(b_log.is_file(), "The local worker must receive the first read before disable")
+                self.assertFalse(call.done())
+                self.assertEqual(control("PluginDisable"), {"ok": True, "result": {"epoch": 2, "dataRetained": True}})
+                self.assertEqual(self.fabric.dispatch_local(
+                    self.peer, self.worker, self.scope, pending, self.args, b)["status"], "denied")
+                with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
+                    self.fabric.enqueue(self.peer, self.scope, ref_b, "stale-panel", self.args)
+            finally:
+                b_log.with_suffix(".release").touch()
+            self.assertEqual(call.result(timeout=5)["status"], "result_omitted")
+            with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
+                self.fabric.result(self.peer, self.scope, active)
+            self.assertEqual(self.fabric.dispatch_local(
+                self.peer, self.worker, self.scope, neighbor, self.args, a)["status"], "completed")
+        self.assertEqual(b_log.read_text(encoding="utf-8").splitlines(), ["B"])
+        self.assertEqual(a_log.read_text(encoding="utf-8").splitlines(), ["A"])
+        self.assertEqual([row["resource"] for row in self.fabric.audit(admin, self.scope)
+                          if row["operation"] == "disable"], ["B"])
 
     def test_real_stdio_write_lost_ack_is_uncertain_and_not_sent_twice(self):
         log, c = self.connect("C", behavior="exit", write=True)
