@@ -113,6 +113,10 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(tools.status(peer, scope, queued)["status"], "denied")
         with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
             tools.enqueue(peer, scope, ref, "old-panel", {})
+        self.assertEqual(self.request("PluginRemove", {"storeInstance": instance, "epoch": 2,
+                                                        "retention": "retain"}, stream),
+                         {"ok": True, "result": {"epoch": 3, "registered": False, "dataRetained": True}})
+        self.assertFalse(self.request("PluginStatus", {"storeInstance": instance}, stream)["result"]["registered"])
 
     def test_supervisor_handoff_reopens_through_distinct_stdio_principals(self):
         create = {"key":"create","version":0,"generation":1,

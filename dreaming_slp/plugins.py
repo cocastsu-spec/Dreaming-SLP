@@ -9,6 +9,7 @@ from .store import Rejected, canonical
 _NAME = re.compile(r"[a-z][a-z0-9.-]{0,79}\Z")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 _HASH = re.compile(r"[a-f0-9]{64}\Z")
+_REMOVED_SCHEMA = "CREATE TABLE IF NOT EXISTS plugin_removed(plugin TEXT PRIMARY KEY NOT NULL)"
 
 
 def _match(value, rule):
@@ -53,6 +54,7 @@ class Plugins:
                 " candidate TEXT,dirty INTEGER NOT NULL DEFAULT 0)",
                 "CREATE TABLE IF NOT EXISTS plugin_permissions(plugin TEXT NOT NULL,cap TEXT NOT NULL,PRIMARY KEY(plugin,cap))",
                 "CREATE TABLE IF NOT EXISTS plugin_namespace(namespace TEXT PRIMARY KEY,plugin TEXT NOT NULL)",
+                _REMOVED_SCHEMA,
                 "CREATE TABLE IF NOT EXISTS plugin_mcp_binding(scope TEXT NOT NULL,server TEXT NOT NULL,"
                 " plugin TEXT NOT NULL,PRIMARY KEY(scope,server))",
                 "CREATE INDEX IF NOT EXISTS plugin_mcp_owner ON plugin_mcp_binding(plugin)",
@@ -108,6 +110,7 @@ class Plugins:
             db.execute("INSERT OR IGNORE INTO plugin_artifact VALUES(?,?,?)", (plugin, digest, encoded))
             db.execute("INSERT INTO plugin_routes(plugin,epoch,candidate) VALUES(?,0,?)"
                        " ON CONFLICT(plugin) DO UPDATE SET candidate=excluded.candidate", (plugin, digest))
+            db.execute("DELETE FROM plugin_removed WHERE plugin=?", (plugin,))
             return {"candidate": digest, "epoch": self._route(db, plugin)["epoch"]}
 
     @staticmethod
@@ -239,6 +242,27 @@ class Plugins:
                     self._fence_mcp(db, actor, dependent)
             return {"epoch": epoch + 1, "dataRetained": True}
 
+    def remove(self, actor, plugin, *, epoch, retention):
+        """Remove the inactive registration, not its owned data or authority history."""
+        self._authorize(actor, "manage", plugin)
+        if type(epoch) is not int or retention != "retain":
+            raise Rejected("VALIDATION")
+        with self.store.transaction() as db:
+            route = self._route(db, plugin)
+            if route["epoch"] != epoch:
+                raise Rejected("STALE_GENERATION")
+            if route["active"]:
+                raise Rejected("PLUGIN_MUST_BE_DISABLED")
+            db.execute(_REMOVED_SCHEMA)
+            if db.execute("SELECT 1 FROM plugin_removed WHERE plugin=?", (plugin,)).fetchone():
+                raise Rejected("PLUGIN_ALREADY_REMOVED")
+            self._fence_mcp(db, actor, plugin)
+            db.execute("DELETE FROM plugin_permissions WHERE plugin=?", (plugin,))
+            db.execute("UPDATE plugin_routes SET candidate=NULL,epoch=epoch+1 WHERE plugin=?", (plugin,))
+            db.execute("INSERT INTO plugin_removed VALUES(?)", (plugin,))
+            # Keep migration lineage and namespaces reserved to the retained data owner.
+            return {"epoch": epoch + 1, "registered": False, "dataRetained": True}
+
     def authorize(self, actor, plugin, cap, *, epoch, mutates=False):
         self._authorize(actor, "invoke", plugin)
         _match(cap, _NAME)
@@ -299,5 +323,8 @@ class Plugins:
         self._authorize(actor, "read", plugin)
         with self.store.transaction() as db:
             row = self._route(db, plugin)
-            return {"epoch": row["epoch"], "registered": True, "active": row["active"],
+            has_removal = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_removed'").fetchone()
+            removed = has_removal and db.execute("SELECT 1 FROM plugin_removed WHERE plugin=?", (plugin,)).fetchone()
+            return {"epoch": row["epoch"], "registered": not bool(removed), "active": row["active"],
                     "candidate": row["candidate"]}

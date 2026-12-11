@@ -33,7 +33,8 @@ BOT_OPERATIONS = {"BotCreate": "bot.manage", "BotStoreContext":"bot.manage", "Bo
 # Explicit admin-only host operations; do not add to the panel grant map.
 PLUGIN_MCP_OPERATIONS = {"PluginStatus": ("read", {"storeInstance"}),
                          "PluginMcpBind": ("manage", {"storeInstance", "run", "server", "epoch", "serverRevision"}),
-                         "PluginDisable": ("manage", {"storeInstance", "epoch"})}
+                         "PluginDisable": ("manage", {"storeInstance", "epoch"}),
+                         "PluginRemove": ("manage", {"storeInstance", "epoch", "retention"})}
 
 
 def _plugin_control(store, principal, stream, action, body):
@@ -54,6 +55,8 @@ def _plugin_control(store, principal, stream, action, body):
         return service.status(principal, plugin)
     if action == "PluginDisable":
         return service.disable(principal, plugin, epoch=body["epoch"])
+    if action == "PluginRemove":
+        return service.remove(principal, plugin, epoch=body["epoch"], retention=body["retention"])
     scope = "run/" + identifier(body["run"])
     service.bind_mcp_server(principal, plugin, scope, body["server"], epoch=body["epoch"],
                             server_revision=body["serverRevision"])

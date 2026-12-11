@@ -238,8 +238,8 @@ This does not cancel a call already handed to a provider or claim it had no effe
 
 ### Host-only plugin MCP controls
 
-The local stdio bridge accepts `PluginStatus`, `PluginMcpBind` and
-`PluginDisable` on `plugin/<id>` for an existing store. The trusted host
+The local stdio bridge accepts `PluginStatus`, `PluginMcpBind`,
+`PluginDisable` and `PluginRemove` on `plugin/<id>` for an existing store. The trusted host
 supplies the principal and its scoped grants outside request JSON. Binding
 also requires plugin attestation and MCP management rights for the exact
 Run, along with the current plugin epoch and server catalog revision.
@@ -247,3 +247,8 @@ Disable requires management rights for every affected scope. Each operation
 rechecks the store instance; moving or restoring the store does not silently
 retarget the request. These operations are not exposed to the Orca panel's
 ordinary grant map.
+
+Removal requires an inactive plugin and explicit `retention: "retain"`.
+It clears staged activation without deleting user data or its namespace
+reservation. Reinstalling the same ID still requires an explicit prepare and
+retains the previous schema and epoch checks.
