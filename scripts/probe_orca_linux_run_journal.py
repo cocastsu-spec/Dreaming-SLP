@@ -71,9 +71,10 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
     return MATCHED
 
 
-def journal_labels(nodes, name, text):
+def journal_labels(nodes, name, text, *, known=None):
     labels = set()
-    known = {FIRST, SECOND, BOUNDARY, NEXT, GAP}
+    if known is None:
+        known = {FIRST, SECOND, BOUNDARY, NEXT, GAP}
     count = 0
     for node in nodes:
         display = name(node)
@@ -92,7 +93,8 @@ def journal_labels(nodes, name, text):
     return labels
 
 
-def read_owned_tree(pid, run, neighbor):
+def read_owned_tree(pid, run, neighbor, *, dependency_phase=None):
+    from .probe_orca_dependency_labels import BACKEND_UNVERIFIED, BLOCKED, READY, observe_dependency
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -128,7 +130,8 @@ def read_owned_tree(pid, run, neighbor):
 
     def read():
         try:
-            return journal_labels(tree(),label,node_text)
+            return journal_labels(tree(), label, node_text,
+                                  known={BACKEND_UNVERIFIED, BLOCKED, READY} if dependency_phase else None)
         except GLib.Error:
             return set()
 
@@ -152,6 +155,8 @@ def read_owned_tree(pid, run, neighbor):
         return False
 
     try:
+        if dependency_phase:
+            return observe_dependency(run, dependency_phase, read, press)
         return exercise(run,neighbor,read,press)
     except (GLib.Error,TreeBounds,ValueError,TypeError,AttributeError):
         # If an action failed after dispatch, do not send it again.
@@ -190,9 +195,11 @@ def observe_journal(cli, env, pid, run, neighbor, stage, head, *, identity):
 
 if __name__=="__main__":
     try:
-        p, r, n = sys.argv[1:]
-        if not UUID.fullmatch(r) or not UUID.fullmatch(n) or r==n or int(p)<1:
+        p, r, n, *options = sys.argv[1:]
+        if len(options) > 1 or options and (n != r or options[0] not in {"BLOCKED", "READY"}):
             raise ValueError
-        print(read_owned_tree(int(p),r,n))
+        if not UUID.fullmatch(r) or not UUID.fullmatch(n) or (r==n and not options) or int(p)<1:
+            raise ValueError
+        print(read_owned_tree(int(p),r,n,dependency_phase=options[0] if options else None))
     except (ImportError,ValueError):
         print("AT_SPI_JOURNAL_UNAVAILABLE")

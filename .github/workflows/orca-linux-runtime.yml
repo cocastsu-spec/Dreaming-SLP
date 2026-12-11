@@ -13,6 +13,8 @@ on:
       - scripts/probe_orca_folder_file_view.py
       - scripts/probe_orca_linux_file_view.py
       - scripts/probe_orca_linux_run_journal.py
+      - scripts/probe_orca_dependency_labels.py
+      - scripts/probe_orca_folder_dependency.py
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_x11_window.py
       - scripts/probe_orca_owned_window.py
@@ -121,6 +123,11 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
+          mkdir "$scratch/wm-browser-dependency-home"
+          dependency_status=0
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-browser-dependency-home" browser-dependency \
+            > orca-linux-folder-browser-dependency-receipt.json || dependency_status=$?
           mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home" "$scratch/wm-files-home" "$scratch/wm-journal-home"
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
@@ -137,6 +144,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-journal-home" run-journal \
             > orca-linux-folder-run-journal-receipt.json
+          test "$dependency_status" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -152,6 +160,7 @@ jobs:
             orca-linux-folder-runbox-receipt.json
             orca-linux-folder-file-view-receipt.json
             orca-linux-folder-run-journal-receipt.json
+            orca-linux-folder-browser-dependency-receipt.json
             orca-linux-file-changes-receipt.json
             orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json

@@ -6,6 +6,7 @@ case "${3:-task}" in
   stop) mode=--folder-two-run-stop ;;
   runbox) mode=--folder-runbox ;;
   file-view) mode=--folder-file-view ;;
+  browser-dependency) mode=--folder-browser-dependency ;;
   run-journal) mode=--folder-run-journal ;;
   *) exit 2 ;;
 esac
@@ -16,7 +17,7 @@ for i in {1..20}; do
   if /usr/bin/xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then break; fi
   sleep .25
 done
-if [[ "$mode" == --folder-file-view || "$mode" == --folder-run-journal ]]; then
+if [[ "$mode" == --folder-file-view || "$mode" == --folder-run-journal || "$mode" == --folder-browser-dependency ]]; then
   # The accessibility bus exists only inside this one disposable display/profile run.
   status=0
   HOME="$2" /usr/bin/dbus-run-session -- bash -c '
