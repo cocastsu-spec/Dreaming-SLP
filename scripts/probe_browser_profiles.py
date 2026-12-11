@@ -29,12 +29,13 @@ from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.playwright_adapter import (BROWSER_LAUNCH_CATEGORIES, BROWSER_LAUNCH_PHASES,
                                             BrowserLaunchFailure, HostConfig, PlaywrightBrowser)
 from dreaming_slp.skills import package_digest
-from dreaming_slp.store import Principal, Rejected, Store
+from dreaming_slp.store import Principal, Rejected, Store, canonical
 from .browser_profile_fixture import create_server, prepare_policy_routes
 from .probe_orca_worktree_changes import SHARED, _git, create_repo
 
 
 _FLAGS = (
+    "dependencyBlockedBeforeLaunch", "browserReadAfterDependencyReady",
     "freshProfilesEmpty", "distinctProfiles", "crossProfileDenied",
     "newTabsIsolated", "crossProcessProfileBusy", "persistenceAfterReopen",
     "staleInputBlocked", "ownerInputAfterTakeover", "agentReturnsWithFreshLease",
@@ -54,7 +55,7 @@ _FAILURES = {
     "BROWSER_DRIVER_EXIT_UNCONFIRMED",
     "BROWSER_ACTION_UNCONFIRMED", "ROUTE_FAILED", "UNBOUND_BROWSER_REQUEST",
     "PROFILE_ISOLATION_UNVERIFIED", "INVALID_BROWSER_HOST_CONFIG", "BROWSER_BOT_SCOPE_UNCONFIRMED",
-    "BROWSER_RUNBOX_SCOPE_UNCONFIRMED",
+    "BROWSER_RUNBOX_SCOPE_UNCONFIRMED", "BROWSER_DEPENDENCY_COMPONENT_UNCONFIRMED",
 }
 _NONCE = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -622,6 +623,54 @@ def _diagnose_fixture_launch(failure):
     }
 
 
+def _prepare_browser_dependency_fixture(runtime):
+    """Transition the same disposable registry used by the component test.
+
+    This attests only synthetic descriptors. It grants no runtime capabilities
+    and never treats registry readback as a live backend probe.
+    """
+    browser, runbox = "slp-browser", "slp-runbox"
+    owner = Principal("dependency-fixture", frozenset(
+        f"plugin.{capability}@plugin/{plugin}" for plugin in (browser, runbox)
+        for capability in ("manage", "attest", "read")))
+    registry = runtime.plugins
+    with runtime.store.read_snapshot() as db:
+        instance = Store.instance(db)
+
+    def ready_state():
+        with runtime.store.read_snapshot() as db:
+            if Store.instance(db) != instance:
+                raise Rejected("BROWSER_DEPENDENCY_COMPONENT_UNCONFIRMED")
+            return registry.readiness(owner, browser, connection=db)
+
+    def stage(plugin, dependencies):
+        doc = {"id": plugin, "api": 1, "version": "1.0.0", "schema": 1, "owns": [plugin],
+               "commands": [], "grants": [], "depends": dependencies}
+        digest = sha256(canonical(doc).encode()).hexdigest()
+        registry.prepare(owner, doc, digest)
+        return digest
+
+    def enable(plugin, digest):
+        registry.activate(owner, plugin, digest, epoch=0, proven_digest=digest)
+
+    blocked = {"epoch": 0, "active": None, "backend": "NOT_PROBED",
+               "candidate": {"registry": "DEPENDENCIES_UNAVAILABLE", "blockedDependencies": [runbox]}}
+    ready = {"epoch": 1, "candidate": None, "backend": "NOT_PROBED",
+             "active": {"registry": "DEPENDENCIES_READY", "blockedDependencies": []}}
+    candidate = stage(browser, [runbox])
+    if not _denied(lambda: enable(browser, candidate), "DEPENDENCY_UNAVAILABLE") or ready_state() != blocked:
+        raise Rejected("BROWSER_DEPENDENCY_COMPONENT_UNCONFIRMED")
+    enable(runbox, stage(runbox, []))
+    enable(browser, candidate)
+
+    def assert_ready():
+        if ready_state() != ready or registry.status(owner, browser).get("active") != candidate:
+            raise Rejected("BROWSER_DEPENDENCY_COMPONENT_UNCONFIRMED")
+
+    assert_ready()
+    return assert_ready
+
+
 def exercise(config, root, url, flags, *, routes, server, other, adapter_type=LoopbackFormBrowser):
     path = root / "fixture.sqlite"
     runtime,bot_owner,run = _scheduled_fixture(path)
@@ -634,6 +683,8 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
     if not flags["scheduledBotScopedMcpRead"]:
         raise Rejected("BROWSER_BOT_SCOPE_UNCONFIRMED")
     runs = (run,_independent_run(runtime))
+    dependency_ready = _prepare_browser_dependency_fixture(runtime)
+    flags["dependencyBlockedBeforeLaunch"] = True
     policy = Browser(runtime.store, root / "browser")
     receipt_record = receipt_digest = receipt_permit = None
     maker = Principal("fixture-owner", frozenset({"browser.create@host/fixture"}))
@@ -667,9 +718,12 @@ def exercise(config, root, url, flags, *, routes, server, other, adapter_type=Lo
 
     adapter = adapter_type(policy, config)
     with ExitStack() as close:
+        dependency_ready()
         opening(close, adapter,"INITIAL")
         first = tabs(adapter)
         flags["freshProfilesEmpty"] = all_observe(adapter, first, ("unset","unset"))
+        dependency_ready()
+        flags["browserReadAfterDependencyReady"] = flags["freshProfilesEmpty"]
         for actor, profile, lease, mark in zip(owners,profiles,first,("a","b"),strict=True):
             adapter.act(actor, profile=profile, lease=lease, action="click", element=f"arm-{mark}")
         try:

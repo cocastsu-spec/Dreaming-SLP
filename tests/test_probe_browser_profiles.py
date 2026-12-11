@@ -17,6 +17,22 @@ class BrowserProfileProbeTests(unittest.TestCase):
         self.binary.write_bytes(b"fixture")
         self.hash = sha256(b"fixture").hexdigest()
 
+    def test_dependency_fixture_rejects_stale_registry_before_or_after_browser_read(self):
+        root = self.binary.parent
+        runtime = browser_probe.LocalRuntime(root / "dependency.sqlite")
+        confirm = browser_probe._prepare_browser_dependency_fixture(runtime)
+        self.assertIsNone(confirm())
+        owner = Principal("fixture", frozenset({"plugin.manage@plugin/slp-runbox"}))
+        runtime.plugins.disable(owner, "slp-runbox", epoch=1)
+        with self.assertRaisesRegex(Rejected, "^BROWSER_DEPENDENCY_COMPONENT_UNCONFIRMED$"):
+            confirm()
+
+    def test_component_receipt_does_not_claim_dependency_or_browser_without_probe(self):
+        result = browser_probe.probe(self.binary, "0" * 64)
+        self.assertFalse(result["flags"]["dependencyBlockedBeforeLaunch"])
+        self.assertFalse(result["flags"]["browserReadAfterDependencyReady"])
+        self.assertEqual(result["installedAcceptance"], "NOT_RUN")
+
     def test_wrong_binary_hash_skips_dependency_and_server(self):
         with patch.object(browser_probe,"version") as dependency, patch.object(browser_probe,"create_server") as server:
             result = browser_probe.probe(self.binary,"0"*64)
