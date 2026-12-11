@@ -37,6 +37,32 @@ They do not change the mandatory installed product acceptance count.
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: Run Journal paging on installed Linux and Windows Server
+
+On `5bcfdea0a07b6d138ed4f34857f6694a311fe536`, Orca exposes each event
+number as one accessible label. The pinned renderer regression went
+from `# 51` to `#51`. Installed Linux x64 and Server 2025 x64 both
+confirmed page boundaries across A → B → A: page one includes #1, #2
+and #50; page two includes #2, #50 and #51, with #1 gone. B has only
+its own #1. Independent store readback confirmed that reading did
+not change either Run. The Linux evidence is the OS accessibility
+tree, not a viewport or physical input observation.
+
+| Scoped check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| [Linux installed journal](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48818156674) | 16538758747 | `9f805dfab341035b21b81d35aa81b3e0851d16bf89ccbec22ce04a1fc7cb0689` |
+| [Windows Server installed journal](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48818155893) | 16539937976 | `58f66cf62ef095c7c1e3cd35f20bc4928801429573b558227345b6164efd3da2` |
+| [Windows Server same-schema rollback, attempt 2](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48818155893/attempts/2) | 16543366911 | `af00bba0c00a47c667df45f4a4e81a0259cfb9e431dfe4b40e4153074641c0fe` |
+| [Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48818156282), 897 Python + 127 Node, zero skips | 16538138952 | `36b0c94769cdb72f0c37da1749f81e6ff9594d4197f1341961f5b53a3bbd0022` |
+
+Installed Windows CI was 19/20 on the first attempt: the rollback
+fixture did not observe Bot creation and never tested rollback. The
+same-candidate failed-job retry passed, bringing the combined job result
+to 20/20. It rejected an invalid same-schema replacement and retained
+new data. This does not identify the initial fixture failure or verify
+a migration between different schemas. No result in this batch counts
+as native provider or Windows 11 x64 Desktop acceptance.
+
 ### December 11: quota model labels on installed Windows Server
 
 On `e452c89b2ebe5e0a04f1cb033ff6d2860a674d77`, the [installed Windows Server x64 quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48732493828/job/149804945075) read both synthetic model results from the normal local-folder plugin. It verified the model name in each result, the distinct supported and unsupported reasons, no eligible account, and an unchanged account selection. The observer waited for an exact result marker before reading the complete owned window. This run does not establish the root cause of earlier accessibility timeouts, does not call the real provider, and does not close installed Windows 11 x64 acceptance. All 20 [installed CI jobs](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48732493828) passed on this candidate.
