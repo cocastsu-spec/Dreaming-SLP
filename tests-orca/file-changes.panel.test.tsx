@@ -1145,3 +1145,42 @@ test('An unconfirmed Bot selection hides prior Bot controls until a new exact re
     } finally { await view.unmount() }
   }
 })
+
+test('Switching quota models clears the first preview and sends exactly one new read', async () => {
+  const supported='supported-fixture-model', unsupported='unsupported-fixture-model'
+  const oldReason='fixture-quota: Quan sát cũ hoặc chưa xác minh tài khoản', newReason='fixture-quota: Không có model này'
+  const calls=[]
+  const host=mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[], 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.quotaPolicyPreview':request=>{
+      calls.push(request)
+      const reason=request.model===supported ? 'OBSERVATION_STALE' : 'MODEL_UNAVAILABLE'
+      return {status:'PREVIEW',model:request.model,selectedAlias:null,
+        reasons:[{alias:'fixture-quota',reason,observedAt:null,cachedThrough:null}]}
+    },
+  }})
+  const view=await mount(panel,{host})
+  const text=t=>view.findAll({type:'Text'}).find(row=>row.text?.replace(/\s+:/g,':').replace(/\s+/g,' ').trim()===t) ?? null
+  const edit=model=>view.type({label:'Model cần kiểm tra'},model,{replace:true})
+  const preview=()=>view.press({text:'Xem tài khoản đủ điều kiện'})
+  try {
+    await edit(supported)
+    await preview()
+    assert.ok(text('Model: '+supported))
+    assert.ok(text(oldReason))
+    assert.equal(text(newReason),null)
+    await edit(unsupported)
+    assert.equal(text('Model: '+supported),null)
+    assert.equal(text(oldReason),null)
+    assert.equal(text('Model: '+unsupported),null)
+    assert.deepEqual(calls,[{model:supported}])
+    await preview()
+    assert.deepEqual(calls,[{model:supported},{model:unsupported}])
+    assert.ok(text('Model: '+unsupported))
+    assert.ok(text(newReason))
+    assert.equal(text(oldReason),null)
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
