@@ -319,6 +319,37 @@ class Plugins:
                            (max(epoch, live.get(plugin, epoch)) + 1, plugin))
             return review
 
+    def readiness(self, actor, plugin):
+        """Read registry dependencies without executing a worker or claiming backend health."""
+        self._authorize(actor, "read", plugin)
+        with self.store.read_snapshot() as db:
+            route = self._route(db, plugin)
+
+            def observe(digest):
+                if not digest:
+                    return None
+                manifest = self._version(db, plugin, digest)
+                try:
+                    self._verify_dependencies(db, plugin, manifest)
+                    return {"registry": "DEPENDENCIES_READY", "blockedDependencies": []}
+                except Rejected as exc:
+                    if str(exc) != "DEPENDENCY_UNAVAILABLE":
+                        raise
+                blocked = []
+                for dep in manifest["depends"]:
+                    try:
+                        self._verify_dependencies(db, plugin, {"depends": [dep]})
+                    except Rejected as exc:
+                        if str(exc) != "DEPENDENCY_UNAVAILABLE":
+                            raise
+                        # Report only names declared by this plugin. An
+                        # indirect unavailable dependency belongs to its owner.
+                        blocked.append(dep)
+                return {"registry": "DEPENDENCIES_UNAVAILABLE", "blockedDependencies": blocked}
+
+            return {"epoch": route["epoch"], "active": observe(route["active"]),
+                    "candidate": observe(route["candidate"]), "backend": "NOT_PROBED"}
+
     def status(self, actor, plugin):
         self._authorize(actor, "read", plugin)
         with self.store.transaction() as db:

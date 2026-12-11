@@ -252,3 +252,7 @@ Removal requires an inactive plugin and explicit `retention: "retain"`.
 It clears staged activation without deleting user data or its namespace
 reservation. Reinstalling the same ID still requires an explicit prepare and
 retains the previous schema and epoch checks.
+
+`PluginReadiness` projects active and staged dependencies independently.
+It reports the directly declared dependency when any link in its chain
+is unavailable. A registry-ready result is not a backend probe.

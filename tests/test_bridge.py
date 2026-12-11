@@ -97,6 +97,8 @@ class BridgeTests(unittest.TestCase):
         bind = {"storeInstance": instance, "run": "R", "server": "fixture", "epoch": 1, "serverRevision": 1}
         disable = {"storeInstance": instance, "epoch": 1}
         self.assertEqual(self.request("PluginMcpBind", bind, stream), {"ok": False, "error": "SCOPE_DENIED"})
+        self.assertEqual(self.request("PluginReadiness", {"storeInstance": instance}, stream),
+                         {"ok": False, "error": "SCOPE_DENIED"})
         for grant in host_grants[:-1]:
             self.command.extend(["--grant", grant])
         self.assertEqual(self.request("PluginMcpBind", bind, stream), {"ok": False, "error": "SCOPE_DENIED"})
@@ -116,6 +118,9 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("PluginRemove", {"storeInstance": instance, "epoch": 2,
                                                         "retention": "retain"}, stream),
                          {"ok": True, "result": {"epoch": 3, "registered": False, "dataRetained": True}})
+        readiness = self.request("PluginReadiness", {"storeInstance": instance}, stream)
+        self.assertEqual(readiness, {"ok": True, "result": {"epoch": 3, "active": None,
+                                                            "candidate": None, "backend": "NOT_PROBED"}})
         self.assertFalse(self.request("PluginStatus", {"storeInstance": instance}, stream)["result"]["registered"])
 
     def test_supervisor_handoff_reopens_through_distinct_stdio_principals(self):

@@ -43,6 +43,31 @@ class PluginTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "STALE_GENERATION"):
             self.plugins.authorize(self.manager, "browser", "browser.read", epoch=1)
 
+    def test_readiness_names_blocked_declared_dependency_without_claiming_worker_health(self):
+        browser = self.manifest("browser", depends=["runbox"])
+        self.plugins.prepare(self.manager, browser, "a" * 64)
+        original = self.path.read_bytes()
+        reader = Principal("reader", frozenset({"plugin.read@plugin/browser"}))
+        blocked = {"registry": "DEPENDENCIES_UNAVAILABLE", "blockedDependencies": ["runbox"]}
+        ready = {"registry": "DEPENDENCIES_READY", "blockedDependencies": []}
+        self.assertEqual(self.plugins.readiness(reader, "browser"),
+                         {"epoch": 0, "active": None, "candidate": blocked, "backend": "NOT_PROBED"})
+        self.assertEqual(self.path.read_bytes(), original)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            self.plugins.readiness(reader, "runbox")
+        self.plugins.prepare(self.manager, self.manifest("runbox", depends=["other"]), "a" * 64)
+        self.assertEqual(self.plugins.readiness(reader, "browser")["candidate"], blocked)
+        self.start_artifact(self.manifest("other"))
+        self.start_artifact(self.manifest("runbox", depends=["other"]))
+        self.assertEqual(self.plugins.readiness(reader, "browser")["candidate"], ready)
+        self.start_artifact(browser)
+        self.plugins.prepare(self.manager, self.manifest("browser", version="2.0.0", depends=["provider"]), "b" * 64)
+        self.assertEqual(self.plugins.readiness(reader, "browser"),
+                         {"epoch": 1, "active": ready, "backend": "NOT_PROBED",
+                          "candidate": {"registry": "DEPENDENCIES_UNAVAILABLE", "blockedDependencies": ["provider"]}})
+        self.plugins.disable(self.manager, "other", epoch=1)
+        self.assertEqual(self.plugins.readiness(reader, "browser")["active"], blocked)
+
     def test_failed_upgrade_preserves_worker_and_rollback_checks_new_data(self):
         self.start_artifact(self.manifest("browser"))
         new = self.manifest("browser", version="2.0.0", schema=2)
