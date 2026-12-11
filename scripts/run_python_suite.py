@@ -1,10 +1,12 @@
 """Run all Python fixtures and emit a bounded receipt without raw test output."""
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
+from http.client import HTTPException, RemoteDisconnected
 import io
 import json
 from pathlib import Path
 import re
+import sqlite3
 import unittest
 
 
@@ -18,14 +20,28 @@ def fixture_id(test, modules):
     return identity if match and match[1] in modules else None
 
 
-def summarize(result, modules):
+def error_category(error):
+    # Use fixed labels, never exception text, attributes, or class names.
+    for cls, label in ((RemoteDisconnected, "HTTP_DISCONNECTED"),
+                       (ConnectionResetError, "CONNECTION_RESET"), (TimeoutError, "TIMEOUT"),
+                       (HTTPException, "HTTP_ERROR"), (sqlite3.Error, "SQLITE_ERROR"),
+                       (OSError, "OS_ERROR"), (ValueError, "VALUE_ERROR")):
+        if isinstance(error, cls):
+            return label
+    return "OTHER"
+
+
+def summarize(result, modules, *, categories=None):
     failures = []
     seen = set()
     for kind, records in (("FAIL", result.failures), ("ERROR", result.errors)):
         for test, _ in records:
             identity = fixture_id(test, modules)
             if identity and identity not in seen and len(failures) < 5:
-                failures.append({"test": identity, "kind": kind})
+                entry = {"test": identity, "kind": kind}
+                if kind == "ERROR" and categories is not None and id(test) in categories:
+                    entry["category"] = categories[id(test)]
+                failures.append(entry)
                 seen.add(identity)
     passed = (result.wasSuccessful() and not result.expectedFailures and
               result.testsRun > len(result.skipped))
@@ -37,7 +53,18 @@ def summarize(result, modules):
 def run(root=Path("tests"), *, progress=None):
     modules = {p.stem for p in root.glob("test_*.py")}
 
+    categories = {}
+
     class ObservedResult(unittest.TextTestResult):
+        def addError(self, test, err):
+            categories[id(test)] = error_category(err[1])
+            super().addError(test, err)
+
+        def addSubTest(self, test, subtest, err):
+            if err is not None and not issubclass(err[0], test.failureException):
+                categories[id(subtest)] = error_category(err[1])
+            super().addSubTest(test, subtest, err)
+
         def startTest(self, test):
             if progress is not None:
                 progress(fixture_id(test, modules))
@@ -48,7 +75,7 @@ def run(root=Path("tests"), *, progress=None):
         suites = unittest.TestLoader().discover(str(root))
         result = unittest.TextTestRunner(stream=io.StringIO(), buffer=True,
                                          resultclass=ObservedResult).run(suites)
-    return summarize(result, modules)
+    return summarize(result, modules, categories=categories)
 
 
 def main():
