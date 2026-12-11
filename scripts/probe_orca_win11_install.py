@@ -75,7 +75,8 @@ def installer_command(setup, destination):
 
 def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False,
                  two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS,
-                 file_tree_success=FILE_TREE_PASS, file_view_success=FILE_VIEW_PASS):
+                 file_tree_success=FILE_TREE_PASS, file_view_success=FILE_VIEW_PASS,
+                 run_journal_success=SERVER_RUN_JOURNAL_PASS):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -143,7 +144,8 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
             if run_journal:
                 from .probe_orca_folder_goal import inspect_installed_run_journal, observe_goal_ui
                 ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
-                return inspect_installed_run_journal(temp,env,handoff,ui=ui)
+                outcome = inspect_installed_run_journal(temp,env,handoff,ui=ui)
+                return run_journal_success if outcome == SERVER_RUN_JOURNAL_PASS else outcome
             if review_history:
                 from .probe_orca_folder_goal import inspect_installed_review_history, observe_goal_ui
                 ui = partial(observe_goal_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)

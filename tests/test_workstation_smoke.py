@@ -185,6 +185,29 @@ class WorkstationSmokeTests(TestCase):
         self.runtime.return_value = visible
         self.assertEqual(self.invoke(case="two-run-stop")["classification"],"TWO_RUN_STOP_SMOKE_UNCONFIRMED")
 
+    def test_run_journal_keeps_the_exact_owned_case_and_host_receipt(self):
+        from scripts.probe_orca_win11_install import SERVER_RUN_JOURNAL_PASS
+        self.assertEqual(self.invoke(case="run-journal",authorized_lab=False)["classification"],
+                         "LAB_NOT_AUTHORIZED")
+        self.runtime.assert_not_called()
+        self.runtime.return_value = SERVER_RUN_JOURNAL_PASS
+        self.assertEqual(self.invoke(case="run-journal")["classification"],"RUN_JOURNAL_SMOKE_UNCONFIRMED")
+        self.runtime.return_value = smoke.JOURNAL_PASS
+        receipt = self.invoke(case="run-journal")
+        self.assertEqual(receipt["classification"],smoke.JOURNAL_PASS)
+        self.assertEqual(receipt["nativeGui"],"SCOPED_PAGED_RUN_JOURNAL")
+        self.assertEqual((receipt["provider"],receipt["windowsAcceptance"]),("NOT_RUN","NOT_RUN"))
+        options = self.runtime.call_args.kwargs
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"],smoke.REOPEN_READY)
+        first, second = options["worker"].keywords, options["reopen_worker"].keywords
+        self.assertEqual(first["candidate"],self.candidate)
+        self.assertTrue(first["folder_task"] and first["two_runs"] and first["run_journal"])
+        self.assertFalse(first["stop"])
+        self.assertTrue(second["reopened"])
+        self.assertEqual(second["run_journal_success"],smoke.JOURNAL_PASS)
+        self.assertIs(first["handoff"],second["handoff"])
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

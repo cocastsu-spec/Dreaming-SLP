@@ -703,6 +703,14 @@ neither Run; Confirm must stop only the selected Run. The
 `WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED` receipt does not acknowledge a
 native provider Stop, since neither Run starts a provider.
 
+Use `--case run-journal` to observe two saved Runs in the isolated lab.
+The probe reopens the owned profile, reads A's #1, #2 and #50 labels,
+turns the page to verify #2, #50 and #51 with #1 absent, switches to B,
+and checks a fresh read after returning to A. It also checks neither
+synthetic Run changed. A workstation receipt cannot be substituted
+with the similarly scoped Windows Server CI receipt. This case does
+not launch providers or certify the full product matrix.
+
 Use `--case two-run-file-changes` for the local File Changes fixture. It uses
 a new synthetic Git repository and two isolated worktrees, reopens the owned
 profile at each selection, and checks the exact scoped rows through Windows
