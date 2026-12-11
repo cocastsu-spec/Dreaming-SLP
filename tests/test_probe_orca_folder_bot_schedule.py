@@ -13,6 +13,30 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
+    def test_memory_search_types_once_only_after_passive_readiness(self):
+        for issues, readiness_issue, expected in (
+                ([None,None],None,None),
+                (["REQUESTS_PENDING","REQUESTS_PENDING"],None,None),
+                (["REQUESTS_PENDING"],"UIA_MEMORY_KEYWORD_UNCONFIRMED","READY_UIA_MEMORY_KEYWORD_UNCONFIRMED"),
+                (["CONTROL_NOT_FOUND"],None,"SELECT_CONTROL_NOT_FOUND"),
+                ([None,"ACTION_1_CONTROL_NOT_FOUND"],None,"SEARCH_ACTION_1_CONTROL_NOT_FOUND")):
+            with self.subTest(expected=expected):
+                seen=[]
+                def capture(_png,actions):
+                    seen.append(actions)
+                def readiness(bot,run,phase):
+                    self.assertEqual((bot,run,phase),(BOTS[0],"none","memory-ready"))
+                    self.assertEqual(seen,[[{"press":{"text":bot}}]])
+                    return readiness_issue
+                with mock.patch.object(proof,"shot_issue",side_effect=issues):
+                    self.assertEqual(proof.submit_memory_search(Path.cwd(),BOTS[0],prepare=lambda:True,
+                                     capture=capture,readiness=readiness),expected)
+                self.assertEqual(seen[0],[{"press":{"text":BOTS[0]}}])
+                self.assertEqual(len(seen),len(issues))
+                if len(seen)==2:
+                    self.assertEqual(seen[1],[{"type":{"label":"Từ khóa"},"text":proof.MEMORY_QUERY},
+                                              {"press":{"text":"Tìm trong bộ nhớ"}}])
+
     def test_memory_fixture_checks_exact_readback_and_removes_only_its_opt_in(self):
         import json
         from dreaming_slp.bots import Bots

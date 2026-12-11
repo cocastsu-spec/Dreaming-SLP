@@ -2,7 +2,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked','memory-ready')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -69,6 +69,29 @@ function Find-ReadyButton($name, $failure) {
         Start-Sleep -Milliseconds 250
     }
     exit $failure
+}
+if ($Stage -ceq 'memory-ready') {
+    if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
+    $keyword = Decode 'VOG7qyBraMOzYQ=='
+    $search = Decode 'VMOsbSB0cm9uZyBi4buZIG5o4bub'
+    $count = Decode 'S+G6v3QgcXXhuqM6IDE='
+    $edit = [Windows.Automation.ControlType]::Edit
+    $budget=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Text-Count $expectedProfile) -eq 1) {
+            $fields = @(Find-Exact $keyword $edit)
+            $buttons = @(Find-Exact $search $button)
+            if ($fields.Count -gt 1 -or $buttons.Count -gt 1) { exit 21 }
+            if ($fields.Count -eq 1 -and $fields[0].Current.IsEnabled -and $buttons.Count -eq 1) {
+                if ($buttons[0].Current.IsEnabled -or (Text-Count $count) -ne 0 -or
+                    (Text-Count 'SLP CI chosen body') -ne 0) { exit 18 }
+                [Console]::WriteLine('BOT_MEMORY_READY_UIA_MATCHED')
+                exit 0
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($budget.Elapsed.TotalSeconds -lt 9)
+    exit 21
 }
 if ($Stage -cin @('memory-positive','memory-revoked')) {
     if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }

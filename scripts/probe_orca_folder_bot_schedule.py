@@ -229,6 +229,27 @@ def inspect_bots(temp,env,handoff,*,ui):
         return "INSTALLED_BOT_FIXTURE_FAILED"
 
 
+def submit_memory_search(temp, bot, *, prepare, capture, readiness):
+    """Select once, then require a separate passive read before typing."""
+    if not isinstance(bot,str) or not UUID.fullmatch(bot):
+        return "BOT_UNCONFIRMED"
+    if not prepare():
+        return "SELECTION_WINDOW_UNCONFIRMED"
+    image = temp/"private-bot-memory-select.png"
+    issue = shot_issue(capture(image,[{"press":{"text":bot}}]),image,1)
+    if issue not in (None,"REQUESTS_PENDING"):
+        return "SELECT_"+issue
+    issue = readiness(bot,"none","memory-ready")
+    if issue:
+        return "READY_"+issue
+    if not prepare():
+        return "SEARCH_WINDOW_UNCONFIRMED"
+    image = temp/"private-bot-memory-search.png"
+    actions = [{"type":{"label":"Từ khóa"},"text":MEMORY_QUERY},{"press":{"text":"Tìm trong bộ nhớ"}}]
+    issue = shot_issue(capture(image,actions),image,len(actions))
+    return None if issue in (None,"REQUESTS_PENDING") else "SEARCH_"+issue
+
+
 def exercise_memory(store, bots, policy, *, ui):
     owner, neighbor = bots
     chosen, excluded, other = ("slp-ci-chosen","slp-ci-excluded","slp-ci-neighbor")
@@ -285,7 +306,7 @@ def inspect_bot_memory(temp,env,handoff,*,ui):
 
 
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=None):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed",*MEMORY_STAGES):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed","memory-ready",*MEMORY_STAGES):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
@@ -318,11 +339,13 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
         return "UIA_TIMEOUT"
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
-    marker = b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED"
+    marker = (b"BOT_MEMORY_READY_UIA_MATCHED" if stage=="memory-ready" else
+              b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==marker:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
             8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
             10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED",14:"UIA_BUDGET_UNCONFIRMED",
             15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED",17:"UIA_MEMORY_RESULTS_UNCONFIRMED",
-            18:"UIA_MEMORY_SCOPE_LEAK_OR_WRITE_OFFER",19:"UIA_MEMORY_OPEN_UNCONFIRMED",20:"UIA_MEMORY_REVOCATION_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            18:"UIA_MEMORY_SCOPE_LEAK_OR_WRITE_OFFER",19:"UIA_MEMORY_OPEN_UNCONFIRMED",20:"UIA_MEMORY_REVOCATION_UNCONFIRMED",
+            21:"UIA_MEMORY_KEYWORD_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -125,23 +125,17 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
                                      worker_success=SERVER_ROLLBACK_PASS,success=SERVER_ROLLBACK_PASS)
 
     if bot_schedule or bot_memory:
-        from .probe_orca_folder_bot_schedule import READY, MEMORY_QUERY, inspect_bot_memory, inspect_bots, observe_bot_ui, setup_bots
+        from .probe_orca_folder_bot_schedule import READY, inspect_bot_memory, inspect_bots, observe_bot_ui, setup_bots, submit_memory_search
         from .probe_orca_folder_task import inspect_folder_task
         if reopened:
             ui = partial(observe_bot_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
             if not bot_memory:
                 return inspect_bots(temp,env,handoff,ui=ui)
-            from .probe_orca_panel_task import shot_issue
-
             def memory_ui(bot,run,phase):
                 if phase == "memory-positive":
-                    if not prepare():
-                        return "WINDOW_UNCONFIRMED"
-                    image = temp/"private-bot-memory-search.png"
-                    actions = [{"press":{"text":bot}}, {"type":{"label":"Từ khóa"},"text":MEMORY_QUERY},
-                               {"press":{"text":"Tìm trong bộ nhớ"}}]
-                    issue = shot_issue(capture_live(cli,env,image,actions),image,len(actions))
-                    if issue not in (None,"REQUESTS_PENDING"):
+                    issue=submit_memory_search(temp,bot,prepare=prepare,
+                        capture=partial(capture_live,cli,env),readiness=ui)
+                    if issue:
                         return issue
                 return ui(bot,run,phase)
 
