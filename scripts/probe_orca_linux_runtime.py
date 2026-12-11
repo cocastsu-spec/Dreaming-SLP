@@ -27,6 +27,7 @@ FOLDER_PASS = "LINUX_X64_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"
 FOLDER_TASK_PASS = "LINUX_X64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"
 FOLDER_STOP_PASS = "LINUX_X64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
 FOLDER_FILES_PASS = "LINUX_X64_INSTALLED_ACCESSIBILITY_TREE_TWO_RUN_FILE_CHANGES"
+FOLDER_JOURNAL_PASS = "LINUX_X64_INSTALLED_PAGED_RUN_JOURNAL_TREE"
 FOLDER_RUNBOX_PASS = "LINUX_X64_INSTALLED_FOLDER_PLUGIN_RUNBOX_BOUND"
 FOLDER_CI = {"CI": "true", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
              "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_REPOSITORY": "cocastsu-spec/Dreaming-SLP",
@@ -309,6 +310,31 @@ def installed_file_view(candidate):
         (A_READY, partial(after, stage="a")), (B_COMMIT_READY, partial(after, stage="b-after")))
 
 
+def installed_journal_check(candidate):
+    from .probe_orca_desktop_panel import inspect_desktop_panel
+    from .probe_orca_folder_goal import RUN_JOURNAL_PASS, inspect_installed_run_journal
+    from .probe_orca_folder_task import REOPEN_READY, inspect_folder_task
+    from .probe_orca_linux_run_journal import observe_journal
+
+    handoff = {}
+
+    def initial(cli, env, temp):
+        worker = partial(inspect_folder_task, candidate=candidate, handoff=handoff,
+                         two_runs=True, prepare=fixture_window_prepare(cli,env))
+        return inspect_desktop_panel(cli,env,temp,worker_probe=worker,
+                                     worker_success=REOPEN_READY,success=REOPEN_READY)
+
+    def after(cli, env, temp):
+        ready = local_status(cli,env)
+        if ready[0]!="RUNTIME_REACHABLE" or ready[1] is None:
+            return "AT_SPI_JOURNAL_RUNTIME_UNCONFIRMED"
+        ui = partial(observe_journal,cli,env,ready[1][1],identity=lambda:local_status(cli,env)==ready)
+        result = inspect_installed_run_journal(temp,env,handoff,ui=ui)
+        return FOLDER_JOURNAL_PASS if result==RUN_JOURNAL_PASS else result
+
+    return initial,(REOPEN_READY,after)
+
+
 def installed_task_check(candidate, *, stop=False):
     from .probe_orca_desktop_panel import inspect_desktop_panel
     from .probe_orca_folder_task import PASS, REOPEN_READY, STOP_PASS, inspect_folder_task, inspect_reopened_task
@@ -342,6 +368,7 @@ def main():
     panel_mode.add_argument("--desktop-panel",action="store_true")
     panel_mode.add_argument("--folder-plugin", action="store_true")
     panel_mode.add_argument("--folder-file-view", action="store_true")
+    panel_mode.add_argument("--folder-run-journal", action="store_true")
     panel_mode.add_argument("--folder-runbox", action="store_true")
     panel_mode.add_argument("--folder-two-run-task", action="store_true")
     panel_mode.add_argument("--folder-two-run-stop", action="store_true")
@@ -352,7 +379,7 @@ def main():
     parser.add_argument("--reopen-run",action="store_true")
     option = parser.parse_args()
     stop_probe = option.peer_stop or option.peer_stop_claimed
-    normal_folder = option.folder_plugin or option.folder_runbox or option.folder_two_run_task or option.folder_two_run_stop or option.folder_file_view
+    normal_folder = option.folder_plugin or option.folder_runbox or option.folder_two_run_task or option.folder_two_run_stop or option.folder_file_view or option.folder_run_journal
     if option.reopen_run and not (option.electron and not option.worker and not option.run_snapshot and
                                   not option.desktop_panel and not option.file_changes and not stop_probe):
         parser.error("--reopen-run requires --electron and a dedicated profile")
@@ -383,6 +410,8 @@ def main():
         worker = inspect_quota_worker
     elif option.folder_file_view:
         worker, reopen, extra_reopens = installed_file_view(os.environ.get("GITHUB_SHA", ""))
+    elif option.folder_run_journal:
+        worker, reopen = installed_journal_check(os.environ.get("GITHUB_SHA", ""))
     elif option.folder_two_run_task or option.folder_two_run_stop:
         worker, reopen = installed_task_check(os.environ.get("GITHUB_SHA", ""), stop=option.folder_two_run_stop)
     elif option.folder_runbox:
@@ -419,12 +448,13 @@ def main():
     else:
         verdict = probe(option.package.resolve(),worker=worker,electron=option.electron,
                         configured=option.quota_preview or option.run_snapshot or option.file_changes or stop_probe or option.reopen_run,
-                        desktop=desktop,reopen=reopen,additional_reopens=extra_reopens,accessibility=option.folder_file_view)
+                        desktop=desktop,reopen=reopen,additional_reopens=extra_reopens,accessibility=option.folder_file_view or option.folder_run_journal)
     installed_task = option.folder_two_run_task and verdict == FOLDER_TASK_PASS
     installed_stop = option.folder_two_run_stop and verdict == FOLDER_STOP_PASS
     installed_runbox = option.folder_runbox and verdict == FOLDER_RUNBOX_PASS
     installed_files = option.folder_file_view and verdict == FOLDER_FILES_PASS
-    installed_folder = (option.folder_plugin and verdict == FOLDER_PASS) or installed_task or installed_stop or installed_runbox or installed_files
+    installed_journal = option.folder_run_journal and verdict == FOLDER_JOURNAL_PASS
+    installed_folder = (option.folder_plugin and verdict == FOLDER_PASS) or installed_task or installed_stop or installed_runbox or installed_files or installed_journal
     panel_read = verdict == "LINUX_DESKTOP_PANEL_OBSERVED" or installed_folder
     inbox_read = verdict == "LOCAL_TEST_TASK_INBOX_OBSERVED"
     snapshot_read = verdict == "LOCAL_TEST_RUN_SNAPSHOT_OBSERVED" or inbox_read or verdict.startswith("TASK_")
@@ -435,7 +465,7 @@ def main():
     quota_read = verdict == QUOTA_PASS
     worker_read = quota_read or verdict == "LOCAL_DEV_WORKER_OBSERVED" or snapshot_read or panel_read or file_changes_read or peer_stop_read or claimed_stop_read or reopened
     print(json.dumps({"classification":verdict,"orcaVersion":VERSION,"nativeGui":"LIVE_PANEL_SCRIPTED_TWO_RUN_TASK" if installed_task else "LIVE_PANEL_SCRIPTED_TWO_RUN_STOP" if installed_stop else
-                                  "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if installed_files else "LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if installed_runbox else "LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
+                                  "OS_ACCESSIBILITY_TREE_NOT_VIEWPORT" if installed_files or installed_journal else "LIVE_PANEL_SCRIPTED_RUNBOX_ACTIONS" if installed_runbox else "LIVE_PANEL_RENDER_ONLY" if panel_read else "NOT_RUN",
                       "runtimeMode":"DESKTOP" if desktop else "ELECTRON_SERVER" if option.electron else "NODE_SERVER",
                       "pluginWorker":"DECLARATIONS_ONLY" if worker_read else "NOT_RUN",
                       "candidate":os.environ["GITHUB_SHA"] if installed_folder else None,
@@ -444,11 +474,12 @@ def main():
                       "pluginApproval":"MISSING_AND_STALE_DENIED" if installed_folder else "NOT_RUN",
                       "runSnapshot":"DISPOSABLE_CONFIGURED_PROBE" if snapshot_read else "NOT_RUN",
                       "taskInbox":"SCOPED_FORM_TO_LEAD_INBOX" if installed_task else "DISPOSABLE_CONFIGURED_PROBE" if inbox_read else "NOT_RUN",
-                      "desktopReopen":"EXACT_PROFILE_REOPENED" if installed_task or installed_stop or installed_files else "NOT_RUN",
+                      "desktopReopen":"EXACT_PROFILE_REOPENED" if installed_task or installed_stop or installed_files or installed_journal else "NOT_RUN",
                       "runRouting":"TWO_RUN_NEIGHBOR_UNCHANGED" if installed_task or installed_stop else "NOT_RUN",
                       "runStop":"CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if installed_stop else "NOT_RUN",
                       "runboxSetup":"EXACT_REPOSITORY_BOUND_AFTER_WORKER_RESTART" if installed_runbox or installed_files else "NOT_RUN",
                       "fileChanges":"TWO_RUN_FILE_LIST_TREE_NOT_VIEWPORT" if installed_files else "DISPOSABLE_CONFIGURED_PROBE" if file_changes_read else "NOT_RUN",
+                      "runJournal":"TWO_RUN_TWO_PAGES_TREE_NO_WRITES" if installed_journal else "NOT_RUN",
                       "peerRuntimeFallback":"DISPLAYED_UNAVAILABLE_NO_OBSERVER" if installed_files else "NOT_RUN",
                       "peerStop":"UNSENT_LAUNCH_ONLY" if peer_stop_read else "CLAIMED_LAUNCH_UNCERTAIN" if claimed_stop_read else "NOT_RUN",
                       "reopenRun":"WORKER_RESTART_AND_STORE_FENCE" if reopened else "NOT_RUN",

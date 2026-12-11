@@ -12,6 +12,7 @@ on:
       - scripts/probe_orca_folder_runbox.py
       - scripts/probe_orca_folder_file_view.py
       - scripts/probe_orca_linux_file_view.py
+      - scripts/probe_orca_linux_run_journal.py
       - scripts/probe_orca_folder_task.py
       - scripts/probe_orca_x11_window.py
       - scripts/probe_orca_owned_window.py
@@ -120,7 +121,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
-          mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home" "$scratch/wm-files-home"
+          mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home" "$scratch/wm-files-home" "$scratch/wm-journal-home"
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
             > orca-linux-folder-two-run-task-receipt.json
@@ -133,6 +134,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-files-home" file-view \
             > orca-linux-folder-file-view-receipt.json
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-journal-home" run-journal \
+            > orca-linux-folder-run-journal-receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -147,6 +151,7 @@ jobs:
             orca-linux-folder-two-run-stop-receipt.json
             orca-linux-folder-runbox-receipt.json
             orca-linux-folder-file-view-receipt.json
+            orca-linux-folder-run-journal-receipt.json
             orca-linux-file-changes-receipt.json
             orca-file-changes-panel-test.json
             orca-linux-peer-stop-receipt.json

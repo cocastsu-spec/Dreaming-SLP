@@ -6,6 +6,7 @@ case "${3:-task}" in
   stop) mode=--folder-two-run-stop ;;
   runbox) mode=--folder-runbox ;;
   file-view) mode=--folder-file-view ;;
+  run-journal) mode=--folder-run-journal ;;
   *) exit 2 ;;
 esac
 HOME="$2" /usr/bin/openbox > "$2/private-wm.log" 2>&1 &
@@ -15,7 +16,7 @@ for i in {1..20}; do
   if /usr/bin/xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; then break; fi
   sleep .25
 done
-if [[ "$mode" == --folder-file-view ]]; then
+if [[ "$mode" == --folder-file-view || "$mode" == --folder-run-journal ]]; then
   # The accessibility bus exists only inside this one disposable display/profile run.
   status=0
   HOME="$2" /usr/bin/dbus-run-session -- bash -c '
@@ -27,8 +28,8 @@ if [[ "$mode" == --folder-file-view ]]; then
       unset DREAMING_SLP_CI_ATSPI
     fi
     python -B -E -s -X utf8 \
-      -m scripts.probe_orca_linux_runtime --electron --folder-file-view "$1" > "$2"
-  ' _ "$1" "$2/private-atspi-receipt.json" > "$2/private-atspi-bus.log" 2>&1 || status=$?
+      -m scripts.probe_orca_linux_runtime --electron "$3" "$1" > "$2"
+  ' _ "$1" "$2/private-atspi-receipt.json" "$mode" > "$2/private-atspi-bus.log" 2>&1 || status=$?
   if [[ -s "$2/private-atspi-receipt.json" ]]; then
     cat "$2/private-atspi-receipt.json"
   else

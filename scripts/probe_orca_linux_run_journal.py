@@ -1,0 +1,152 @@
+"""Observe two exact Run journals via the private Linux CI accessibility tree."""
+from pathlib import Path
+import subprocess
+import sys
+import time
+from unicodedata import normalize
+
+from .probe_orca_dev_worker import KEY, _ok, _rpc
+from .probe_orca_linux_file_view import UUID, TreeBounds, descendants
+from .probe_orca_x11_window import restore_fixture_window
+
+BUTTON = "Đọc hoạt động mới"
+SELECTED = " (đang xem)"
+FIRST = "#1 · CreateRun · thế hệ 1"
+SECOND = "#2 · ReplaceSupervisor · thế hệ 1"
+BOUNDARY = "#50 · ReplaceSupervisor · thế hệ 1"
+NEXT = "#51 · AddTask · thế hệ 1"
+GAP = "Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo."
+MATCHED = "AT_SPI_JOURNAL_MATCHED"
+
+
+def exercise(run, neighbor, read, press, *, pause=time.sleep):
+    def observe(active, other, head, expected=(), absent=(), settled_absent=()):
+        for _ in range(20):
+            names = read()
+            if (active+SELECTED in names and other in names and other+SELECTED not in names
+                    and f"Trạng thái Run: OPEN · Sự kiện #{head}" in names):
+                if GAP in names or any(label in names for label in absent):
+                    return "AT_SPI_JOURNAL_CONFLICT"
+                if all(label in names for label in expected):
+                    return ("AT_SPI_JOURNAL_CONFLICT" if any(label in names for label in settled_absent)
+                            else None)
+            pause(.3)
+        return "AT_SPI_JOURNAL_READ_UNCONFIRMED"
+
+    markers = (FIRST, SECOND, BOUNDARY, NEXT)
+    for target, other, head, selector in ((run,neighbor,51,run+SELECTED),
+              (neighbor,run,1,neighbor),(run,neighbor,51,run)):
+        if not press(selector):
+            return "AT_SPI_JOURNAL_SELECTION_UNCONFIRMED"
+        issue = observe(target,other,head,absent=markers)
+        if issue:
+            return issue
+        if not press(BUTTON):
+            return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
+        issue = observe(target,other,head,
+                        expected=(FIRST,SECOND,BOUNDARY) if head==51 else (FIRST,),
+                        absent=(NEXT,) if head==51 else markers[1:])
+        if issue:
+            return issue
+        if head==51:
+            if not press(BUTTON):
+                return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
+            # The first page may still be visible while the next page loads.
+            issue = observe(target,other,head,expected=(SECOND,BOUNDARY,NEXT),settled_absent=(FIRST,))
+            if issue:
+                return issue
+    return MATCHED
+
+
+def read_owned_tree(pid, run, neighbor):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    if Atspi.init() not in (0, 1):
+        return "AT_SPI_JOURNAL_UNAVAILABLE"
+
+    def tree():
+        root = Atspi.get_desktop(0)
+        count = root.get_child_count()
+        if not 0 <= count <= 24:
+            raise TreeBounds
+        apps = []
+        for index in range(count):
+            child = root.get_child_at_index(index)
+            if child is not None and child.get_role()==Atspi.Role.APPLICATION and child.get_process_id()==pid:
+                apps.append(child)
+        return list(descendants(apps[0])) if len(apps)==1 else []
+
+    def label(node):
+        return " ".join(normalize("NFC",node.get_name() or "").split())
+
+    def read():
+        try:
+            return {label(node) for node in tree()}
+        except GLib.Error:
+            return set()
+
+    def press(name):
+        for _ in range(20):
+            try:
+                controls = [node for node in tree() if node.get_role()==Atspi.Role.PUSH_BUTTON
+                            and label(node)==name and node.get_state_set().contains(Atspi.StateType.ENABLED)]
+            except GLib.Error:
+                controls = []
+            if controls:
+                if len(controls)!=1:
+                    return False
+                action = controls[0].get_action_iface()
+                if action is None or not 1 <= action.get_n_actions() <= 8:
+                    return False
+                matches = [i for i in range(action.get_n_actions())
+                           if (action.get_action_name(i) or "").lower() in {"click","press"}]
+                return len(matches)==1 and action.do_action(matches[0])
+            time.sleep(.3)
+        return False
+
+    try:
+        return exercise(run,neighbor,read,press)
+    except (GLib.Error,TreeBounds,ValueError,TypeError,AttributeError):
+        # If an action failed after dispatch, do not send it again.
+        return "AT_SPI_JOURNAL_OBSERVATION_FAILED"
+
+
+def observe_journal(cli, env, pid, run, neighbor, stage, head, *, identity):
+    if (type(pid) is not int or pid<1 or stage!="RUN_JOURNAL" or head!=51 or run==neighbor
+            or not all(isinstance(key,str) and UUID.fullmatch(key) for key in (run,neighbor))
+            or not env.get("DBUS_SESSION_BUS_ADDRESS") or not identity()):
+        return "AT_SPI_JOURNAL_SCOPE_UNCONFIRMED"
+    opened = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
+    if ((opened.get("pluginKey"),opened.get("kind"),opened.get("panelId")) != (KEY,"panel","slp-control")
+            or restore_fixture_window(pid,env) is None or not identity()):
+        return "AT_SPI_JOURNAL_PANEL_UNCONFIRMED"
+    try:
+        reply = subprocess.run(["/usr/bin/python3","-B","-E","-s","-X","utf8","-m",
+                                "scripts.probe_orca_linux_run_journal",str(pid),run,neighbor],
+                               cwd=Path(__file__).resolve().parent.parent,env=env,
+                               stdin=subprocess.DEVNULL,capture_output=True,timeout=85,check=False)
+    except (OSError,subprocess.SubprocessError):
+        return "AT_SPI_JOURNAL_READER_FAILED"
+    if not identity():
+        return "AT_SPI_JOURNAL_SCOPE_CHANGED"
+    if reply.returncode or len(reply.stdout)>64 or not reply.stdout.isascii():
+        return "AT_SPI_JOURNAL_READER_FAILED"
+    result = reply.stdout.strip().decode("ascii")
+    if result==MATCHED:
+        return None
+    if result in {"AT_SPI_JOURNAL_CONFLICT","AT_SPI_JOURNAL_READ_UNCONFIRMED",
+                  "AT_SPI_JOURNAL_SELECTION_UNCONFIRMED","AT_SPI_JOURNAL_ACTION_UNCONFIRMED",
+                  "AT_SPI_JOURNAL_OBSERVATION_FAILED","AT_SPI_JOURNAL_UNAVAILABLE"}:
+        return result
+    return "AT_SPI_JOURNAL_READER_FAILED"
+
+
+if __name__=="__main__":
+    try:
+        p, r, n = sys.argv[1:]
+        if not UUID.fullmatch(r) or not UUID.fullmatch(n) or r==n or int(p)<1:
+            raise ValueError
+        print(read_owned_tree(int(p),r,n))
+    except (ImportError,ValueError):
+        print("AT_SPI_JOURNAL_UNAVAILABLE")
