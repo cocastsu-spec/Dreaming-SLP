@@ -68,6 +68,32 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                 self.assertEqual(observe("scheduled",first),"UIA_TIMEOUT")
                 self.assertEqual(launched.call_args.kwargs["timeout"],50)
 
+    def test_memory_timeout_labels_only_fixed_phases_for_the_requested_stage(self):
+        ps1 = Path(proof.__file__).with_suffix(".ps1").read_bytes()
+        self.assertEqual(tuple(re.findall(rb"'SLP_BOT_MEMORY_PHASE ([A-Z_]+)'", ps1)),
+                         proof._MEMORY_PHASES["memory-positive"])
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            with (mock.patch.object(proof,"_rpc",return_value={}),
+                  mock.patch.object(proof,"_ok",return_value={"pluginKey":proof.KEY,"kind":"panel","panelId":"slp-control"}),
+                  mock.patch.object(proof,"restore_fixture_window",return_value=22),
+                  mock.patch.object(proof.subprocess,"run") as launched):
+                def report(stage, *phases, suffix=b""):
+                    stderr = b"".join(b"SLP_BOT_MEMORY_PHASE " + phase + b"\r\n" for phase in phases)
+                    launched.side_effect = proof.subprocess.TimeoutExpired([],50,stderr=stderr + suffix)
+                    return proof.observe_bot_ui("fixture",{"SystemRoot":str(root)},12,BOTS[0],"none",stage,
+                                                identity=lambda:True)
+                self.assertEqual(report("memory-positive",b"LOAD_UIA",b"FIND_BOT"),"UIA_TIMEOUT_MEMORY_FIND_BOT")
+                self.assertEqual(report("memory-revoked",b"LOAD_UIA",b"FIND_FIELD",suffix=b"unrelated"),
+                                 "UIA_TIMEOUT_MEMORY_FIND_FIELD")
+                self.assertEqual(report("memory-revoked",b"LOAD_UIA",b"FIND_BOT"),"UIA_TIMEOUT")
+                self.assertEqual(report("memory-positive",b"LOAD_UIA",b"UNRECOGNIZED"),"UIA_TIMEOUT")
+                self.assertEqual(report("memory-positive",b"LOAD_UIA",suffix=b"x"*4096),"UIA_TIMEOUT")
+                self.assertEqual(launched.call_args.kwargs["timeout"],50)
+
     def test_memory_distinguishes_unavailable_bot_control_from_unconfirmed_invocation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
     $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
 if ($Stage -ceq 'configure') { [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE LOAD_UIA') }
+if ($Stage -cin @('memory-positive','memory-revoked')) { [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE LOAD_UIA') }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -91,6 +92,7 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
     if ($Stage -ceq 'memory-positive') {
         # The same bounded budget covers mounting and post-selection readback.
         # Poll only controls; never retry the invocation.
+        [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE FIND_BOT')
         $botControlReady = $false
         while ($selectionBudget -gt 1) {
             $candidateButtons = @(Find-Exact $Bot $button)
@@ -109,6 +111,7 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
             try { Invoke-Button $candidateButtons[0] 27 } catch { exit 27 }
         }
     }
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE FIND_FIELD')
     $keyword = Decode 'VOG7qyBraMOzYQ=='
     $inputNode=$null
     $profileSeen=$false
@@ -128,15 +131,19 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
     if (!$inputNode.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
         $value.Current.IsReadOnly) { exit 21 }
     if ($Stage -ceq 'memory-positive') {
+        [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE SET_QUERY')
         $buttons=@(Find-Exact $search $button)
         if ($buttons.Count -ne 1 -or $buttons[0].Current.IsEnabled -or $value.Current.Value -cne '' -or
             (Text-Count $visible) -ne 0 -or (Text-Count $count) -ne 0) { exit 23 }
         # A scripted shot restores panel state. Keep this query in the native window.
         $value.SetValue($query)
     }
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE FIND_SEARCH')
     $submit=Find-ReadyButton $search 23
     if ($value.Current.Value -cne $query) { exit 24 }
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE INVOKE_SEARCH')
     Invoke-Button $submit 23
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE READ_SEARCH')
     $budget=[Diagnostics.Stopwatch]::StartNew()
     do {
         if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
@@ -151,7 +158,11 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
     } while ($budget.Elapsed.TotalSeconds -lt 10)
     if ($Stage -ceq 'memory-revoked') { exit 20 }
     if ((Text-Count $visible) -lt 1 -or (Text-Count $count) -lt 1) { exit 17 }
-    Invoke-Button (Find-ReadyButton $open 19) 19
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE FIND_OPEN')
+    $openNode = Find-ReadyButton $open 19
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE INVOKE_OPEN')
+    Invoke-Button $openNode 19
+    [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE READ_OPEN')
     $closedLabel = Decode 'xJDDs25nIGdoaSBjaMO6'
     $budget.Restart()
     do {

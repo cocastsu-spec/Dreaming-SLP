@@ -291,13 +291,22 @@ _CONFIGURE_PHASES = (
 )
 
 
-def _configure_timeout_phase(stderr):
+_MEMORY_PHASE_PREFIX = b"SLP_BOT_MEMORY_PHASE "
+_MEMORY_SEARCH_PHASES = (b"FIND_SEARCH", b"INVOKE_SEARCH", b"READ_SEARCH")
+_MEMORY_PHASES = {
+    "memory-positive": (b"LOAD_UIA", b"FIND_BOT", b"FIND_FIELD", b"SET_QUERY",
+                        *_MEMORY_SEARCH_PHASES, b"FIND_OPEN", b"INVOKE_OPEN", b"READ_OPEN"),
+    "memory-revoked": (b"LOAD_UIA", b"FIND_FIELD", *_MEMORY_SEARCH_PHASES),
+}
+
+
+def _timeout_phase(stderr, prefix, phases):
     if not isinstance(stderr, bytes) or len(stderr) > 4096:
         return None
     # Timeout may cut the last line in half. Never forward raw UI or error text.
-    markers = [line.rstrip(b"\r")[len(_CONFIGURE_PHASE_PREFIX):]
-               for line in stderr.split(b"\n")[:-1] if line.startswith(_CONFIGURE_PHASE_PREFIX)]
-    if markers and tuple(markers) == _CONFIGURE_PHASES[:len(markers)]:
+    markers = [line.rstrip(b"\r")[len(prefix):]
+               for line in stderr.split(b"\n")[:-1] if line.startswith(prefix)]
+    if markers and tuple(markers) == phases[:len(markers)]:
         return markers[-1].decode("ascii")
     return None
 
@@ -333,8 +342,13 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
             Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),bot,run,stage,*encoded],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
     except subprocess.TimeoutExpired as error:
-        phase = _configure_timeout_phase(error.stderr) if stage == "configure" else None
-        return "UIA_TIMEOUT_CONFIGURE_" + phase if phase else "UIA_TIMEOUT"
+        if stage == "configure":
+            phase = _timeout_phase(error.stderr, _CONFIGURE_PHASE_PREFIX, _CONFIGURE_PHASES)
+            return "UIA_TIMEOUT_CONFIGURE_" + phase if phase else "UIA_TIMEOUT"
+        if stage in _MEMORY_PHASES:
+            phase = _timeout_phase(error.stderr, _MEMORY_PHASE_PREFIX, _MEMORY_PHASES[stage])
+            return "UIA_TIMEOUT_MEMORY_" + phase if phase else "UIA_TIMEOUT"
+        return "UIA_TIMEOUT"
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
     marker = (b"BOT_UIA_SAVED_POLICY_UTC_MATCHED" if stage == "configure" else
