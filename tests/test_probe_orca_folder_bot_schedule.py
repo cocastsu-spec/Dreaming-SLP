@@ -14,6 +14,32 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
+    def test_configure_requires_the_new_saved_policy_and_utc_receipt(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            ticks = [{"utc":f"2023-11-{day}T09:00:00+00:00", "local":f"2023-11-{day}T09:00:00+00:00"}
+                     for day in (16,17,18)]
+            with (mock.patch.object(proof,"_rpc",return_value={}),
+                  mock.patch.object(proof,"_ok",return_value={"pluginKey":proof.KEY,"kind":"panel","panelId":"slp-control"}),
+                  mock.patch.object(proof,"restore_fixture_window",return_value=22),
+                  mock.patch.object(proof.subprocess,"run") as launched):
+                def observe(code, marker):
+                    launched.return_value = proof.subprocess.CompletedProcess([],code,marker,b"")
+                    return proof.observe_bot_ui(
+                        "fixture",{"SystemRoot":str(root)},12,BOTS[0],"fixture-run","configure",
+                        identity=lambda:True,ticks=ticks)
+                self.assertEqual(observe(0,b"BOT_UIA_MATCHED"),"UIA_UNCONFIRMED")
+                self.assertEqual(observe(25,b""),"UIA_SAVED_POLICY_OR_UTC_UNCONFIRMED")
+                self.assertIsNone(observe(0,b"BOT_UIA_SAVED_POLICY_UTC_MATCHED"))
+        source=Path(proof.__file__).with_suffix(".ps1").read_text()
+        guard=source[source.index("    Invoke-Button $save 11"):source.index("    exit 0",source.index("    Invoke-Button $save 11"))]
+        self.assertIn("(Text-Count $savedPolicy) -ne 1",guard)
+        self.assertIn("(Text-Count $savedUtc) -ne 1",guard)
+        self.assertLess(guard.index("exit 25"),guard.index("BOT_UIA_SAVED_POLICY_UTC_MATCHED"))
+
     def test_configure_timeout_reports_only_the_last_ordered_safe_phase(self):
         ps1 = Path(proof.__file__).with_suffix(".ps1").read_bytes()
         self.assertEqual(tuple(re.findall(rb"'SLP_BOT_CONFIGURE_PHASE ([A-Z_]+)'", ps1)),proof._CONFIGURE_PHASES)

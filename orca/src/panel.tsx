@@ -1478,7 +1478,7 @@ function renderBot() {
       {schedule.status === 'SCHEDULED' && schedule.next && Number.isSafeInteger(schedule.next.instant) &&
         schedule.next.instant >= 0 && schedule.next.instant <= 253370764799 ?
         <Text>Mốc tiếp theo (UTC): {new Date(schedule.next.instant * 1000).toISOString()}</Text> : null}
-      <Text>Khi lỡ lịch: {savedSchedulePolicy(schedule)}</Text>
+      <Text>Quy tắc đã lưu khi lỡ lịch: {savedSchedulePolicy(schedule)}</Text>
       {schedule.pendingCount > 0 || schedule.claimedCount > 0
         ? <Text>Chờ xử lý: {schedule.pendingCount} · Worker đã nhận: {schedule.claimedCount}</Text> : null}
       {schedule.activeRuns?.length ? <Stack gap="sm">

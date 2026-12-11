@@ -261,7 +261,11 @@ if ($Stage -ceq 'configure') {
     [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE READ_SAVE')
     $null = Find-ReadyButton $pauseAction 11
     if ((Text-Count $saveState) -ne 1 -or @(Find-Exact $saveAction $button).Count -ne 0) { exit 11 }
-    [Console]::WriteLine('BOT_UIA_MATCHED')
+    $savedPolicy = Decode 'UXV5IHThuq9jIMSRw6MgbMawdSBraGkgbOG7oSBs4buLY2g6IENo4buJIGNo4bqheSBs4bqnbiBn4bqnbiBuaOG6pXQ='
+    $firstUtc = $pairs[0].Substring($pairs[0].Length - 25, 19) + '.000Z'
+    $savedUtc = (Decode 'TeG7kWMgdGnhur9wIHRoZW8gKFVUQyk6IA==') + $firstUtc
+    if ((Text-Count $savedPolicy) -ne 1 -or (Text-Count $savedUtc) -ne 1) { exit 25 }
+    [Console]::WriteLine('BOT_UIA_SAVED_POLICY_UTC_MATCHED')
     exit 0
 }
 for ($attempt=0; $attempt -lt 20; $attempt++) {

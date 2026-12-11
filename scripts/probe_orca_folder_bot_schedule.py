@@ -337,7 +337,8 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
         return "UIA_TIMEOUT_CONFIGURE_" + phase if phase else "UIA_TIMEOUT"
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
-    marker = b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED"
+    marker = (b"BOT_UIA_SAVED_POLICY_UTC_MATCHED" if stage == "configure" else
+              b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==marker:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
@@ -346,4 +347,5 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
             15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED",17:"UIA_MEMORY_RESULTS_UNCONFIRMED",
             18:"UIA_MEMORY_SCOPE_LEAK_OR_WRITE_OFFER",19:"UIA_MEMORY_OPEN_UNCONFIRMED",20:"UIA_MEMORY_REVOCATION_UNCONFIRMED",
             21:"UIA_MEMORY_KEYWORD_UNCONFIRMED",22:"UIA_MEMORY_BOT_SELECTION_UNCONFIRMED",
-            23:"UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED",24:"UIA_MEMORY_QUERY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            23:"UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED",24:"UIA_MEMORY_QUERY_UNCONFIRMED",
+            25:"UIA_SAVED_POLICY_OR_UTC_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
