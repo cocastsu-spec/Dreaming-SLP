@@ -4,6 +4,18 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: scoped Bot Memory on installed Windows Server
+
+The [Windows Server x64 Bot Memory job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48717200935/job/149754550389) first passed on `aa9ca500e681f86e4abcef1d77ee82ab6dcda295`. The installed local-folder plugin returned the opted-in synthetic note in Search and Open, excluded other sources and the neighboring Bot's note, and denied the next read after opt-in was removed without restarting Orca. The [same installed test](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838650/job/149759955614) passed again on `3cac0ad03e56841fa907d981883e732a6876697c`. This proves the scoped read path, not note corrections, deletion, or live provider execution.
+
+On `3cac0ad`, [installed Windows CI](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838650) passed 19/20 jobs, including two-Run Task routing and scoped Stop. Installed quota UI did not pass. The separate [unpacked Windows runtime job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838808/job/149759954924) reached the reopen probe, which reported `SCHEDULE_DISPATCH_FAILED`. That failure is distinct from the passing installed schedule job; its cause is unconfirmed. The [Linux runtime workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838724) passed both jobs. These checks do not close Windows 11 x64 Desktop product acceptance.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed Windows Server: scoped Bot Memory, `aa9ca50` | `16487689111` | `88ea8f7c041b0911d0c1e845af72254e877f8e924b2273f4d37937716ec8a33e` |
+| Installed Windows Server: scoped Bot Memory, `3cac0ad` | `16489167475` | `2c6512a52d161569f9cd2f12735a24541d2c13526b0c002b5935d36a70f2238d` |
+| [Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838790), `3cac0ad`: 983 checks, same package and counts on both paths | `16490185903` | `a159e2aeba54645348bb368f0c59117afa717a6595a31c72350958ebfb73717c` |
+
 ### December 11: saved Bot schedule readback on Windows Server and panel readback on Linux
 
 On `b7b443504158e91ee572b7b4acdcdc8ea3ff1803`, the [Windows Server x64 schedule job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48708979813/job/149727208024) verified the saved missed-tick policy and next UTC instant on the installed local-folder plugin. The label distinguished the saved policy from the form default. The fixture also confirmed one wake of the intended Bot, pause fencing a claimed occurrence, and resume without replaying the canceled occurrence. The full installed matrix passed 18/20 jobs: the installed quota and Bot Memory UI checks did not pass.
