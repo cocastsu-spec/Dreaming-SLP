@@ -167,6 +167,24 @@ class WorkstationSmokeTests(TestCase):
             self.assertEqual(callback.keywords["file_tree_success"],result["classification"])
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_file_changes_preserves_exact_viewport_accessibility_without_claiming_pixels(self):
+        visible = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED"
+        for observed, expected in (
+            ("WINDOWS_11_ARM64_INSTALLED_ACCESSIBLE_TWO_RUN_FILE_CHANGES","FILE_CHANGES_SMOKE_UNCONFIRMED"),
+            (visible,visible),
+        ):
+            with self.subTest(observed=observed):
+                self.runtime.return_value = observed
+                receipt = self.invoke(case="two-run-file-changes")
+                self.assertEqual(receipt["classification"],expected)
+                self.assertEqual(receipt["nativeGui"],"SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBILITY"
+                                 if observed==visible else "NOT_VERIFIED")
+                self.assertEqual((receipt["provider"],receipt["windowsAcceptance"]),("NOT_RUN","NOT_RUN"))
+                final = self.runtime.call_args.kwargs["additional_reopens"][-1][1]
+                self.assertEqual(final.keywords["file_view_success"],visible)
+        self.runtime.return_value = visible
+        self.assertEqual(self.invoke(case="two-run-stop")["classification"],"TWO_RUN_STOP_SMOKE_UNCONFIRMED")
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

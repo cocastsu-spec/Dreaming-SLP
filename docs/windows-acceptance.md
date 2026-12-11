@@ -707,8 +707,11 @@ Use `--case two-run-file-changes` for the local File Changes fixture. It uses
 a new synthetic Git repository and two isolated worktrees, reopens the owned
 profile at each selection, and checks the exact scoped rows through Windows
 accessibility during B → A → B around a synthetic commit in A. The
-`WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED` receipt is not a
-pixel/viewport check, a provider action, or the full concurrent-Run journey.
+`WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED` receipt means
+UI Automation marked the exact rows as on-screen. The distinct
+`WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED` receipt means the
+exact rows were found in the tree without on-screen confirmation. Neither
+is a pixel check, a provider action, or the full concurrent-Run journey.
 
 ### Task dependency layers
 

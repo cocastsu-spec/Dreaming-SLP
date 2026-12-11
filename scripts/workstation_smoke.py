@@ -22,26 +22,28 @@ PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
 TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
 STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
 FILE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
-CASES = {"panel": (PASS, "SCOPED_PANEL_SMOKE", "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
-         "two-run-task": (TASK_PASS, "SCOPED_TWO_RUN_TASK_HANDOFF", "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
-         "two-run-stop": (STOP_PASS, "SCOPED_TWO_RUN_STOP", "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
-         "two-run-file-changes": (FILE_PASS, "SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT",
-                                  "FILE_CHANGES_SMOKE_UNCONFIRMED")}
+FILE_VISIBLE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED"
+CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
+         "two-run-task": ({TASK_PASS: "SCOPED_TWO_RUN_TASK_HANDOFF"}, "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
+         "two-run-stop": ({STOP_PASS: "SCOPED_TWO_RUN_STOP"}, "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
+         "two-run-file-changes": ({FILE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT",
+                                  FILE_VISIBLE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBILITY"},
+                                 "FILE_CHANGES_SMOKE_UNCONFIRMED")}
 
 
 def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
     checkout = Path(__file__).resolve().parents[1]
     candidate = None
-    expected, scope, outcome = CASES.get(case, (None,None,None)) if isinstance(case, str) else (None,None,None)
+    expected, outcome = CASES.get(case, ({},None)) if isinstance(case, str) else ({},None)
 
     def receipt(outcome):
         return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
-                "nativeGui": scope if outcome == expected else "NOT_VERIFIED",
+                "nativeGui": expected.get(outcome, "NOT_VERIFIED"),
                 "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
 
     if not authorized_lab:
         return receipt("LAB_NOT_AUTHORIZED")
-    if expected is None:
+    if not expected:
         return receipt("CASE_UNCONFIRMED")
     if sys.platform != "win32" or _windows_11_x64_host("windows") != "native_x64_workstation":
         return receipt("WORKSTATION_UNCONFIRMED")
@@ -75,7 +77,8 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
     try:
         reopen = {}
         if case == "two-run-file-changes":
-            worker, reopen = file_view_lifecycle(candidate, file_tree_success=FILE_PASS)
+            worker, reopen = file_view_lifecycle(candidate, file_tree_success=FILE_PASS,
+                                                 file_view_success=FILE_VISIBLE_PASS)
             reopen["bind_desktop_identity"] = True
         elif case != "panel":
             worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
@@ -88,8 +91,8 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
                              worker_success=FOLDER_PASS, success=PASS)
         observed = inspect_runtime(cli, Path(temp.name), os.environ, worker=worker, desktop=desktop,
                                    group_flag=subprocess.CREATE_NEW_PROCESS_GROUP, **reopen)
-        if observed == expected:
-            outcome = expected if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
+        if observed in expected:
+            outcome = observed if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
     except OwnedProcessNotStopped:
         outcome = "OWNED_PROCESS_STOP_UNCONFIRMED"
     except (OSError, ValueError, InvalidEvidence, subprocess.SubprocessError):
@@ -109,9 +112,10 @@ def main():
                         help="run one isolated panel, Task, Stop, or File Changes fixture")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
-    result = run(**vars(parser.parse_args()))
+    args = parser.parse_args()
+    result = run(**vars(args))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["classification"] in {entry[0] for entry in CASES.values()} else 1
+    return 0 if result["classification"] in CASES[args.case][0] else 1
 
 
 if __name__ == "__main__":
