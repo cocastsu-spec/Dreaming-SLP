@@ -3,6 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 
 from dreaming_slp.browser import Browser
 from dreaming_slp.browser_form_permits import BrowserFormPermits
@@ -371,7 +372,7 @@ def _quota_phase(stderr):
               for model in ("SUPPORTED", "UNSUPPORTED")
               for step in ("PROCESS_STARTED", "ROOT_REQUESTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
                            "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "FIRST_READ_STARTED",
-                           "FIRST_READ_RETURNED", "BUSY", "HELPER_COMPILE_STARTED", "HELPER_READY",
+                           "FIRST_READ_RETURNED", "BUSY", "HELPER_COMPILE_STARTED", "HELPER_LOAD_STARTED", "HELPER_READY",
                            "WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED", "READY_PROBE_RETURNED",
                            "RESULT_WINDOW_CHECK_STARTED", "RESULT_TREE_REQUESTED",
                            "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED")}
@@ -389,6 +390,39 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
     if not root.is_absolute() or not powershell.is_file() or not identity():
         return "UIA_UNAVAILABLE"
+    script = Path(__file__).with_suffix(".ps1").resolve()
+    command = [powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",script]
+    if not quota_only:
+        return _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identity, command)
+    # Compile once with its own deadline before opening the panel; both UI
+    # observations load only that exact helper from the disposable directory.
+    try:
+        scratch = TemporaryDirectory(prefix="slp-quota-helper-")
+    except OSError:
+        return "UIA_QUOTA_HELPER_PREPARE_UNCONFIRMED"
+    with scratch as folder:
+        try:
+            assembly = Path(folder).resolve() / "quota-fixture.dll"
+            ready = subprocess.run(command + ["-CompileQuotaHelper", str(assembly)], env=env,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=55, check=False)
+            if ready.returncode or ready.stdout.strip() != b"QUOTA_HELPER_PREPARED" or not assembly.is_file():
+                return "UIA_QUOTA_HELPER_PREPARE_UNCONFIRMED"
+            with assembly.open("rb") as handle:
+                content = handle.read(1_000_001)
+            if not 0 < len(content) <= 1_000_000:
+                return "UIA_QUOTA_HELPER_PREPARE_UNCONFIRMED"
+        except subprocess.TimeoutExpired:
+            return "UIA_QUOTA_HELPER_PREPARE_TIMEOUT"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "UIA_QUOTA_HELPER_PREPARE_UNCONFIRMED"
+        return _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identity, command,
+                                    quota_helper=(str(assembly), sha256(content).hexdigest()))
+
+
+def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identity, command, *, quota_helper=None):
+    quota_only = quota_helper is not None
+    if not identity():
+        return "WINDOW_IDENTITY_UNCONFIRMED"
     if status==MOTION[1] or quota_only:
         restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
         plugin = restarted.get("plugin") or {}
@@ -401,8 +435,7 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     hwnd = restore_fixture_window(pid)
     if not hwnd or not identity():
         return "WINDOW_IDENTITY_UNCONFIRMED"
-    command = [powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
-               Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),run,neighbor,status,str(sequence)]
+    command = command + [str(hwnd),str(pid),run,neighbor,status,str(sequence)]
     expected = (b"LEAD_DEFAULT_DENIAL_UIA_MATCHED" if status==JUMP else
                 b"MOTION_UIA_MATCHED" if status in MOTION else
                 b"QUOTA_UIA_MATCHED" if status==QUOTA else
@@ -414,7 +447,8 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
         try:
-            reply = subprocess.run(command + ([model] if model else []),
+            helper_args = [model, *quota_helper] if model else []
+            reply = subprocess.run(command + helper_args,
                                    env=env,stdin=subprocess.DEVNULL,capture_output=True,
                                    timeout=35 if model else 50,check=False)
         except subprocess.TimeoutExpired as exc:

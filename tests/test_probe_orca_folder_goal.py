@@ -145,18 +145,62 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 (unsupported, supported, ["SUPPORTED"], "UIA_UNCONFIRMED"),
                 (supported, supported, ["SUPPORTED", "UNSUPPORTED"], "UIA_UNCONFIRMED"),
             ):
+                replies = iter((first, second))
+                compiled = []
+                assembly_bytes = b"fixture helper bytes"
+
+                def launch(command, **kwargs):
+                    if command[-2] == "-CompileQuotaHelper":
+                        target = Path(command[-1])
+                        self.assertEqual(target.name, "quota-fixture.dll")
+                        self.assertEqual(kwargs["timeout"], 55)
+                        target.write_bytes(assembly_bytes)
+                        compiled.append(target)
+                        return SimpleNamespace(returncode=0, stdout=b"QUOTA_HELPER_PREPARED", stderr=b"")
+                    self.assertEqual(kwargs["timeout"], 35)
+                    self.assertEqual(Path(command[-2]), compiled[0])
+                    self.assertEqual(command[-1], proof.sha256(assembly_bytes).hexdigest())
+                    return SimpleNamespace(returncode=0, stdout=next(replies), stderr=b"")
+
                 with self.subTest(first=first, second=second), patch.object(
                     proof, "_rpc", side_effect=[(0, {"ok": True, "result": result}) for result in (worker, panel)]
                 ), patch.object(proof, "restore_fixture_window", return_value=123), patch.object(
-                    proof.subprocess, "run", side_effect=[SimpleNamespace(returncode=0, stdout=marker, stderr=b"")
-                                                          for marker in (first, second)]
+                    proof.subprocess, "run", side_effect=launch
                 ) as run:
                     self.assertEqual(proof.observe_goal_ui("unused", env, 42, "NO_RUN", "NO_RUN", proof.QUOTA_POLICY,
                                                           0, identity=lambda: True), expected)
-                    self.assertEqual([(call.args[0][-1], call.kwargs["timeout"]) for call in run.call_args_list],
-                                     [(phase, 35) for phase in phases])
-                    self.assertTrue(all(call.args[0][-7:-1] == ["123", "42", "NO_RUN", "NO_RUN",
-                                                               proof.QUOTA_POLICY, "0"] for call in run.call_args_list))
+                    self.assertEqual(len(compiled), 1)
+                    self.assertFalse(compiled[0].exists())
+                    calls = run.call_args_list
+                    self.assertEqual(calls[0].args[0][-2], "-CompileQuotaHelper")
+                    self.assertEqual([call.args[0][-3] for call in calls[1:]], phases)
+                    self.assertTrue(all(call.args[0][-9:-3] == ["123", "42", "NO_RUN", "NO_RUN",
+                                                               proof.QUOTA_POLICY, "0"] for call in calls[1:]))
+
+    def test_quota_compile_timeout_never_starts_ui_actions(self):
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            exe = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            with patch.object(proof,"_rpc") as rpc, patch.object(proof,"restore_fixture_window") as restore, \
+                    patch.object(proof.subprocess,"run",side_effect=proof.subprocess.TimeoutExpired("fixture",55)) as run:
+                verdict = proof.observe_goal_ui("unused",{"SystemRoot":str(root)},42,"NO_RUN","NO_RUN",
+                                               proof.QUOTA_POLICY,0,identity=lambda:True)
+                self.assertEqual(verdict, "UIA_QUOTA_HELPER_PREPARE_TIMEOUT")
+                self.assertEqual(run.call_args.args[0][-2], "-CompileQuotaHelper")
+                rpc.assert_not_called()
+                restore.assert_not_called()
+            with patch.object(proof,"_rpc") as rpc, patch.object(proof,"restore_fixture_window") as restore, \
+                    patch.object(proof.subprocess,"run",return_value=SimpleNamespace(
+                        returncode=0, stdout=b"QUOTA_HELPER_PREPARED", stderr=b"")):
+                self.assertEqual(proof.observe_goal_ui("unused",{"SystemRoot":str(root)},42,
+                        "NO_RUN","NO_RUN",proof.QUOTA_POLICY,0,identity=lambda:True),
+                        "UIA_QUOTA_HELPER_PREPARE_UNCONFIRMED")
+                rpc.assert_not_called()
+                restore.assert_not_called()
 
     def test_preinput_markers_are_exact_allowlisted_and_emitted_before_input(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
@@ -330,7 +374,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
     def test_quota_timeout_separates_compiler_window_tree_and_final_edit(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         cases = (
-            ("HELPER_COMPILE_STARTED","Add-Type -TypeDefinition","HELPER_READY"),
+            ("HELPER_LOAD_STARTED","Add-Type -Path","HELPER_READY"),
             ("WINDOW_CHECK_STARTED","Assert-Selection","WINDOW_VERIFIED"),
             ("RESULT_WINDOW_CHECK_STARTED","Assert-Selection","RESULT_TREE_REQUESTED"),
             ("RESULT_TREE_REQUESTED","$root.FindAll","RESULT_TREE_RETURNED"),

@@ -1,8 +1,78 @@
-param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Status, [int]$Sequence, [string]$QuotaModel = '')
+param([long]$WindowHandle, [int]$OwnerId, [string]$Run, [string]$Neighbor, [string]$Status, [int]$Sequence, [string]$QuotaModel = '', [string]$QuotaHelper = '', [string]$QuotaHelperSha = '', [string]$CompileQuotaHelper = '')
 $ErrorActionPreference = 'Stop'
+function Register-QuotaInputHelper([string]$AssemblyPath = '') {
+    $definition = @'
+using System;
+using System.Runtime.InteropServices;
+public static class QuotaFixtureFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Kind; public Payload Data; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct Payload {
+        [FieldOffset(0)] public Keyboard Key;
+        // The native union's mouse member determines INPUT size even for keyboard input.
+        [FieldOffset(0)] public Mouse UnusedMouse;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Keyboard { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Mouse { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+
+    private static Input Key(ushort key, ushort scan, uint flags) {
+        return new Input { Kind = 1, Data = new Payload {
+            Key = new Keyboard { Key = key, Scan = scan, Flags = flags }
+        }};
+    }
+    public static bool EnterFixtureModel(IntPtr window, uint pid, string model) {
+        if (model != "supported-fixture-model" && model != "unsupported-fixture-model") return false;
+        int size = Marshal.SizeOf(typeof(Input));
+        if (size != (IntPtr.Size == 8 ? 40 : 28)) return false;
+        Input[] events = new Input[4 + 2 * model.Length];
+        events[0] = Key(0x11, 0, 0);
+        events[1] = Key(0x41, 0, 0);
+        events[2] = Key(0x41, 0, 2);
+        events[3] = Key(0x11, 0, 2);
+        for (int i = 0; i < model.Length; i++) {
+            events[4 + 2*i] = Key(0, model[i], 4);
+            events[5 + 2*i] = Key(0, model[i], 6);
+        }
+        foreach (int modifier in new[] {0x10, 0x11, 0x12, 0x5b, 0x5c}) {
+            if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return false;
+        }
+        uint actualPid;
+        if (GetWindowThreadProcessId(window, out actualPid) == 0 || actualPid != pid ||
+            GetForegroundWindow() != window) return false;
+        uint count = (uint)events.Length;
+        return SendInput(count, events, size) == count;
+    }
+}
+'@
+    if ($AssemblyPath -cne '') {
+        Add-Type -TypeDefinition $definition -OutputAssembly $AssemblyPath
+    } else {
+        Add-Type -TypeDefinition $definition
+    }
+}
+if ($CompileQuotaHelper -cne '') {
+    if ($WindowHandle -ne 0 -or $OwnerId -ne 0 -or $QuotaModel -cne '' -or $QuotaHelper -cne '' -or
+        ![IO.Path]::IsPathRooted($CompileQuotaHelper) -or
+        [IO.Path]::GetFileName($CompileQuotaHelper) -cne 'quota-fixture.dll' -or
+        (Test-Path -LiteralPath $CompileQuotaHelper)) { exit 39 }
+    try { Register-QuotaInputHelper $CompileQuotaHelper } catch { exit 39 }
+    [Console]::WriteLine('QUOTA_HELPER_PREPARED')
+    exit 0
+}
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 $quotaOnly = $Status -ceq 'QUOTA_MODEL_POLICY' -and $Run -ceq 'NO_RUN' -and $Neighbor -ceq 'NO_RUN' -and $Sequence -eq 0
-if (($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
+if (($QuotaHelper -cne '' -and ($QuotaModel -ceq '' -or $QuotaHelperSha -cnotmatch '^[a-f0-9]{64}$')) -or
+    ($QuotaHelper -ceq '' -and ($QuotaHelperSha -cne '' -or $QuotaModel -cne '')) -or
+    ($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
     $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL')) { exit 3 }
@@ -311,60 +381,17 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
     $selectedPrefix = Decode 'xq91IHRpw6puIHThuqFpIHRo4budaSDEkWnhu4NtIGtp4buDbSB0cmE6'
     # Chromium's UIA ValuePattern is useful for readback, but setting it
     # need not dispatch keyboard input to a controlled React field.
-    if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_COMPILE_STARTED") }
+    if ($QuotaModel -cne '' -and $QuotaHelper -ceq '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_COMPILE_STARTED") }
     try {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class QuotaFixtureFocus {
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Input { public uint Kind; public Payload Data; }
-    [StructLayout(LayoutKind.Explicit)]
-    private struct Payload {
-        [FieldOffset(0)] public Keyboard Key;
-        // The native union's mouse member determines INPUT size even for keyboard input.
-        [FieldOffset(0)] public Mouse UnusedMouse;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Keyboard { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Mouse { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
-
-    private static Input Key(ushort key, ushort scan, uint flags) {
-        return new Input { Kind = 1, Data = new Payload {
-            Key = new Keyboard { Key = key, Scan = scan, Flags = flags }
-        }};
-    }
-    public static bool EnterFixtureModel(IntPtr window, uint pid, string model) {
-        if (model != "supported-fixture-model" && model != "unsupported-fixture-model") return false;
-        int size = Marshal.SizeOf(typeof(Input));
-        if (size != (IntPtr.Size == 8 ? 40 : 28)) return false;
-        Input[] events = new Input[4 + 2 * model.Length];
-        events[0] = Key(0x11, 0, 0);
-        events[1] = Key(0x41, 0, 0);
-        events[2] = Key(0x41, 0, 2);
-        events[3] = Key(0x11, 0, 2);
-        for (int i = 0; i < model.Length; i++) {
-            events[4 + 2*i] = Key(0, model[i], 4);
-            events[5 + 2*i] = Key(0, model[i], 6);
+        if ($QuotaHelper -cne '') {
+            [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_LOAD_STARTED")
+            if (![IO.Path]::IsPathRooted($QuotaHelper) -or
+                [IO.Path]::GetFileName($QuotaHelper) -cne 'quota-fixture.dll' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $QuotaHelper).Hash.ToLowerInvariant() -cne $QuotaHelperSha) { exit 39 }
+            Add-Type -Path $QuotaHelper
+        } else {
+            Register-QuotaInputHelper
         }
-        foreach (int modifier in new[] {0x10, 0x11, 0x12, 0x5b, 0x5c}) {
-            if ((GetAsyncKeyState(modifier) & 0x8000) != 0) return false;
-        }
-        uint actualPid;
-        if (GetWindowThreadProcessId(window, out actualPid) == 0 || actualPid != pid ||
-            GetForegroundWindow() != window) return false;
-        uint count = (uint)events.Length;
-        return SendInput(count, events, size) == count;
-    }
-}
-'@
     } catch { exit 39 }
     if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_HELPER_READY") }
     function Assert-QuotaFocus($inputNode) {
