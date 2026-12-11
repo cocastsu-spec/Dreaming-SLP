@@ -38,6 +38,18 @@ Optional: set **Local Runbox repository** to a trusted local Git checkout outsid
 
 For an optional account-policy preview, put a local `quota-policy.json` in this profile’s `dreaming-slp-runtime-v1` directory and restart the worker. It is an array of records with `alias`, `accountId`, `models`, `priority`, `authenticated` and `excluded`. Treat it as private configuration. Do not put tokens or passwords in it. The preview explains existing cached observations; it does not sign in, refresh quota, reserve accounts or switch sessions.
 
+### Optional: read Bot memory in Orca
+
+Bot memory reads are off unless the local owner selects sources. In the current private Orca profile, find `dreaming-slp-runtime-v1` and save a regular UTF-8 file named `bot-memory-read-sources.json` there. Use actual Bot and source IDs already registered in that Bot's memory scope, not display names. For example, for the fictional Bot `review-bot` and two existing sources:
+
+```json
+[
+  ["review-bot", ["project-notes", "review-notes"]]
+]
+```
+
+Each entry is a pair: one Bot ID, then the list of source IDs it can read. Don't duplicate Bot entries or source IDs, and don't put notes, credentials, or file paths in this policy. Keep it out of source control. This file limits reads; it cannot register a source, override ownership, or grant correction or deletion. To stop future reads, remove the Bot or source from the policy, or delete the policy file; the next read checks it again without a worker restart. Close any already displayed note if you no longer want it on screen.
+
 ## Verify a checkpoint without certifying an installation
 
 From a clean checkout, run `python scripts/record_fixture_evidence.py` and pass its JSON to `python scripts/export_acceptance.py --fixtures-stdin`. The result binds the observations to the full commit and execution OS; the 89 product verdicts remain separate. Linux staging and component preview are not Windows/Orca Desktop acceptance. See `docs/checkpoint.md`, `docs/windows-acceptance.md` and `docs/dependency-boundaries.md`.

@@ -4,6 +4,12 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: opt-in memory reads through packaged Orca activation
+
+On [`8abda1b`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/8abda1bb5b12aaab5b4e2b50e68d749e6f4b5d93), the packaged activation test searched, opened, and compared synthetic notes from the opted-in source while hiding the neighboring source. The same running worker refused the next read once the private allowlist was removed. The default, malformed, hard-linked, and unapproved cases remained blocked. No write grant was enabled. This test runs the staged worker and bridge with a mocked Orca host; it is not an installed memory panel result.
+
+[Portable CI](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48679201797) passed **973 checks** (846 Python, zero skips; 127 Node), with matching Windows default and spaces/Unicode paths. Parity artifact `16471712779`, ZIP SHA-256 `044b093489af70347e79e20f49bc2254a5c4e331cf6b049b833504556b372a0d`. The [installed matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48679202257) passed **18/19**: its quota fixture timed out while compiling its helper before checking a preview (artifact `16471332125`, ZIP SHA-256 `571346176ab66a180af960baa761008dc2e070e62d7809e7a41cc4ae97062046`). No provider or Windows 11 x64 workstation acceptance was tested. **0 of 89 mandatory acceptance rows are closed.**
+
 ### December 10: Bot memory fails closed when its store is missing or replaced
 
 On [`e5c46d2`](https://github.com/cocastsu-spec/Dreaming-SLP/commit/e5c46d293b94f6c4894d811cb53eb4d3211df7c1), the [portable workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48674934020) passed **973 checks** (846 Python, zero skips; 127 Node). The Windows default and spaces/Unicode paths matched the reference package (artifact `16469731438`, ZIP SHA-256 `ab38cdd543429a165ceea20b436d9c8ea1cd6d3a7c3b69bacd4e204754f7cdcc`).
