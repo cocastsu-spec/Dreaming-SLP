@@ -180,7 +180,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         self.assertIn("function Read-QuotaPreview {", source)
         observation = source.split("function Read-QuotaPreview {", 1)[1].split("function Press-QuotaPreview", 1)[0]
-        poll = source.split("$busySeen = $false", 1)[1].split("if ($value.Current.Value", 1)[0]
+        poll = source.split("$readyNames =", 1)[1].split("if ($value.Current.Value", 1)[0]
         self.assertEqual(observation.count(".FindAll("), 1)
         self.assertIn("$node.Cached.IsEnabled", observation)
         self.assertNotIn(".Current.", observation)
@@ -356,6 +356,22 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         self.assertIn("('Model: ' + $check.OtherModel) $texts", scope)
         self.assertIn("$matchingModel -ge 1 -and $otherModel -eq 0", scope)
         self.assertIn("($matchingModel -lt 1 -or $otherModel -ne 0)) { exit 50 }", scope)
+
+    def test_quota_waits_on_exact_read_only_marker_before_full_snapshot(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        start = source.index('$readyNames =')
+        phase1 = source.index('_READY_PROBE_REQUESTED"', start)
+        phase2 = source.index('_READY_PROBE_RETURNED"', phase1)
+        complete = source.index('$snapshot = Read-QuotaPreview', phase2)
+        self.assertIn("'Model: ' + $check.Value", source[start:phase1])
+        self.assertIn('$root.FindFirst', source[phase1:phase2])
+        self.assertNotIn('$root.FindAll', source[start:complete])
+        self.assertEqual(source.count('$snapshot = Read-QuotaPreview'),1)
+        for model in ("SUPPORTED", "UNSUPPORTED"):
+            for step in ("READY_PROBE_REQUESTED", "READY_PROBE_RETURNED"):
+                marker = f"QUOTA_POLICY_{model}_{step}".encode("ascii")
+                self.assertEqual(proof._quota_phase(marker), model+"_"+step)
+                self.assertIsNone(proof._quota_phase(marker+b" extra"))
 
     def test_quota_stages_distinguish_boot_root_and_first_result_read(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()

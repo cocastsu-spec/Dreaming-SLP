@@ -517,37 +517,42 @@ public static class QuotaFixtureFocus {
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_EDITED")
         Press-QuotaPreview $check.Phase $check.Other $value $check.Value
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
-        $busySeen = $false
-        $firstRead = $true
+        # Wait on one of the exact result markers before reading the owned
+        # window's full text tree. The full read still verifies all labels.
+        $readyNames = @('Model: ' + $check.Value) + @($knownPolicyBlocks.Values)
+        $readyLabels = @($readyNames | ForEach-Object {
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, $_)
+        })
+        $readyQuery = [Windows.Automation.AndCondition]::new($labels,
+            [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$readyLabels))
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
-            if ($firstRead) { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_STARTED") }
-            $snapshot = Read-QuotaPreview
-            if ($firstRead) {
-                [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_RETURNED")
-                $firstRead = $false
-            }
-            $lastButtonEnabled = $snapshot.Enabled
-            if (!$busySeen -and $lastButtonEnabled -eq $false) {
-                $busySeen = $true
-                [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
-            }
-            $texts = $snapshot.Text
-            if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
-            $reason = Text-Count $check.Expected $texts
-            $wrong = Text-Count $check.Other $texts
-            $noAccount = Text-Count $none $texts
-            $matchingModel = Text-Count ('Model: ' + $check.Value) $texts
-            $otherModel = Text-Count ('Model: ' + $check.OtherModel) $texts
-            # Matching UIA text may be repeated by Chromium wrapper nodes.
-            # Accept duplicate copies of the same exact text, not another reason.
-            $matchesExpected = $reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1 -and
-                $matchingModel -ge 1 -and $otherModel -eq 0
-            if ($matchesExpected) { break }
+            Assert-Selection
+            if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_PROBE_REQUESTED") }
+            $readyNode = $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$readyQuery)
+            if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_PROBE_RETURNED") }
+            if ($null -ne $readyNode) { break }
             Start-Sleep -Milliseconds 250
-        # Match the worker's 15s request bound plus panel delivery, while
-        # retaining the outer process timeout and a single activation.
+        # Match the worker's 15s request bound plus panel delivery.
         } while ($budget.Elapsed.TotalSeconds -lt 16)
+
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_STARTED") }
+        $snapshot = Read-QuotaPreview
+        if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_RETURNED") }
+        if ($snapshot.Enabled -eq $false) {
+            [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
+        }
+        $texts = $snapshot.Text
+        if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
+        $reason = Text-Count $check.Expected $texts
+        $wrong = Text-Count $check.Other $texts
+        $noAccount = Text-Count $none $texts
+        $matchingModel = Text-Count ('Model: ' + $check.Value) $texts
+        $otherModel = Text-Count ('Model: ' + $check.OtherModel) $texts
+        # Accept duplicate copies of the same exact text, not another reason.
+        $matchesExpected = ($reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1 -and
+            $matchingModel -ge 1 -and $otherModel -eq 0)
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FINAL_EDIT_CHECK_STARTED") }
         if ($value.Current.Value -cne $check.Value) { exit 43 }
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_FINAL_EDIT_VERIFIED") }
@@ -560,8 +565,7 @@ public static class QuotaFixtureFocus {
             if ($reason -ge 1 -and $noAccount -eq 0) { exit 28 }
             if ($reason -ge 1 -and $noAccount -ge 1 -and ($matchingModel -lt 1 -or $otherModel -ne 0)) { exit 50 }
             if ((Text-Count $resultMarker $texts) -ge 1) { exit 44 }
-            if ($busySeen -and $lastButtonEnabled -eq $false) { exit 45 }
-            if ($busySeen -and $lastButtonEnabled -eq $true) { exit 46 }
+            if ($snapshot.Enabled -eq $false) { exit 45 }
             exit $check.Missing
         }
     }
