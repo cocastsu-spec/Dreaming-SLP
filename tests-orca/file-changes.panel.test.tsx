@@ -1096,3 +1096,47 @@ test('Saved Bot schedules show their configured missed-tick policy and UTC, not 
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('An unconfirmed Bot selection hides prior Bot controls until a new exact read', async () => {
+  const a='fence-bot-a', b='fence-bot-b'
+  for (const issue of ['unavailable','wrong-bot','same-bot-unavailable']) {
+    const reads=[]
+    let failing=false
+    let writes=0
+    const host=mockHost({requests:{
+      'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[],
+      'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[a,b],
+      'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null,
+      'dreaming.botHistory':({bot})=>{
+        reads.push(bot)
+        if (failing && issue!=='wrong-bot') throw new Error('BOT_HISTORY_UNAVAILABLE')
+        return {botId:failing?a:bot,storeInstance,epoch:1,enabled:true,budget:bot===a?1:2,consumed:0,
+          remaining:bot===a?1:2,runs:[],runCount:0,openRunCount:0,stoppingRunCount:0,unverifiedRunCount:0,
+          schedules:[{triggerId:'saved-'+bot,storeInstance,generation:1,status:'SCHEDULED',
+            timezone:'UTC',next:null,pendingCount:0,claimedCount:0,lastSkipped:null}]}
+      },
+      'dreaming.botSetEnabled':()=>{writes++; throw new Error('UNEXPECTED_WRITE')},
+    }})
+    const view=await mount(panel,{host})
+    const schedule=bot=>view.find({type:'Button',text:'Tạm dừng lịch saved-'+bot})
+    try {
+      await view.press({text:a})
+      assert.ok(schedule(a))
+      assert.ok(view.find({type:'Button',text:'Pause Bot'}))
+      failing=true
+      const requested=issue==='same-bot-unavailable'?a:b
+      await view.press({text:requested})
+      assert.equal(schedule(a),null,issue)
+      assert.equal(schedule(b),null,issue)
+      assert.equal(view.find({type:'Button',text:'Pause Bot'}),null,issue)
+      assert.equal(view.find({type:'Button',text:'Tìm trong bộ nhớ'}),null,issue)
+      failing=false
+      await view.press({text:b})
+      assert.ok(schedule(b))
+      assert.equal(schedule(a),null)
+      assert.deepEqual(reads,[a,requested,b])
+      assert.equal(writes,0)
+      assert.deepEqual(view.errors,[])
+    } finally { await view.unmount() }
+  }
+})

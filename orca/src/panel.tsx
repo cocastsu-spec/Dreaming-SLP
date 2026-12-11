@@ -264,6 +264,13 @@ function clearMemory() {
   set(memoryDeleteDraft, null)
 }
 
+function clearBotSelection() {
+  set(selectedBot,null)
+  set(botRunSummary,null)
+  set(budgetDraft,null)
+  set(schedulePreview,null)
+  clearMemory()
+}
 
 async function act(action: () => Promise<void>) {
   if (read(busy)) return
@@ -775,16 +782,21 @@ export default function Panel() {
         set(status, 'Đã lưu Bot ' + bot + '.')
       })}>{read(pendingBot) ? 'Xác nhận lại Bot' : 'Tạo Bot'}</Button>
     {read(bots).map(bot => <Button key={bot} disabled={read(busy)} onPress={() => void act(async () => {
-      clearMemory()
+      const previous = read(selectedBot)
+      if (previous?.botId !== bot) clearBotSelection()
+      else clearMemory()
       set(memoryQuery, '')
       set(memoryDate, '')
-      const view = await plugin.request('dreaming.botHistory', {bot})
-      if (view.botId !== bot) throw new Error('UNVERIFIED_BOT')
-      if (read(selectedBot)?.botId !== bot || read(selectedBot)?.storeInstance !== view.storeInstance) {
-        set(schedulePreview, null)
-        set(budgetDraft, null)
+      try {
+        const view = await plugin.request('dreaming.botHistory', {bot})
+        if (view?.botId !== bot || typeof view.storeInstance !== 'string' ||
+            !/^[a-f0-9]{32}$/.test(view.storeInstance)) throw new Error('UNVERIFIED_BOT')
+        if (previous?.storeInstance !== view.storeInstance) clearBotSelection()
+        set(selectedBot, view)
+      } catch (error) {
+        clearBotSelection()
+        throw error
       }
-      set(selectedBot, view)
     })}>{bot}</Button>)}
     {renderBot()}
   </Stack>
@@ -1408,10 +1420,7 @@ function renderBot() {
   const scope = {bot:bot.botId,epoch:bot.epoch,storeInstance:bot.storeInstance}
   const clearReplacedSelection = () => {
     if (read(selectedBot) !== bot) return
-    set(selectedBot,null)
-    set(budgetDraft,null)
-    set(schedulePreview,null)
-    clearMemory()
+    clearBotSelection()
     set(status,'Kho Bot đã thay đổi. Hãy chọn lại Bot trước khi thao tác.')
   }
   const nextBudget = edit && /^(?:0|[1-9]\d{0,3}|10000)$/.test(edit.raw) ? Number(edit.raw) : null
