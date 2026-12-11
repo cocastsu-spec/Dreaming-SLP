@@ -1,4 +1,5 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,10 +63,84 @@ class NativeColdFixtureTests(unittest.TestCase):
                     server.fixture_calls += 1
                     return f"turn-{0 if duplicate else index}"
 
-                with patch.object(proof, "_pinned_binary", return_value=("matched", object())),                      patch.object(proof, "loopback", return_value=proof.contextmanager(lambda: iter((server,)))()),                      patch.object(proof, "session", fake_session), patch.object(proof, "result", metadata),                      patch.object(proof, "turn", fixture_turn), patch.object(proof, "observe", return_value=True):
+                with patch.object(proof, "_pinned_binary", return_value=("matched", object())),                      patch.object(proof, "loopback", return_value=nullcontext(server)),                      patch.object(proof, "session", fake_session), patch.object(proof, "result", metadata),                      patch.object(proof, "turn", fixture_turn), patch.object(proof, "observe", return_value=True):
                     report = proof.inspect(str(home / "codex.exe"), "a"*64)
                 self.assertEqual(report["stage"], expected)
                 self.assertEqual(report["providerAuth"], "NOT_TESTED")
                 self.assertEqual(report["productionResume"], "NOT_RUN")
                 self.assertNotIn("fixture-thread", json.dumps(report))
                 self.assertEqual(server.fixture_calls, 1 if replacement else 2)
+
+
+    def test_terminal_quota_requires_exact_failed_turn_without_items(self):
+        import time
+
+        exact = {"id":"failed-turn", "status":"failed", "error":{"codexErrorInfo":"usageLimitExceeded"},
+                 "itemsView":"notLoaded", "items":[]}
+        for data, expected in (
+            ([exact], True),
+            ([{**exact, "status":"completed"}], False),
+            ([{**exact, "error":{"codexErrorInfo":"responseTooManyFailedAttempts"}}], False),
+            ([{**exact, "items":[{"type":"private-fixture"}]}], False),
+            ([exact, exact], False),
+            ({"id":"failed-turn"}, False),
+        ):
+            with self.subTest(data=data), patch.object(proof, "result", return_value={"data":data}) as read:
+                self.assertIs(proof.terminal_quota("rpc", {"thread_id":"orig-thread"}, "failed-turn",
+                                                  deadline=time.monotonic()+1), expected)
+                read.assert_called_once_with("rpc", "thread/turns/list", {
+                    "threadId":"orig-thread", "limit":8, "sortDirection":"desc", "itemsView":"notLoaded",
+                })
+
+    def test_cold_quota_failure_never_reopens_when_quota_or_source_exit_is_unconfirmed(self):
+        for confirmed, clean_exit in ((False, True), (True, False)):
+            with self.subTest(confirmed=confirmed, clean_exit=clean_exit), TemporaryDirectory() as temp:
+                home = Path(temp).resolve()
+                sessions = []
+                server = SimpleNamespace(server_address=("127.0.0.1", 0))
+
+                @contextmanager
+                def fake_session(_path, _pin, root, _env):
+                    sessions.append(root)
+                    yield root
+                    if not clean_exit:
+                        raise proof.FixtureBlocked("cold_process_not_verified")
+
+                def metadata(root, method, _params):
+                    self.assertEqual(method, "thread/start")
+                    return {"thread":{"id":"fixture-thread", "sessionId":"fixture-session",
+                                      "cwd":str(root/"workspace"), "ephemeral":False}}
+
+                with patch.object(proof, "_pinned_binary", return_value=("matched", object())), \
+                        patch.object(proof, "loopback", return_value=nullcontext(server)), \
+                        patch.object(proof, "session", fake_session), patch.object(proof, "result", metadata), \
+                        patch.object(proof, "turn", return_value="prior-turn") as turn, \
+                        patch.object(proof, "start_turn", return_value="failed-turn") as start, \
+                        patch.object(proof, "terminal_quota", return_value=confirmed):
+                    report = proof.inspect(str(home/"codex.exe"), "a"*64, quota_recovery=True)
+                self.assertEqual(report["stage"], "first-process-exit" if confirmed else "terminal-fixture-quota")
+                self.assertEqual(report["classification"], "COLD_CODEX_FIXTURE_UNCONFIRMED")
+                self.assertEqual(report["accountSwitch"], "NOT_RUN")
+                self.assertEqual(len(sessions), 1)
+                self.assertEqual(turn.call_count, 1)
+                self.assertEqual(start.call_count, 1)
+
+
+    def test_quota_http_fixture_requires_one_exact_sequence(self):
+        prompts = (proof.FIXTURE_INPUTS[0], proof.QUOTA_INPUT, proof.FIXTURE_INPUTS[1])
+        with proof.loopback() as server:
+            server.fixture_inputs = prompts
+            for prompt, status in zip(prompts, (200, 429, 200), strict=True):
+                client = HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    client.request("POST", "/v1/responses",
+                                   json.dumps({"model":"fixture-model", "input":[{"content":prompt}]}))
+                    reply = client.getresponse()
+                    data = reply.read()
+                    self.assertEqual(reply.status, status)
+                    if status == 429:
+                        self.assertEqual(json.loads(data)["error"]["type"], "usage_limit_reached")
+                finally:
+                    client.close()
+            self.assertEqual(server.fixture_calls, 3)
+            self.assertFalse(server.fixture_rejected)

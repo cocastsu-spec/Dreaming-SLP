@@ -16,6 +16,7 @@ from scripts.verify_codex_persistent_fixture import fixture_persistent_readback
 
 PINNED_VERSION = "0.173.0"
 FIXTURE_INPUTS = ("Acknowledge fixture one in text.", "Acknowledge fixture two in text.")
+QUOTA_INPUT = "Observe the synthetic usage limit."
 
 
 class FixtureBlocked(Exception):
@@ -66,8 +67,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reject()
         with self.server.fixture_lock:
             index = self.server.fixture_calls
-            if (index >= len(FIXTURE_INPUTS) or type(data) is not dict or data.get("model") != "fixture-model"
-                    or FIXTURE_INPUTS[index] not in json.dumps(data.get("input"))):
+            inputs = getattr(self.server, "fixture_inputs", FIXTURE_INPUTS)
+            if (index >= len(inputs) or type(data) is not dict or data.get("model") != "fixture-model"
+                    or inputs[index] not in json.dumps(data.get("input"))):
                 self.server.fixture_rejected = True
                 return self.reject()
             check = getattr(self.server,"fixture_input_check",None)
@@ -75,6 +77,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.fixture_rejected = True
                 return self.reject()
             self.server.fixture_calls += 1
+        if index == 1 and inputs == (FIXTURE_INPUTS[0], QUOTA_INPUT, FIXTURE_INPUTS[1]):
+            payload = b'{"error":{"type":"usage_limit_reached","message":"Synthetic quota fixture."}}'
+            return self.send_payload(payload, "application/json", status=429)
         gate = getattr(self.server, "first_reply_gate", None)
         if index == 0 and gate is not None:
             arrived, release = gate
@@ -87,8 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         reply = getattr(self.server,"fixture_reply_text",None)
         self.send_payload(fixture_sse(index + 1,text=reply(index) if reply is not None else None), "text/event-stream")
 
-    def send_payload(self, content, mime):
-        self.send_response(200)
+    def send_payload(self, content, mime, *, status=200):
+        self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
@@ -185,13 +190,18 @@ def observe(rpc, workspace, scope, prior):
     return fixture_persistent_readback(rpc, workspace, **scope, prior_turn_id=prior) == "fixture_history_matched"
 
 
-def turn(rpc, workspace, scope, index):
-    message = {"type":"text", "text":FIXTURE_INPUTS[index], "text_elements":[]}
+def start_turn(rpc, scope, text):
+    message = {"type":"text", "text":text, "text_elements":[]}
     payload = result(rpc, "turn/start", {"threadId":scope["thread_id"], "input":[message]})
     row = payload.get("turn")
     turn_id = row.get("id") if type(row) is dict else None
     if type(turn_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",turn_id):
         raise FixtureBlocked("turn_identity")
+    return turn_id
+
+
+def turn(rpc, workspace, scope, index):
+    turn_id = start_turn(rpc, scope, FIXTURE_INPUTS[index])
     deadline = time.monotonic()+15
     while time.monotonic() < deadline:
         if observe(rpc, workspace, scope, turn_id):
@@ -200,7 +210,29 @@ def turn(rpc, workspace, scope, index):
     raise FixtureBlocked("completion_unconfirmed")
 
 
-def inspect(executable, sha):
+def terminal_quota(rpc, scope, turn_id, *, deadline):
+    while time.monotonic() < deadline:
+        data = result(rpc, "thread/turns/list", {
+            "threadId":scope["thread_id"], "limit":8, "sortDirection":"desc", "itemsView":"notLoaded",
+        }).get("data")
+        if not isinstance(data, list) or len(data) > 8 or any(not isinstance(row, dict) for row in data):
+            return False
+        found = [row for row in data if row.get("id") == turn_id]
+        if len(found) > 1:
+            return False
+        if found:
+            row = found[0]
+            if row.get("itemsView") != "notLoaded" or row.get("items") != []:
+                return False
+            if row.get("status") != "inProgress":
+                error = row.get("error")
+                return (row.get("status") == "failed" and isinstance(error, dict)
+                        and error.get("codexErrorInfo") == "usageLimitExceeded")
+        time.sleep(.25)
+    return False
+
+
+def inspect(executable, sha, *, quota_recovery=False):
     report = {"classification":"COLD_CODEX_FIXTURE_UNCONFIRMED", "stage":"executable-pin",
               "model":"LOOPBACK_FIXTURE_ONLY", "providerAuth":"NOT_TESTED", "installedAcceptance":"NOT_RUN",
               "productionResume":"NOT_RUN", "accountSwitch":"NOT_RUN"}
@@ -216,6 +248,8 @@ def inspect(executable, sha):
     try:
         with loopback() as server, TemporaryDirectory(prefix="dslp-codex-cold-") as tmp:
             root = Path(tmp).resolve(strict=True)
+            if quota_recovery:
+                server.fixture_inputs = (FIXTURE_INPUTS[0], QUOTA_INPUT, FIXTURE_INPUTS[1])
             env = configure(root, server.server_address[1])
             workspace = root / "workspace"
             report["stage"] = "first-process"
@@ -224,6 +258,12 @@ def inspect(executable, sha):
                                                                 "sandbox":"read-only", "approvalPolicy":"never"}), workspace)
                 report["stage"] = "first-fixture-turn"
                 prior = turn(rpc, workspace, scope, 0)
+                failed = None
+                if quota_recovery:
+                    report["stage"] = "terminal-fixture-quota"
+                    failed = start_turn(rpc, scope, QUOTA_INPUT)
+                    if failed == prior or not terminal_quota(rpc, scope, failed, deadline=time.monotonic()+15):
+                        return report
                 report["stage"] = "first-process-exit"
             report["stage"] = "cold-readback"
             with session(path, signature, root, env) as rpc:
@@ -236,26 +276,30 @@ def inspect(executable, sha):
                     return report
                 report["stage"] = "second-fixture-turn"
                 later = turn(rpc, workspace, scope, 1)
-                if later == prior or not observe(rpc, workspace, scope, prior):
+                if later in (prior, failed) or not observe(rpc, workspace, scope, prior):
                     return report
                 report["stage"] = "second-process-exit"
             report["stage"] = "loopback-receipts"
-            if server.fixture_calls != 2 or server.fixture_rejected:
+            if server.fixture_calls != (3 if quota_recovery else 2) or server.fixture_rejected:
                 return report
     except (OSError, ValueError, FixtureBlocked, ProbeError, subprocess.SubprocessError):
         return report
-    return {**report, "classification":"COLD_CODEX_LOOPBACK_FIXTURE_ONLY", "stage":"verified",
-            "sameThread":True, "sameWorkspace":True, "priorTurnFound":True, "fixtureTurns":2}
+    classification = ("COLD_CODEX_TERMINAL_QUOTA_LOOPBACK_ONLY" if quota_recovery
+                      else "COLD_CODEX_LOOPBACK_FIXTURE_ONLY")
+    return {**report, "classification":classification, "stage":"verified",
+            "sameThread":True, "sameWorkspace":True, "priorTurnFound":True, "fixtureTurns":2,
+            **({"terminalQuota":"FAILED_USAGE_LIMIT_EXCEEDED", "oldProcessExited":True} if quota_recovery else {})}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable")
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--quota-recovery", action="store_true")
     args = parser.parse_args()
-    report = inspect(args.executable, args.sha256)
+    report = inspect(args.executable, args.sha256, quota_recovery=args.quota_recovery)
     print(json.dumps(report, sort_keys=True))
-    return 0 if report["classification"] == "COLD_CODEX_LOOPBACK_FIXTURE_ONLY" else 2
+    return 0 if report["stage"] == "verified" else 2
 
 
 if __name__ == "__main__":

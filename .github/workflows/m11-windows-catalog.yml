@@ -182,6 +182,19 @@ jobs:
                 $peerStop.orcaWorkerStopRoute -cne 'DURABLE_INTENT_OBSERVED' -or $peerStop.packagedStopAdapter -cne 'NOT_CONFIGURED') {
               throw 'Scoped Peer Stop fixture was not confirmed.'
             }
+            $phase = 'cold-terminal-quota-loopback'
+            $raw = & python -B -m scripts.probe_codex_cold_fixture $exe --sha256 $exePin --quota-recovery
+            $code = $LASTEXITCODE
+            $quotaFixture = ($raw -join "`n") | ConvertFrom-Json
+            [ordered]@{ candidate = $env:GITHUB_SHA; platform = 'WINDOWS_SERVER_X64_CI'; executableSha256 = $exePin;
+              fixture = $quotaFixture } |
+              ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-cold-terminal-quota.json') -Encoding utf8
+            if ($code -ne 0 -or $quotaFixture.classification -cne 'COLD_CODEX_TERMINAL_QUOTA_LOOPBACK_ONLY' -or
+                $quotaFixture.terminalQuota -cne 'FAILED_USAGE_LIMIT_EXCEEDED' -or -not $quotaFixture.oldProcessExited -or
+                -not $quotaFixture.sameThread -or -not $quotaFixture.sameWorkspace -or $quotaFixture.fixtureTurns -ne 2 -or
+                $quotaFixture.accountSwitch -cne 'NOT_RUN' -or $quotaFixture.providerAuth -cne 'NOT_TESTED') {
+              throw 'Cold terminal quota loopback recovery was not confirmed.'
+            }
           } catch {
             throw "Pinned Windows catalog check failed at: $phase"
           } finally {
@@ -209,6 +222,14 @@ jobs:
         with:
           name: windows-codex-cold-loopback-fixture
           path: ${{ runner.temp }}/native-cold-fixture.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Store sanitized terminal quota loopback recovery receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-cold-terminal-quota-loopback
+          path: ${{ runner.temp }}/native-cold-terminal-quota.json
           if-no-files-found: warn
           retention-days: 7
       - name: Store sanitized same-Peer review fixture receipt
