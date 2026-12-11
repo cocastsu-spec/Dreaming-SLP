@@ -13,6 +13,40 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
+    def test_memory_fixture_checks_exact_readback_and_removes_only_its_opt_in(self):
+        import json
+        from dreaming_slp.bots import Bots
+
+        for reject in (None,"memory-positive","memory-revoked"):
+            with self.subTest(reject=reject), TemporaryDirectory() as directory:
+                root=Path(directory).resolve()
+                db=proof.Store(root/"dreaming-slp.sqlite")
+                policy=root/"bot-memory-read-sources.json"
+                for bot in BOTS:
+                    actor=proof.Principal("human",frozenset({"bot.manage@bot/"+bot}))
+                    Bots(db).create(actor,bot,"Synthetic fixture")
+                observed=[]
+                def ui(bot,run,phase):
+                    observed.append((bot,run,phase))
+                    if phase=="memory-positive":
+                        self.assertEqual(json.loads(policy.read_bytes()),[[BOTS[0],["slp-ci-chosen"]]])
+                        with db.read_snapshot() as conn:
+                            self.assertEqual([tuple(row) for row in conn.execute(
+                                "SELECT scope,source_id FROM memory_records ORDER BY scope,source_id")],
+                                [("bot/"+BOTS[0],"slp-ci-chosen"),("bot/"+BOTS[0],"slp-ci-excluded"),
+                                 ("bot/"+BOTS[1],"slp-ci-neighbor")])
+                    else:
+                        self.assertFalse(policy.exists())
+                    return "OBSERVATION_UNCONFIRMED" if phase==reject else None
+                result=proof.exercise_memory(db,BOTS,policy,ui=ui)
+                expected=proof.MEMORY_PASS if reject is None else (
+                    "BOT_MEMORY_READ_OBSERVATION_UNCONFIRMED" if reject=="memory-positive"
+                    else "BOT_MEMORY_REVOKE_OBSERVATION_UNCONFIRMED")
+                self.assertEqual(result,expected)
+                self.assertFalse(policy.exists())
+                phases=proof.MEMORY_STAGES[:1] if reject=="memory-positive" else proof.MEMORY_STAGES
+                self.assertEqual(observed,[(BOTS[0],"none",phase) for phase in phases])
+
     def test_native_probe_binds_exact_utc_fenced_tick_and_requires_ui_receipt(self):
         with TemporaryDirectory() as directory:
             root=Path(directory).resolve()

@@ -9,6 +9,7 @@ import sys
 import time
 
 from dreaming_slp.automation import Daily, OwnedTarget
+from dreaming_slp.memory import Memory
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected, Store
 from .check_panel_task_proof import UUID
@@ -19,6 +20,9 @@ from .probe_orca_panel_task import shot_issue
 
 READY = "CI_INSTALLED_BOTS_READY_FOR_REOPEN"
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_SCHEDULE"
+MEMORY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_MEMORY_READS"
+MEMORY_QUERY = "slp-ci-memory"
+MEMORY_STAGES = ("memory-positive", "memory-revoked")
 TRIGGER = "slp-ci-schedule-only"
 NAMES = ("Synthetic scheduled Bot A","Synthetic adjacent Bot B")
 DEFAULT_BUDGET = 1
@@ -225,8 +229,63 @@ def inspect_bots(temp,env,handoff,*,ui):
         return "INSTALLED_BOT_FIXTURE_FAILED"
 
 
+def exercise_memory(store, bots, policy, *, ui):
+    owner, neighbor = bots
+    chosen, excluded, other = ("slp-ci-chosen","slp-ci-excluded","slp-ci-neighbor")
+    memory = Memory(store)
+    for bot, source, content in ((owner,chosen,"SLP CI chosen body"),
+                                 (owner,excluded,"SLP CI excluded body"),
+                                 (neighbor,other,"SLP CI neighbor body")):
+        scope = "bot/"+bot
+        actor = Principal("human",frozenset({"memory.manage@"+scope,"memory.read@"+scope,"memory.write@"+scope,
+            "memory.source.manage@source/"+source,"memory.source.read@source/"+source}))
+        memory.source(actor,scope=scope,source_id=source,reference="synthetic fixture",digest="a"*64)
+        memory.ingest(actor,scope=scope,source_id=source,kind="semantic",subject=MEMORY_QUERY,content=content)
+    baseline = store.path.read_bytes()
+    payload = json.dumps([[owner,[chosen]]]).encode("utf-8")
+    with policy.open("xb") as file:
+        file.write(payload)
+    try:
+        issue = ui(owner,"none",MEMORY_STAGES[0])
+        if issue:
+            return "BOT_MEMORY_READ_"+issue
+        if policy.read_bytes()!=payload or store.path.read_bytes()!=baseline:
+            return "BOT_MEMORY_READ_MUTATED_STATE"
+    finally:
+        policy.unlink(missing_ok=True)
+    issue = ui(owner,"none",MEMORY_STAGES[1])
+    if policy.exists() or policy.is_symlink() or store.path.read_bytes()!=baseline:
+        return "BOT_MEMORY_REVOKE_MUTATED_STATE"
+    return MEMORY_PASS if issue is None else "BOT_MEMORY_REVOKE_"+issue
+
+
+def inspect_bot_memory(temp,env,handoff,*,ui):
+    try:
+        profile = temp/"primary"/"profile"
+        if env.get("ORCA_USER_DATA_PATH")!=str(profile) or profile.resolve(strict=True)!=profile:
+            return "INSTALLED_BOT_MEMORY_PROFILE_UNCONFIRMED"
+        bots = indexed_bots(profile)
+        if bots!=handoff["bots"] or len(bots)!=2:
+            return "INSTALLED_BOT_MEMORY_INDEX_UNCONFIRMED"
+        storage = plugin_data(profile,"storage.json")
+        data = profile/"dreaming-slp-runtime-v1"
+        if data.resolve(strict=True)!=data:
+            return "INSTALLED_BOT_MEMORY_PATH_UNCONFIRMED"
+        store = Store(data/"dreaming-slp.sqlite",initialize=False)
+        with store.read_snapshot() as db:
+            rows=[tuple(row) for row in db.execute("SELECT id,owner FROM bot_profiles ORDER BY id")]
+            if rows!=sorted((bot,"human") for bot in bots):
+                return "INSTALLED_BOT_MEMORY_OWNER_UNCONFIRMED"
+            if db.execute("SELECT 1 FROM aggregates LIMIT 1").fetchone():
+                return "INSTALLED_BOT_MEMORY_BASELINE_UNCONFIRMED"
+        outcome = exercise_memory(store,bots,data/"bot-memory-read-sources.json",ui=ui)
+        return outcome if plugin_data(profile,"storage.json")==storage else "INSTALLED_BOT_MEMORY_STORAGE_CHANGED"
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Rejected,sqlite3.Error,subprocess.SubprocessError):
+        return "INSTALLED_BOT_MEMORY_FIXTURE_FAILED"
+
+
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=None):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed"):
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed",*MEMORY_STAGES):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
@@ -259,9 +318,11 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
         return "UIA_TIMEOUT"
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
-    if reply.returncode==0 and reply.stdout.strip()==b"BOT_UIA_MATCHED":
+    marker = b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED"
+    if reply.returncode==0 and reply.stdout.strip()==marker:
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_BOT_BUTTON_UNCONFIRMED",6:"UIA_HISTORY_UNCONFIRMED",
             8:"UIA_TEXT_LIMIT",9:"UIA_TRIGGER_FIELD_UNCONFIRMED",
             10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED",14:"UIA_BUDGET_UNCONFIRMED",
-            15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED",17:"UIA_MEMORY_RESULTS_UNCONFIRMED",
+            18:"UIA_MEMORY_SCOPE_LEAK_OR_WRITE_OFFER",19:"UIA_MEMORY_OPEN_UNCONFIRMED",20:"UIA_MEMORY_REVOCATION_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

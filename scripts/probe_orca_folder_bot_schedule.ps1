@@ -2,7 +2,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -69,6 +69,50 @@ function Find-ReadyButton($name, $failure) {
         Start-Sleep -Milliseconds 250
     }
     exit $failure
+}
+if ($Stage -cin @('memory-positive','memory-revoked')) {
+    if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
+    $visible = 'SLP CI chosen body'
+    $count = Decode 'S+G6v3QgcXXhuqM6IDE='
+    $open = Decode 'TeG7nyB2w6Aga2nhu4NtIGzhuqFpIHF1eeG7gW4='
+    $search = Decode 'VMOsbSB0cm9uZyBi4buZIG5o4bub'
+    $disabledSource = Decode 'Qm90IG7DoHkgY2jGsGEgxJHGsOG7o2MgY+G6pXAgbmd14buTbiBi4buZIG5o4bubIHRyw6puIG3DoXkgY2jhuqF5IE9yY2Eu'
+    $forbidden = @('SLP CI excluded body','SLP CI neighbor body')
+    function Assert-NoOtherMemory {
+        foreach ($word in $forbidden) {
+            if ((Text-Count $word) -ne 0) { exit 18 }
+        }
+        if (@(Find-Exact (Decode 'WMOzYSBnaGkgY2jDuiBuw6B54oCm') $button).Count -ne 0 -or
+            @(Find-Exact (Decode 'xJDDrW5oIGNow61uaCBnaGkgY2jDuuKApg==') $button).Count -ne 0) { exit 18 }
+    }
+    if ($Stage -ceq 'memory-revoked') { Invoke-Button (Find-ReadyButton $search 20) 20 }
+    $budget=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
+        Assert-NoOtherMemory
+        if ($Stage -ceq 'memory-positive' -and (Text-Count $visible) -ge 1 -and (Text-Count $count) -ge 1) { break }
+        if ($Stage -ceq 'memory-revoked' -and (Text-Count $disabledSource) -ge 1) {
+            if ((Text-Count $visible) -ne 0 -or (Text-Count $count) -ne 0) { exit 18 }
+            [Console]::WriteLine('BOT_MEMORY_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($budget.Elapsed.TotalSeconds -lt 10)
+    if ($Stage -ceq 'memory-revoked') { exit 20 }
+    if ((Text-Count $visible) -lt 1 -or (Text-Count $count) -lt 1) { exit 17 }
+    Invoke-Button (Find-ReadyButton $open 19) 19
+    $closedLabel = Decode 'xJDDs25nIGdoaSBjaMO6'
+    $budget.Restart()
+    do {
+        if ((Text-Count $expectedProfile) -ne 1) { exit 4 }
+        Assert-NoOtherMemory
+        if ((Text-Count $visible) -ge 1 -and @(Find-Exact $closedLabel $button).Count -eq 1) {
+            [Console]::WriteLine('BOT_MEMORY_UIA_MATCHED')
+            exit 0
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($budget.Elapsed.TotalSeconds -lt 10)
+    exit 19
 }
 if ($Stage -ceq 'pause') {
     $trigger = 'slp-ci-schedule-only'
