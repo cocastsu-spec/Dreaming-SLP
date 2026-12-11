@@ -13,23 +13,30 @@ from .export_acceptance import InvalidEvidence, _pinned_ledger
 from .native_preflight import _windows_11_x64_host, _windows_display
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_folder_install import PASS as FOLDER_PASS, inspect_folder_install
+from .probe_orca_folder_task import REOPEN_READY
+from .probe_orca_win11_install import task_desktop
 from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotStopped,
                                          _cleanup, digest, inspect_runtime)
 
 PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
+TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
+CASES = {"panel": (PASS, "SCOPED_PANEL_SMOKE"), "two-run-task": (TASK_PASS, "SCOPED_TWO_RUN_TASK_HANDOFF")}
 
 
-def run(*, install, scratch, expected_candidate, authorized_lab):
+def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
     checkout = Path(__file__).resolve().parents[1]
     candidate = None
+    expected, scope = CASES.get(case, (None, None)) if isinstance(case, str) else (None, None)
 
     def receipt(outcome):
         return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
-                "nativeGui": "SCOPED_PANEL_SMOKE" if outcome == PASS else "NOT_VERIFIED",
+                "nativeGui": scope if outcome == expected else "NOT_VERIFIED",
                 "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
 
     if not authorized_lab:
         return receipt("LAB_NOT_AUTHORIZED")
+    if expected is None:
+        return receipt("CASE_UNCONFIRMED")
     if sys.platform != "win32" or _windows_11_x64_host("windows") != "native_x64_workstation":
         return receipt("WORKSTATION_UNCONFIRMED")
     if _windows_display() != "possible":
@@ -59,13 +66,21 @@ def run(*, install, scratch, expected_candidate, authorized_lab):
         temp = TemporaryDirectory(prefix="dslp-workstation-", dir=scratch, delete=False)
     except OSError:
         return receipt("SCRATCH_UNAVAILABLE")
-    outcome = "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"
+    outcome = "TWO_RUN_TASK_SMOKE_UNCONFIRMED" if case == "two-run-task" else "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"
     try:
-        worker = partial(inspect_desktop_panel, worker_probe=inspect_folder_install,
-                         worker_success=FOLDER_PASS, success=PASS)
-        if inspect_runtime(cli, Path(temp.name), os.environ, worker=worker, desktop=desktop,
-                           group_flag=subprocess.CREATE_NEW_PROCESS_GROUP) == PASS:
-            outcome = PASS if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
+        reopen = {}
+        if case == "two-run-task":
+            worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
+                             two_run_task_success=TASK_PASS)
+            reopen = {"bind_desktop_identity": True, "reopen_after": REOPEN_READY,
+                      "reopen_worker": partial(worker, reopened=True)}
+        else:
+            worker = partial(inspect_desktop_panel, worker_probe=inspect_folder_install,
+                             worker_success=FOLDER_PASS, success=PASS)
+        observed = inspect_runtime(cli, Path(temp.name), os.environ, worker=worker, desktop=desktop,
+                                   group_flag=subprocess.CREATE_NEW_PROCESS_GROUP, **reopen)
+        if observed == expected:
+            outcome = expected if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
     except OwnedProcessNotStopped:
         outcome = "OWNED_PROCESS_STOP_UNCONFIRMED"
     except (OSError, ValueError, InvalidEvidence, subprocess.SubprocessError):
@@ -81,11 +96,13 @@ def main():
     parser.add_argument("--install", required=True, type=Path, help="canonical root of the existing pinned Orca installation")
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
+    parser.add_argument("--case", choices=tuple(CASES), default="panel",
+                        help="run one isolated panel or two-Run Task fixture")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     result = run(**vars(parser.parse_args()))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["classification"] == PASS else 1
+    return 0 if result["classification"] in {PASS, TASK_PASS} else 1
 
 
 if __name__ == "__main__":

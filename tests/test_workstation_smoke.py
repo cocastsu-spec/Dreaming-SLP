@@ -88,6 +88,39 @@ class WorkstationSmokeTests(TestCase):
         self.mock("_cleanup", side_effect=cleanup)
         self.assertEqual(self.invoke()["classification"], "SCRATCH_CLEANUP_UNCONFIRMED")
 
+    def test_two_run_task_uses_an_owned_reopen_on_an_authorized_workstation(self):
+        self.runtime.return_value = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
+        self.assertEqual(self.invoke(case="two-run-task",authorized_lab=False)["classification"],
+                         "LAB_NOT_AUTHORIZED")
+        self.assertEqual(self.invoke(case="other")["classification"],"CASE_UNCONFIRMED")
+        self.runtime.assert_not_called()
+
+        receipt = self.invoke(case="two-run-task")
+        options = self.runtime.call_args.kwargs
+        first, second = options["worker"], options["reopen_worker"]
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"],smoke.REOPEN_READY)
+        self.assertEqual(first.keywords["candidate"],self.candidate)
+        self.assertTrue(first.keywords["folder_task"])
+        self.assertTrue(first.keywords["two_runs"])
+        self.assertTrue(second.keywords["reopened"])
+        self.assertEqual(second.keywords["two_run_task_success"],smoke.TASK_PASS)
+        self.assertIs(first.keywords["handoff"],second.keywords["handoff"])
+        self.assertEqual(receipt["classification"],self.runtime.return_value)
+        self.assertEqual(receipt["nativeGui"],"SCOPED_TWO_RUN_TASK_HANDOFF")
+        self.assertEqual(receipt["windowsAcceptance"],"NOT_RUN")
+        self.assertEqual(receipt["provider"],"NOT_RUN")
+        self.assertNotIn(os.fspath(self.root),str(receipt))
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_two_run_task_refuses_panel_only_or_historical_other_host_outcome(self):
+        for unchanged in (smoke.PASS, "WINDOWS_11_ARM64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_TASK_OBSERVED"):
+            with self.subTest(outcome=unchanged):
+                self.runtime.return_value = unchanged
+                receipt = self.invoke(case="two-run-task")
+                self.assertEqual(receipt["classification"],"TWO_RUN_TASK_SMOKE_UNCONFIRMED")
+                self.assertEqual(receipt["nativeGui"],"NOT_VERIFIED")
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

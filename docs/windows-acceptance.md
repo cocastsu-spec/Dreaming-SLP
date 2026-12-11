@@ -689,6 +689,14 @@ A passing `WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED` receipt is a smoke test
 `orcaInstaller`, `provider`, and `windowsAcceptance` stay `NOT_RUN`. It does not
 close a mandatory acceptance row or attest the host's provenance.
 
+With the same prerequisites, append `--case two-run-task` to check one
+scoped handoff instead of the panel-only smoke. The test creates two synthetic
+Runs, reopens the exact owned desktop profile, checks one Task reached the
+selected Lead inbox, and verifies the neighboring Run was unchanged. The
+`WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED` receipt means that specific path
+was observed. It does not launch a provider, change Windows acceptance, or
+substitute for the full concurrent-Run journey.
+
 ### Task dependency layers
 
 From an authorized fixture Run, add Tasks whose IDs sort in reverse dependency
