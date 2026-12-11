@@ -230,15 +230,9 @@ def inspect_bots(temp,env,handoff,*,ui):
 
 
 def submit_memory_search(temp, bot, *, prepare, capture, readiness):
-    """Select once, then require a separate passive read before typing."""
+    """Type once only after native selection and exact field verification."""
     if not isinstance(bot,str) or not UUID.fullmatch(bot):
         return "BOT_UNCONFIRMED"
-    if not prepare():
-        return "SELECTION_WINDOW_UNCONFIRMED"
-    image = temp/"private-bot-memory-select.png"
-    issue = shot_issue(capture(image,[{"press":{"text":bot}}]),image,1)
-    if issue not in (None,"REQUESTS_PENDING"):
-        return "SELECT_"+issue
     issue = readiness(bot,"none","memory-ready")
     if issue:
         return "READY_"+issue
@@ -348,4 +342,5 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
             10:"UIA_PREVIEW_UNCONFIRMED",11:"UIA_SAVE_UNCONFIRMED",12:"UIA_PAUSE_UNCONFIRMED",13:"UIA_OLD_RUN_SUMMARY_UNCONFIRMED",14:"UIA_BUDGET_UNCONFIRMED",
             15:"UIA_RESUME_UNCONFIRMED",16:"UIA_SCHEDULE_FENCE_LABEL_UNCONFIRMED",17:"UIA_MEMORY_RESULTS_UNCONFIRMED",
             18:"UIA_MEMORY_SCOPE_LEAK_OR_WRITE_OFFER",19:"UIA_MEMORY_OPEN_UNCONFIRMED",20:"UIA_MEMORY_REVOCATION_UNCONFIRMED",
-            21:"UIA_MEMORY_KEYWORD_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            21:"UIA_MEMORY_KEYWORD_UNCONFIRMED",22:"UIA_MEMORY_BOT_SELECTION_UNCONFIRMED",
+            23:"UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

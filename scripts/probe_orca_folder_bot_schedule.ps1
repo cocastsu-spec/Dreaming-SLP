@@ -72,17 +72,28 @@ function Find-ReadyButton($name, $failure) {
 }
 if ($Stage -ceq 'memory-ready') {
     if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
+    # Select on the actual verified window, like the installed schedule
+    # journey. The capture helper is used only after selection has rendered.
+    $candidateButtons = @(Find-Exact $Bot $button)
+    if ($candidateButtons.Count -ne 1 -or !$candidateButtons[0].Current.IsEnabled -or
+        (Text-Count $expectedProfile) -ne 0) { exit 22 }
+    Invoke-Button $candidateButtons[0] 22
     $keyword = Decode 'VOG7qyBraMOzYQ=='
     $search = Decode 'VMOsbSB0cm9uZyBi4buZIG5o4bub'
     $count = Decode 'S+G6v3QgcXXhuqM6IDE='
     $edit = [Windows.Automation.ControlType]::Edit
     $budget=[Diagnostics.Stopwatch]::StartNew()
+    $profileSeen=$false
+    $fieldSeen=$false
     do {
         if ((Text-Count $expectedProfile) -eq 1) {
+            $profileSeen=$true
             $fields = @(Find-Exact $keyword $edit)
             $buttons = @(Find-Exact $search $button)
-            if ($fields.Count -gt 1 -or $buttons.Count -gt 1) { exit 21 }
-            if ($fields.Count -eq 1 -and $fields[0].Current.IsEnabled -and $buttons.Count -eq 1) {
+            if ($fields.Count -gt 1) { exit 21 }
+            if ($buttons.Count -gt 1) { exit 23 }
+            $fieldSeen = $fields.Count -eq 1 -and $fields[0].Current.IsEnabled
+            if ($fieldSeen -and $buttons.Count -eq 1) {
                 if ($buttons[0].Current.IsEnabled -or (Text-Count $count) -ne 0 -or
                     (Text-Count 'SLP CI chosen body') -ne 0) { exit 18 }
                 [Console]::WriteLine('BOT_MEMORY_READY_UIA_MATCHED')
@@ -91,7 +102,9 @@ if ($Stage -ceq 'memory-ready') {
         }
         Start-Sleep -Milliseconds 250
     } while ($budget.Elapsed.TotalSeconds -lt 9)
-    exit 21
+    if (!$profileSeen) { exit 22 }
+    if (!$fieldSeen) { exit 21 }
+    exit 23
 }
 if ($Stage -cin @('memory-positive','memory-revoked')) {
     if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
