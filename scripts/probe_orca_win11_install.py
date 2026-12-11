@@ -191,8 +191,9 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             or setup != setup_root / setup_name or setup.resolve(strict=True) != setup
             or not setup.is_file() or digest(setup) != setup_sha):
         return prefix + "_SETUP_MISMATCH", False
-    temporary = TemporaryDirectory(prefix="slp-orca-install-", dir=runner_temp)
+    temporary = TemporaryDirectory(prefix="slp-orca-install-", dir=runner_temp, delete=False)
     installed = False
+    cleanup_safe = True
     try:
         root = Path(temporary.name).resolve(strict=True)
         destination = root / "Orca Install"
@@ -255,11 +256,12 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
+        cleanup_safe = False
         return prefix + "_OWNED_PROCESS_STOP_UNCONFIRMED", installed
     except (OSError, ValueError, subprocess.SubprocessError):
         return prefix + "_" + phase + "_FAILED", installed
     finally:
-        if Path(temporary.name).exists():
+        if cleanup_safe and Path(temporary.name).exists():
             _cleanup(temporary)
 
 

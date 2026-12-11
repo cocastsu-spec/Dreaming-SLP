@@ -211,6 +211,35 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                 self.assertEqual(cleanup.call_args.args[0],[helper,"/PID","321","/T","/F"])
 
 
+    def test_portable_probe_does_not_remove_fixture_while_owned_exit_is_unconfirmed(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            executable = root / "resources" / "bin" / "orca.exe"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            (root / "Orca.exe").touch()
+
+            preserved = []
+            def uncertain(_cli, runtime_root, _env, **_kwargs):
+                marker = runtime_root / "fixture-still-owned"
+                marker.touch()
+                preserved.append(marker)
+                raise probe.OwnedProcessNotStopped()
+
+            def fixture_temp(**kwargs):
+                return TemporaryDirectory(dir=root, **kwargs)
+
+            with patch.object(probe.platform,"system",return_value="Windows"), \
+                 patch.object(probe.platform,"machine",return_value="AMD64"), \
+                 patch.object(probe,"digest",side_effect=(probe.CLI_SHA,probe.DESKTOP_SHA)), \
+                 patch.object(probe.subprocess,"CREATE_NEW_PROCESS_GROUP",512,create=True), \
+                 patch.object(probe,"inspect_runtime",side_effect=uncertain), \
+                 patch.object(probe,"TemporaryDirectory",side_effect=fixture_temp), \
+                 patch.object(probe,"_cleanup",wraps=probe._cleanup) as cleanup:
+                self.assertEqual(probe.probe(root), "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED")
+                cleanup.assert_not_called()
+                self.assertTrue(preserved[0].is_file())
+
     def test_profile_cleanup_retries_only_owned_temporary_on_transient_errors(self):
         temp=Mock()
         temp.cleanup.side_effect=[PermissionError(errno.EACCES,"fixture"),None]

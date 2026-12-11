@@ -171,21 +171,23 @@ def probe(root, *, worker=None, live_desktop=False):
         if (cli.resolve(strict=True) != cli or desktop.resolve(strict=True) != desktop or
                 digest(cli) != CLI_SHA or digest(desktop) != DESKTOP_SHA):
             return "WINDOWS_BINARY_DIGEST_MISMATCH"
-        temporary = TemporaryDirectory(prefix="slp-win-orca-")
+        temporary = TemporaryDirectory(prefix="slp-win-orca-", delete=False)
     except (OSError,ValueError):
         return "WINDOWS_LOCAL_PROBE_FAILED"
+    cleanup_safe = True
     try:
         verdict = inspect_runtime(cli,Path(temporary.name).resolve(),os.environ,
                                   group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,worker=worker,
                                   desktop=desktop if live_desktop else None)
     except OwnedProcessNotStopped:
-        verdict = "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
+        cleanup_safe = False
+        return "WINDOWS_OWNED_PROCESS_STOP_UNCONFIRMED"
     except OSError:
         verdict = "WINDOWS_PROFILE_OR_LAUNCH_IO_FAILED"
     except (ValueError,subprocess.SubprocessError):
         verdict = "WINDOWS_LOCAL_PROBE_FAILED"
     finally:
-        cleaned = _cleanup(temporary)
+        cleaned = _cleanup(temporary) if cleanup_safe else False
     if not cleaned:
         return {
             "WINDOWS_PORTABLE_RUNTIME_OBSERVED":"WINDOWS_RUNTIME_OBSERVED_CLEANUP_BLOCKED",

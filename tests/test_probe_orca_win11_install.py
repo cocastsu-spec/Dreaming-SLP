@@ -118,6 +118,38 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
         self.assertTrue(runtime.call_args.kwargs["bind_desktop_identity"])
 
+    def test_installer_does_not_remove_fixture_while_owned_exit_is_unconfirmed(self):
+        with TemporaryDirectory() as folder:
+            temp = Path(folder).resolve()
+            setup = temp / "orca-install-input" / proof.SERVER_PINS[0]
+            setup.parent.mkdir()
+            setup.touch()
+
+            def install(_command, **kwargs):
+                destination = kwargs["cwd"] / "Orca Install"
+                cli = destination / "resources" / "bin" / "orca.exe"
+                cli.parent.mkdir(parents=True)
+                for path in (cli, destination / "Orca.exe", destination / "Uninstall Orca.exe"):
+                    path.touch()
+                return SimpleNamespace(returncode=0)
+
+            preserved = []
+            def uncertain(_cli, runtime_root, _env, **_kwargs):
+                marker = runtime_root / "fixture-still-owned"
+                marker.touch()
+                preserved.append(marker)
+                raise proof.OwnedProcessNotStopped()
+
+            with patch.object(proof,"digest",side_effect=proof.SERVER_PINS[1:]), \
+                 patch.object(proof.subprocess,"CREATE_NEW_PROCESS_GROUP",512,create=True), \
+                 patch.object(proof.subprocess,"run",side_effect=install), \
+                 patch.object(proof,"inspect_runtime",side_effect=uncertain), \
+                 patch.object(proof,"_cleanup",wraps=proof._cleanup) as cleanup:
+                self.assertEqual(proof.probe(setup,temp,{},server_x64=True),
+                                 ("WINDOWS_SERVER_2025_X64_OWNED_PROCESS_STOP_UNCONFIRMED",True))
+                cleanup.assert_not_called()
+                self.assertTrue(preserved[0].is_file())
+
     def test_server_two_run_stop_uses_owned_reopen_and_server_only_receipt(self):
         outcome = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_PLUGIN_TWO_RUN_STOP_OBSERVED"
         with TemporaryDirectory() as folder:
