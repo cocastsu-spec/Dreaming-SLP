@@ -1,16 +1,21 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from types import SimpleNamespace
 from unittest import TestCase
 
 from dreaming_slp.automation import OwnedTarget
 from dreaming_slp.runtime import LocalRuntime
 from dreaming_slp.store import Principal, Rejected
 from dreaming_slp.webhook_ingress import PATH, bind_loopback
+from scripts.stage_orca import stage
 
 
 class LoopbackWebhookTests(TestCase):
@@ -26,7 +31,8 @@ class LoopbackWebhookTests(TestCase):
     def setUp(self):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.runtime = LocalRuntime(Path(root.name)/"slp.sqlite",
+        self.db = Path(root.name)/"slp.sqlite"
+        self.runtime = LocalRuntime(self.db,
                                     resolve_webhook_secret=lambda ref: self.secret if ref=="vault:fixture" else None)
         owner = Principal("owner", frozenset({"bot.manage@bot/bot","manage@trigger/hook","wake@bot/bot"}))
         self.runtime.bots.create(owner,"bot","Local fixture")
@@ -110,3 +116,64 @@ class LoopbackWebhookTests(TestCase):
             bind_loopback(self.runtime.automation,Principal("other",frozenset()),"hook",self.target)
         with self.assertRaises(ValueError):
             bind_loopback(self.runtime.automation,self.ingress,"hook",OwnedTarget("owner","bot","schedule",1))
+
+
+    def test_staged_ingress_process_restart_replays_the_original_receipt(self):
+        child_code = """
+from pathlib import Path
+import sys
+package, db, instant = sys.argv[1:]
+sys.path.insert(0, package)
+from dreaming_slp.automation import OwnedTarget
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.store import Principal
+from dreaming_slp import webhook_ingress
+assert Path(webhook_ingress.__file__).resolve().is_relative_to(Path(package))
+runtime = LocalRuntime(Path(db), resolve_webhook_secret=lambda ref:
+                       b"synthetic-webhook-key" * 2 if ref=="vault:fixture" else None)
+actor = Principal("ingress", frozenset({"ingress@trigger/hook"}))
+with webhook_ingress.bind_loopback(runtime.automation, actor, "hook",
+        OwnedTarget("owner","bot","webhook",1), clock=lambda:int(instant)) as server:
+    server.timeout = 8
+    print(server.server_port, flush=True)
+    server.handle_request()
+"""
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            scratch = root / "data"
+            scratch.mkdir(mode=0o700)
+            stage(root/"plugin",scratch,Path(sys.executable))
+            packaged = root / "plugin" / "runtime"
+            self.assertTrue((packaged / "dreaming_slp" / "webhook_ingress.py").is_file())
+
+            def one():
+                command = [sys.executable,"-I","-B","-X","utf8","-c",child_code,
+                           str(packaged),str(self.db.resolve()),str(self.now)]
+                with subprocess.Popen(command, cwd=scratch, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                    with ThreadPoolExecutor(max_workers=1) as reader:
+                        try:
+                            port_text = reader.submit(child.stdout.readline).result(timeout=12)
+                            digits = port_text.strip()
+                            self.assertTrue(digits.isdigit() and 1 <= len(digits) <= 5)
+                            port = int(port_text)
+                            self.assertTrue(0 < port <= 65535)
+                            reply = self.send(SimpleNamespace(server_address=("127.0.0.1",port)))
+                            self.assertEqual(child.wait(timeout=10),0)
+                            return reply
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                                child.wait(timeout=5)
+
+            status, pending = one()
+            self.assertEqual((status,pending["status"]),(202,"pending"))
+            restarted = LocalRuntime(self.db)
+            receipt, = restarted.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                               expected_target=self.target)
+            self.assertEqual(receipt["wakeId"],pending["wakeId"])
+            self.assertEqual(one(),(200,{"wakeId":pending["wakeId"],"status":"woken"}))
+            self.assertEqual(restarted.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=self.target),[])
+            with restarted.store.read_snapshot() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0],1)
