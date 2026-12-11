@@ -1,10 +1,12 @@
 """Run the staged scheduler with a synthetic clock and verify the durable ledger."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -187,3 +189,52 @@ class PackagedScheduleTimelineTests(unittest.TestCase):
             with store.read_snapshot() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0], 6)
                 self.assertEqual(db.execute("SELECT count(*) FROM aggregates WHERE stream LIKE 'run/%'").fetchone()[0], 6)
+
+    def test_two_packaged_scheduler_processes_share_one_due_occurrence(self):
+        with tempfile.TemporaryDirectory(prefix="Lịch đồng thời ") as folder:
+            root = Path(folder).resolve()
+            data = root / "Dữ liệu"
+            data.mkdir()
+            package = root / "Gói thử"
+            stage(package,data,Path(sys.executable))
+            store = Store(data/"dreaming-slp.sqlite")
+            bots = Bots(store)
+            owner = Principal("human",frozenset({"bot.manage@bot/target","bot.read@bot/target",
+                                                 "bot.manage@bot/neighbor","bot.read@bot/neighbor"}))
+            for bot in ("target","neighbor"):
+                bots.create(owner,bot,"Synthetic scheduled Bot",budget=2)
+            automation = Automation(store)
+            for bot in ("target","neighbor"):
+                trigger = "daily-" + bot
+                rule = Daily("UTC",12,0)
+                plan = automation.plan_bot_schedule(owner,bot,trigger,rule,now=0)
+                automation.plan_bot_schedule(owner,bot,trigger,rule,now=0,expected_plan=plan["plan"])
+            instant = str(12*3600)
+            script = package/"runtime"/"scripts"/"run_local_schedule.py"
+            cmd = [sys.executable,"-B","-E","-s","-X","utf8",str(script),"--data",str(data),
+                   "--trigger","daily-target","--bot","target","--at",instant,"tick"]
+            gate = Barrier(2)
+
+            def tick(peer):
+                if peer is not None:
+                    gate.wait(timeout=5)
+                result = subprocess.run(cmd,cwd=root,capture_output=True,timeout=20)
+                self.assertEqual((result.returncode,result.stderr),(0,b""))
+                result = json.loads(result.stdout)
+                self.assertTrue(result["ok"])
+                return result["result"]
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first, second = pool.map(tick,range(2))
+            self.assertEqual(first["collected"]+second["collected"],1)
+            receipt, = first["receipts"]+second["receipts"]
+            self.assertEqual(receipt["status"],"woken")
+            self.assertEqual(tick(None),{"triggerId":"daily-target","collected":0,"receipts":[]})
+            with store.read_snapshot() as db:
+                traces = [tuple(row) for row in db.execute(
+                    "SELECT trigger_id,instant,state,run_id FROM automation_occurrences")]
+                self.assertEqual(traces,[("daily-target",int(instant),"woken",receipt["runId"])])
+                self.assertEqual(db.execute("SELECT count(*) FROM bot_wakes").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM aggregates").fetchone()[0],1)
+            self.assertEqual(bots.history(owner,"target")["consumed"],1)
+            self.assertEqual(bots.history(owner,"neighbor")["runs"],[])
