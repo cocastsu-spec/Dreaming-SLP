@@ -314,6 +314,15 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         proof.QUOTA_POLICY, 1, identity=lambda: True),
                         "UIA_QUOTA_POLICY_SUPPORTED_BUSY_RESULT_UNCONFIRMED")
 
+                for token in ("PENDING_SEEN", "PENDING_NOT_SEEN"):
+                    label = f"UNSUPPORTED_READY_BUDGET_EXHAUSTED_{token}"
+                    details = f"QUOTA_POLICY_{label}\nQUOTA_POLICY_UNSUPPORTED_FINAL_EDIT_VERIFIED"
+                    with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=31, stdout=b"", stderr=details.encode("ascii"))):
+                        self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
+                            proof.QUOTA_POLICY, 1, identity=lambda: True),
+                            "UIA_QUOTA_POLICY_"+label+"_RESULT_UNCONFIRMED")
+
                 with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
                         returncode=35, stdout=b"GOAL_UIA_MATCHED")):
                     self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
@@ -409,15 +418,17 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         complete = source.index('$snapshot = Read-QuotaPreview', phase2)
         window = source.index('_READY_WINDOW_CHECK_STARTED"', start)
         self.assertIn('Assert-Selection', source[window:phase1])
-        exhausted = source.index('_READY_BUDGET_EXHAUSTED"', phase2)
+        exhausted = source.index('_READY_BUDGET_EXHAUSTED_$evidence"', phase2)
         self.assertLess(exhausted, complete)
+        self.assertIn('$readyNode.Cached.Name -cne $pendingName', source[phase2:exhausted])
+        self.assertIn('$pendingObserved = $true', source[phase2:exhausted])
         self.assertIn("'Model: ' + $check.Value", source[start:phase1])
         self.assertIn('$root.FindFirst', source[phase1:phase2])
         self.assertNotIn('$root.FindAll', source[start:complete])
         self.assertEqual(source.count('$snapshot = Read-QuotaPreview'),1)
         for model in ("SUPPORTED", "UNSUPPORTED"):
             for step in ("READY_WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED", "READY_PROBE_RETURNED",
-                         "READY_BUDGET_EXHAUSTED"):
+                         "READY_BUDGET_EXHAUSTED_PENDING_SEEN", "READY_BUDGET_EXHAUSTED_PENDING_NOT_SEEN"):
                 marker = f"QUOTA_POLICY_{model}_{step}".encode("ascii")
                 self.assertEqual(proof._quota_phase(marker), model+"_"+step)
                 self.assertIsNone(proof._quota_phase(marker+b" extra"))

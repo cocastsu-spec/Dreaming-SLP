@@ -546,7 +546,10 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
         [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_SENT")
         # Wait on one of the exact result markers before reading the owned
         # window's full text tree. The full read still verifies all labels.
-        $readyNames = @('Model: ' + $check.Value) + @($knownPolicyBlocks.Values)
+        $pendingName = Decode 'xJBhbmcgxJHhu41jIHF1b3RhIMSRw6MgbMawdeKApg=='
+        $pendingObserved = $false
+        $readyFound = $false
+        $readyNames = @('Model: ' + $check.Value) + @($knownPolicyBlocks.Values) + @($pendingName)
         $readyLabels = @($readyNames | ForEach-Object {
             [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::NameProperty, $_)
@@ -558,14 +561,23 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_WINDOW_CHECK_STARTED") }
             Assert-Selection
             if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_PROBE_REQUESTED") }
-            $readyNode = $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$readyQuery)
+            $active = $textCache.Activate()
+            try { $readyNode = $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$readyQuery) }
+            finally { $active.Dispose() }
             if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_PROBE_RETURNED") }
-            if ($null -ne $readyNode) { break }
+            if ($null -ne $readyNode) {
+                if ($readyNode.Cached.Name -cne $pendingName) {
+                    $readyFound = $true
+                    break
+                }
+                $pendingObserved = $true
+            }
             Start-Sleep -Milliseconds 250
         # Match the worker's 15s request bound plus panel delivery.
         } while ($budget.Elapsed.TotalSeconds -lt 16)
-        if ($null -eq $readyNode -and $QuotaModel -cne '') {
-            [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_BUDGET_EXHAUSTED")
+        if (!$readyFound -and $QuotaModel -cne '') {
+            $evidence = if ($pendingObserved) { 'PENDING_SEEN' } else { 'PENDING_NOT_SEEN' }
+            [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_BUDGET_EXHAUSTED_$evidence")
         }
 
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_STARTED") }

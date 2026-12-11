@@ -374,7 +374,8 @@ def _quota_phase(stderr):
                            "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "FIRST_READ_STARTED",
                            "FIRST_READ_RETURNED", "BUSY", "HELPER_COMPILE_STARTED", "HELPER_LOAD_STARTED", "HELPER_READY",
                            "WINDOW_CHECK_STARTED", "READY_WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED",
-                           "READY_PROBE_RETURNED", "READY_BUDGET_EXHAUSTED",
+                           "READY_PROBE_RETURNED", "READY_BUDGET_EXHAUSTED_PENDING_SEEN",
+                           "READY_BUDGET_EXHAUSTED_PENDING_NOT_SEEN",
                            "RESULT_WINDOW_CHECK_STARTED", "RESULT_TREE_REQUESTED",
                            "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
@@ -466,9 +467,18 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
     else:
         return None
     if status == QUOTA_POLICY and reply.returncode in (30, 31):
+        model = {30: "SUPPORTED", 31: "UNSUPPORTED"}[reply.returncode]
         phase = _quota_phase(reply.stderr)
-        if phase == {30: "SUPPORTED_BUSY", 31: "UNSUPPORTED_BUSY"}[reply.returncode]:
+        if phase == model + "_BUSY":
             return "UIA_QUOTA_POLICY_" + phase + "_RESULT_UNCONFIRMED"
+        # A missed transient pending label is not evidence the click failed.
+        # Expose only the observer's two exact, scoped exhaustion markers.
+        ready = _quota_phase(b"\n".join(
+            line for line in (reply.stderr or b"").splitlines()
+            if line in {f"QUOTA_POLICY_{model}_READY_BUDGET_EXHAUSTED_{token}".encode("ascii")
+                        for token in ("PENDING_SEEN", "PENDING_NOT_SEEN")}))
+        if ready is not None:
+            return "UIA_QUOTA_POLICY_" + ready + "_RESULT_UNCONFIRMED"
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
             10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED",14:"UIA_QUOTA_UNCONFIRMED",15:"UIA_QUOTA_POLICY_INPUT_UNAVAILABLE",16:"UIA_QUOTA_POLICY_FOCUS_UNCONFIRMED",
