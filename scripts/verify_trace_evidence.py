@@ -4,6 +4,7 @@ from dataclasses import fields
 from hashlib import sha256
 import hmac
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -16,6 +17,7 @@ _MAX_RECORDS = 16384  # Maximum capacity of the version 1 producer.
 _COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _ALIAS = re.compile(r"[a-f0-9]{24}\Z")
+_FIXTURE_MARKER = re.compile(rb"[A-Za-z0-9_-]{24,128}")
 _TRACE_FIELDS = {field.name for field in fields(Trace)}
 _REQUIRED = _TRACE_FIELDS - {"artifact"}
 
@@ -58,9 +60,24 @@ def verify(envelope, candidate):
             "records": len(report["records"]), "sha256": observed}
 
 
+def assert_marker_absent(verified_envelope, raw, marker_file):
+    """Optional independent synthetic-marker check; no marker is reported."""
+    if not marker_file.is_file():
+        raise ValueError
+    with marker_file.open("rb") as handle:
+        marker = handle.read(131).removesuffix(b"\n").removesuffix(b"\r")
+    if not _FIXTURE_MARKER.fullmatch(marker):
+        raise ValueError
+    # The parsed/canonical pass also catches JSON-escaped spellings.
+    if marker in raw or marker in canonical(verified_envelope).encode("ascii"):
+        raise ValueError
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True, help="Expected full commit from the evidence handoff.")
+    parser.add_argument("--fixture-marker-file", type=Path,
+                        help="One synthetic marker only; never supply a real credential.")
     args = parser.parse_args()
     try:
         raw = sys.stdin.buffer.read(_MAX_BYTES + 1)
@@ -68,7 +85,9 @@ def main():
             raise ValueError
         envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
         result = verify(envelope, args.candidate)
-    except (ValueError, RecursionError):
+        if args.fixture_marker_file is not None:
+            assert_marker_absent(envelope,raw,args.fixture_marker_file)
+    except (OSError, ValueError, RecursionError):
         print("INVALID_TRACE_EVIDENCE", file=sys.stderr)
         return 1
     print(canonical(result))

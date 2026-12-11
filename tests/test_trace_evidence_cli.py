@@ -15,10 +15,11 @@ from scripts.stage_orca import stage
 class TraceEvidenceCliTests(unittest.TestCase):
     candidate = "a" * 40
 
-    def run_cli(self, raw, candidate=None):
+    def run_cli(self, raw, candidate=None, *, marker_file=None):
         return subprocess.run(
             [sys.executable, "-B", "-m", "scripts.verify_trace_evidence",
-             "--candidate", candidate or self.candidate],
+             "--candidate", candidate or self.candidate,
+             *(["--fixture-marker-file",str(marker_file)] if marker_file is not None else [])],
             cwd=Path(__file__).resolve().parents[1], input=raw, capture_output=True,
             encoding="utf-8", timeout=10,
         )
@@ -123,3 +124,28 @@ sys.stdout.buffer.write(emitted[0])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr.strip(), "INVALID_TRACE_EVIDENCE")
+
+    def test_optional_marker_check_does_not_trust_alias_shape_or_json_escaping(self):
+        marker = "29c2f52af567e898469a742c"
+        clean = self.sample(artifact=True)
+        forged = deepcopy(clean)
+        forged["report"]["records"][0]["artifact"] = marker
+        forged["sha256"] = sha256(canonical(forged["report"]).encode()).hexdigest()
+        raw = canonical(forged)
+        self.assertEqual(self.run_cli(raw).returncode,0)
+        escaped = raw.replace(marker, "".join(f"\\u{ord(char):04x}" for char in marker))
+        self.assertNotIn(marker,escaped)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"synthetic-only"
+            path.write_bytes(marker.encode("ascii")+b"\r\n")
+            self.assertEqual(self.run_cli(canonical(clean),marker_file=path).returncode,0)
+            for value in (raw,escaped):
+                result = self.run_cli(value,marker_file=path)
+                self.assertEqual(result.returncode,1)
+                self.assertEqual(result.stdout,"")
+                self.assertEqual(result.stderr.strip(),"INVALID_TRACE_EVIDENCE")
+            for invalid in (b"too-short",b"a"*129,b"a"*24+b"\n"+b"b"*24):
+                path.write_bytes(invalid)
+                result = self.run_cli(canonical(clean),marker_file=path)
+                self.assertEqual(result.returncode,1)
+                self.assertEqual(result.stderr.strip(),"INVALID_TRACE_EVIDENCE")
