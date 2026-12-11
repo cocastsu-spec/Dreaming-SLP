@@ -235,6 +235,40 @@ class WorkstationSmokeTests(TestCase):
         self.assertNotIn(os.fspath(self.root),str(receipt))
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_preflight_checks_both_pins_without_writing_or_launching(self):
+        temp = self.mock("TemporaryDirectory")
+        receipt = self.invoke(case="run-journal",preflight_only=True)
+        self.assertEqual(receipt,{
+            "classification":smoke.PREFLIGHT_READY,"candidate":self.candidate,
+            "nativeGui":"NOT_RUN","orcaInstaller":"NOT_RUN",
+            "provider":"NOT_RUN","windowsAcceptance":"NOT_RUN",
+        })
+        self.assertEqual(self.identity.call_args_list,
+                         [mock.call(self.cli),mock.call(self.install/"Orca.exe")])
+        self.runtime.assert_not_called()
+        temp.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_preflight_cannot_skip_host_desktop_candidate_or_install_checks(self):
+        for changes, classification in (
+            ({"authorized_lab":False},"LAB_NOT_AUTHORIZED"),
+            ({"case":"other"},"CASE_UNCONFIRMED"),
+            ({"expected_candidate":"b"*40},"CANDIDATE_UNCONFIRMED"),
+            ({"scratch":self.cli.parent},"PATH_UNCONFIRMED"),
+        ):
+            with self.subTest(classification=classification):
+                result = self.invoke(preflight_only=True,**changes)
+                self.assertEqual(result["classification"],classification)
+                self.assertEqual(result["nativeGui"],"NOT_RUN")
+        self.display.return_value = "unknown"
+        self.assertEqual(self.invoke(preflight_only=True)["classification"],"VISIBLE_STATION_UNCONFIRMED")
+        self.display.return_value = "possible"
+        self.identity.side_effect = None
+        self.identity.return_value = "0"*64
+        self.assertEqual(self.invoke(preflight_only=True)["classification"],"ORCA_IDENTITY_UNCONFIRMED")
+        self.runtime.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

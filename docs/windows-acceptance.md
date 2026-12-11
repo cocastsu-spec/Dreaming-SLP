@@ -703,6 +703,13 @@ neither Run; Confirm must stop only the selected Run. The
 `WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED` receipt does not acknowledge a
 native provider Stop, since neither Run starts a provider.
 
+On the approved isolated lab only, append `--preflight-only` to check the
+host, visible station, clean candidate, paths and both Orca executable
+hashes without creating a profile or launching Orca. A successful receipt
+says `WORKSTATION_PREFLIGHT_READY`, with GUI, provider and installed
+acceptance still `NOT_RUN`. It does not prove desktop interactivity or
+write access to the scratch folder.
+
 Use `--case run-journal` to observe two saved Runs in the isolated lab.
 The probe reopens the owned profile, reads A's #1, #2 and #50 labels,
 turns the page to verify #2, #50 and #51 with #1 absent, switches to B,

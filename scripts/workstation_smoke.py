@@ -18,6 +18,7 @@ from .probe_orca_win11_install import file_view_lifecycle, task_desktop
 from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotStopped,
                                          _cleanup, digest, inspect_runtime)
 
+PREFLIGHT_READY = "WORKSTATION_PREFLIGHT_READY"
 PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
 TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
 STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
@@ -35,14 +36,14 @@ CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRME
                                  "FILE_CHANGES_SMOKE_UNCONFIRMED")}
 
 
-def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
+def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", preflight_only=False):
     checkout = Path(__file__).resolve().parents[1]
     candidate = None
     expected, outcome = CASES.get(case, ({},None)) if isinstance(case, str) else ({},None)
 
     def receipt(outcome):
         return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
-                "nativeGui": expected.get(outcome, "NOT_VERIFIED"),
+                "nativeGui": "NOT_RUN" if preflight_only else expected.get(outcome, "NOT_VERIFIED"),
                 "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
 
     if not authorized_lab:
@@ -74,6 +75,10 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
             return receipt("ORCA_IDENTITY_UNCONFIRMED")
     except (OSError, RuntimeError):
         return receipt("PATH_OR_ORCA_UNCONFIRMED")
+    if preflight_only:
+        # Reading both pins and the exact candidate is not evidence that the
+        # app runs or that its profile can be created or observed.
+        return receipt(PREFLIGHT_READY)
     try:
         temp = TemporaryDirectory(prefix="dslp-workstation-", dir=scratch, delete=False)
     except OSError:
@@ -121,12 +126,15 @@ def main():
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
     parser.add_argument("--case", choices=tuple(CASES), default="panel",
                         help="run one isolated panel, Task, Stop, File Changes, Run Journal, or Bot Memory fixture")
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="check pinned lab prerequisites without creating a profile or launching Orca")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     args = parser.parse_args()
     result = run(**vars(args))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["classification"] in CASES[args.case][0] else 1
+    expected = (PREFLIGHT_READY,) if args.preflight_only else CASES[args.case][0]
+    return 0 if result["classification"] in expected else 1
 
 
 if __name__ == "__main__":
