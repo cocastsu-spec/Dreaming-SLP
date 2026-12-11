@@ -20,7 +20,7 @@ GAP = "Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo."
 MATCHED = "AT_SPI_JOURNAL_MATCHED"
 
 
-READ_FAILURE = re.compile(r"AT_SPI_JOURNAL_(?:INITIAL|NEIGHBOR|RETURN)_(?:BASE|FIRST|NEXT)_(?:EMPTY|SCOPE|ROWS)")
+READ_FAILURE = re.compile(r"AT_SPI_JOURNAL_(?:INITIAL|NEIGHBOR|RETURN)_(?:BASE|FIRST|NEXT)_(?:EMPTY|SCOPE|ROWS_[1-7])")
 
 
 def exercise(run, neighbor, read, press, *, pause=time.sleep):
@@ -39,7 +39,7 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
                 if all(label in names for label in expected):
                     return ("AT_SPI_JOURNAL_CONFLICT" if any(label in names for label in settled_absent)
                             else None)
-                reason = "ROWS"
+                reason = "ROWS_" + str(sum(1 << idx for idx, label in enumerate(expected) if label not in names))
             pause(.3)
         # Stable, synthetic progress codes only; never log tree contents.
         return "AT_SPI_JOURNAL_" + phase + "_" + reason

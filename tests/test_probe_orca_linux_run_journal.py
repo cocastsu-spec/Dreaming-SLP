@@ -59,7 +59,7 @@ class LinuxRunJournalFixtureTests(TestCase):
     def test_unconfirmed_read_distinguishes_scope_and_rows_without_text(self):
         for missing, expected in (
                 ("a"+SELECTED,"INITIAL_BASE_SCOPE"),
-                (BOUNDARY,"INITIAL_FIRST_ROWS"), (NEXT,"INITIAL_NEXT_ROWS")):
+                (BOUNDARY,"INITIAL_FIRST_ROWS_4"), (NEXT,"INITIAL_NEXT_ROWS_4")):
             with self.subTest(expected=expected):
                 result, _ = self.fixture(drop=missing)
                 self.assertEqual(result,"AT_SPI_JOURNAL_"+expected)
