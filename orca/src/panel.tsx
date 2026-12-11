@@ -867,6 +867,7 @@ function renderQuotaPolicy() {
       }}>Xem tài khoản đủ điều kiện</Button>
     {read(quotaPolicyPending) ? <Text>Đang đọc quota đã lưu…</Text> : null}
     {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
+      <Text>{'Model: ' + result.model}</Text>
       <Text>{result.selectedAlias ? 'Ưu tiên tại thời điểm kiểm tra: ' + result.selectedAlias :
         'Không có tài khoản đủ điều kiện tại thời điểm kiểm tra.'}</Text>
       {result.evaluatedAt !== undefined ? <Text>Đối chiếu lúc {new Date(result.evaluatedAt*1000).toLocaleString()}.</Text> : null}

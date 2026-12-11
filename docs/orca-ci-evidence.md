@@ -4,6 +4,17 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: dispatcher Stop during a blocked telemetry export
+
+On `323d74b31f481d8c79c3e67bd816377792c68205`, each runner completed 20 fresh measurements from the staged Python package. The exporter remained blocked while one of 20 synthetic Peers stopped, 19 remained unaffected, and the eight-record buffer dropped 13 observations. The interval is local Stop Intent through dispatcher receipt, including mock adapter acknowledgment, not a GUI or native provider round trip.
+
+| Runner (4 logical CPUs) | p50 / p95 | Python allocated peak, separate trial | Artifact ID | ZIP SHA-256 |
+|---|---:|---:|---:|---|
+| [Windows x64, Python 3.12.10](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48728748300/job/149792651232) | 4.051 / 4.630 ms | 129,449 bytes | `16493617792` | `bbaa2ce56247ad10552e6764350b743dbe6dfb36c12c4a23746119ae06b757ff` |
+| [Linux x64, Python 3.12.16](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48728748300/job/149792651217) | 4.359 / 4.924 ms | 129,988 bytes | `16494085971` | `071c55a3ced2ea52c4e64db355528092fb0e15b8db68b14d73aa859ac853cb86` |
+
+The allocation peak is traced Python memory, not process RSS. Do not use different disposable CI hosts to rank the operating systems or accept the installed product. The scope is the local dispatcher portion of M14-T04, not an installed Orca test.
+
 ### December 11: cold Codex recovery after a synthetic usage limit
 
 On `9057192e0ba48e5efa958636b5224f398f6ebb3e`, the [Windows Server x64 Codex job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48725988254/job/149783493800) used Codex 0.173.0 in an unauthenticated profile with a model stub on loopback. It completed one persistent turn, observed the exact next turn finish with `usageLimitExceeded` after the stub's single rejection, and verified the source process exited. A new process opened the same native thread, session and workspace, found the earlier successful turn, and completed one distinct next turn. This is same-profile recovery only: no account switch, real quota, provider sign-in, or installed Orca quota-panel check. On `14ebf98`, the normal cold control passed, but the earlier history-based observer did not confirm the synthetic quota failure. The reason the older observer did not confirm it is unproven.

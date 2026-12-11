@@ -349,6 +349,14 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         self.assertIsNone(proof._quota_phase(event+b" extra"))
         self.assertIsNone(proof._quota_phase(b"QUOTA_POLICY_UNSUPPORTED_PRIVATE_DETAILS"))
 
+    def test_quota_requires_model_on_result_not_only_in_the_edit_control(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        scope = source[source.index("$matchingModel = Text-Count"):source.index('QUOTA_POLICY_UIA_MATCHED')]
+        self.assertIn("('Model: ' + $check.Value) $texts", scope)
+        self.assertIn("('Model: ' + $check.OtherModel) $texts", scope)
+        self.assertIn("$matchingModel -ge 1 -and $otherModel -eq 0", scope)
+        self.assertIn("($matchingModel -lt 1 -or $otherModel -ne 0)) { exit 50 }", scope)
+
     def test_quota_stages_distinguish_boot_root_and_first_result_read(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         boot = (source.index('_PROCESS_STARTED"'),source.index("Add-Type -AssemblyName"),

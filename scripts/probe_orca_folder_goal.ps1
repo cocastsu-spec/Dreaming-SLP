@@ -471,8 +471,8 @@ public static class QuotaFixtureFocus {
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         try { $invoke.Invoke() } catch { exit 38 }
     }
-    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'},
-                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'})) {
+    foreach ($check in @(@{Value='supported-fixture-model'; Expected=$stale; Other=$unsupported; Missing=30; EditMissing=40; Phase='SUPPORTED'; OtherModel='unsupported-fixture-model'},
+                         @{Value='unsupported-fixture-model'; Expected=$unsupported; Other=$stale; Missing=31; EditMissing=41; Phase='UNSUPPORTED'; OtherModel='supported-fixture-model'})) {
         if ($QuotaModel -cne '' -and $QuotaModel -cne $check.Phase) { continue }
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_WINDOW_CHECK_STARTED") }
         Assert-Selection
@@ -488,7 +488,8 @@ public static class QuotaFixtureFocus {
             $prior = @(Read-GoalText)
             if ($value.Current.Value -cne 'supported-fixture-model' -or
                 (Text-Count $stale $prior) -lt 1 -or (Text-Count $none $prior) -lt 1 -or
-                (Text-Count $unsupported $prior) -ne 0) { exit 48 }
+                (Text-Count $unsupported $prior) -ne 0 -or
+                (Text-Count 'Model: supported-fixture-model' $prior) -lt 1) { exit 48 }
         }
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) {
             Assert-Selection
@@ -536,9 +537,12 @@ public static class QuotaFixtureFocus {
             $reason = Text-Count $check.Expected $texts
             $wrong = Text-Count $check.Other $texts
             $noAccount = Text-Count $none $texts
+            $matchingModel = Text-Count ('Model: ' + $check.Value) $texts
+            $otherModel = Text-Count ('Model: ' + $check.OtherModel) $texts
             # Matching UIA text may be repeated by Chromium wrapper nodes.
             # Accept duplicate copies of the same exact text, not another reason.
-            $matchesExpected = $reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1
+            $matchesExpected = $reason -ge 1 -and $wrong -eq 0 -and $noAccount -ge 1 -and
+                $matchingModel -ge 1 -and $otherModel -eq 0
             if ($matchesExpected) { break }
             Start-Sleep -Milliseconds 250
         # Match the worker's 15s request bound plus panel delivery, while
@@ -554,6 +558,7 @@ public static class QuotaFixtureFocus {
             if ($wrong -ge 1) { exit 26 }
             if ($noAccount -ge 1 -and $reason -eq 0) { exit 27 }
             if ($reason -ge 1 -and $noAccount -eq 0) { exit 28 }
+            if ($reason -ge 1 -and $noAccount -ge 1 -and ($matchingModel -lt 1 -or $otherModel -ne 0)) { exit 50 }
             if ((Text-Count $resultMarker $texts) -ge 1) { exit 44 }
             if ($busySeen -and $lastButtonEnabled -eq $false) { exit 45 }
             if ($busySeen -and $lastButtonEnabled -eq $true) { exit 46 }
