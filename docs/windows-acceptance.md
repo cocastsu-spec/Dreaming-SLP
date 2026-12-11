@@ -35,8 +35,17 @@ What is actually exercised:
 1. Reject a dirty source checkout. Export **tracked committed bytes** using `git archive`; run against that copy rather than a mutable checkout. Before extraction, check the archive’s commit comment, bounded inventory, portable paths, and file types, and compare every archived file with its blob in the pinned Git tree. The archive command disables implicit Git line-ending conversion for that command only; no Git settings are changed. Archive attributes that omit or rewrite files still fail this check. After extraction, the validator checks that the extracted tree still contains exactly those Git blob bytes before running code from it. These are local exact-byte checks, not a signature.
 2. Stage into a new plugin path plus separate empty fixture data. Parse `orca-plugin.json` and verify the expected plugin ID/API/worker/panel, narrowly allowlisted manifest capabilities, and every package file digest. Reject mismatched files, unexpected file names, Windows-reserved path names and reparse points.
 3. Start the **packaged** bridge as a real Python subprocess. Request a nonexistent Run in the fresh fixture; require the exact `NOT_FOUND` receipt and creation of the SQLite store in fixture data.
-4. From that exact exported source, run `python -m unittest discover -s tests -v` and `python -m scripts.run_node_suite` (discovers every `tests-js/*.test.mjs`, requires a complete all-passed TAP footer, and reports counts without raw logs). The wrapper reports Python tests run and skips separately. Node uses the resolved Windows Python executable for the worker fixture. A Windows exit code of zero is portable/staging evidence, not evidence that Orca registered the native panel.
-5. Print a path-free JSON receipt with commit, validation results, package and Orca manifest hashes, process exit codes, cleanup status, and explicit untouched native gates. Do not publish raw stdout/stderr, local scratch paths, Windows user identifiers, auth output or account details.
+4. From that exact exported source, run `python -m scripts.run_python_suite` and `python -m scripts.run_node_suite`. The Python runner discovers the unittest suite. The Node runner discovers every `tests-js/*.test.mjs`, requires a complete all-passed TAP footer, and uses the resolved Windows Python executable for the worker fixture. A Windows exit code of zero is portable/staging evidence, not evidence that Orca registered the native panel.
+5. Print a path-free JSON receipt with commit, validation results, package and Orca manifest hashes, test counts and skips, process exit codes, cleanup status, and explicit untouched native gates. Do not publish raw stdout/stderr, local scratch paths, Windows user identifiers, auth output or account details.
+
+If `failurePhase=pythonSuite`, inspect `pythonFailedTests` before changing
+the Windows wrapper. It lists up to five known fixture IDs. A caught
+error can include a fixed category such as `HTTP_DISCONNECTED`,
+`CONNECTION_RESET`, `TIMEOUT` or `SQLITE_ERROR`. These labels describe
+what was observed, not its cause; the receipt omits exception messages,
+tracebacks and subtest parameters. Compare with the other path variant
+on the same SHA. A passing retry shows the failure did not recur in
+that attempt; it does not identify or fix the original cause.
 
 On a slower test PC, pass `-NodeTimeoutSeconds 600` (default 180, maximum
 900) to allow the complete fixture suite to finish. Orca's offline CLI has a
