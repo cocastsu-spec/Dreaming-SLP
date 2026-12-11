@@ -150,6 +150,21 @@ jobs:
           # The validator's nonzero exit is the asserted result, not a job failure.
           exit 0
 
+      - name: Measure staged dispatcher under blocked telemetry export
+        if: matrix.stage == 'none' || matrix.stage == 'default'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m tests.benchmark_trace_outage > "$RUNNER_TEMP/slp-trace-outage.json"
+      - name: Store scoped dispatcher timing fixture
+        if: matrix.stage == 'none' || matrix.stage == 'default'
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-trace-outage-${{ runner.os }}
+          path: ${{ runner.temp }}/slp-trace-outage.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Export sanitized fixture observations
         if: matrix.stage == 'export'
         shell: bash

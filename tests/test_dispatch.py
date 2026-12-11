@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from time import perf_counter_ns
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -102,6 +103,10 @@ class DispatcherTests(unittest.TestCase):
                          dict(unit="ms",observations=1,known=0,unknown=1,p50=None,p95=None))
 
     def test_exporter_outage_does_not_block_exact_peer_stop_with_twenty_assignments(self):
+        self.exercise_exporter_outage()
+
+    def exercise_exporter_outage(self):
+        """Run the same 20-Peer fixture for correctness and optional measurements."""
         buffer = TraceBuffer(capacity=8)
         dispatcher = Dispatcher(self.store, telemetry=buffer)
         viewer = Principal("trace-reader", frozenset({"trace.read@run/R","trace.export@run/R"}))
@@ -129,6 +134,7 @@ class DispatcherTests(unittest.TestCase):
             for _ in range(20):
                 self.assertEqual(dispatcher.launch_once(self.host,"R",launch)["status"],"applied")
             head = self.store.snapshot(self.host,"run/R")
+            start_ns = perf_counter_ns()
             self.send("lead","StopPeer",head["sequence"],taskId="job",peer="peer",attempt=1)
 
             def stop(req):
@@ -136,13 +142,14 @@ class DispatcherTests(unittest.TestCase):
                 return NativePeerStop(req["effectId"],req["peer"],req["worktree"],
                                       req["attempt"],req["binding"],True)
 
-            return dispatcher.stop_peer_once(self.host,"R",stop)
+            receipt = dispatcher.stop_peer_once(self.host,"R",stop)
+            return receipt, perf_counter_ns() - start_ns
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             exporter = pool.submit(buffer.export,viewer,"R",candidate="a"*40,sink=offline_sink)
             try:
                 self.assertTrue(entered.wait(5))
-                receipt = pool.submit(do_operational_work).result(timeout=8)
+                receipt, stop_ns = pool.submit(do_operational_work).result(timeout=8)
                 self.assertFalse(exporter.done())
                 self.assertEqual(receipt["status"],"applied")
                 state = Store(self.path).snapshot(self.host,"run/R")["state"]
@@ -158,6 +165,7 @@ class DispatcherTests(unittest.TestCase):
                 exporter.result(timeout=5)
         restarted = Dispatcher(Store(self.path),telemetry=buffer)
         self.assertEqual(restarted.stop_peer_once(self.host,"R",lambda _:self.fail("replayed Stop"))["status"],"idle")
+        return stop_ns
 
     def test_unverified_peer_stop_telemetry_does_not_count_as_confirmed(self):
         runtime = LocalRuntime(self.path)
