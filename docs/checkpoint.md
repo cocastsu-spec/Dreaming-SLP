@@ -102,6 +102,16 @@ A trusted in-process bridge caller can attach a live observation to the assigned
 
 Recovery fixture tests hard-kill real child processes at three launch boundaries: before the receiver write, after the receiver write but before its acknowledgment is read, and after the read but before checkpointing. The receiver uses a separate durable database that permits duplicate rows, so it can detect duplicates independently. The tests also release two workers from a barrier to contend for the same launch, and verify that after restart a stopped Run stays fenced while another Run can proceed. These are subprocess fixtures, not native provider or installed M13 acceptance.
 
+The [packaged recovery checks at a7e78f2](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48776498486)
+verify those crash cut points, cross-Run fencing, revision binding, and restore cutover
+using isolated child processes that import the staging copy. The fixture
+keeps a separate durable receiver, so duplicate effects would be visible
+even if the sender's journal disagreed. Linux and Windows CI passed
+883 Python and 127 Node checks with zero skips. The Windows default path
+and spaces/Unicode path agreed on package and test counts. This is
+not a real native provider, installed recovery, or Windows 11 x64 Desktop
+acceptance.
+
 SQLite checkpoint capture and restore now verify embedded A2A handback artifacts against the committed evidence IDs and manifest digest. Restore refuses a missing or changed artifact before publishing the destination, even if the overall backup file checksum matches. An isolated version-1 database was copied, migrated to version 2, and checked for the rebuilt worktree ownership and unchanged artifact bytes; the original stayed at version 1. This does not validate external file trees, installed recovery, or older product formats.
 
 The local schedule CLI now supports `preview` without a database, and `status`, `pause --generation N`, and `resume --generation N` for an existing local schedule. It rejects the wrong Bot before advancing a cursor or claiming work. A stale pause/resume cannot override a newer change; missed deliveries from a paused generation stay fenced after resume. Each invocation pins the isolated database identity and refuses to continue if a restore replaces it mid-command. Pause and resume recheck the exact Bot and its owner in the transaction that changes the schedule. These CLI operations do not run a hosted timer or a signed-in provider.
