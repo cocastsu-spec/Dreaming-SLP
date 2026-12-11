@@ -5,13 +5,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from queue import Empty, Full, Queue
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 import time
 
-from dreaming_slp.native_probe import ProbeError, Rpc, _AGENT, _binary_still_selected, _pinned_binary
+from dreaming_slp.native_probe import (
+    MAX_MESSAGE, ProbeError, Rpc, _AGENT, _binary_still_selected, _pinned_binary, _reject_constant, _unique_fields,
+)
 from scripts.verify_codex_persistent_fixture import fixture_persistent_readback
 
 PINNED_VERSION = "0.173.0"
@@ -210,26 +213,54 @@ def turn(rpc, workspace, scope, index):
     raise FixtureBlocked("completion_unconfirmed")
 
 
-def terminal_quota(rpc, scope, turn_id, *, deadline):
-    while time.monotonic() < deadline:
-        data = result(rpc, "thread/turns/list", {
-            "threadId":scope["thread_id"], "limit":8, "sortDirection":"desc", "itemsView":"notLoaded",
-        }).get("data")
-        if not isinstance(data, list) or len(data) > 8 or any(not isinstance(row, dict) for row in data):
-            return False
-        found = [row for row in data if row.get("id") == turn_id]
-        if len(found) > 1:
-            return False
-        if found:
-            row = found[0]
-            if row.get("itemsView") != "notLoaded" or row.get("items") != []:
-                return False
-            if row.get("status") != "inProgress":
-                error = row.get("error")
-                return (row.get("status") == "failed" and isinstance(error, dict)
-                        and error.get("codexErrorInfo") == "usageLimitExceeded")
-        time.sleep(.25)
-    return False
+class QuotaRpc(Rpc):
+    """Retain only scoped terminal metadata from the isolated App Server."""
+
+    def __init__(self, process, timeout):
+        self.completions = Queue(maxsize=4)
+        super().__init__(process, timeout)
+
+    def _read(self):
+        while True:
+            raw = self.process.stdout.readline(MAX_MESSAGE + 1)
+            bounded = raw if raw and len(raw) <= MAX_MESSAGE else None
+            try:
+                if bounded is not None:
+                    message = json.loads(bounded, object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
+                    if (isinstance(message, dict) and "id" not in message
+                            and message.get("method") == "turn/completed"):
+                        if message.get("jsonrpc", "2.0") != "2.0":
+                            raise ValueError("invalid completion version")
+                        params = message.get("params")
+                        row = params.get("turn") if isinstance(params, dict) else None
+                        if not isinstance(row, dict):
+                            raise ValueError("invalid completion")
+                        error = row.get("error")
+                        if row.get("status") == "failed":
+                            code = error.get("codexErrorInfo") if isinstance(error, dict) else None
+                            label = ("FAILED_USAGE_LIMIT_EXCEEDED" if code == "usageLimitExceeded" else
+                                     "FAILED_NO_ERROR_KIND" if code is None else "FAILED_OTHER_ERROR_KIND")
+                        elif row.get("status") == "completed" and error is None:
+                            label = "COMPLETED"
+                        else:
+                            label = "OTHER_TERMINAL"
+                        self.completions.put_nowait((params.get("threadId"), row.get("id"), label))
+                        continue
+                self.messages.put_nowait(bounded)
+            except (Full, ValueError, RecursionError):
+                self.overflow.set()
+                return
+            if bounded is None:
+                return
+
+    def terminal(self, thread_id, turn_id):
+        try:
+            thread, turn, label = self.completions.get(timeout=15)
+        except Empty:
+            return "NO_COMPLETION"
+        if self.overflow.is_set() or (thread, turn) != (thread_id, turn_id):
+            return "UNCONFIRMED_COMPLETION_SCOPE"
+        return label
 
 
 def inspect(executable, sha, *, quota_recovery=False):
@@ -253,16 +284,25 @@ def inspect(executable, sha, *, quota_recovery=False):
             env = configure(root, server.server_address[1])
             workspace = root / "workspace"
             report["stage"] = "first-process"
-            with session(path, signature, root, env) as rpc:
+            first = session(path, signature, root, env, rpc_type=QuotaRpc) if quota_recovery else session(
+                path, signature, root, env)
+            with first as rpc:
                 scope = scope_from(result(rpc, "thread/start", {"cwd":str(workspace), "ephemeral":False,
                                                                 "sandbox":"read-only", "approvalPolicy":"never"}), workspace)
                 report["stage"] = "first-fixture-turn"
                 prior = turn(rpc, workspace, scope, 0)
                 failed = None
                 if quota_recovery:
+                    report["stage"] = "baseline-completion"
+                    if rpc.terminal(scope["thread_id"], prior) != "COMPLETED":
+                        return report
                     report["stage"] = "terminal-fixture-quota"
                     failed = start_turn(rpc, scope, QUOTA_INPUT)
-                    if failed == prior or not terminal_quota(rpc, scope, failed, deadline=time.monotonic()+15):
+                    if failed == prior:
+                        return report
+                    report["quotaObservation"] = rpc.terminal(scope["thread_id"], failed)
+                    report["quotaDeliveryConfirmed"] = server.fixture_calls == 2 and not server.fixture_rejected
+                    if report["quotaObservation"] != "FAILED_USAGE_LIMIT_EXCEEDED" or not report["quotaDeliveryConfirmed"]:
                         return report
                 report["stage"] = "first-process-exit"
             report["stage"] = "cold-readback"

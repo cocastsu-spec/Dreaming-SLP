@@ -1,5 +1,6 @@
 from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,51 +73,55 @@ class NativeColdFixtureTests(unittest.TestCase):
                 self.assertEqual(server.fixture_calls, 1 if replacement else 2)
 
 
-    def test_terminal_quota_requires_exact_failed_turn_without_items(self):
-        import time
-
+    def test_terminal_quota_uses_only_the_exact_failed_completion(self):
         exact = {"id":"failed-turn", "status":"failed", "error":{"codexErrorInfo":"usageLimitExceeded"},
-                 "itemsView":"notLoaded", "items":[]}
-        for data, expected in (
-            ([exact], True),
-            ([{**exact, "status":"completed"}], False),
-            ([{**exact, "error":{"codexErrorInfo":"responseTooManyFailedAttempts"}}], False),
-            ([{**exact, "items":[{"type":"private-fixture"}]}], False),
-            ([exact, exact], False),
-            ({"id":"failed-turn"}, False),
+                 "items":[{"type":"private-fixture"}]}
+        for thread, turn, expected in (
+            ("orig-thread", exact, "FAILED_USAGE_LIMIT_EXCEEDED"),
+            ("unrelated", exact, "UNCONFIRMED_COMPLETION_SCOPE"),
+            ("orig-thread", {**exact, "id":"wrong"}, "UNCONFIRMED_COMPLETION_SCOPE"),
+            ("orig-thread", {**exact, "status":"completed", "error":None}, "COMPLETED"),
+            ("orig-thread", {**exact, "error":{"codexErrorInfo":"rateLimitExceeded"}}, "FAILED_OTHER_ERROR_KIND"),
+            ("orig-thread", {**exact, "error":None}, "FAILED_NO_ERROR_KIND"),
         ):
-            with self.subTest(data=data), patch.object(proof, "result", return_value={"data":data}) as read:
-                self.assertIs(proof.terminal_quota("rpc", {"thread_id":"orig-thread"}, "failed-turn",
-                                                  deadline=time.monotonic()+1), expected)
-                read.assert_called_once_with("rpc", "thread/turns/list", {
-                    "threadId":"orig-thread", "limit":8, "sortDirection":"desc", "itemsView":"notLoaded",
-                })
+            with self.subTest(thread=thread, expected=expected):
+                frame = {"jsonrpc":"2.0", "method":"turn/completed", "params":{"threadId":thread, "turn":turn}}
+                process = SimpleNamespace(stdout=BytesIO((json.dumps(frame)+"\n").encode()))
+                rpc = proof.QuotaRpc(process, 1)
+                self.assertEqual(rpc.terminal("orig-thread", "failed-turn"), expected)
+                self.assertEqual(rpc.messages.get(timeout=1), None)
 
     def test_cold_quota_failure_never_reopens_when_quota_or_source_exit_is_unconfirmed(self):
         for confirmed, clean_exit in ((False, True), (True, False)):
             with self.subTest(confirmed=confirmed, clean_exit=clean_exit), TemporaryDirectory() as temp:
                 home = Path(temp).resolve()
                 sessions = []
-                server = SimpleNamespace(server_address=("127.0.0.1", 0))
+                server = SimpleNamespace(server_address=("127.0.0.1", 0), fixture_calls=2, fixture_rejected=False)
 
                 @contextmanager
-                def fake_session(_path, _pin, root, _env):
+                def fake_session(_path, _pin, root, _env, *, rpc_type):
+                    self.assertIs(rpc_type, proof.QuotaRpc)
                     sessions.append(root)
-                    yield root
+                    def terminal(thread, turn):
+                        self.assertEqual(thread, "fixture-thread")
+                        if turn == "prior-turn":
+                            return "COMPLETED"
+                        self.assertEqual(turn, "failed-turn")
+                        return "FAILED_USAGE_LIMIT_EXCEEDED" if confirmed else "FAILED_OTHER_ERROR_KIND"
+                    yield SimpleNamespace(root=root, terminal=terminal)
                     if not clean_exit:
                         raise proof.FixtureBlocked("cold_process_not_verified")
 
-                def metadata(root, method, _params):
+                def metadata(rpc, method, _params):
                     self.assertEqual(method, "thread/start")
                     return {"thread":{"id":"fixture-thread", "sessionId":"fixture-session",
-                                      "cwd":str(root/"workspace"), "ephemeral":False}}
+                                      "cwd":str(rpc.root/"workspace"), "ephemeral":False}}
 
                 with patch.object(proof, "_pinned_binary", return_value=("matched", object())), \
                         patch.object(proof, "loopback", return_value=nullcontext(server)), \
                         patch.object(proof, "session", fake_session), patch.object(proof, "result", metadata), \
                         patch.object(proof, "turn", return_value="prior-turn") as turn, \
-                        patch.object(proof, "start_turn", return_value="failed-turn") as start, \
-                        patch.object(proof, "terminal_quota", return_value=confirmed):
+                        patch.object(proof, "start_turn", return_value="failed-turn") as start:
                     report = proof.inspect(str(home/"codex.exe"), "a"*64, quota_recovery=True)
                 self.assertEqual(report["stage"], "first-process-exit" if confirmed else "terminal-fixture-quota")
                 self.assertEqual(report["classification"], "COLD_CODEX_FIXTURE_UNCONFIRMED")
