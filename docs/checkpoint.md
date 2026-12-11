@@ -131,6 +131,13 @@ unconfirmed outcome remain unknown. These are review observations, not
 accepted Tasks, completed Runs or overall quality scores. The source label
 is now `trace_observations_partial`; older version 2 reports remain separate.
 
+From a clean checkout, pass a saved version 1 trace export to
+`python -m scripts.verify_trace_evidence --candidate <expected-full-commit>`
+on standard input. Supply the expected commit separately from the export.
+The verifier checks bounded JSON, redacted fields, one Run and the manifest
+digest. It does not print records or attest to their origin, completeness,
+or any product acceptance result.
+
 The fixture evaluator can compare a baseline and candidate only when the suite and frozen oracle-input digests match. It reports case-level improvements and regressions even if both overall verdicts are FAIL. Each input report and the comparison are hashed without exporting the raw input; hashes permit consistency checks, not authentication. This comparison neither runs installed acceptance nor changes its ledger.
 
 The local Run bridge supports an exact-attempt timeline for durable assignment, handback, review and acceptance events. New review and acceptance receipts carry the verified attempt. Older rows without one are counted as unattributed and never attached by timestamp or by the current attempt number. The generic view omits artifact digests, findings, and provider bindings. The staged Orca panel offers a read-only current/previous attempt view for indexed local Runs; unknown attempts are rejected. This is a worker integration fixture, not installed Orca evidence, and does not include native provider traces. The view also groups recorded migration outcomes by the exact Run, Task and attempt. Stored pending records are explicitly unconfirmed, distinct from fenced, logical-only or native-attested outcomes. It does not infer chronology across systems or return account, lease, or provider identifiers.
