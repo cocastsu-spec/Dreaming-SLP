@@ -1031,7 +1031,7 @@ function renderRunOverview() {
     {renderLeadFocus(view)}
     {renderRunboxPreflight(view)}
     <Heading>Đồ thị Task</Heading>
-    <Text>Trạng thái Run: {view.status} · Sự kiện #{view.sequence}</Text>
+    <Text>{`Trạng thái Run: ${view.status} · Sự kiện #${view.sequence}`}</Text>
     {renderGoalStatus(view.runId)}
     {renderBrowserControl(view)}
     {!view.taskRows.length ? <Text>Chưa có Task được Lead duyệt.</Text> : null}
@@ -2090,6 +2090,6 @@ function renderTimeline() {
         rejectRunRead(err,sameSelection,storeInstance)
       }
     })}>{view.gap ? 'Tải lại trạng thái Run' : 'Đọc hoạt động mới'}</Button>
-    {view.rows.map(row => <Text key={row.sequence}>#{row.sequence} · {row.type} · thế hệ {row.generation}</Text>)}
+    {view.rows.map(row => <Text key={row.sequence}>{`#${row.sequence} · ${row.type} · thế hệ ${row.generation}`}</Text>)}
   </Stack>
 }

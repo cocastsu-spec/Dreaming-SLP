@@ -1184,3 +1184,50 @@ test('Switching quota models clears the first preview and sends exactly one new 
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Run journal page actions preserve exact cursors across A to B to A', async () => {
+  const first = '#1 · CreateRun · thế hệ 1'
+  const second = '#2 · ReplaceSupervisor · thế hệ 1'
+  const boundary = '#50 · ReplaceSupervisor · thế hệ 1'
+  const last = '#51 · AddTask · thế hệ 1'
+  const calls = []
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.rememberOpenRun':request=>request,
+    'dreaming.snapshot':({run})=>({...snapshot({run}),sequence:run==='run-a' ? 51 : 1}),
+    'dreaming.events':({run,storeInstance:instance,after})=>{
+      assert.equal(instance,storeInstance)
+      calls.push([run,after])
+      assert.ok(after === 0 || (run === 'run-a' && after === 50))
+      const head = run === 'run-a' ? (after === 0 ? 50 : 51) : 1
+      return Array.from({length:head-after},(_,index)=>{
+        const sequence=after+index+1
+        return {sequence,generation:1,type:sequence===1?'CreateRun':sequence===51?'AddTask':'ReplaceSupervisor'}
+      })
+    },
+  }})
+  const view=await mount(panel,{host})
+  const text=label=>view.find({type:'Text',text:label})
+  const expect=(present, absent)=>{
+    for (const label of present) assert.ok(text(label),label)
+    for (const label of absent) assert.equal(text(label),null)
+  }
+  try {
+    for (const run of ['run-a','run-b','run-a']) {
+      await view.press({text:run})
+      expect([],[first,second,boundary,last])
+      await view.press({text:'Đọc hoạt động mới'})
+      if (run==='run-b') {
+        expect([first],[second,boundary,last])
+      } else {
+        expect([first,second,boundary],[last])
+        await view.press({text:'Đọc hoạt động mới'})
+        expect([second,boundary,last],[first])
+      }
+    }
+    assert.deepEqual(calls,[['run-a',0],['run-a',50],['run-b',0],['run-a',0],['run-a',50]])
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})
