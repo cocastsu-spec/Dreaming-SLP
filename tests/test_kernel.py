@@ -126,6 +126,56 @@ class KernelTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "WAITING_FOR_DEPENDENCIES"):
             self.send("lead", "Assign", taskId="downstream", peer="engineer", reviewer="reviewer", worktree="wt")
 
+    def test_dependency_remains_blocked_until_same_attempt_supplies_evidence_and_is_accepted(self):
+        self.add("downstream", ["job"])
+        reader = Principal("reader", frozenset({"read@run/R"}))
+        assignment = {"taskId":"downstream", "peer":"next-engineer",
+                      "reviewer":"next-reviewer", "worktree":"next-worktree"}
+        digest = "a" * 64
+
+        def request(actor, action, payload):
+            principal = Principal(actor, frozenset({action+"@run/R"}))
+            reply = dispatch(Store(self.store.path), principal,
+                {"schemaVersion":1, "stream":"run/R", "operation":action,
+                 "body":{"version":self.version, "generation":1, "key":f"k{self.version}",
+                         "payload":payload}})
+            self.version = reply["sequence"]
+            return reply
+
+        def state():
+            return Store(self.store.path).snapshot(reader, "run/R")
+
+        with self.assertRaisesRegex(Rejected, "^INVALID_GRAPH$"):
+            request("lead", "SetTaskDependencies", {"taskId":"job","dependencies":["downstream"]})
+        self.assign()
+        self.bind()
+        before = state()
+        with self.store.read_snapshot() as db:
+            count = db.execute("SELECT count(*) FROM effects WHERE stream='run/R'").fetchone()[0]
+        handback = {"taskId":"job", "attempt":1, "digest":digest}
+        with self.assertRaisesRegex(Rejected, "^INSUFFICIENT_EVIDENCE$"):
+            request("engineer", "Handback", {**handback,"evidence":[]})
+        with self.assertRaisesRegex(Rejected, "^WAITING_FOR_DEPENDENCIES$"):
+            request("lead", "Assign", assignment)
+        self.assertEqual(state(), before)
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM effects WHERE stream='run/R'").fetchone()[0], count)
+
+        request("engineer", "Handback", {**handback,"evidence":["test-receipt"]})
+        reviewing = state()["state"]["tasks"]["job"]
+        self.assertEqual((reviewing["peer"],reviewing["worktree"],reviewing["attempt"],reviewing["binding"]),
+                         ("engineer","wt",1,before["state"]["tasks"]["job"]["binding"]))
+        with self.assertRaisesRegex(Rejected, "^WAITING_FOR_DEPENDENCIES$"):
+            request("lead", "Assign", assignment)
+        review = request("reviewer","Review",{**handback,"checks":{"correct":True}})
+        self.assertTrue(review["data"]["passed"])
+        with self.assertRaisesRegex(Rejected, "^WAITING_FOR_DEPENDENCIES$"):
+            request("lead", "Assign", assignment)
+        request("lead","AcceptTask",handback)
+        self.assertEqual(request("lead","Assign",assignment)["data"]["peer"],"next-engineer")
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM effects WHERE stream='run/R'").fetchone()[0], count+1)
+
     def test_lead_edits_ready_graph_without_cycle_or_cross_run_dependency(self):
         self.add("next",["job"])
         self.add("last",["next"])
