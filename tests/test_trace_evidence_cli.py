@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from dreaming_slp.evaluation import Trace, TraceBuffer
 from dreaming_slp.store import Principal, canonical
+from scripts.stage_orca import stage
 
 
 class TraceEvidenceCliTests(unittest.TestCase):
@@ -41,6 +43,57 @@ class TraceEvidenceCliTests(unittest.TestCase):
                 "records": 1, "sha256": envelope["sha256"],
             })
             self.assertEqual(result.stderr, "")
+
+    def test_staged_export_redacts_fixture_account_denial_across_process_boundary(self):
+        # The disposable runtime simulates an unauthenticated account. No
+        # provider, credential store or native login is contacted.
+        code = """
+import sys
+from pathlib import Path
+package = Path(sys.argv[1])
+sys.path.insert(0, str(package))
+from dreaming_slp import evaluation
+from dreaming_slp.accounts import Observation, select
+from dreaming_slp.store import Principal, canonical
+assert Path(evaluation.__file__).resolve().is_relative_to(package)
+marker = "synthetic_auth_marker_for_redaction"
+release = select([Observation(marker, "codex", frozenset({"fixture"}), 0, 1, 1,
+                              authenticated=False)],
+                 provider="codex", model="fixture", now=1, maximum_age=10)
+assert release.account is None and release.reasons == ((marker, "AUTH_REQUIRED"),)
+buffer = evaluation.TraceBuffer()
+viewer = Principal("viewer", frozenset({"trace.read@run/R", "trace.export@run/R",
+                                        "artifact.read@run/R"}))
+assert not buffer.emit({"rawError": "Bearer " + marker})
+assert buffer.emit(evaluation.Trace("R", "T", 1, 1, marker, "account-check", "effect",
+                                    "denied", 1, account=marker, artifact=marker))
+emitted = []
+result = buffer.export(viewer, "R", candidate=sys.argv[2], sink=emitted.append)
+assert emitted == [canonical(result).encode("ascii")]
+sys.stdout.buffer.write(emitted[0])
+"""
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            data = root / "data"
+            data.mkdir(mode=0o700)
+            stage(root / "plugin",data,Path(sys.executable))
+            package = root / "plugin" / "runtime"
+            result = subprocess.run(
+                [sys.executable,"-I","-B","-X","utf8","-c",code,str(package),self.candidate],
+                cwd=data,stdin=subprocess.DEVNULL,capture_output=True,timeout=10,
+            )
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stderr,b"")
+        self.assertNotIn(b"synthetic_auth_marker_for_redaction",result.stdout)
+        self.assertNotIn(b"Bearer",result.stdout)
+        decoded = json.loads(result.stdout)
+        row, = decoded["report"]["records"]
+        self.assertEqual(row["outcome"],"denied")
+        self.assertEqual(len({row["account"],row["artifact"],row["correlation"]}),3)
+        verified = self.run_cli(result.stdout.decode("ascii"))
+        self.assertEqual(verified.returncode,0,verified.stderr)
+        self.assertEqual(json.loads(verified.stdout)["records"],1)
+        self.assertEqual(json.loads(verified.stdout)["sha256"],decoded["sha256"])
 
     def test_rejects_rehashed_out_of_scope_rows_and_non_redacted_values(self):
         original = self.sample(artifact=True)
