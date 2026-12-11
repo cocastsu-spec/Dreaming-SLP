@@ -382,6 +382,14 @@ def _quota_phase(stderr):
                  if line in phases), None)
 
 
+def _journal_phase(stderr):
+    prefix = b"JOURNAL_UIA_"
+    phases = {prefix + name for name in (b"INITIAL_SELECTED", b"INITIAL_READ", b"NEIGHBOR_SWITCH",
+              b"NEIGHBOR_READ", b"RETURN_SWITCH", b"RETURN_READ")}
+    return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
+                 if line in phases), None)
+
+
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
     if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL) or
@@ -446,6 +454,9 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                 b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else b"GOAL_UIA_MATCHED")
     # Each model gets one whole-process bound, including startup and readback.
     # Do not let setup consume the 16-second result allowance or replay input.
+    # A → B → A can consume eight independently bounded 8s journal reads,
+    # plus startup and selection. Keep one watchdog instead of retrying input.
+    observer_bound = 100 if status == RUN_JOURNAL else 50
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
@@ -453,11 +464,12 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             helper_args = [model, *quota_helper] if model else []
             reply = subprocess.run(command + helper_args,
                                    env=env,stdin=subprocess.DEVNULL,capture_output=True,
-                                   timeout=50,check=False)
+                                   timeout=observer_bound,check=False)
         except subprocess.TimeoutExpired as exc:
             if not identity():
                 return "WINDOW_IDENTITY_UNCONFIRMED"
-            phase = _quota_phase(exc.stderr) if status == QUOTA_POLICY else None
+            phase = (_quota_phase(exc.stderr) if status == QUOTA_POLICY else
+                     _journal_phase(exc.stderr) if status == RUN_JOURNAL else None)
             return "UIA_TIMEOUT" + ("_" + phase if phase else ("_" + model if model else ""))
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"

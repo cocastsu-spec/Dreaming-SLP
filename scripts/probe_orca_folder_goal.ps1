@@ -238,11 +238,17 @@ if ($Status -ceq 'RUN_JOURNAL') {
         } while ($budget.Elapsed.TotalSeconds -lt 8)
         exit 6
     }
+    [Console]::Error.WriteLine('JOURNAL_UIA_INITIAL_SELECTED')
     Press-Exact ($firstRun + $selectedSuffix)
+    [Console]::Error.WriteLine('JOURNAL_UIA_INITIAL_READ')
     Read-Journal $Sequence
+    [Console]::Error.WriteLine('JOURNAL_UIA_NEIGHBOR_SWITCH')
     Switch-ObservedRun $otherRun $firstRun
+    [Console]::Error.WriteLine('JOURNAL_UIA_NEIGHBOR_READ')
     Read-Journal 1
+    [Console]::Error.WriteLine('JOURNAL_UIA_RETURN_SWITCH')
     Switch-ObservedRun $firstRun $otherRun
+    [Console]::Error.WriteLine('JOURNAL_UIA_RETURN_READ')
     Read-Journal $Sequence
     [Console]::WriteLine('RUN_JOURNAL_UIA_MATCHED')
     exit 0

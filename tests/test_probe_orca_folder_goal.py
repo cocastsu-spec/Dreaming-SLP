@@ -292,6 +292,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         self.assertEqual(proof.observe_goal_ui("unused",env,42,RUN,OTHER,
                             proof.RUN_JOURNAL,proof.RUN_JOURNAL_HEAD,identity=lambda: True),expected)
                         self.assertEqual(invocation.call_args.args[0][-2:],[proof.RUN_JOURNAL,"51"])
+                    self.assertEqual(invocation.call_args.kwargs["timeout"],100)
                 self.assertEqual(proof.observe_goal_ui("unused",env,42,RUN,OTHER,proof.RUN_JOURNAL,
                                                       2,identity=lambda: True),"UIA_SCOPE_UNCONFIRMED")
 
@@ -379,6 +380,22 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(calls,[(RUN,OTHER,proof.RUN_JOURNAL,51)])
                 self.assertEqual(result,proof.RUN_JOURNAL_PASS if issue is None else (
                     "RUN_JOURNAL_MUTATED_RUN" if issue=="mutated" else "RUN_JOURNAL_"+issue))
+
+    def test_journal_timeout_markers_are_exact_and_staged(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        pairs = (("INITIAL_SELECTED", "Press-Exact ($firstRun + $selectedSuffix)"),
+                 ("INITIAL_READ", "Read-Journal $Sequence"),
+                 ("NEIGHBOR_SWITCH", "Switch-ObservedRun $otherRun $firstRun"),
+                 ("NEIGHBOR_READ", "Read-Journal 1"),
+                 ("RETURN_SWITCH", "Switch-ObservedRun $firstRun $otherRun"),
+                 ("RETURN_READ", "Read-Journal $Sequence"))
+        cursor = source.index("if ($Status -ceq 'RUN_JOURNAL')")
+        for stage, command in pairs:
+            label = "JOURNAL_UIA_" + stage
+            marker = source.index("'" + label + "'",cursor)
+            cursor = source.index(command,marker)
+            self.assertEqual(proof._journal_phase(b"ignored\n"+label.encode()+b"\r\n"),stage)
+            self.assertIsNone(proof._journal_phase(label.encode()+b" private detail"))
 
     def test_quota_timeout_separates_compiler_window_tree_and_final_edit(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
