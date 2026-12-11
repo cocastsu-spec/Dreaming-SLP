@@ -16,6 +16,20 @@ from dreaming_slp.dispatch import Dispatcher, NativeLaunch
 from dreaming_slp.effects import Claim, Effects
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.store import Principal, Rejected, Store
+from scripts.stage_orca import stage
+
+
+_PACKAGE_ENTRY = r"""
+from pathlib import Path
+import sys
+
+package = Path(sys.argv.pop(1))
+sys.path.insert(0, str(package))
+import dreaming_slp.effects, dreaming_slp.dispatch
+for module in (dreaming_slp.effects, dreaming_slp.dispatch):
+    if not Path(module.__file__).resolve().is_relative_to(package):
+        raise RuntimeError("recovery fixture did not use packaged runtime")
+"""
 
 
 _CHILD = r"""
@@ -142,7 +156,11 @@ class RecoveryProcessTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix="SLP recovery fixture ")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
+        data = self.root / "stage-data"
+        data.mkdir(mode=0o700)
+        stage(self.root / "staged plugin",data,Path(sys.executable))
+        self.package = self.root / "staged plugin" / "runtime"
         self.store = Store(self.root / "kernel.sqlite")
         with closing(sqlite3.connect(self.root / "receiver.sqlite")) as db, db:
             db.execute("CREATE TABLE received (id TEXT NOT NULL)")
@@ -159,11 +177,17 @@ class RecoveryProcessTests(unittest.TestCase):
         return self.command(run,"lead","Assign",2,{"taskId":"T","peer":"peer","reviewer":"review",
                             "worktree":"worktree-" + run})["effectId"]
 
-    def child(self, run, phase, name):
-        process = subprocess.Popen([sys.executable,"-B","-c",_CHILD,str(self.root),"run/"+run,phase,name],
-            cwd=Path(__file__).resolve().parent.parent,stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    def packaged_child(self, script, *args):
+        process = subprocess.Popen(
+            [sys.executable,"-I","-B","-X","utf8","-c",_PACKAGE_ENTRY+script,str(self.package),
+             str(self.root),*args],
+            cwd=self.root,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+        )
         self.addCleanup(self.reap,process)
         return process
+
+    def child(self, run, phase, name):
+        return self.packaged_child(_CHILD,"run/"+run,phase,name)
 
     @staticmethod
     def reap(process):
@@ -292,9 +316,7 @@ class RecoveryProcessTests(unittest.TestCase):
                           findings=["correct-value"]))
         revision = self.command(run, "lead", "RequestRevision", initial["sequence"]+2,
                                 dict(taskId="T", attempt=1, digest=first_digest))
-        process = subprocess.Popen([sys.executable, "-B", "-c", _REVISION_CHILD, str(self.root)],
-                                   cwd=Path(__file__).resolve().parent.parent, stdin=subprocess.DEVNULL)
-        self.addCleanup(self.reap, process)
+        process = self.packaged_child(_REVISION_CHILD)
         observed = self.checkpoint(process, "revision")
         self.assertIsNone(process.poll())
         self.reap(process)
@@ -346,10 +368,7 @@ class RecoveryProcessTests(unittest.TestCase):
         checkpoints.capture(archivist, "before-switch")
 
         def worker(name, instance):
-            proc = subprocess.Popen([sys.executable, "-B", "-c", _RESTORE_CHILD, str(self.root),
-                                     name, instance], cwd=Path(__file__).resolve().parent.parent,
-                                    stdin=subprocess.DEVNULL)
-            self.addCleanup(self.reap, proc)
+            proc = self.packaged_child(_RESTORE_CHILD,name,instance)
             self.wait_for_file(proc, self.root / (name + ".ready"))
             return proc
 
