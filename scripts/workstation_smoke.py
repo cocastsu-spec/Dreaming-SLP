@@ -20,13 +20,16 @@ from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotSt
 
 PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
 TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
-CASES = {"panel": (PASS, "SCOPED_PANEL_SMOKE"), "two-run-task": (TASK_PASS, "SCOPED_TWO_RUN_TASK_HANDOFF")}
+STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
+CASES = {"panel": (PASS, "SCOPED_PANEL_SMOKE", "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
+         "two-run-task": (TASK_PASS, "SCOPED_TWO_RUN_TASK_HANDOFF", "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
+         "two-run-stop": (STOP_PASS, "SCOPED_TWO_RUN_STOP", "TWO_RUN_STOP_SMOKE_UNCONFIRMED")}
 
 
 def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
     checkout = Path(__file__).resolve().parents[1]
     candidate = None
-    expected, scope = CASES.get(case, (None, None)) if isinstance(case, str) else (None, None)
+    expected, scope, outcome = CASES.get(case, (None,None,None)) if isinstance(case, str) else (None,None,None)
 
     def receipt(outcome):
         return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
@@ -66,12 +69,12 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
         temp = TemporaryDirectory(prefix="dslp-workstation-", dir=scratch, delete=False)
     except OSError:
         return receipt("SCRATCH_UNAVAILABLE")
-    outcome = "TWO_RUN_TASK_SMOKE_UNCONFIRMED" if case == "two-run-task" else "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"
     try:
         reopen = {}
-        if case == "two-run-task":
+        if case != "panel":
             worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
-                             two_run_task_success=TASK_PASS)
+                             stop=case=="two-run-stop", two_run_task_success=TASK_PASS,
+                             two_run_stop_success=STOP_PASS)
             reopen = {"bind_desktop_identity": True, "reopen_after": REOPEN_READY,
                       "reopen_worker": partial(worker, reopened=True)}
         else:
@@ -97,12 +100,12 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
     parser.add_argument("--case", choices=tuple(CASES), default="panel",
-                        help="run one isolated panel or two-Run Task fixture")
+                        help="run one isolated panel, two-Run Task, or two-Run Stop fixture")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     result = run(**vars(parser.parse_args()))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["classification"] in {PASS, TASK_PASS} else 1
+    return 0 if result["classification"] in {PASS, TASK_PASS, STOP_PASS} else 1
 
 
 if __name__ == "__main__":

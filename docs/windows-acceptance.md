@@ -697,6 +697,12 @@ selected Lead inbox, and verifies the neighboring Run was unchanged. The
 was observed. It does not launch a provider, change Windows acceptance, or
 substitute for the full concurrent-Run journey.
 
+Use `--case two-run-stop` separately to exercise Cancel and Confirm on an
+empty synthetic Run after reopening the owned profile. Cancel must change
+neither Run; Confirm must stop only the selected Run. The
+`WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED` receipt does not acknowledge a
+native provider Stop, since neither Run starts a provider.
+
 ### Task dependency layers
 
 From an authorized fixture Run, add Tasks whose IDs sort in reverse dependency

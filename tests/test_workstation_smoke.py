@@ -121,6 +121,26 @@ class WorkstationSmokeTests(TestCase):
                 self.assertEqual(receipt["classification"],"TWO_RUN_TASK_SMOKE_UNCONFIRMED")
                 self.assertEqual(receipt["nativeGui"],"NOT_VERIFIED")
 
+    def test_two_run_stop_refuses_task_only_receipt_and_pins_owned_reopen(self):
+        self.runtime.return_value = smoke.TASK_PASS
+        self.assertEqual(self.invoke(case="two-run-stop")["classification"],"TWO_RUN_STOP_SMOKE_UNCONFIRMED")
+        self.runtime.return_value = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
+        result = self.invoke(case="two-run-stop")
+        self.assertEqual(result["classification"], self.runtime.return_value)
+        self.assertEqual(result["nativeGui"], "SCOPED_TWO_RUN_STOP")
+        self.assertEqual(result["provider"], "NOT_RUN")
+        self.assertEqual(result["windowsAcceptance"], "NOT_RUN")
+        options = self.runtime.call_args.kwargs
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"], smoke.REOPEN_READY)
+        first, second = options["worker"], options["reopen_worker"]
+        self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
+        self.assertTrue(first.keywords["two_runs"])
+        self.assertTrue(second.keywords["reopened"])
+        self.assertTrue(second.keywords["stop"])
+        self.assertEqual(second.keywords["two_run_stop_success"],result["classification"])
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

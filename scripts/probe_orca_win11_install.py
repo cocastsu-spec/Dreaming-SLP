@@ -74,7 +74,7 @@ def installer_command(setup, destination):
 
 
 def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False,
-                 two_run_task_success=FOLDER_TWO_TASK_PASS):
+                 two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -159,7 +159,7 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
                                                    python=Path(sys.executable).resolve(strict=True))
             outcome = inspect_reopened_task(cli, env, temp, candidate=candidate, prepare=prepare, handoff=handoff, stop=stop)
             if stop:
-                return FOLDER_TWO_STOP_PASS if outcome == STOP_PASS else outcome
+                return two_run_stop_success if outcome == STOP_PASS else outcome
             return (two_run_task_success if two_runs else FOLDER_TASK_PASS) if outcome == TASK_FORM_PASS else outcome
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, handoff=handoff, two_runs=two_runs)
         result = REOPEN_READY if handoff is not None else TASK_FORM_PASS
