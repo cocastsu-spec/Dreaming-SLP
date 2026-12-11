@@ -302,21 +302,32 @@ class ToolFabric:
         if type(enabled) is not bool:
             raise Rejected("VALIDATION")
         with self.store.transaction() as db:
-            row = db.execute("SELECT enabled,revision FROM mcp_servers WHERE scope=? AND server=?", (scope, server)).fetchone()
-            if row is None:
-                raise Rejected("NOT_FOUND")
-            revision = row["revision"] + int(bool(row["enabled"]) is not enabled)
-            db.execute("UPDATE mcp_servers SET enabled=?,revision=? WHERE scope=? AND server=?",
-                       (enabled, revision, scope, server))
-            if not enabled or not row["enabled"]:
-                # Re-enable must not restore old authority, including grants
-                # retained by an older runtime while the server was disabled.
-                db.execute("UPDATE mcp_grants SET enabled=0,revision=revision+1 "
-                           "WHERE scope=? AND server=? AND enabled=1", (scope, server))
-                db.execute("UPDATE mcp_calls SET status='denied' WHERE scope=? AND server=? AND status='queued'",
-                           (scope, server))
-            self._audit(db, scope, actor, "enable" if enabled else "disable", server, revision)
-            return revision
+            if enabled and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_mcp_binding'").fetchone():
+                binding = db.execute("SELECT plugin FROM plugin_mcp_binding WHERE scope=? AND server=?",
+                                     (scope, server)).fetchone()
+                if binding:
+                    from .plugins import Plugins
+                    self.store._authorize(actor, "plugin.manage", "plugin/" + binding["plugin"])
+                    Plugins._require_mcp_permission(db, binding["plugin"])
+            return self._set_enabled(db, actor, scope, server, enabled)
+
+    def _set_enabled(self, db, actor, scope, server, enabled):
+        row = db.execute("SELECT enabled,revision FROM mcp_servers WHERE scope=? AND server=?", (scope, server)).fetchone()
+        if row is None:
+            raise Rejected("NOT_FOUND")
+        revision = row["revision"] + int(bool(row["enabled"]) is not enabled)
+        db.execute("UPDATE mcp_servers SET enabled=?,revision=? WHERE scope=? AND server=?",
+                   (enabled, revision, scope, server))
+        if not enabled or not row["enabled"]:
+            # Re-enable must not restore old authority, including grants
+            # retained by an older runtime while the server was disabled.
+            db.execute("UPDATE mcp_grants SET enabled=0,revision=revision+1 "
+                       "WHERE scope=? AND server=? AND enabled=1", (scope, server))
+            db.execute("UPDATE mcp_calls SET status='denied' WHERE scope=? AND server=? AND status='queued'",
+                       (scope, server))
+        self._audit(db, scope, actor, "enable" if enabled else "disable", server, revision)
+        return revision
 
     def _tool(self, db, scope, ref):
         if not isinstance(ref, ToolRef):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dreaming_slp.kernel import Kernel
 from dreaming_slp.mcp import LocalMcp, Tool, ToolFabric, mcp_write_summary
+from dreaming_slp.plugins import Plugins
 from dreaming_slp.store import Principal, Rejected, Store
 
 
@@ -217,6 +218,61 @@ class ToolFabricTests(unittest.TestCase):
         self.assertEqual(self.enqueue()["status"],"denied")
         self.assertEqual(self.fabric.enqueue(self.peer,self.scope,self.ref_b,"explicit-new",self.args)["status"],"queued")
         self.assertEqual(self.fabric.status(self.peer,self.scope,neighbor["callId"])["status"],"queued")
+
+    def test_plugin_disable_revokes_only_bound_server_atomically(self):
+        plugins = Plugins(self.fabric.store)
+        plugin = "tools"
+        manager = Principal("lead", self.lead.grants | {
+            f"plugin.{right}@plugin/{name}" for right in ("manage", "attest", "read")
+            for name in (plugin, "other")
+        })
+        for name in (plugin, "other"):
+            manifest = {"id": name, "version": "1.0.0", "api": 1, "schema": 1,
+                        "owns": [name], "grants": ["mcp.contribute"], "commands": [], "depends": []}
+            plugins.prepare(manager, manifest, "a" * 64)
+            plugins.activate(manager, name, "a" * 64, epoch=0, proven_digest="a" * 64,
+                             granted=["mcp.contribute"])
+        with self.assertRaisesRegex(Rejected, "STALE_CATALOG_REVISION"):
+            plugins.bind_mcp_server(manager, plugin, self.scope, "B", epoch=1, server_revision=2)
+        plugins.bind_mcp_server(manager, plugin, self.scope, "B", epoch=1, server_revision=1)
+        with self.assertRaisesRegex(Rejected, "MCP_OWNER_CONFLICT"):
+            plugins.bind_mcp_server(manager, "other", self.scope, "B", epoch=1, server_revision=1)
+        self.grant(self.ref_a)
+        self.grant(self.ref_b)
+        queued = self.enqueue()["callId"]
+        in_flight = self.fabric.enqueue(self.peer, self.scope, self.ref_b, "active", self.args)["callId"]
+        _, ticket = self.fabric.claim(self.peer, self.scope, in_flight, self.args)
+        with self.assertRaisesRegex(Rejected, "STALE_GENERATION"):
+            plugins.disable(manager, plugin, epoch=0)
+        without_mcp = Principal("lead", manager.grants - self.lead.grants)
+        with self.assertRaisesRegex(Rejected, "SCOPE_DENIED"):
+            plugins.disable(without_mcp, plugin, epoch=1)
+        self.assertEqual(self.fabric.status(self.peer, self.scope, queued)["status"], "queued")
+        self.assertIsNotNone(plugins.status(manager, plugin)["active"])
+
+        plugins = Plugins(Store(self.path))
+        self.assertEqual(plugins.disable(manager, plugin, epoch=1)["epoch"], 2)
+        self.assertIsNone(plugins.status(manager, plugin)["active"])
+        self.assertEqual([row["ref"] for row in self.fabric.discover(self.peer, self.scope)], [self.ref_a])
+        self.assertEqual(self.fabric.status(self.peer, self.scope, queued)["status"], "denied")
+        with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
+            self.fabric.enqueue(self.peer, self.scope, self.ref_b, "stale-panel", self.args)
+        with self.assertRaisesRegex(Rejected, "PLUGIN_MCP_INACTIVE"):
+            self.fabric.set_enabled(manager, self.scope, "B", True)
+        self.assertEqual(self.fabric.finish(self.worker, self.scope, in_flight, ticket,
+                                           outcome="completed", result="local test")["status"], "result_omitted")
+        self.assertEqual(self.fabric.enqueue(self.peer, self.scope, self.ref_a, "neighbor", self.args)["status"],
+                         "queued")
+        self.assertEqual([row["resource"] for row in self.fabric.audit(manager, self.scope)
+                          if row["operation"] == "disable"], ["B"])
+        manifest.update(id=plugin, owns=[plugin])
+        plugins.prepare(manager, manifest, "a" * 64)
+        plugins.activate(manager, plugin, "a" * 64, epoch=2, proven_digest="a" * 64, granted=["mcp.contribute"])
+        with self.assertRaisesRegex(Rejected, "SERVER_DISABLED"):
+            self.fabric.enqueue(self.peer, self.scope, self.ref_b, "still-disabled", self.args)
+        self.fabric.set_enabled(manager, self.scope, "B", True)
+        with self.assertRaisesRegex(Rejected, "GRANT_DENIED"):
+            self.fabric.enqueue(self.peer, self.scope, self.ref_b, "no-grant-restored", self.args)
 
     def test_reenable_denies_legacy_grant_retained_while_disabled(self):
         prior = self.grant(self.ref_b)
