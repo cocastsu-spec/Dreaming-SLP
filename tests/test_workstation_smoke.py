@@ -141,6 +141,32 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second.keywords["two_run_stop_success"],result["classification"])
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_file_changes_requires_exact_three_reopens_and_scoped_tree_receipt(self):
+        from scripts.probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY as FILE_REOPEN
+        self.runtime.return_value = smoke.STOP_PASS
+        self.assertEqual(self.invoke(case="two-run-file-changes")["classification"],"FILE_CHANGES_SMOKE_UNCONFIRMED")
+        self.runtime.return_value = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
+        result = self.invoke(case="two-run-file-changes")
+        self.assertEqual(result["classification"],self.runtime.return_value)
+        self.assertEqual(result["nativeGui"],"SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT")
+        self.assertEqual(result["provider"],"NOT_RUN")
+        self.assertEqual(result["windowsAcceptance"],"NOT_RUN")
+
+        options = self.runtime.call_args.kwargs
+        first = options["worker"]
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"],FILE_REOPEN)
+        self.assertTrue(first.keywords["file_view"])
+        self.assertEqual(first.keywords["candidate"],self.candidate)
+        extra = options["additional_reopens"]
+        self.assertEqual([label for label, _ in extra],[A_READY,B_COMMIT_READY])
+        for phase, callback in zip(("b","a","b-after"), (options["reopen_worker"], extra[0][1], extra[1][1]), strict=True):
+            self.assertTrue(callback.keywords["reopened"])
+            self.assertEqual(callback.keywords.get("file_phase","b"),phase)
+            self.assertIs(callback.keywords["handoff"],first.keywords["handoff"])
+            self.assertEqual(callback.keywords["file_tree_success"],result["classification"])
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")

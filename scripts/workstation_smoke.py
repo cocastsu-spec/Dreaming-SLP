@@ -14,16 +14,19 @@ from .native_preflight import _windows_11_x64_host, _windows_display
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_folder_install import PASS as FOLDER_PASS, inspect_folder_install
 from .probe_orca_folder_task import REOPEN_READY
-from .probe_orca_win11_install import task_desktop
+from .probe_orca_win11_install import file_view_lifecycle, task_desktop
 from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotStopped,
                                          _cleanup, digest, inspect_runtime)
 
 PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
 TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
 STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
+FILE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
 CASES = {"panel": (PASS, "SCOPED_PANEL_SMOKE", "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
          "two-run-task": (TASK_PASS, "SCOPED_TWO_RUN_TASK_HANDOFF", "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
-         "two-run-stop": (STOP_PASS, "SCOPED_TWO_RUN_STOP", "TWO_RUN_STOP_SMOKE_UNCONFIRMED")}
+         "two-run-stop": (STOP_PASS, "SCOPED_TWO_RUN_STOP", "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
+         "two-run-file-changes": (FILE_PASS, "SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT",
+                                  "FILE_CHANGES_SMOKE_UNCONFIRMED")}
 
 
 def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
@@ -71,7 +74,10 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
         return receipt("SCRATCH_UNAVAILABLE")
     try:
         reopen = {}
-        if case != "panel":
+        if case == "two-run-file-changes":
+            worker, reopen = file_view_lifecycle(candidate, file_tree_success=FILE_PASS)
+            reopen["bind_desktop_identity"] = True
+        elif case != "panel":
             worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
                              stop=case=="two-run-stop", two_run_task_success=TASK_PASS,
                              two_run_stop_success=STOP_PASS)
@@ -100,12 +106,12 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
     parser.add_argument("--case", choices=tuple(CASES), default="panel",
-                        help="run one isolated panel, two-Run Task, or two-Run Stop fixture")
+                        help="run one isolated panel, Task, Stop, or File Changes fixture")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     result = run(**vars(parser.parse_args()))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["classification"] in {PASS, TASK_PASS, STOP_PASS} else 1
+    return 0 if result["classification"] in {entry[0] for entry in CASES.values()} else 1
 
 
 if __name__ == "__main__":

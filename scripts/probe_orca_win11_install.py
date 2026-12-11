@@ -74,7 +74,8 @@ def installer_command(setup, destination):
 
 
 def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False,
-                 two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS):
+                 two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS,
+                 file_tree_success=FILE_TREE_PASS):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -102,7 +103,7 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
                     temp, env, prepare=prepare, capture=partial(capture_live, cli, env),
                     handoff=handoff, stage=file_phase, accessible=accessible,
                     before_read=partial(accessible,peer_fallback=True) if file_phase == "b" else None)
-                return {FILES_OBSERVED: FILE_VIEW_PASS, TREE_PASS: FILE_TREE_PASS}.get(outcome, outcome)
+                return {FILES_OBSERVED: FILE_VIEW_PASS, TREE_PASS: file_tree_success}.get(outcome, outcome)
             binding = partial(binding, after_binding=partial(seed_file_view, handoff=handoff, bind_activity_fixture=True))
         worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare, after_python=binding)
         return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
@@ -174,6 +175,18 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
     return inspect_desktop_panel(cli,env,temp,worker_probe=worker,worker_success=TASK_FORM_PASS,success=TASK_PASS)
 
 
+def file_view_lifecycle(candidate, *, runbox=False, file_tree_success=FILE_TREE_PASS):
+    from .probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
+    worker = partial(task_desktop, candidate=candidate, runbox=runbox, file_view=True, handoff={},
+                     file_tree_success=file_tree_success)
+    return worker, {
+        "reopen_worker": partial(worker, reopened=True),
+        "reopen_after": REOPEN_READY,
+        "additional_reopens": ((A_READY, partial(worker, reopened=True, file_phase="a")),
+                               (B_COMMIT_READY, partial(worker, reopened=True, file_phase="b-after"))),
+    }
+
+
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
           server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False):
     two_runs = two_runs or stop or goal or review_history or run_journal or native_stop is not None
@@ -219,13 +232,10 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         worker = partial(inspect_desktop_panel, worker_probe=inspect_windows_worker,
                          worker_success="WINDOWS_DEV_WORKER_OBSERVED", success=PASS)
         reopen = {}
-        if runbox or file_view:
-            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=runbox, file_view=file_view, handoff={})
-            if file_view:
-                from .probe_orca_folder_file_view import A_READY, B_COMMIT_READY, REOPEN_READY
-                reopen = {"reopen_worker": partial(worker, reopened=True), "reopen_after": REOPEN_READY,
-                          "additional_reopens": ((A_READY, partial(worker, reopened=True, file_phase="a")),
-                                                 (B_COMMIT_READY, partial(worker, reopened=True, file_phase="b-after")))}
+        if file_view:
+            worker, reopen = file_view_lifecycle(env.get("GITHUB_SHA"), runbox=runbox)
+        elif runbox:
+            worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=True, handoff={})
         if task_form:
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"))
         if folder_task or two_runs:
