@@ -7,7 +7,7 @@ from scripts.probe_orca_linux_run_journal import (
 
 
 class LinuxRunJournalFixtureTests(TestCase):
-    def fixture(self, *, stale_neighbor=False, stale_first=False, failed_press=None):
+    def fixture(self, *, stale_neighbor=False, stale_first=False, failed_press=None, drop=None):
         latest = ["a",0]
         actions = []
 
@@ -24,6 +24,8 @@ class LinuxRunJournalFixtureTests(TestCase):
                 labels.update((SECOND,BOUNDARY,NEXT))
                 if stale_first:
                     labels.add(FIRST)
+            if drop is not None:
+                labels.discard(drop)
             return labels
 
         def press(label):
@@ -53,3 +55,14 @@ class LinuxRunJournalFixtureTests(TestCase):
         result, actions = self.fixture(failed_press=3)
         self.assertEqual(result,"AT_SPI_JOURNAL_ACTION_UNCONFIRMED")
         self.assertEqual(actions,["a"+SELECTED,BUTTON,BUTTON])
+
+
+    def test_unconfirmed_read_distinguishes_scope_head_and_rows_without_text(self):
+        for missing, expected in (
+                ("a"+SELECTED,"INITIAL_BASE_SCOPE"),
+                ("Trạng thái Run: OPEN · Sự kiện #51","INITIAL_BASE_HEAD"),
+                (BOUNDARY,"INITIAL_FIRST_ROWS"), (NEXT,"INITIAL_NEXT_ROWS")):
+            with self.subTest(expected=expected):
+                result, _ = self.fixture(drop=missing)
+                self.assertEqual(result,"AT_SPI_JOURNAL_"+expected)
+                self.assertNotIn(missing,result)

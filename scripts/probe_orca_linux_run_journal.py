@@ -1,5 +1,6 @@
 """Observe two exact Run journals via the private Linux CI accessibility tree."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -19,31 +20,42 @@ GAP = "Timeline thiếu sự kiện. Các dòng cũ chỉ để tham khảo."
 MATCHED = "AT_SPI_JOURNAL_MATCHED"
 
 
+READ_FAILURE = re.compile(r"AT_SPI_JOURNAL_(?:INITIAL|NEIGHBOR|RETURN)_(?:BASE|FIRST|NEXT)_(?:EMPTY|SCOPE|HEAD|ROWS)")
+
+
 def exercise(run, neighbor, read, press, *, pause=time.sleep):
-    def observe(active, other, head, expected=(), absent=(), settled_absent=()):
+    def observe(phase, active, other, head, expected=(), absent=(), settled_absent=()):
         for _ in range(20):
             names = read()
-            if (active+SELECTED in names and other in names and other+SELECTED not in names
-                    and f"Trạng thái Run: OPEN · Sự kiện #{head}" in names):
+            if not names:
+                reason = "EMPTY"
+            elif active+SELECTED not in names or other not in names or other+SELECTED in names:
+                reason = "SCOPE"
+            elif f"Trạng thái Run: OPEN · Sự kiện #{head}" not in names:
+                reason = "HEAD"
+            else:
                 if GAP in names or any(label in names for label in absent):
                     return "AT_SPI_JOURNAL_CONFLICT"
                 if all(label in names for label in expected):
                     return ("AT_SPI_JOURNAL_CONFLICT" if any(label in names for label in settled_absent)
                             else None)
+                reason = "ROWS"
             pause(.3)
-        return "AT_SPI_JOURNAL_READ_UNCONFIRMED"
+        # Stable, synthetic progress codes only; never log tree contents.
+        return "AT_SPI_JOURNAL_" + phase + "_" + reason
 
     markers = (FIRST, SECOND, BOUNDARY, NEXT)
-    for target, other, head, selector in ((run,neighbor,51,run+SELECTED),
-              (neighbor,run,1,neighbor),(run,neighbor,51,run)):
+    for phase, target, other, head, selector in (
+            ("INITIAL", run, neighbor, 51, run+SELECTED),
+            ("NEIGHBOR", neighbor, run, 1, neighbor), ("RETURN", run, neighbor, 51, run)):
         if not press(selector):
             return "AT_SPI_JOURNAL_SELECTION_UNCONFIRMED"
-        issue = observe(target,other,head,absent=markers)
+        issue = observe(phase+"_BASE",target,other,head,absent=markers)
         if issue:
             return issue
         if not press(BUTTON):
             return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
-        issue = observe(target,other,head,
+        issue = observe(phase+"_FIRST",target,other,head,
                         expected=(FIRST,SECOND,BOUNDARY) if head==51 else (FIRST,),
                         absent=(NEXT,) if head==51 else markers[1:])
         if issue:
@@ -52,7 +64,8 @@ def exercise(run, neighbor, read, press, *, pause=time.sleep):
             if not press(BUTTON):
                 return "AT_SPI_JOURNAL_ACTION_UNCONFIRMED"
             # The first page may still be visible while the next page loads.
-            issue = observe(target,other,head,expected=(SECOND,BOUNDARY,NEXT),settled_absent=(FIRST,))
+            issue = observe(phase+"_NEXT",target,other,head,expected=(SECOND,BOUNDARY,NEXT),
+                            settled_absent=(FIRST,))
             if issue:
                 return issue
     return MATCHED
@@ -135,7 +148,7 @@ def observe_journal(cli, env, pid, run, neighbor, stage, head, *, identity):
     result = reply.stdout.strip().decode("ascii")
     if result==MATCHED:
         return None
-    if result in {"AT_SPI_JOURNAL_CONFLICT","AT_SPI_JOURNAL_READ_UNCONFIRMED",
+    if READ_FAILURE.fullmatch(result) or result in {"AT_SPI_JOURNAL_CONFLICT",
                   "AT_SPI_JOURNAL_SELECTION_UNCONFIRMED","AT_SPI_JOURNAL_ACTION_UNCONFIRMED",
                   "AT_SPI_JOURNAL_OBSERVATION_FAILED","AT_SPI_JOURNAL_UNAVAILABLE"}:
         return result
