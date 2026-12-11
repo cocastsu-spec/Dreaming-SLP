@@ -1231,3 +1231,39 @@ test('Run journal page actions preserve exact cursors across A to B to A', async
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Supervisor handoff history keeps exact event labels on the selected Run', async () => {
+  const button = 'Xem lịch sử bàn giao Supervisor'
+  const row = run => '#3 · previous-' + run + ' → supervisor-' + run
+  const calls = []
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.rememberOpenRun':request=>request, 'dreaming.snapshot':snapshot,
+    'dreaming.supervisorHistory':request=>{
+      const {run} = request
+      assert.deepEqual(request,{run,storeInstance,sequence:3,generation:1})
+      calls.push(run)
+      return {...request,currentSupervisor:'supervisor-'+run,more:false,events:[{
+        sequence:3,previous:'previous-'+run,supervisor:'supervisor-'+run,
+        changedBy:'fixture-owner',recordedAt:1780000000,reason:'Scoped test handoff',
+      }]}
+    },
+  }})
+  const view=await mount(panel,{host})
+  const text=label=>view.find({type:'Text',text:label})
+  try {
+    for (const run of ['run-a','run-b','run-a']) {
+      const neighbor = run==='run-a' ? 'run-b' : 'run-a'
+      await view.press({text:run})
+      assert.equal(text(row(run)),null)
+      assert.equal(text(row(neighbor)),null)
+      await view.press({text:button})
+      assert.ok(text(row(run)))
+      assert.equal(text(row(neighbor)),null)
+    }
+    assert.deepEqual(calls,['run-a','run-b','run-a'])
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

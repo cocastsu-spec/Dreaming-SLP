@@ -1009,7 +1009,7 @@ function renderSupervisorHistory(view: ReturnType<typeof summarizeRun>) {
     {report ? <Stack gap="sm">
       {!report.events.length ? <Text>Chưa có lần bàn giao nào được ghi nhận.</Text> : null}
       {report.events.map(event => <Stack key={String(event.sequence)} gap="sm">
-        <Text>#{event.sequence} · {event.previous} → {event.supervisor}</Text>
+        <Text>{`#${event.sequence} · ${event.previous} → ${event.supervisor}`}</Text>
         <Text>{event.changedBy} · {new Date(event.recordedAt * 1000).toISOString().slice(0,16).replace('T',' ')} UTC</Text>
         <Text>{event.reason}</Text>
       </Stack>)}
