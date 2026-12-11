@@ -76,7 +76,7 @@ def installer_command(setup, destination):
 def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False,
                  two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS,
                  file_tree_success=FILE_TREE_PASS, file_view_success=FILE_VIEW_PASS,
-                 run_journal_success=SERVER_RUN_JOURNAL_PASS):
+                 run_journal_success=SERVER_RUN_JOURNAL_PASS, bot_memory_success=SERVER_MEMORY_PASS):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -132,7 +132,10 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
         from .probe_orca_folder_task import inspect_folder_task
         if reopened:
             ui = partial(observe_bot_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
-            return (inspect_bot_memory if bot_memory else inspect_bots)(temp,env,handoff,ui=ui)
+            if bot_memory:
+                outcome = inspect_bot_memory(temp,env,handoff,ui=ui)
+                return bot_memory_success if outcome == SERVER_MEMORY_PASS else outcome
+            return inspect_bots(temp,env,handoff,ui=ui)
         worker = partial(inspect_folder_task,candidate=candidate,prepare=prepare,
                          after_python=partial(setup_bots,handoff=handoff))
         return inspect_desktop_panel(cli,env,temp,worker_probe=worker,worker_success=READY,success=READY)

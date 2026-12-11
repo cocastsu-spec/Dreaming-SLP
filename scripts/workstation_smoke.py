@@ -22,11 +22,13 @@ PASS = "WINDOWS_11_X64_SCOPED_FOLDER_PLUGIN_OBSERVED"
 TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
 STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
 FILE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
+MEMORY_PASS = "WINDOWS_11_X64_SCOPED_BOT_MEMORY_READS_OBSERVED"
 JOURNAL_PASS = "WINDOWS_11_X64_SCOPED_PAGED_RUN_JOURNAL_OBSERVED"
 FILE_VISIBLE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED"
 CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
          "two-run-task": ({TASK_PASS: "SCOPED_TWO_RUN_TASK_HANDOFF"}, "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
          "two-run-stop": ({STOP_PASS: "SCOPED_TWO_RUN_STOP"}, "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
+         "bot-memory": ({MEMORY_PASS: "SCOPED_BOT_MEMORY_READ_AND_REVOCATION"}, "BOT_MEMORY_SMOKE_UNCONFIRMED"),
          "run-journal": ({JOURNAL_PASS: "SCOPED_PAGED_RUN_JOURNAL"}, "RUN_JOURNAL_SMOKE_UNCONFIRMED"),
          "two-run-file-changes": ({FILE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT",
                                   FILE_VISIBLE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBILITY"},
@@ -82,6 +84,12 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel"):
             worker, reopen = file_view_lifecycle(candidate, file_tree_success=FILE_PASS,
                                                  file_view_success=FILE_VISIBLE_PASS)
             reopen["bind_desktop_identity"] = True
+        elif case == "bot-memory":
+            from .probe_orca_folder_bot_schedule import READY
+            worker = partial(task_desktop, candidate=candidate, handoff={}, bot_memory=True,
+                             bot_memory_success=MEMORY_PASS)
+            reopen = {"bind_desktop_identity": True, "reopen_after": READY,
+                      "reopen_worker": partial(worker, reopened=True)}
         elif case != "panel":
             worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
                              stop=case=="two-run-stop", run_journal=case=="run-journal",
@@ -112,7 +120,7 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
     parser.add_argument("--case", choices=tuple(CASES), default="panel",
-                        help="run one isolated panel, Task, Stop, File Changes, or Run Journal fixture")
+                        help="run one isolated panel, Task, Stop, File Changes, Run Journal, or Bot Memory fixture")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     args = parser.parse_args()

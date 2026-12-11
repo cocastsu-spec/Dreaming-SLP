@@ -711,6 +711,12 @@ synthetic Run changed. A workstation receipt cannot be substituted
 with the similarly scoped Windows Server CI receipt. This case does
 not launch providers or certify the full product matrix.
 
+Use `--case bot-memory` to check scoped search and open for a
+synthetic Bot in the lab. After the owned profile is reopened and the
+memory is read, revoke its fixture access and verify it disappears
+without restarting the app. The receipt is distinct from Windows
+Server CI and proves neither a real account nor a full acceptance row.
+
 Use `--case two-run-file-changes` for the local File Changes fixture. It uses
 a new synthetic Git repository and two isolated worktrees, reopens the owned
 profile at each selection, and checks the exact scoped rows through Windows

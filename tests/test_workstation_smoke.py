@@ -208,6 +208,33 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second["run_journal_success"],smoke.JOURNAL_PASS)
         self.assertIs(first["handoff"],second["handoff"])
 
+    def test_bot_memory_requires_owned_reopen_and_workstation_read_and_revocation(self):
+        from scripts.probe_orca_folder_bot_schedule import READY
+        from scripts.probe_orca_win11_install import SERVER_MEMORY_PASS
+        self.assertEqual(self.invoke(case="bot-memory",authorized_lab=False)["classification"],
+                         "LAB_NOT_AUTHORIZED")
+        self.runtime.assert_not_called()
+        for outside in (SERVER_MEMORY_PASS,smoke.JOURNAL_PASS,"BOT_MEMORY_REVOKE_UNCONFIRMED"):
+            with self.subTest(outside=outside):
+                self.runtime.return_value = outside
+                self.assertEqual(self.invoke(case="bot-memory")["classification"],"BOT_MEMORY_SMOKE_UNCONFIRMED")
+        self.runtime.return_value = smoke.MEMORY_PASS
+        receipt = self.invoke(case="bot-memory")
+        self.assertEqual(receipt["classification"],smoke.MEMORY_PASS)
+        self.assertEqual(receipt["nativeGui"],"SCOPED_BOT_MEMORY_READ_AND_REVOCATION")
+        self.assertEqual((receipt["orcaInstaller"],receipt["provider"],receipt["windowsAcceptance"]),
+                         ("NOT_RUN","NOT_RUN","NOT_RUN"))
+        options = self.runtime.call_args.kwargs
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"],READY)
+        first, second = options["worker"].keywords, options["reopen_worker"].keywords
+        self.assertEqual(first["candidate"],self.candidate)
+        self.assertTrue(first["bot_memory"] and second["reopened"])
+        self.assertEqual(second["bot_memory_success"],smoke.MEMORY_PASS)
+        self.assertIs(first["handoff"],second["handoff"])
+        self.assertNotIn(os.fspath(self.root),str(receipt))
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_stop_uncertainty_preserves_the_fixture_for_lab_reconciliation(self):
         self.runtime.side_effect = smoke.OwnedProcessNotStopped()
         cleanup = self.mock("_cleanup")
