@@ -1,0 +1,112 @@
+import hashlib
+import hmac
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest import TestCase
+
+from dreaming_slp.automation import OwnedTarget
+from dreaming_slp.runtime import LocalRuntime
+from dreaming_slp.store import Principal, Rejected
+from dreaming_slp.webhook_ingress import PATH, bind_loopback
+
+
+class LoopbackWebhookTests(TestCase):
+    now = 1780000000
+    secret = b"synthetic-webhook-key" * 2
+    body = b'{"id":"private-fixture-event","type":"note.created","version":1}'
+    trigger = "hook"
+    target = OwnedTarget("owner", "bot", "webhook", 1)
+    ingress = Principal("ingress", frozenset({"ingress@trigger/hook"}))
+    dispatcher = Principal("worker", frozenset({"claim@trigger/hook","dispatch@trigger/hook",
+                                               "wake@bot/bot","bot.wake@bot/bot"}))
+
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.runtime = LocalRuntime(Path(root.name)/"slp.sqlite",
+                                    resolve_webhook_secret=lambda ref: self.secret if ref=="vault:fixture" else None)
+        owner = Principal("owner", frozenset({"bot.manage@bot/bot","manage@trigger/hook","wake@bot/bot"}))
+        self.runtime.bots.create(owner,"bot","Local fixture")
+        self.runtime.automation.save_webhook(owner,"hook","bot","note.created","vault:fixture",now=self.now)
+
+    def run_server(self, target=None):
+        server = bind_loopback(self.runtime.automation,self.ingress,self.trigger,
+                               target or self.target,clock=lambda:self.now)
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+        serving = Thread(target=server.serve_forever,kwargs={"poll_interval":0.025})
+        serving.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(serving.join, 5)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def send(self, server, *, signature=None, headers=None):
+        key = f"dreaming-slp-webhook-v1\n{self.trigger}\n{self.now}\n".encode()
+        sign = "v1=" + hmac.new(self.secret,key+self.body,hashlib.sha256).hexdigest()
+        client = HTTPConnection(*server.server_address,timeout=4)
+        try:
+            client.request("POST",PATH,self.body,{
+                "Content-Type":"application/json","X-Dreaming-Signed-At":str(self.now),
+                "X-Dreaming-Signature": signature or sign, **(headers or {}),
+            })
+            reply = client.getresponse()
+            return reply.status, json.loads(reply.read())
+        finally:
+            client.close()
+
+    def test_signed_ack_precedes_drain_and_replay_binds_same_single_wake(self):
+        server = self.run_server()
+        status, denial = self.send(server,signature="v1="+"0"*64)
+        self.assertEqual((status,denial),(403,{"error":"AUTH_DENIED"}))
+        self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=self.target),[])
+        self.assertEqual(self.send(server,headers={"Origin":"http://fixture.invalid"})[0],400)
+        status, pending = self.send(server)
+        self.assertEqual((status,pending["status"]),(202,"pending"))
+        self.assertEqual(set(pending),{"status","wakeId"})
+        with self.runtime.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT run_id FROM automation_occurrences").fetchone()[0],None)
+        receipt, = self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                              expected_target=self.target)
+        self.assertEqual(receipt["wakeId"],pending["wakeId"])
+        status, replay = self.send(server)
+        self.assertEqual((status,replay),(200,{"status":"woken","wakeId":pending["wakeId"]}))
+        self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=self.target),[])
+        self.assertNotIn("private-fixture-event",json.dumps(replay))
+
+    def test_header_size_and_target_are_fail_closed(self):
+        server = self.run_server(OwnedTarget("owner","other","webhook",1))
+        self.assertEqual(self.send(server),(409,{"error":"DELIVERY_REFUSED"}))
+        for lengths, expected in ((("65537",),413), (("1","2"),400)):
+            with self.subTest(lengths=lengths):
+                client = HTTPConnection(*server.server_address,timeout=4)
+                try:
+                    client.putrequest("POST",PATH)
+                    client.putheader("Content-Type","application/json")
+                    for size in lengths:
+                        client.putheader("Content-Length",size)
+                    client.endheaders()
+                    reply = client.getresponse()
+                    self.assertEqual((reply.status,json.loads(reply.read())),(expected,{"error":"INVALID_DELIVERY"}))
+                finally:
+                    client.close()
+        self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=self.target),[])
+
+    def test_binding_cannot_deliver_into_replacement_store(self):
+        server = self.run_server()
+        with self.runtime.store.transaction() as db:
+            db.execute("UPDATE store_identity SET nonce=? WHERE slot=1",("a"*32,))
+        self.assertEqual(self.send(server),(409,{"error":"DELIVERY_REFUSED"}))
+        self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=self.target),[])
+
+    def test_binding_rejects_unscoped_actor_or_non_webhook_target(self):
+        with self.assertRaises(Rejected):
+            bind_loopback(self.runtime.automation,Principal("other",frozenset()),"hook",self.target)
+        with self.assertRaises(ValueError):
+            bind_loopback(self.runtime.automation,self.ingress,"hook",OwnedTarget("owner","bot","schedule",1))

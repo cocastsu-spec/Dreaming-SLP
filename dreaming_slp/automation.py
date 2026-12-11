@@ -483,7 +483,8 @@ class Automation:
     def _signature_input(trigger_id, signed_at, body):
         return b"dreaming-slp-webhook-v1\n" + trigger_id.encode("ascii") + b"\n" + str(signed_at).encode() + b"\n" + body
 
-    def receive_webhook(self, actor, trigger_id, body, *, signed_at, signature, now, expected_target=None):
+    def receive_webhook(self, actor, trigger_id, body, *, signed_at, signature, now, expected_target=None,
+                        expected_instance=None):
         """Verify a signed event outside the writer, then commit under the exact original policy."""
         self._authorize(actor, "ingress", trigger_id)
         signed_at, now = _timestamp(signed_at), _timestamp(now)
@@ -507,8 +508,10 @@ class Automation:
             return trigger
 
         with self.store.read_snapshot() as db:
-            initial = read_policy(db)
             instance = self.store.instance(db)
+            if expected_instance is not None and instance != expected_instance:
+                raise Rejected("STORE_INSTANCE_CHANGED")
+            initial = read_policy(db)
         # The injected vault may be slow or unavailable. Do not hold either
         # a writer lock or a read transaction over its callback.
         try:
