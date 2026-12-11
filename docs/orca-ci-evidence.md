@@ -4,6 +4,19 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: cold Codex recovery after a synthetic usage limit
+
+On `9057192e0ba48e5efa958636b5224f398f6ebb3e`, the [Windows Server x64 Codex job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48725988254/job/149783493800) used Codex 0.173.0 in an unauthenticated profile with a model stub on loopback. It completed one persistent turn, observed the exact next turn finish with `usageLimitExceeded` after the stub's single rejection, and verified the source process exited. A new process opened the same native thread, session and workspace, found the earlier successful turn, and completed one distinct next turn. This is same-profile recovery only: no account switch, real quota, provider sign-in, or installed Orca quota-panel check. On `14ebf98`, the normal cold control passed, but the earlier history-based observer did not confirm the synthetic quota failure. The reason the older observer did not confirm it is unproven.
+
+On the separate candidate `c27eb1216644fb6c4d17e9f27675ac7bca64a473`, the [unpacked Windows job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48722217641/job/149771133353) and [Linux Electron job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48722217655/job/149771133152) both observed the Run reopen and a single local Bot wake from a saved schedule. That verifies delivery on this candidate, not the cause of the earlier Windows dispatch failure.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Windows Server: cold recovery after the synthetic usage limit, `9057192` | `16492427231` | `97f0c4d110baec3c07300f1eb55a24945220e76755c281097bfeaf0c298b3151` |
+| [Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48725988526), `9057192`: 859 Python and 127 Node, zero skips; same package and counts on both paths | `16492728113` | `cb11c7b18fadf6d3dbee91ff4c161861f7a4d52a50e9d4b4470f475d79837068` |
+| Unpacked Windows: local Bot wake after Run reopen, `c27eb12` | `16490544798` | `c74dce797ad5407e6853701721374c668aaef04f62655512e5283fe29342d4a1` |
+| Linux Electron: local Bot wake after Run reopen, `c27eb12` | `16491640523` | `9bded2dba12b7ca18cd00c566fbde6aa79441e4e0da3e3855d98dc3577ca5f6c` |
+
 ### December 11: scoped Bot Memory on installed Windows Server
 
 The [Windows Server x64 Bot Memory job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48717200935/job/149754550389) first passed on `aa9ca500e681f86e4abcef1d77ee82ab6dcda295`. The installed local-folder plugin returned the opted-in synthetic note in Search and Open, excluded other sources and the neighboring Bot's note, and denied the next read after opt-in was removed without restarting Orca. The [same installed test](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48718838650/job/149759955614) passed again on `3cac0ad03e56841fa907d981883e732a6876697c`. This proves the scoped read path, not note corrections, deletion, or live provider execution.
