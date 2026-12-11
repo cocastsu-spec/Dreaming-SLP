@@ -21,6 +21,7 @@ from scripts.stage_orca import stage
 class LoopbackWebhookTests(TestCase):
     now = 1780000000
     secret = b"synthetic-webhook-key" * 2
+    rotated_secret = b"synthetic-rotated-key" * 2
     body = b'{"id":"private-fixture-event","type":"note.created","version":1}'
     trigger = "hook"
     target = OwnedTarget("owner", "bot", "webhook", 1)
@@ -33,7 +34,10 @@ class LoopbackWebhookTests(TestCase):
         self.addCleanup(root.cleanup)
         self.db = Path(root.name)/"slp.sqlite"
         self.runtime = LocalRuntime(self.db,
-                                    resolve_webhook_secret=lambda ref: self.secret if ref=="vault:fixture" else None)
+                                    resolve_webhook_secret={
+                                        "vault:fixture": self.secret,
+                                        "vault:rotated": self.rotated_secret,
+                                    }.get)
         owner = Principal("owner", frozenset({"bot.manage@bot/bot","manage@trigger/hook","wake@bot/bot"}))
         self.runtime.bots.create(owner,"bot","Local fixture")
         self.runtime.automation.save_webhook(owner,"hook","bot","note.created","vault:fixture",now=self.now)
@@ -49,9 +53,9 @@ class LoopbackWebhookTests(TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def send(self, server, *, signature=None, headers=None):
+    def send(self, server, *, signature=None, headers=None, secret=None):
         key = f"dreaming-slp-webhook-v1\n{self.trigger}\n{self.now}\n".encode()
-        sign = "v1=" + hmac.new(self.secret,key+self.body,hashlib.sha256).hexdigest()
+        sign = "v1=" + hmac.new(secret if secret is not None else self.secret,key+self.body,hashlib.sha256).hexdigest()
         client = HTTPConnection(*server.server_address,timeout=4)
         try:
             client.request("POST",PATH,self.body,{
@@ -110,6 +114,35 @@ class LoopbackWebhookTests(TestCase):
         self.assertEqual(self.send(server),(409,{"error":"DELIVERY_REFUSED"}))
         self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
                                                     expected_target=self.target),[])
+
+    def test_rotation_requires_rebinding_and_does_not_revive_an_old_receipt(self):
+        old = self.run_server()
+        status, pending = self.send(old)
+        self.assertEqual((status,pending["status"]),(202,"pending"))
+        owner = Principal("owner",frozenset({"bot.manage@bot/bot","manage@trigger/hook"}))
+        with self.runtime.store.read_snapshot() as db:
+            instance = self.runtime.store.instance(db)
+        self.now += 1
+        rotated = self.runtime.automation.rotate_webhook_reference(
+            owner,"hook","bot","vault:rotated",now=self.now,
+            expected_generation=1,expected_instance=instance)
+        self.assertEqual(rotated["suppressedCount"],1)
+        self.assertEqual(self.send(old,secret=self.rotated_secret),(409,{"error":"DELIVERY_REFUSED"}))
+
+        target = OwnedTarget("owner","bot","webhook",rotated["generation"])
+        current = self.run_server(target)
+        self.assertEqual(self.send(current),(403,{"error":"AUTH_DENIED"}))
+        self.assertEqual(self.send(current,secret=self.rotated_secret),
+                         (200,{"status":"suppressed","wakeId":pending["wakeId"]}))
+        self.assertEqual(self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                                    expected_target=target),[])
+        self.body = b'{"id":"new-fixture-event","type":"note.created","version":1}'
+        status, new = self.send(current,secret=self.rotated_secret)
+        self.assertEqual((status,new["status"]),(202,"pending"))
+        self.assertNotEqual(new["wakeId"],pending["wakeId"])
+        receipt, = self.runtime.drain_webhook(self.dispatcher,"hook","bot",now=self.now,
+                                              expected_target=target)
+        self.assertEqual(receipt["wakeId"],new["wakeId"])
 
     def test_binding_rejects_unscoped_actor_or_non_webhook_target(self):
         with self.assertRaises(Rejected):
