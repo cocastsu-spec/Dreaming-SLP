@@ -132,6 +132,52 @@ test('native activation uses only the configured Python and the active profile, 
   assert.equal((await call('quotaPolicyPreview',quotaInput)).status,'POLICY_UNCONFIGURED');
   deactivate();
 
+  const skillPolicy=join(data,'run-skill-inspection.json');
+  execFileSync(python,['-B','-E','-s','-X','utf8','-c',[
+    'from pathlib import Path',
+    'from dreaming_slp.kernel import Kernel',
+    'from dreaming_slp.store import Store,Principal',
+    'from dreaming_slp.skills import SkillRegistry,package_digest',
+    'import sys',
+    'store=Store(Path(sys.argv[1])/"dreaming-slp.sqlite")',
+    'run=sys.argv[2]',
+    'scope="fixture-skill-scope"',
+    'owner=Principal("human",frozenset({"read@run/"+run}))',
+    'lead=store.snapshot(owner,"run/"+run)["state"]["lead"]',
+    'Kernel(store).command(Principal(lead,frozenset({"AddTask@run/"+run})),run,"AddTask",{"key":"seed","version":1,"generation":1,"payload":{"taskId":"check","criteria":["safe"],"contract":{"goal":"review","scope":"local","output":"fixture"},"requiredSkills":["notes"]}})',
+    'registry=SkillRegistry(store)',
+    'def actor(name,op): return Principal(name,frozenset({op+"@skills/"+scope,"skill.use@run/"+run}))',
+    'manifest={"id":"notes","version":"1.0.0","source":"fixture:local","entry":"SKILL.md","resources":["SKILL.md"],"runtimes":["codex"],"dependencies":{},"requires":[],"trust":"reviewed-source","license":"MIT"}',
+    'files={"SKILL.md":b"private fixture body"}',
+    'digest=registry.register(actor("author","skill.register"),scope,manifest,files,expected_digest=package_digest(manifest,files))',
+    'proposal=registry.propose(actor("author","skill.propose"),scope,"notes",digest,suite_digest="a"*64,objective="fixture")',
+    'registry.review(actor("reviewer","skill.review"),scope,proposal,suite_digest="a"*64,candidate_digest=digest,baseline_digest=None,result_digest="b"*64,passed=True)',
+    'registry.promote(actor("operator","skill.promote"),scope,proposal)',
+    'registry.pin(actor("host","skill.pin"),scope,run,"notes",runtime="codex")',
+  ].join('\n'),data,run],{cwd:join(stage.plugin,'runtime'),timeout:10000});
+  await activate(host);
+  const skillView=await call('snapshot',{run});
+  const skillInput={run,taskId:'check',attempt:0,storeInstance:skillView.storeInstance,
+    generation:skillView.generation,sequence:skillView.sequence};
+  await assert.rejects(call('taskSkillPins',skillInput),/SKILL_HOST_UNCONFIGURED/);
+  await writeFile(skillPolicy,JSON.stringify([[run,'fixture-skill-scope'],[run,'other-scope']]));
+  await assert.rejects(call('taskSkillPins',skillInput),/SKILL_HOST_UNCONFIGURED/);
+  await writeFile(skillPolicy,JSON.stringify([[run,'fixture-skill-scope']]));
+  await assert.rejects(call('taskSkillPins',{...skillInput,scope:'other-scope'}),/VALIDATION/);
+  const inspected=await call('taskSkillPins',skillInput);
+  assert.equal(inspected.skills.length,1);
+  const noteSkill=inspected.skills[0];
+  assert.equal(noteSkill.skillId,'notes');
+  assert.match(noteSkill.digest,/^[a-f0-9]{64}$/);
+  assert.equal(noteSkill.nativeLoad,'NOT_TESTED');
+  const verifiedSkill=(await call('taskSkillPins',{...skillInput,verifySkill:'notes',verifyDigest:noteSkill.digest})).skills[0];
+  assert.equal(verifiedSkill.packageIntegrity,'VERIFIED');
+  assert.equal(verifiedSkill.nativeLoad,'NOT_TESTED');
+  assert.ok(!JSON.stringify(verifiedSkill).includes('private fixture body'));
+  await rm(skillPolicy);
+  await assert.rejects(call('taskSkillPins',skillInput),/SKILL_HOST_UNCONFIGURED/);
+  deactivate();
+
   const policy=join(data,'quota-policy.json');
   const privateAccount='fixture-private-account';
   const policyContent=JSON.stringify([{alias:'fixture',accountId:privateAccount,models:[quotaInput.model],

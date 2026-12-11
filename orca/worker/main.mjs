@@ -11,6 +11,7 @@ import { resolveLocalLeadWorkspace } from './lead-workspace.mjs';
 import { validTaskText } from '../src/task-draft.mjs';
 
 const ID = /^[a-z0-9_-]{1,80}$/i;
+const validSkillScope = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) && !/\s/.test(value);
 const SERVER_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?$/;
 const VERSION_PINS = new Set(['unconfigured','matched','mismatch','unverifiable']);
 const ISOLATED_PROFILES = new Set(['not_tested','empty_verified','home_unconfirmed','account_unconfirmed']);
@@ -49,9 +50,8 @@ function validMemoryTime(value) {
   return Number.isSafeInteger(value) && value >= 0 && value <= 253402300799;
 }
 
-async function ownerMemorySources(policy, bot) {
-  // This fixed private-profile file is the local owner's read opt-in.
-  // It contains only Bot/source IDs, no note content or write grants.
+async function privateReadPolicy(policy, key, validate, unavailable) {
+  // Fixed private-profile read opt-ins contain only IDs, never content or write grants.
   const same = (a,b) => a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
     ['dev','ino','size','mtimeNs','ctimeNs'].every(key=>a[key]===b[key]);
   try {
@@ -71,23 +71,23 @@ async function ownerMemorySources(policy, bot) {
       entries=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,result.bytesRead)));
     } finally { await file.close(); }
     if (!Array.isArray(entries) || entries.length>64) throw new Error();
-    const sourcesByBot=new Map();
+    const entriesById=new Map();
     for (const entry of entries) {
       if (!Array.isArray(entry) || entry.length!==2 ||
-          typeof entry[0]!=='string' || !ID.test(entry[0]) || sourcesByBot.has(entry[0]) ||
-          !Array.isArray(entry[1]) || !entry[1].length || entry[1].length>32 ||
-          !entry[1].every(id=>typeof id==='string' && ID.test(id)) ||
-          new Set(entry[1]).size!==entry[1].length) throw new Error();
-      sourcesByBot.set(entry[0],entry[1]);
+          typeof entry[0]!=='string' || !ID.test(entry[0]) ||
+          entriesById.has(entry[0]) || !validate(entry[1])) throw new Error();
+      entriesById.set(entry[0],entry[1]);
     }
-    const allowed=sourcesByBot.get(bot);
-    if (!allowed) throw new Error();
-    return allowed;
-  } catch { throw new Error('MEMORY_HOST_UNCONFIGURED'); }
+    if (!entriesById.has(key)) throw new Error();
+    return entriesById.get(key);
+  } catch { throw new Error(unavailable); }
 }
 
 async function botMemorySources(cfg, bot) {
-  if (cfg.memoryReadPolicyFile) return ownerMemorySources(cfg.memoryReadPolicyFile,bot);
+  if (cfg.memoryReadPolicyFile) return privateReadPolicy(cfg.memoryReadPolicyFile,bot,sources=>
+    Array.isArray(sources) && sources.length>0 && sources.length<=32 &&
+    sources.every(id=>typeof id==='string' && ID.test(id)) &&
+    new Set(sources).size===sources.length,'MEMORY_HOST_UNCONFIGURED');
   const raw = cfg.botMemorySources;
   if (typeof raw !== 'string' || raw.length > 8192) throw new Error('MEMORY_HOST_UNCONFIGURED');
   let map;
@@ -150,15 +150,19 @@ export async function bridge(cfg, run, operation, body, signal) {
     }
   }
   if (operation === 'InspectTaskSkillPins') {
-    const raw = cfg.skillScopes;
-    let mapping;
-    try {
-      if (typeof raw !== 'string' || raw.length > 8192) throw new Error();
-      mapping=JSON.parse(raw);
-    } catch { throw new Error('SKILL_HOST_UNCONFIGURED'); }
-    const scope = mapping && !Array.isArray(mapping) && Object.hasOwn(mapping,run) ? mapping[run] : null;
-    if (typeof scope !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(scope) || /\s/.test(scope))
-      throw new Error('SKILL_HOST_UNCONFIGURED');
+    let scope;
+    if (cfg.skillReadPolicyFile) {
+      scope=await privateReadPolicy(cfg.skillReadPolicyFile,run,validSkillScope,'SKILL_HOST_UNCONFIGURED');
+    } else {
+      const raw = cfg.skillScopes;
+      let mapping;
+      try {
+        if (typeof raw !== 'string' || raw.length > 8192) throw new Error();
+        mapping=JSON.parse(raw);
+      } catch { throw new Error('SKILL_HOST_UNCONFIGURED'); }
+      scope = mapping && !Array.isArray(mapping) && Object.hasOwn(mapping,run) ? mapping[run] : null;
+      if (!validSkillScope(scope)) throw new Error('SKILL_HOST_UNCONFIGURED');
+    }
     args.push('--grant','read@'+stream,'--grant','skill.inspect@skills/'+scope,'--skill-scope',scope);
   }
   if (operation === 'ReadRoleProfiles' || operation === 'SaveRoleProfile') args.push('--grant','read@'+stream);
@@ -1465,7 +1469,8 @@ async function profileRuntime(orca) {
       profileRunbox(orca,root,data), profileCodexProbe(orca),profileQuotaPreview(data),
     ]);
     return Object.freeze({python, source, data,...runbox,...codex,...quota,
-      memoryReadPolicyFile:resolve(data,'bot-memory-read-sources.json')});
+      memoryReadPolicyFile:resolve(data,'bot-memory-read-sources.json'),
+      skillReadPolicyFile:resolve(data,'run-skill-inspection.json')});
   } catch { return {}; }
 }
 
