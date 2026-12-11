@@ -4,6 +4,15 @@
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
 
+### December 11: quota model labels on installed Windows Server
+
+On `e452c89b2ebe5e0a04f1cb033ff6d2860a674d77`, the [installed Windows Server x64 quota job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48732493828/job/149804945075) read both synthetic model results from the normal local-folder plugin. It verified the model name in each result, the distinct supported and unsupported reasons, no eligible account, and an unchanged account selection. The observer waited for an exact result marker before reading the complete owned window. This run does not establish the root cause of earlier accessibility timeouts, does not call the real provider, and does not close installed Windows 11 x64 acceptance. All 20 [installed CI jobs](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48732493828) passed on this candidate.
+
+| Check | Artifact ID | ZIP SHA-256 |
+|---|---:|---|
+| Installed Windows Server: two cache-only model previews without account change | `16495825618` | `bf465907664714e1dfb93b20fc10fc04d331b51e26adf1aae1992ab7d0b7f7b8` |
+| [Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48732493905): 861 Python and 127 Node checks; zero skips, same package and counts on both paths | `16494718246` | `87b6ab995569262f8a40855f53150f554c45662a1c2cfed7730f107da12bf108` |
+
 ### December 11: dispatcher Stop during a blocked telemetry export
 
 On `323d74b31f481d8c79c3e67bd816377792c68205`, each runner completed 20 fresh measurements from the staged Python package. The exporter remained blocked while one of 20 synthetic Peers stopped, 19 remained unaffected, and the eight-record buffer dropped 13 observations. The interval is local Stop Intent through dispatcher receipt, including mock adapter acknowledgment, not a GUI or native provider round trip.

@@ -83,6 +83,35 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 self.assertEqual((start.call_count,stop.call_count,worker.call_count),(launches,launches,calls))
                 self.assertEqual(status.call_count,len(sequence))
 
+    def test_runtime_never_passes_when_its_owned_process_cannot_be_reaped(self):
+        absent = ("RUNTIME_UNREACHABLE", None)
+        running = ("RUNTIME_REACHABLE", ("fixture", 12))
+        deadline = TimeoutExpired("private fixture process", 4)
+        for waits, expected in (
+            ([deadline, 0], "FIXTURE_COMPLETED"),
+            ([deadline, deadline], "LOCAL_RUNTIME_CLEANUP_UNCONFIRMED"),
+        ):
+            with self.subTest(expected=expected), (
+                    patch.object(probe.platform,"system",return_value="Linux")), (
+                    patch.object(probe.platform,"machine",return_value="x86_64")), (
+                    patch.object(probe,"digest",side_effect=[probe.PACKAGE_SHA,probe.ELECTRON_SHA,probe.CLI_SHA])), (
+                    patch.object(probe.shutil,"which",return_value="/fixture/node")), (
+                    patch.object(probe.socket,"socket")), (
+                    patch.object(probe,"_display",return_value={"DISPLAY":":99"})), (
+                    patch.object(probe,"local_status",side_effect=[absent,running,absent,running,running])), (
+                    patch.object(probe.subprocess,"Popen")) as start, (
+                    patch.object(probe.os,"killpg",create=True)) as kill, (
+                    patch.object(probe.signal,"SIGKILL",9,create=True)):
+                process = Mock(pid=12,poll=Mock(return_value=None),wait=Mock(side_effect=waits))
+                start.return_value = process
+                worker = Mock(return_value="FIXTURE_COMPLETED")
+                self.assertEqual(probe.probe(Path("/fixture/orca.deb"),worker=worker,electron=True,desktop=True),expected)
+                self.assertEqual([args.args for args in kill.call_args_list],
+                                 [(12,probe.signal.SIGTERM),(12,probe.signal.SIGKILL)])
+                self.assertEqual(process.wait.call_count,2)
+                worker.assert_called_once()
+                start.assert_called_once()
+
     def test_startup_observation_timeout_can_recover_without_relaunch(self):
         absent = ("RUNTIME_UNREACHABLE", None)
         running = ("RUNTIME_REACHABLE", ("fixture", 12))

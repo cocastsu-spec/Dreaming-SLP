@@ -123,6 +123,29 @@ def inspect_runtime(cli, temp, node_dir, worker=None, display=None, *, configure
     return initial
 
 
+class RuntimeCleanupUnconfirmed(RuntimeError):
+    """The isolated process was not observed to exit within the cleanup bound."""
+
+
+def _stop_owned_runtime(server):
+    # Keep both signals inside the process group started by this probe.
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(server.pid, signum)
+        except ProcessLookupError:
+            pass  # No group found does not replace reaping the owned process.
+        except OSError:
+            raise RuntimeCleanupUnconfirmed from None
+        try:
+            server.wait(timeout=4)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            raise RuntimeCleanupUnconfirmed from None
+    raise RuntimeCleanupUnconfirmed
+
+
 def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid, previous_pid=None):
     with (temp/"private-start.log").open("wb") as log:
         server = subprocess.Popen(
@@ -166,16 +189,7 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
                 return "LOCAL_ADDRESS_IN_USE"
             return "RUNTIME_START_STATUS_TIMEOUT" if status_timed_out else "RUNTIME_START_NOT_OBSERVED"
         finally:
-            # Only processes in this explicitly launched, isolated process group.
-            for command in (signal.SIGTERM,signal.SIGKILL):
-                try:
-                    os.killpg(server.pid,command)
-                    server.wait(timeout=4)
-                    break
-                except ProcessLookupError:
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            _stop_owned_runtime(server)
 
 
 def _display(accessibility=False):
@@ -232,6 +246,8 @@ def probe(package, *, worker=None, electron=False, configured=False, desktop=Fal
             if digest(cli) != CLI_SHA:
                 return "CLI_DIGEST_MISMATCH"
             return inspect_runtime(cli,temp,Path(node).parent,worker,display,configured=configured,desktop=app,reopen=reopen,additional_reopens=additional_reopens)
+    except RuntimeCleanupUnconfirmed:
+        return "LOCAL_RUNTIME_CLEANUP_UNCONFIRMED"
     except subprocess.TimeoutExpired:
         return "LOCAL_PROBE_TIMEOUT"
     except (OSError,ValueError,subprocess.SubprocessError):
