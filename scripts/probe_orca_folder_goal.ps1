@@ -555,6 +555,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$readyLabels))
         $budget = [Diagnostics.Stopwatch]::StartNew()
         do {
+            if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_WINDOW_CHECK_STARTED") }
             Assert-Selection
             if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_PROBE_REQUESTED") }
             $readyNode = $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$readyQuery)
@@ -563,6 +564,9 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             Start-Sleep -Milliseconds 250
         # Match the worker's 15s request bound plus panel delivery.
         } while ($budget.Elapsed.TotalSeconds -lt 16)
+        if ($null -eq $readyNode -and $QuotaModel -cne '') {
+            [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_READY_BUDGET_EXHAUSTED")
+        }
 
         if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_FIRST_READ_STARTED") }
         $snapshot = Read-QuotaPreview

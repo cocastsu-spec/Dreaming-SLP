@@ -157,7 +157,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         target.write_bytes(assembly_bytes)
                         compiled.append(target)
                         return SimpleNamespace(returncode=0, stdout=b"QUOTA_HELPER_PREPARED", stderr=b"")
-                    self.assertEqual(kwargs["timeout"], 35)
+                    self.assertEqual(kwargs["timeout"], 50)
                     self.assertEqual(Path(command[-2]), compiled[0])
                     self.assertEqual(command[-1], proof.sha256(assembly_bytes).hexdigest())
                     return SimpleNamespace(returncode=0, stdout=next(replies), stderr=b"")
@@ -407,12 +407,17 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         phase1 = source.index('_READY_PROBE_REQUESTED"', start)
         phase2 = source.index('_READY_PROBE_RETURNED"', phase1)
         complete = source.index('$snapshot = Read-QuotaPreview', phase2)
+        window = source.index('_READY_WINDOW_CHECK_STARTED"', start)
+        self.assertIn('Assert-Selection', source[window:phase1])
+        exhausted = source.index('_READY_BUDGET_EXHAUSTED"', phase2)
+        self.assertLess(exhausted, complete)
         self.assertIn("'Model: ' + $check.Value", source[start:phase1])
         self.assertIn('$root.FindFirst', source[phase1:phase2])
         self.assertNotIn('$root.FindAll', source[start:complete])
         self.assertEqual(source.count('$snapshot = Read-QuotaPreview'),1)
         for model in ("SUPPORTED", "UNSUPPORTED"):
-            for step in ("READY_PROBE_REQUESTED", "READY_PROBE_RETURNED"):
+            for step in ("READY_WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED", "READY_PROBE_RETURNED",
+                         "READY_BUDGET_EXHAUSTED"):
                 marker = f"QUOTA_POLICY_{model}_{step}".encode("ascii")
                 self.assertEqual(proof._quota_phase(marker), model+"_"+step)
                 self.assertIsNone(proof._quota_phase(marker+b" extra"))

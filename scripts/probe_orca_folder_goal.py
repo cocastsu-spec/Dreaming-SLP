@@ -373,7 +373,8 @@ def _quota_phase(stderr):
               for step in ("PROCESS_STARTED", "ROOT_REQUESTED", "ROOT_OBTAINED", "WINDOW_VERIFIED", "INPUT_VERIFIED",
                            "FOCUSED", "INPUT_QUEUED", "EDITED", "SENT", "FIRST_READ_STARTED",
                            "FIRST_READ_RETURNED", "BUSY", "HELPER_COMPILE_STARTED", "HELPER_LOAD_STARTED", "HELPER_READY",
-                           "WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED", "READY_PROBE_RETURNED",
+                           "WINDOW_CHECK_STARTED", "READY_WINDOW_CHECK_STARTED", "READY_PROBE_REQUESTED",
+                           "READY_PROBE_RETURNED", "READY_BUDGET_EXHAUSTED",
                            "RESULT_WINDOW_CHECK_STARTED", "RESULT_TREE_REQUESTED",
                            "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
@@ -442,7 +443,8 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else
                 b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else
                 b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else b"GOAL_UIA_MATCHED")
-    # Each model gets its own bound, without retrying input or reopening the panel.
+    # Each model gets one whole-process bound, including startup and readback.
+    # Do not let setup consume the 16-second result allowance or replay input.
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
@@ -450,7 +452,7 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             helper_args = [model, *quota_helper] if model else []
             reply = subprocess.run(command + helper_args,
                                    env=env,stdin=subprocess.DEVNULL,capture_output=True,
-                                   timeout=35 if model else 50,check=False)
+                                   timeout=50,check=False)
         except subprocess.TimeoutExpired as exc:
             if not identity():
                 return "WINDOW_IDENTITY_UNCONFIRMED"
