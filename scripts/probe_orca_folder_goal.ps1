@@ -620,6 +620,11 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             [Console]::Error.WriteLine("QUOTA_POLICY_$($check.Phase)_BUSY")
         }
         $texts = $snapshot.Text
+        if ($QuotaModel -cne '') {
+            $ack = (Decode 'R2lhbyBkaeG7h24gxJHDoyBuaOG6rW4gecOqdSBj4bqndSB4ZW0gdHLGsOG7m2MgY2hvIG1vZGVsOiA=') + $check.Value
+            $dispatchEvidence = if ((Text-Count $ack $texts) -ge 1) { 'PANEL_ACK_SEEN' } else { 'PANEL_ACK_NOT_SEEN' }
+            [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_$dispatchEvidence")
+        }
         if (@($texts | Where-Object { $_.StartsWith($selectedPrefix,[StringComparison]::Ordinal) }).Count) { exit 25 }
         $reason = Text-Count $check.Expected $texts
         $wrong = Text-Count $check.Other $texts

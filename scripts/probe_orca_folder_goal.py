@@ -378,7 +378,8 @@ def _quota_phase(stderr):
                            "READY_PROBE_RETURNED", "READY_BUDGET_EXHAUSTED_PENDING_SEEN",
                            "READY_BUDGET_EXHAUSTED_PENDING_NOT_SEEN",
                            "RESULT_WINDOW_CHECK_STARTED", "RESULT_TREE_REQUESTED",
-                           "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED")}
+                           "RESULT_TREE_RETURNED", "FINAL_EDIT_CHECK_STARTED", "FINAL_EDIT_VERIFIED",
+                           "PANEL_ACK_SEEN", "PANEL_ACK_NOT_SEEN")}
     return next((line[len(prefix):].decode("ascii") for line in reversed((stderr or b"").splitlines())
                  if line in phases), None)
 
@@ -489,6 +490,14 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
         phase = _quota_phase(reply.stderr)
         if phase == model + "_BUSY":
             return "UIA_QUOTA_POLICY_" + phase + "_RESULT_UNCONFIRMED"
+        # An exact persistent acknowledgement proves the panel accepted
+        # the event, not that the worker returned or a provider was contacted.
+        ack = _quota_phase(b"\n".join(
+            line for line in (reply.stderr or b"").splitlines()
+            if line in {f"QUOTA_POLICY_{model}_PANEL_ACK_{token}".encode("ascii")
+                        for token in ("SEEN", "NOT_SEEN")}))
+        if ack is not None:
+            return "UIA_QUOTA_POLICY_" + ack + "_RESULT_UNCONFIRMED"
         # A missed transient pending label is not evidence the click failed.
         # Expose only the observer's two exact, scoped exhaustion markers.
         ready = _quota_phase(b"\n".join(

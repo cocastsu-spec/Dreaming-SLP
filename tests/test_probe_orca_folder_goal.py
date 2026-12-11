@@ -316,6 +316,16 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                         proof.QUOTA_POLICY, 1, identity=lambda: True),
                         "UIA_QUOTA_POLICY_SUPPORTED_BUSY_RESULT_UNCONFIRMED")
 
+                for token in ("SEEN", "NOT_SEEN"):
+                    label = f"SUPPORTED_PANEL_ACK_{token}"
+                    details = (f"QUOTA_POLICY_SUPPORTED_READY_BUDGET_EXHAUSTED_PENDING_NOT_SEEN\n"
+                               f"QUOTA_POLICY_{label}\nQUOTA_POLICY_SUPPORTED_FINAL_EDIT_VERIFIED")
+                    with patch.object(proof.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=30, stdout=b"", stderr=details.encode("ascii"))):
+                        self.assertEqual(proof.observe_goal_ui("unused", env, 42, RUN, OTHER,
+                            proof.QUOTA_POLICY, 1, identity=lambda: True),
+                            "UIA_QUOTA_POLICY_"+label+"_RESULT_UNCONFIRMED")
+
                 for token in ("PENDING_SEEN", "PENDING_NOT_SEEN"):
                     label = f"UNSUPPORTED_READY_BUDGET_EXHAUSTED_{token}"
                     details = f"QUOTA_POLICY_{label}\nQUOTA_POLICY_UNSUPPORTED_FINAL_EDIT_VERIFIED"

@@ -1176,6 +1176,7 @@ test('An unconfirmed Bot selection hides prior Bot controls until a new exact re
 test('Switching quota models clears the first preview and sends exactly one new read', async () => {
   const supported='supported-fixture-model', unsupported='unsupported-fixture-model'
   const oldReason='fixture-quota: Quan sát cũ hoặc chưa xác minh tài khoản', newReason='fixture-quota: Không có model này'
+  const ack=model=>'Giao diện đã nhận yêu cầu xem trước cho model: '+model
   const calls=[]
   const host=mockHost({requests:{
     'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':[], 'dreaming.lastOpenRun':null,
@@ -1194,17 +1195,22 @@ test('Switching quota models clears the first preview and sends exactly one new 
   const preview=()=>view.press({text:'Xem tài khoản đủ điều kiện'})
   try {
     await edit(supported)
+    assert.equal(text(ack(supported)),null)
     await preview()
+    assert.ok(text(ack(supported)))
     assert.ok(text('Model: '+supported))
     assert.ok(text(oldReason))
     assert.equal(text(newReason),null)
     await edit(unsupported)
+    assert.equal(text(ack(supported)),null)
+    assert.equal(text(ack(unsupported)),null)
     assert.equal(text('Model: '+supported),null)
     assert.equal(text(oldReason),null)
     assert.equal(text('Model: '+unsupported),null)
     assert.deepEqual(calls,[{model:supported}])
     await preview()
     assert.deepEqual(calls,[{model:supported},{model:unsupported}])
+    assert.ok(text(ack(unsupported)))
     assert.ok(text('Model: '+unsupported))
     assert.ok(text(newReason))
     assert.equal(text(oldReason),null)

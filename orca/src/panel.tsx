@@ -867,6 +867,7 @@ function renderQuotaPolicy() {
           set(quotaPolicyPending,false)
         }
       }}>Xem tài khoản đủ điều kiện</Button>
+    {read(quotaPolicyPending) || result ? <Text>{'Giao diện đã nhận yêu cầu xem trước cho model: ' + model}</Text> : null}
     {read(quotaPolicyPending) ? <Text>Đang đọc quota đã lưu…</Text> : null}
     {result?.status === 'PREVIEW' && result.model === model ? <Stack gap="sm">
       <Text>{'Model: ' + result.model}</Text>
