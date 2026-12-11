@@ -284,6 +284,24 @@ def inspect_bot_memory(temp,env,handoff,*,ui):
         return "INSTALLED_BOT_MEMORY_FIXTURE_FAILED"
 
 
+_CONFIGURE_PHASE_PREFIX = b"SLP_BOT_CONFIGURE_PHASE "
+_CONFIGURE_PHASES = (
+    b"LOAD_UIA", b"FIND_BOT", b"INVOKE_BOT", b"READ_TRIGGER",
+    b"FIND_PREVIEW", b"INVOKE_PREVIEW", b"READ_PREVIEW", b"INVOKE_SAVE", b"READ_SAVE",
+)
+
+
+def _configure_timeout_phase(stderr):
+    if not isinstance(stderr, bytes) or len(stderr) > 4096:
+        return None
+    # Timeout may cut the last line in half. Never forward raw UI or error text.
+    markers = [line.rstrip(b"\r")[len(_CONFIGURE_PHASE_PREFIX):]
+               for line in stderr.split(b"\n")[:-1] if line.startswith(_CONFIGURE_PHASE_PREFIX)]
+    if markers and tuple(markers) == _CONFIGURE_PHASES[:len(markers)]:
+        return markers[-1].decode("ascii")
+    return None
+
+
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=None):
     if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed",*MEMORY_STAGES):
         return "UIA_SCOPE_UNCONFIRMED"
@@ -314,8 +332,9 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
         reply = subprocess.run([powershell,"-NoLogo","-NoProfile","-NonInteractive","-File",
             Path(__file__).with_suffix(".ps1").resolve(),str(hwnd),str(pid),bot,run,stage,*encoded],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=50,check=False)
-    except subprocess.TimeoutExpired:
-        return "UIA_TIMEOUT"
+    except subprocess.TimeoutExpired as error:
+        phase = _configure_timeout_phase(error.stderr) if stage == "configure" else None
+        return "UIA_TIMEOUT_CONFIGURE_" + phase if phase else "UIA_TIMEOUT"
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
     marker = b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED"

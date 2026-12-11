@@ -3,6 +3,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
     $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
+if ($Stage -ceq 'configure') { [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE LOAD_UIA') }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -206,6 +207,7 @@ if ($Stage -ceq 'resume') {
     [Console]::WriteLine('BOT_UIA_MATCHED')
     exit 0
 }
+if ($Stage -ceq 'configure') { [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE FIND_BOT') }
 $node = $null
 for ($attempt=0; $attempt -lt 24; $attempt++) {
     $items = @(Find-Exact $Bot $button)
@@ -214,8 +216,10 @@ for ($attempt=0; $attempt -lt 24; $attempt++) {
     Start-Sleep -Milliseconds 250
 }
 if ($null -eq $node -or (Text-Count $expectedProfile) -ne 0) { exit 4 }
+if ($Stage -ceq 'configure') { [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE INVOKE_BOT') }
 Invoke-Button $node 4
 if ($Stage -ceq 'configure') {
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE READ_TRIGGER')
     $trigger = 'slp-ci-schedule-only'
     $field = Decode 'TcOjIGzhu4tjaCBkdXkgbmjhuqV0'
     $previewAction = Decode 'WGVtIHRyxrDhu5tjIDMgbOG6p24gY2jhuqF5'
@@ -240,7 +244,11 @@ if ($Stage -ceq 'configure') {
     if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
         $value.Current.IsReadOnly -or $value.Current.Value -cne '') { exit 9 }
     $value.SetValue($trigger)
-    Invoke-Button (Find-ReadyButton $previewAction 10) 10
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE FIND_PREVIEW')
+    $preview = Find-ReadyButton $previewAction 10
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE INVOKE_PREVIEW')
+    Invoke-Button $preview 10
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE READ_PREVIEW')
     $pairs = @((Decode $First), (Decode $Second), (Decode $Third))
     if (@($pairs | Select-Object -Unique).Count -ne 3 -or
         @($pairs | Where-Object { $_ -cnotmatch '^\d{4}-\d{2}-\d{2}T09:00:00\+00:00 \u00b7 UTC: \d{4}-\d{2}-\d{2}T09:00:00\+00:00$' }).Count -ne 0) { exit 10 }
@@ -248,7 +256,9 @@ if ($Stage -ceq 'configure') {
     if ((Text-Count $previewState) -ne 1 -or (Text-Count $pairs[0]) -ne 1 -or
         (Text-Count $pairs[1]) -ne 1 -or (Text-Count $pairs[2]) -ne 1 -or
         @(Find-Exact $pauseAction $button).Count -ne 0) { exit 10 }
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE INVOKE_SAVE')
     Invoke-Button $save 11
+    [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE READ_SAVE')
     $null = Find-ReadyButton $pauseAction 11
     if ((Text-Count $saveState) -ne 1 -or @(Find-Exact $saveAction $button).Count -ne 0) { exit 11 }
     [Console]::WriteLine('BOT_UIA_MATCHED')

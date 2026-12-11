@@ -1,5 +1,6 @@
 import base64
 import os
+import re
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +14,34 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
+    def test_configure_timeout_reports_only_the_last_ordered_safe_phase(self):
+        ps1 = Path(proof.__file__).with_suffix(".ps1").read_bytes()
+        self.assertEqual(tuple(re.findall(rb"'SLP_BOT_CONFIGURE_PHASE ([A-Z_]+)'", ps1)),proof._CONFIGURE_PHASES)
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            env = {"SystemRoot":str(root)}
+            ticks = [{"utc":f"2023-11-{day}T09:00:00+00:00", "local":f"2023-11-{day}T09:00:00+00:00"}
+                     for day in (16,17,18)]
+            first = b"SLP_BOT_CONFIGURE_PHASE LOAD_UIA"
+            second = b"SLP_BOT_CONFIGURE_PHASE FIND_BOT"
+            with (mock.patch.object(proof,"_rpc",return_value={}),
+                  mock.patch.object(proof,"_ok",return_value={"pluginKey":proof.KEY,"kind":"panel","panelId":"slp-control"}),
+                  mock.patch.object(proof,"restore_fixture_window",return_value=22),
+                  mock.patch.object(proof.subprocess,"run") as launched):
+                def observe(stage, raw, stdout=b""):
+                    launched.side_effect = proof.subprocess.TimeoutExpired([],50,output=stdout,stderr=raw)
+                    return proof.observe_bot_ui("fixture",env,12,BOTS[0],"fixture-run",stage,identity=lambda:True,
+                                                ticks=ticks if stage=="configure" else ())
+                self.assertEqual(observe("configure",first+b"\r\n"+second+b"\r\nPRIVATE"),"UIA_TIMEOUT_CONFIGURE_FIND_BOT")
+                self.assertEqual(observe("configure",second+b"\n"+first+b"\n"),"UIA_TIMEOUT")
+                self.assertEqual(observe("configure",first+b"\nSLP_BOT_CONFIGURE_PHASE PRIVATE\n"),"UIA_TIMEOUT")
+                self.assertEqual(observe("configure",b"",stdout=first),"UIA_TIMEOUT")
+                self.assertEqual(observe("scheduled",first),"UIA_TIMEOUT")
+                self.assertEqual(launched.call_args.kwargs["timeout"],50)
+
     def test_memory_search_uses_one_native_path_with_exact_query_readback(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         start = source.index("if ($Stage -cin @('memory-positive','memory-revoked'))")
