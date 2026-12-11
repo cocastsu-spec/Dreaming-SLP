@@ -87,17 +87,33 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
             @(Find-Exact (Decode 'xJDDrW5oIGNow61uaCBnaGkgY2jDuuKApg==') $button).Count -ne 0) { exit 18 }
     }
     $query='slp-ci-memory'
+    $selectionBudget = 24
     if ($Stage -ceq 'memory-positive') {
-        $candidateButtons = @(Find-Exact $Bot $button)
-        if ($candidateButtons.Count -ne 1 -or !$candidateButtons[0].Current.IsEnabled) { exit 22 }
+        # The same bounded budget covers mounting and post-selection readback.
+        # Poll only controls; never retry the invocation.
+        $botControlReady = $false
+        while ($selectionBudget -gt 1) {
+            $candidateButtons = @(Find-Exact $Bot $button)
+            if ($candidateButtons.Count -gt 1) { exit 26 }
+            if ($candidateButtons.Count -eq 1 -and $candidateButtons[0].Current.IsEnabled) {
+                $botControlReady = $true
+                break
+            }
+            $selectionBudget--
+            Start-Sleep -Milliseconds 250
+        }
+        if (!$botControlReady) { exit 26 }
         $selected = Text-Count $expectedProfile
         if ($selected -gt 1) { exit 22 }
-        if ($selected -eq 0) { Invoke-Button $candidateButtons[0] 22 }
+        if ($selected -eq 0) {
+            try { Invoke-Button $candidateButtons[0] 27 } catch { exit 27 }
+        }
     }
     $keyword = Decode 'VOG7qyBraMOzYQ=='
     $inputNode=$null
     $profileSeen=$false
-    for ($attempt=0; $attempt -lt 24; $attempt++) {
+    while ($selectionBudget -gt 0) {
+        $selectionBudget--
         if ((Text-Count $expectedProfile) -eq 1) {
             $profileSeen=$true
             $fields=@(Find-Exact $keyword ([Windows.Automation.ControlType]::Edit))

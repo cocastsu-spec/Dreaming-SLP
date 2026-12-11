@@ -68,11 +68,36 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
                 self.assertEqual(observe("scheduled",first),"UIA_TIMEOUT")
                 self.assertEqual(launched.call_args.kwargs["timeout"],50)
 
+    def test_memory_distinguishes_unavailable_bot_control_from_unconfirmed_invocation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell.parent.mkdir(parents=True)
+            powershell.touch()
+            with (mock.patch.object(proof,"_rpc",return_value={}),
+                  mock.patch.object(proof,"_ok",return_value={"pluginKey":proof.KEY,"kind":"panel","panelId":"slp-control"}),
+                  mock.patch.object(proof,"restore_fixture_window",return_value=22),
+                  mock.patch.object(proof.subprocess,"run") as launched):
+                def report(code):
+                    launched.return_value = proof.subprocess.CompletedProcess([],code,b"",b"")
+                    return proof.observe_bot_ui("fixture",{"SystemRoot":str(root)},12,BOTS[0],"none",
+                                                "memory-positive",identity=lambda:True)
+                self.assertEqual(report(26),"UIA_MEMORY_BOT_CONTROL_UNCONFIRMED")
+                self.assertEqual(report(27),"UIA_MEMORY_BOT_INVOKE_UNCONFIRMED")
+                self.assertEqual(report(22),"UIA_MEMORY_BOT_SELECTION_UNCONFIRMED")
+                self.assertEqual(launched.call_args.kwargs["timeout"],50)
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        section = source[source.index("$query='slp-ci-memory'"):source.index("$value = $null",source.index("$query='slp-ci-memory'"))]
+        self.assertEqual(section.count("Invoke-Button $candidateButtons[0] 27"),1)
+        self.assertLess(section.index("if (!$botControlReady) { exit 26 }"),section.index("Invoke-Button $candidateButtons[0] 27"))
+        self.assertEqual(section.count("$selectionBudget = 24"),1)
+        self.assertEqual(section.count("$selectionBudget--"),2)
+
     def test_memory_search_uses_one_native_path_with_exact_query_readback(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
         start = source.index("if ($Stage -cin @('memory-positive','memory-revoked'))")
         snippet = source[start:source.index("if ($Stage -ceq 'pause')",start)]
-        self.assertEqual(snippet.count("Invoke-Button $candidateButtons[0] 22"),1)
+        self.assertEqual(snippet.count("Invoke-Button $candidateButtons[0] 27"),1)
         self.assertEqual(snippet.count("$value.SetValue($query)"),1)
         self.assertEqual(snippet.count("Invoke-Button $submit 23"),1)
         self.assertIn("$query='"+proof.MEMORY_QUERY+"'",snippet)
