@@ -13,27 +13,15 @@ BOTS = ("11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-22222222
 
 
 class InstalledBotScheduleFixtureTest(unittest.TestCase):
-    def test_memory_search_types_once_only_after_exact_native_selection(self):
-        for readiness_issue, shot, expected in (
-                (None,None,None),
-                (None,"REQUESTS_PENDING",None),
-                ("UIA_MEMORY_BOT_SELECTION_UNCONFIRMED",None,"READY_UIA_MEMORY_BOT_SELECTION_UNCONFIRMED"),
-                ("UIA_MEMORY_KEYWORD_UNCONFIRMED",None,"READY_UIA_MEMORY_KEYWORD_UNCONFIRMED"),
-                ("UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED",None,"READY_UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED"),
-                (None,"ACTION_1_CONTROL_NOT_FOUND","SEARCH_ACTION_1_CONTROL_NOT_FOUND")):
-            with self.subTest(expected=expected):
-                seen=[]
-                def capture(_png,actions):
-                    seen.append(actions)
-                def readiness(bot,run,phase):
-                    self.assertEqual((bot,run,phase),(BOTS[0],"none","memory-ready"))
-                    self.assertEqual(seen,[])
-                    return readiness_issue
-                with mock.patch.object(proof,"shot_issue",return_value=shot):
-                    self.assertEqual(proof.submit_memory_search(Path.cwd(),BOTS[0],prepare=lambda:True,
-                                     capture=capture,readiness=readiness),expected)
-                self.assertEqual(seen,[] if readiness_issue else
-                    [[{"type":{"label":"Từ khóa"},"text":proof.MEMORY_QUERY},{"press":{"text":"Tìm trong bộ nhớ"}}]])
+    def test_memory_search_uses_one_native_path_with_exact_query_readback(self):
+        source = Path(proof.__file__).with_suffix(".ps1").read_text()
+        start = source.index("if ($Stage -cin @('memory-positive','memory-revoked'))")
+        snippet = source[start:source.index("if ($Stage -ceq 'pause')",start)]
+        self.assertEqual(snippet.count("Invoke-Button $candidateButtons[0] 22"),1)
+        self.assertEqual(snippet.count("$value.SetValue($query)"),1)
+        self.assertEqual(snippet.count("Invoke-Button $submit 23"),1)
+        self.assertIn("$query='"+proof.MEMORY_QUERY+"'",snippet)
+        self.assertLess(snippet.index("$value.Current.Value -cne $query"),snippet.index("Invoke-Button $submit 23"))
 
     def test_memory_fixture_checks_exact_readback_and_removes_only_its_opt_in(self):
         import json

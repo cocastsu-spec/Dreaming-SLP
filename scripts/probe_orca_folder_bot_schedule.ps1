@@ -2,7 +2,7 @@ param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$S
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked','memory-ready')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($encoded) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) }
@@ -70,42 +70,6 @@ function Find-ReadyButton($name, $failure) {
     }
     exit $failure
 }
-if ($Stage -ceq 'memory-ready') {
-    if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
-    # Select on the actual verified window, like the installed schedule
-    # journey. The capture helper is used only after selection has rendered.
-    $candidateButtons = @(Find-Exact $Bot $button)
-    if ($candidateButtons.Count -ne 1 -or !$candidateButtons[0].Current.IsEnabled -or
-        (Text-Count $expectedProfile) -ne 0) { exit 22 }
-    Invoke-Button $candidateButtons[0] 22
-    $keyword = Decode 'VOG7qyBraMOzYQ=='
-    $search = Decode 'VMOsbSB0cm9uZyBi4buZIG5o4bub'
-    $count = Decode 'S+G6v3QgcXXhuqM6IDE='
-    $edit = [Windows.Automation.ControlType]::Edit
-    $budget=[Diagnostics.Stopwatch]::StartNew()
-    $profileSeen=$false
-    $fieldSeen=$false
-    do {
-        if ((Text-Count $expectedProfile) -eq 1) {
-            $profileSeen=$true
-            $fields = @(Find-Exact $keyword $edit)
-            $buttons = @(Find-Exact $search $button)
-            if ($fields.Count -gt 1) { exit 21 }
-            if ($buttons.Count -gt 1) { exit 23 }
-            $fieldSeen = $fields.Count -eq 1 -and $fields[0].Current.IsEnabled
-            if ($fieldSeen -and $buttons.Count -eq 1) {
-                if ($buttons[0].Current.IsEnabled -or (Text-Count $count) -ne 0 -or
-                    (Text-Count 'SLP CI chosen body') -ne 0) { exit 18 }
-                [Console]::WriteLine('BOT_MEMORY_READY_UIA_MATCHED')
-                exit 0
-            }
-        }
-        Start-Sleep -Milliseconds 250
-    } while ($budget.Elapsed.TotalSeconds -lt 9)
-    if (!$profileSeen) { exit 22 }
-    if (!$fieldSeen) { exit 21 }
-    exit 23
-}
 if ($Stage -cin @('memory-positive','memory-revoked')) {
     if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
     $visible = 'SLP CI chosen body'
@@ -121,7 +85,41 @@ if ($Stage -cin @('memory-positive','memory-revoked')) {
         if (@(Find-Exact (Decode 'WMOzYSBnaGkgY2jDuiBuw6B54oCm') $button).Count -ne 0 -or
             @(Find-Exact (Decode 'xJDDrW5oIGNow61uaCBnaGkgY2jDuuKApg==') $button).Count -ne 0) { exit 18 }
     }
-    if ($Stage -ceq 'memory-revoked') { Invoke-Button (Find-ReadyButton $search 20) 20 }
+    $query='slp-ci-memory'
+    if ($Stage -ceq 'memory-positive') {
+        $candidateButtons = @(Find-Exact $Bot $button)
+        if ($candidateButtons.Count -ne 1 -or !$candidateButtons[0].Current.IsEnabled) { exit 22 }
+        $selected = Text-Count $expectedProfile
+        if ($selected -gt 1) { exit 22 }
+        if ($selected -eq 0) { Invoke-Button $candidateButtons[0] 22 }
+    }
+    $keyword = Decode 'VOG7qyBraMOzYQ=='
+    $inputNode=$null
+    $profileSeen=$false
+    for ($attempt=0; $attempt -lt 24; $attempt++) {
+        if ((Text-Count $expectedProfile) -eq 1) {
+            $profileSeen=$true
+            $fields=@(Find-Exact $keyword ([Windows.Automation.ControlType]::Edit))
+            if ($fields.Count -gt 1) { exit 21 }
+            if ($fields.Count -eq 1 -and $fields[0].Current.IsEnabled) { $inputNode=$fields[0]; break }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if (!$profileSeen) { exit 22 }
+    if ($null -eq $inputNode) { exit 21 }
+    $value = $null
+    if (!$inputNode.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
+        $value.Current.IsReadOnly) { exit 21 }
+    if ($Stage -ceq 'memory-positive') {
+        $buttons=@(Find-Exact $search $button)
+        if ($buttons.Count -ne 1 -or $buttons[0].Current.IsEnabled -or $value.Current.Value -cne '' -or
+            (Text-Count $visible) -ne 0 -or (Text-Count $count) -ne 0) { exit 23 }
+        # A scripted shot restores panel state. Keep this query in the native window.
+        $value.SetValue($query)
+    }
+    $submit=Find-ReadyButton $search 23
+    if ($value.Current.Value -cne $query) { exit 24 }
+    Invoke-Button $submit 23
     $budget=[Diagnostics.Stopwatch]::StartNew()
     do {
         if ((Text-Count $expectedProfile) -ne 1) { exit 4 }

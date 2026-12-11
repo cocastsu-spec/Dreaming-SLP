@@ -125,21 +125,11 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
                                      worker_success=SERVER_ROLLBACK_PASS,success=SERVER_ROLLBACK_PASS)
 
     if bot_schedule or bot_memory:
-        from .probe_orca_folder_bot_schedule import READY, inspect_bot_memory, inspect_bots, observe_bot_ui, setup_bots, submit_memory_search
+        from .probe_orca_folder_bot_schedule import READY, inspect_bot_memory, inspect_bots, observe_bot_ui, setup_bots
         from .probe_orca_folder_task import inspect_folder_task
         if reopened:
             ui = partial(observe_bot_ui,cli,env,desktop_pid,identity=lambda:local_status(cli,env)==ready)
-            if not bot_memory:
-                return inspect_bots(temp,env,handoff,ui=ui)
-            def memory_ui(bot,run,phase):
-                if phase == "memory-positive":
-                    issue=submit_memory_search(temp,bot,prepare=prepare,
-                        capture=partial(capture_live,cli,env),readiness=ui)
-                    if issue:
-                        return issue
-                return ui(bot,run,phase)
-
-            return inspect_bot_memory(temp,env,handoff,ui=memory_ui)
+            return (inspect_bot_memory if bot_memory else inspect_bots)(temp,env,handoff,ui=ui)
         worker = partial(inspect_folder_task,candidate=candidate,prepare=prepare,
                          after_python=partial(setup_bots,handoff=handoff))
         return inspect_desktop_panel(cli,env,temp,worker_probe=worker,worker_success=READY,success=READY)
