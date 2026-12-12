@@ -83,6 +83,31 @@ class LinuxOrcaProbeTests(unittest.TestCase):
                 self.assertEqual((start.call_count,stop.call_count,worker.call_count),(launches,launches,calls))
                 self.assertEqual(status.call_count,len(sequence))
 
+    def test_launch_and_worker_failures_remain_bounded_and_never_replay(self):
+        absent = ("RUNTIME_UNREACHABLE",None)
+        running = ("RUNTIME_REACHABLE",("fixture",12))
+        worker_error = ValueError("private fixture exception")
+        cases = (
+            (OSError("private launch details"),[absent],None,"LOCAL_RUNTIME_LAUNCH_IO_UNCONFIRMED",0,0),
+            (None,[absent,OSError("private startup details")],None,"LOCAL_RUNTIME_STARTUP_IO_UNCONFIRMED",0,1),
+            (None,[absent,ValueError("private startup details")],None,"LOCAL_RUNTIME_STARTUP_PROTOCOL_UNCONFIRMED",0,1),
+            (None,[absent,running,absent,running,running],worker_error,"LOCAL_WORKER_PROTOCOL_UNCONFIRMED",1,1),
+            (None,[absent,running,absent,running,running],OSError("private fixture"),"LOCAL_WORKER_IO_UNCONFIRMED",1,1),
+            (None,[absent,running,absent,running,running],TimeoutExpired("private",2),"LOCAL_WORKER_TIMEOUT",1,1),
+            (None,[absent,running,absent,running,absent],worker_error,"RUNTIME_CHANGED",1,1),
+        )
+        for failure, reads, raised, outcome, worker_calls, cleanups in cases:
+            with self.subTest(outcome=outcome), TemporaryDirectory() as folder, \
+                    patch.object(probe,"local_status",side_effect=reads), \
+                    patch.object(probe.subprocess,"Popen",side_effect=failure) as launch, \
+                    patch.object(probe,"_stop_owned_runtime") as stop:
+                launch.return_value = Mock(pid=12,poll=Mock(return_value=None))
+                worker = Mock(side_effect=raised)
+                self.assertEqual(probe.inspect_runtime("fixture",Path(folder),"/fixture/node",worker),outcome)
+                launch.assert_called_once()
+                self.assertEqual(worker.call_count,worker_calls)
+                self.assertEqual(stop.call_count,cleanups)
+
     def test_runtime_never_passes_when_its_owned_process_cannot_be_reaped(self):
         absent = ("RUNTIME_UNREACHABLE", None)
         running = ("RUNTIME_REACHABLE", ("fixture", 12))

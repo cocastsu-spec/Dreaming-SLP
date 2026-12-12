@@ -149,10 +149,13 @@ def _stop_owned_runtime(server):
 
 def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid, previous_pid=None):
     with (temp/"private-start.log").open("wb") as log:
-        server = subprocess.Popen(
-            command,
-            env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
-        )
+        try:
+            server = subprocess.Popen(
+                command,
+                env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
+            )
+        except OSError:
+            return "LOCAL_RUNTIME_LAUNCH_IO_UNCONFIRMED"
         try:
             cutoff = time.monotonic()+35
             status_timed_out = False
@@ -164,6 +167,10 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
                     # Do not repeat a launch, worker action, or isolation check.
                     status_timed_out = True
                     continue
+                except OSError:
+                    return "LOCAL_RUNTIME_STARTUP_IO_UNCONFIRMED"
+                except (ValueError, subprocess.SubprocessError):
+                    return "LOCAL_RUNTIME_STARTUP_PROTOCOL_UNCONFIRMED"
                 if state == "RUNTIME_REACHABLE":
                     if desktop is not None and (identity[1] != server.pid or identity[1] == previous_pid):
                         return "DESKTOP_RUNTIME_PID_MISMATCH"
@@ -174,7 +181,14 @@ def _run_once(cli, temp, env, sibling, command, worker, *, desktop, observed_pid
                     if problem or primary_status != (state,identity):
                         return problem or "RUNTIME_CHANGED"
                     if worker is not None:
-                        outcome = worker(cli,env,temp)
+                        try:
+                            outcome = worker(cli,env,temp)
+                        except subprocess.TimeoutExpired:
+                            outcome = "LOCAL_WORKER_TIMEOUT"
+                        except OSError:
+                            outcome = "LOCAL_WORKER_IO_UNCONFIRMED"
+                        except (ValueError, subprocess.SubprocessError):
+                            outcome = "LOCAL_WORKER_PROTOCOL_UNCONFIRMED"
                         post_status, problem = _status_for_phase(cli,env,"POST_WORKER_STATUS")
                         if problem or post_status != (state,identity):
                             return problem or "RUNTIME_CHANGED"

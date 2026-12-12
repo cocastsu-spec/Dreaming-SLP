@@ -123,28 +123,25 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
             python -B -E -s -X utf8 -m scripts.probe_orca_linux_runtime --electron --folder-plugin "$scratch/orca.deb" \
             > orca-linux-folder-plugin-receipt.json
-          mkdir "$scratch/wm-browser-dependency-home"
-          dependency_status=0
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-browser-dependency-home" browser-dependency \
-            > orca-linux-folder-browser-dependency-receipt.json || dependency_status=$?
-          mkdir "$scratch/wm-home" "$scratch/wm-stop-home" "$scratch/wm-runbox-home" "$scratch/wm-files-home" "$scratch/wm-journal-home"
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-home" \
-            > orca-linux-folder-two-run-task-receipt.json
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-stop-home" stop \
-            > orca-linux-folder-two-run-stop-receipt.json
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-runbox-home" runbox \
-            > orca-linux-folder-runbox-receipt.json
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-files-home" file-view \
-            > orca-linux-folder-file-view-receipt.json
-          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$scratch/wm-journal-home" run-journal \
-            > orca-linux-folder-run-journal-receipt.json
-          test "$dependency_status" -eq 0
+          # Each profile and display is disposable and independent. Collect
+          # the rest even if one fails, without masking the aggregate failure.
+          installed_status=0
+          installed_case() {
+            local mode="$1" receipt="$2" home
+            home="$(mktemp -d "$scratch/wm-${mode}.XXXXXX")"
+            if ! xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+              bash scripts/run_orca_linux_task_display.sh "$scratch/orca.deb" "$home" "$mode" \
+              > "$receipt"; then
+              installed_status=1
+            fi
+          }
+          installed_case browser-dependency orca-linux-folder-browser-dependency-receipt.json
+          installed_case task orca-linux-folder-two-run-task-receipt.json
+          installed_case stop orca-linux-folder-two-run-stop-receipt.json
+          installed_case runbox orca-linux-folder-runbox-receipt.json
+          installed_case file-view orca-linux-folder-file-view-receipt.json
+          installed_case run-journal orca-linux-folder-run-journal-receipt.json
+          test "$installed_status" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
