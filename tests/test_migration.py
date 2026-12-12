@@ -307,8 +307,17 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(dispatcher.stop_peer_once(host,"R",stop)["status"],"applied")
         self.assertEqual(stopped,["E"])
         observed = replace(self.current,generation=3)
-        self.assertEqual(self.api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=4),
+        reopened = Store(self.path)
+        api = Migrations(reopened)
+        self.assertEqual(api.commit(self.actor,move["migrationId"],observed,marker_equal=True,native_readback=True,now=4),
                          {"state":"fenced","verdict":None})
+        self.assertEqual(api.reconcile(self.actor,"R",move["migrationId"])["state"],"fenced")
+        # A late synthetic ACK after restart may not dispatch a revision or
+        # send a second Stop. The unrelated peer was already serviced once.
+        restarted = Dispatcher(reopened)
+        self.assertEqual(restarted.launch_once(host,"R",start),{"status":"idle"})
+        self.assertEqual(restarted.stop_peer_once(host,"R",stop),{"status":"idle"})
+        self.assertEqual((called,stopped),(["T2"],["E"]))
 
     def test_leased_move_cannot_start_during_an_unresolved_native_effect(self):
         from dreaming_slp.effects import Effects

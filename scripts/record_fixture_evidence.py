@@ -67,6 +67,9 @@ RUNBOX_DOMAIN = (
 EXACT_FIXTURES = (
     ('P04', 'DOMAIN', 'test_plugins.py', 'test_plugins.PluginTests.test_disable_retains_user_artifact_and_blocks_host_namespace_declarations'),
     ('M11-T05', 'DOMAIN', 'test_skills.py', 'test_skills.SkillTests.test_M11_T05_two_runtime_bindings_have_same_bytes_no_execution'),
+    # One Stop/late-ACK cut point with a synthetic host, not a real account move.
+    ('M04-T04', 'NEGATIVE_CONTROL', 'test_migration.py',
+     'test_migration.MigrationTests.test_leased_move_holds_same_task_revision_but_not_neighbor_or_stop'),
     # Synthetic driver, no native window or credentials: page content grants
     # no control, unsupported capture stays blocked, and driver errors are redacted.
     ('M08-T05', 'NEGATIVE_CONTROL', 'test_playwright_adapter.py',
