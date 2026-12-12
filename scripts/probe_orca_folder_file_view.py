@@ -149,7 +149,7 @@ def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_act
         if retention_fixture:
             if bind_activity_fixture:
                 return "RETENTION_PROFILE_UNCONFIRMED"
-            from .probe_orca_folder_retention import CONTENT, FILE, HANDLES
+            from .probe_orca_folder_retention import ARTIFACT, ARTIFACTS, CONTENT, FILE, HANDLES
         else:
             shared_path = "tệp chung " + COMMON + ".md"
             _git(repo, env, "mv", "--", SHARED, shared_path)
@@ -161,6 +161,7 @@ def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_act
             handle = HANDLES[i] if retention_fixture else "pixels-" + str(i)
             path = box.allocate(handle, base)
             if retention_fixture:
+                (path.parent/"data"/ARTIFACT).write_bytes(ARTIFACTS[i])
                 if i == 0:
                     (path/FILE).write_bytes(CONTENT)
             else:

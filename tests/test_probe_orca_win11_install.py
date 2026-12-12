@@ -156,6 +156,7 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertFalse(inspect.call_args.kwargs["file_view"])
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["worktreeRetention"],"STOPPED_DIRTY_RUN_RETAINED_CLEAN_NEIGHBOR_RELEASED")
+        self.assertEqual(report["worktreeRetainedArtifacts"],"BOTH_PRIVATE_FIXTURE_ARTIFACT_DIGESTS_UNCHANGED_NO_EXPORT")
         self.assertEqual(report["installedX64"],"WINDOWS_SERVER_ONLY")
         self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
         self.assertEqual(report["provider"],"NOT_RUN")

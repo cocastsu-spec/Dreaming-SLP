@@ -102,7 +102,8 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
         if retention:
             if reopened:
                 from .probe_orca_folder_retention import inspect_installed
-                return inspect_installed(cli,env,temp,pid=desktop_pid,handoff=handoff,
+                return inspect_installed(cli,env,temp,pid=desktop_pid,handoff=handoff,prepare=prepare,
+                                         capture=partial(capture_live,cli,env),
                                          identity=lambda:local_status(cli,env)==ready)
             from .probe_orca_folder_file_view import REOPEN_READY, seed_file_view
             binding = partial(binding,after_binding=partial(seed_file_view,handoff=handoff,retention_fixture=True))
@@ -440,6 +441,7 @@ def main():
                       else "LIVE_PANEL_SCRIPTED_TASK_ACTIONS" if args.task_form or args.folder_task or two_runs else "LIVE_PANEL_RENDER_ONLY")
                      if success else "NOT_VERIFIED",
         "worktreeRetention": "STOPPED_DIRTY_RUN_RETAINED_CLEAN_NEIGHBOR_RELEASED" if retention and success else "NOT_RUN",
+        "worktreeRetainedArtifacts": "BOTH_PRIVATE_FIXTURE_ARTIFACT_DIGESTS_UNCHANGED_NO_EXPORT" if retention and success else "NOT_RUN",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
         "leadFocusDefault": "ONE_CLICK_HOST_UNCONFIGURED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",

@@ -52,8 +52,8 @@ function Draft-Count($expected) {
     return $count
 }
 function Is-Selected {
-    return @(Find-Exact ($Run + $selected) $button).Count -eq 1 -and
-           @(Find-Exact ($Neighbor + $selected) $button).Count -eq 0
+    return (@(Find-Exact ($Run + $selected) $button).Count -eq 1 -and
+            @(Find-Exact ($Neighbor + $selected) $button).Count -eq 0)
 }
 function No-Retention {
     foreach ($reason in $reasons) {
@@ -90,7 +90,30 @@ function Wait-For($condition, $failure) {
 }
 
 if ($Stage -ceq 'select') {
-    if (!(Is-Selected)) { Press-Exact $Run $false }
+    # A reopened panel can select the persisted Run while its controls mount.
+    # Wait for one exact selected Run before deciding whether to switch.
+    Wait-For {
+        (Is-Selected) -or (@(Find-Exact ($Neighbor + $selected) $button).Count -eq 1 -and
+                           @(Find-Exact ($Run + $selected) $button).Count -eq 0)
+    } 9
+    if (!(Is-Selected)) {
+        # Only switch from the observed neighbor, never from an empty or
+        # unresolved view. Do not replay a selection after an Invoke.
+        $neighbors = @(Find-Exact ($Neighbor + $selected) $button)
+        $targets = @(Find-Exact $Run $button)
+        if ($neighbors.Count -ne 1 -or $targets.Count -ne 1) { exit 10 }
+        Wait-For {
+            @(Find-Exact ($Neighbor + $selected) $button).Count -eq 1 -and $targets[0].Current.IsEnabled
+        } 10
+        $targets = @(Find-Exact $Run $button)
+        if (@(Find-Exact ($Neighbor + $selected) $button).Count -ne 1 -or (Is-Selected) -or
+            $targets.Count -ne 1 -or !$targets[0].Current.IsEnabled) { exit 10 }
+        $invoke = $null
+        if (!$targets[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 10 }
+        Assert-Window
+        if ($targets[0].Current.Name -cne $Run -or @(Find-Exact ($Neighbor + $selected) $button).Count -ne 1) { exit 10 }
+        $invoke.Invoke()
+    }
     Wait-For { (Is-Selected) -and (No-Retention) } 4
 } elseif ($Stage -ceq 'stop') {
     if (!(Is-Selected) -or @(Find-Exact $stopped $label).Count -ne 0) { exit 4 }

@@ -10,7 +10,7 @@ from dreaming_slp.runbox import Runbox
 from dreaming_slp.store import Principal,Store
 from scripts.probe_orca_worktree_changes import create_repo,_git,_task
 from scripts import probe_orca_folder_retention as proof
-from scripts.probe_orca_folder_retention import exercise,PASS,HANDLES,FILE,CONTENT
+from scripts.probe_orca_folder_retention import ARTIFACT, ARTIFACTS, CONTENT, FILE, HANDLES, PASS, exercise
 
 class InstalledRetentionTests(unittest.TestCase):
     def test_native_accessibility_requires_same_identity_and_exact_success_marker(self):
@@ -33,31 +33,41 @@ class InstalledRetentionTests(unittest.TestCase):
                 self.assertEqual(native.call_args.args[0][-5:],["456","123",a,b,"dirty"])
 
 
-    def test_real_git_and_owner_stop_with_simulated_uia(self):
-        with TemporaryDirectory() as temp:
-         root=Path(temp).resolve()
-         repo=create_repo(root,os.environ)
-         box=Runbox(repo,root/"allocations")
-         store=Store(root/"fixture.sqlite")
-         kernel=Kernel(store)
-         head=_git(repo,os.environ,"rev-parse","HEAD").decode().strip()
-         runs=("aaa","bbb")
-         for i,r in enumerate(runs):
-          actor=Principal("human",frozenset({"CreateRun@run/"+r}))
-          kernel.command(actor,r,"CreateRun",{"version":0,"generation":1,"key":"create","payload":{"objective":"fixture","lead":"lead-"+r,"supervisor":"super-"+r}})
-          path=box.allocate(HANDLES[i],head)
-          if i==0: (path/FILE).write_bytes(CONTENT)
-          _task(kernel,r,HANDLES[i])
-         calls=[]
-         def ui(run,neighbor,stage):
-          calls.append((run,stage))
-          self.assertNotEqual(run,neighbor)
-          if stage=="stop":
-           with store.read_snapshot() as db: instance=store.instance(db)
-           actor=Principal("human",frozenset({"StopRun@run/"+run}))
-           dispatch(store,actor,{"schemaVersion":1,"stream":"run/"+run,"operation":"OwnerStopRun",
-            "body":{"version":3,"generation":1,"storeInstance":instance,"key":"stop-1","payload":{}}},runbox_host=box)
-         value=exercise(store,box,runs,os.environ,ui=ui)
-         self.assertEqual(value,PASS)
-         self.assertEqual(calls,[("bbb","select"),("bbb","clean"),("aaa","select"),("aaa","dirty"),("aaa","stop"),
-                          ("aaa","dirty"),("bbb","select"),("bbb","released"),("aaa","select"),("aaa","dirty")])
+    def test_real_git_and_owner_stop_preserve_pending_artifacts(self):
+        for alter in (False,True):
+            with self.subTest(alter=alter), TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                repo = create_repo(root,os.environ)
+                box = Runbox(repo,root/"allocations")
+                store = Store(root/"fixture.sqlite")
+                kernel = Kernel(store)
+                head = _git(repo,os.environ,"rev-parse","HEAD").decode().strip()
+                runs = ("aaa","bbb")
+                for i,run in enumerate(runs):
+                    actor = Principal("human",frozenset({"CreateRun@run/"+run}))
+                    kernel.command(actor,run,"CreateRun",{"version":0,"generation":1,"key":"create",
+                        "payload":{"objective":"fixture","lead":"lead-"+run,"supervisor":"super-"+run}})
+                    path = box.allocate(HANDLES[i],head)
+                    (path.parent/"data"/ARTIFACT).write_bytes(ARTIFACTS[i])
+                    if i == 0:
+                        (path/FILE).write_bytes(CONTENT)
+                    _task(kernel,run,HANDLES[i])
+                calls = []
+
+                def ui(run,neighbor,stage):
+                    calls.append((run,stage))
+                    self.assertNotEqual(run,neighbor)
+                    if stage == "stop":
+                        with store.read_snapshot() as db:
+                            instance = store.instance(db)
+                        actor = Principal("human",frozenset({"StopRun@run/"+run}))
+                        dispatch(store,actor,{"schemaVersion":1,"stream":"run/"+run,"operation":"OwnerStopRun",
+                            "body":{"version":3,"generation":1,"storeInstance":instance,"key":"stop-1","payload":{}}},
+                            runbox_host=box)
+                    if stage == "released" and alter:
+                        (box.root/HANDLES[1]/"data"/ARTIFACT).write_bytes(b"synthetic replacement content")
+
+                result = exercise(store,box,runs,os.environ,ui=ui)
+                self.assertEqual(result,"RETENTION_ARTIFACT_CHANGED" if alter else PASS)
+                self.assertEqual(calls,[("bbb","select"),("bbb","clean"),("aaa","select"),("aaa","dirty"),
+                    ("aaa","stop"),("aaa","dirty"),("bbb","select"),("bbb","released"),("aaa","select"),("aaa","dirty")])

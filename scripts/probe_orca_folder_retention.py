@@ -11,6 +11,7 @@ from dreaming_slp.file_identity import checked_sqlite_files
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Principal, Rejected, Store
 from .check_panel_task_proof import UUID
+from .probe_orca_desktop_panel import _panel_result
 from .probe_orca_dev_worker import KEY, _ok, _rpc
 from .probe_orca_folder_file_view import selected
 from .probe_orca_folder_task import runs_at
@@ -21,6 +22,8 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_SCOPED_WORKTREE_RETENTION"
 HANDLES = ("retention-a","retention-b")
 FILE = "tệp giữ lại RETENTIONONLY.md"
 CONTENT = b"synthetic retained work\n"
+ARTIFACT = "chưa xuất.bin"
+ARTIFACTS = (b"synthetic pending artifact A",b"synthetic pending artifact B")
 DIRTY = {"status":"retained","reason":"worktree_files_present"}
 CLEAN = {"status":"present","reason":"no_checkout_changes_observed"}
 RELEASED = {"status":"released","reason":"data_preserved_by_policy"}
@@ -30,6 +33,20 @@ def exercise(store, box, runs, env, *, ui):
     a,b = runs
     left,right = (box.root/key/"work" for key in HANDLES)
     pending = left/FILE
+    artifacts = tuple(box.root/key/"data"/ARTIFACT for key in HANDLES)
+
+    def artifact_hashes_match():
+        for path, expected in zip(artifacts,ARTIFACTS):
+            if path.resolve(strict=True)!=path or not path.is_file():
+                return False
+            with path.open("rb") as file:
+                raw = file.read(len(expected)+1)
+            if sha256(raw).digest()!=sha256(expected).digest():
+                return False
+        return True
+
+    if not artifact_hashes_match():
+        return "RETENTION_ARTIFACT_BASELINE_UNCONFIRMED"
     if a==b or pending.resolve(strict=True)!=pending or pending.read_bytes()!=CONTENT:
         return "RETENTION_FIXTURE_UNCONFIRMED"
 
@@ -101,7 +118,7 @@ def exercise(store, box, runs, env, *, ui):
     if (snapshot(a)!=stopped or snapshot(b)!=sb or pending.read_bytes()!=CONTENT
             or status(left)!=a_status or registered()!=after or not verify(b,sb,RELEASED)):
         return "RETENTION_FINAL_STATE_UNCONFIRMED"
-    return PASS
+    return PASS if artifact_hashes_match() else "RETENTION_ARTIFACT_CHANGED"
 
 
 def observe_accessibility(env, pid, handle, run, neighbor, stage, *, identity):
@@ -124,11 +141,12 @@ def observe_accessibility(env, pid, handle, run, neighbor, stage, *, identity):
     if reply.returncode == 0 and reply.stdout.strip() == b"WORKTREE_RETENTION_UIA_MATCHED":
         return None
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_SELECTION_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
-            6:"UIA_STOP_DRAFT_UNCONFIRMED",7:"UIA_STOP_UNCONFIRMED",8:"UIA_REASON_UNCONFIRMED"}.get(
+            6:"UIA_STOP_DRAFT_UNCONFIRMED",7:"UIA_STOP_UNCONFIRMED",8:"UIA_REASON_UNCONFIRMED",
+            9:"UIA_RESTORED_SELECTION_UNCONFIRMED",10:"UIA_SWITCH_UNCONFIRMED"}.get(
                 reply.returncode,"UIA_UNCONFIRMED")
 
 
-def inspect_installed(cli,env,temp,*,pid,handoff,identity):
+def inspect_installed(cli,env,temp,*,pid,handoff,identity,prepare,capture):
     try:
         profile = temp/"primary"/"profile"
         data = profile/"dreaming-slp-runtime-v1"
@@ -142,6 +160,11 @@ def inspect_installed(cli,env,temp,*,pid,handoff,identity):
                 or not selected(profile,runs,seeded,1) or not identity()):
             return "RETENTION_PROFILE_UNCONFIRMED"
         store = Store(checked_sqlite_files(data/"dreaming-slp.sqlite"),initialize=False)
+        warmup = temp/"private-retention-warmup.png"
+        # The same action-free preparation used by installed File Changes.
+        # It does not select a Run or issue a Stop.
+        if prepare() is not True or not _panel_result(capture(warmup,None),warmup) or not identity():
+            return "RETENTION_PANEL_NOT_READY"
         opened = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
         if (opened.get("pluginKey"),opened.get("kind"),opened.get("panelId"))!=(KEY,"panel","slp-control"):
             return "RETENTION_PANEL_OPEN_UNCONFIRMED"
