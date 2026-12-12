@@ -103,7 +103,7 @@ def _pixels(image, env):
     return None, result.stdout.decode("ascii")
 
 
-def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_activity_fixture=False):
+def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_activity_fixture=False, retention_fixture=False):
     phase = "BASE"
     try:
         profile = temp / "primary" / "profile"
@@ -146,17 +146,26 @@ def seed_file_view(repo, root, temp, env, *, prepare, capture, handoff, bind_act
             return "FILE_VIEW_STORE_CHANGED"
 
         phase = "SEED"
-        shared_path = "tệp chung " + COMMON + ".md"
-        _git(repo, env, "mv", "--", SHARED, shared_path)
-        _commit(repo, env)
+        if retention_fixture:
+            if bind_activity_fixture:
+                return "RETENTION_PROFILE_UNCONFIRMED"
+            from .probe_orca_folder_retention import CONTENT, FILE, HANDLES
+        else:
+            shared_path = "tệp chung " + COMMON + ".md"
+            _git(repo, env, "mv", "--", SHARED, shared_path)
+            _commit(repo, env)
         base = _git(repo, env, "rev-parse", "HEAD").decode().strip()
         box = Runbox(repo, root)
         paths, seeded = [], []
         for i, run in enumerate(runs):
-            handle = "pixels-" + str(i)
+            handle = HANDLES[i] if retention_fixture else "pixels-" + str(i)
             path = box.allocate(handle, base)
-            (path / shared_path).write_bytes(f"fixture-{i}\n".encode())
-            (path / ("dấu riêng " + MARKERS[i] + ".md")).write_bytes(b"fixture\n")
+            if retention_fixture:
+                if i == 0:
+                    (path/FILE).write_bytes(CONTENT)
+            else:
+                (path / shared_path).write_bytes(f"fixture-{i}\n".encode())
+                (path / ("dấu riêng " + MARKERS[i] + ".md")).write_bytes(b"fixture\n")
             kernel = Kernel(Store(data / "dreaming-slp.sqlite", initialize=False))
             _task(kernel, run, handle)
             if bind_activity_fixture:
