@@ -276,6 +276,33 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second["retention_success"],smoke.RECOVERY_PASS)
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_quota_model_requires_exact_workstation_and_never_reports_provider_activity(self):
+        from scripts.probe_orca_win11_install import SERVER_QUOTA_PASS,SERVER_QUOTA_SCRIPTED_PASS
+        desk = self.mock("_windows_thread_desktop_input",return_value="unconfirmed")
+        pipe = self.mock("_probe_windows_pipe",return_value={"status":"available"})
+        self.assertEqual(self.invoke(case="quota-model")["classification"],"INPUT_DESKTOP_UNCONFIRMED")
+        self.runtime.assert_not_called()
+        pipe.assert_not_called()
+        desk.return_value = "receiving_input"
+        for outside in (SERVER_QUOTA_PASS,SERVER_QUOTA_SCRIPTED_PASS,smoke.RECOVERY_PASS):
+            self.runtime.return_value = outside
+            receipt = self.invoke(case="quota-model")
+            self.assertEqual((receipt["classification"],receipt["cachedQuotaModel"]),
+                             ("QUOTA_MODEL_SMOKE_UNCONFIRMED","NOT_RUN"))
+        self.runtime.return_value = smoke.QUOTA_PASS
+        receipt = self.invoke(case="quota-model")
+        options = self.runtime.call_args.kwargs
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertNotIn("reopen_worker",options)
+        worker = options["worker"].keywords
+        self.assertEqual(worker["candidate"],self.candidate)
+        self.assertTrue(worker["quota_model"])
+        self.assertEqual(worker["quota_model_success"],smoke.QUOTA_PASS)
+        self.assertEqual(receipt["nativeGui"],"SCOPED_ACCESSIBLE_CACHE_ONLY_QUOTA_MODELS")
+        self.assertEqual(receipt["cachedQuotaModel"],"TWO_EXACT_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE")
+        self.assertEqual((receipt["provider"],receipt["windowsAcceptance"]),("NOT_RUN","NOT_RUN"))
+        self.assertEqual(len(list(self.scratch.iterdir())),0)
+
     def test_smoke_suite_runs_only_exact_scoped_cases_and_continues_independently(self):
         calls = []
 

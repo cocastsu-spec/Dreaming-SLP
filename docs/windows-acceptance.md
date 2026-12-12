@@ -744,6 +744,14 @@ runtime artifact. A `WINDOWS_11_X64_SCOPED_CHECKOUT_RECOVERY_OBSERVED`
 receipt does not bind a Task, start or resume a provider, or by itself
 satisfy M05-T04 or the full mandatory acceptance matrix.
 
+Use `--case quota-model` to check two cache-only model previews in a
+fresh profile. It requires the same input-desktop and named-pipe checks.
+One synthetic model is supported by the fixture policy and the other is
+not; neither preview selects an account. The case reads back both exact
+model results and checks that cache, Run state and account preferences
+remain unchanged. `WINDOWS_11_X64_SCOPED_CACHE_ONLY_QUOTA_MODELS_OBSERVED`
+does not verify live provider login, quota refresh or account migration.
+
 Use `--case smoke-suite` to run all supported scoped cases as one command
 on the approved lab. It first checks the checkout-recovery prerequisites.
 Each case uses a new disposable profile for the same pinned candidate.
