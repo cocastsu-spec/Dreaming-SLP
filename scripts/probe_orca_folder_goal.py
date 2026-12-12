@@ -608,4 +608,5 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             52:"UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED",
             53:"UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED",
             60:"UIA_QUOTA_POLICY_CLICKABLE_POINT_UNAVAILABLE",
-            61:"UIA_QUOTA_POLICY_HIT_ANCESTRY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            61:"UIA_QUOTA_POLICY_HIT_ANCESTRY_UNCONFIRMED",
+            62:"UIA_QUOTA_POLICY_PREVIEW_FOCUS_SCROLL_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

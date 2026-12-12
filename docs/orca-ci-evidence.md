@@ -113,6 +113,19 @@ on both path configurations: artifact 16600707218, ZIP SHA-256
 `db4b9c89ba48e88e5a2c094eafc44b02c7257e6e6b3925554a7fd032933e5eef`.
 There was no installed Windows job at this SHA.
 
+## December 12: quota preview stopped before input dispatch
+
+On `c7abe9cb4928719d8aa7d43e1415781fb9075a54`, the [installed Windows Server
+quota observer](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48938457405/job/150517374665)
+found the scoped preview control but Windows UI Automation did not provide
+a clickable point. It did not click or reach the ancestry check. The synthetic
+quota cache, settings and profile were unchanged. This does not show a failed
+quota calculation or a provider error. The exact installed workflow passed
+24/25, with no Windows 11 x64 workstation test.
+
+Artifact 16600489219, ZIP SHA-256
+`02ab3871c2b749875e15520627121a401c02ec36ffcd8d587e0b31d781799760`.
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.

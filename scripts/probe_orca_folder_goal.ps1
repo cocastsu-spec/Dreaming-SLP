@@ -612,7 +612,29 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or $target.Current.Name -cne $preview) { exit 29 }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         $point = [Windows.Point]::new(0,0)
-        if (!$target.TryGetClickablePoint([ref]$point)) { exit 60 }
+        if (!$target.TryGetClickablePoint([ref]$point)) {
+            # UIA can report a clipped control as not offscreen. Bring the
+            # exact active control into the viewport by its focus action,
+            # not a guessed click, global Tab, or a repeated model edit.
+            Assert-Selection
+            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+                $target.Current.Name -cne $preview -or !$target.Current.IsEnabled -or
+                !$target.Current.IsKeyboardFocusable -or $edit.Current.Value -cne $expectedModel) { exit 62 }
+            try { $target.SetFocus() } catch { exit 62 }
+            for ($wait=0; $wait -lt 8 -and !$target.Current.HasKeyboardFocus; $wait++) {
+                Assert-Selection
+                if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle) { exit 62 }
+                Start-Sleep -Milliseconds 125
+            }
+            Assert-Selection
+            if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or
+                !$target.Current.HasKeyboardFocus -or $target.Current.IsOffscreen -or
+                !$target.Current.IsEnabled -or $target.Current.Name -cne $preview -or
+                $edit.Current.Value -cne $expectedModel) { exit 62 }
+            $focused = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($null -eq $focused -or ![Windows.Automation.Automation]::Compare($focused,$target)) { exit 62 }
+            if (!$target.TryGetClickablePoint([ref]$point)) { exit 60 }
+        }
         $x = [int]$point.X; $y = [int]$point.Y
         $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
         $matched = $false

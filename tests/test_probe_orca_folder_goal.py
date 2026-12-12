@@ -282,6 +282,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                      (53, b"", "UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"),
                      (60, b"", "UIA_QUOTA_POLICY_CLICKABLE_POINT_UNAVAILABLE"),
                      (61, b"", "UIA_QUOTA_POLICY_HIT_ANCESTRY_UNCONFIRMED"),
+                     (62, b"", "UIA_QUOTA_POLICY_PREVIEW_FOCUS_SCROLL_UNCONFIRMED"),
                      (0, b"", "UIA_UNCONFIRMED"),
                      (0, b"QUOTA_POLICY_UIA_MATCHED", None))
             with patch.object(proof, "_rpc", return_value=(0, {"ok": True, "result": panel})), \
@@ -409,9 +410,15 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         activation = source.split("function Press-QuotaPreview",1)[1].split("foreach ($check",1)[0]
         self.assertEqual(activation.count("::ClickFixtureButton("),1)
         self.assertNotIn(".Invoke()",activation)
+        self.assertEqual(activation.count("$target.SetFocus()"),1)
+        self.assertEqual(activation.count("TryGetClickablePoint("),2)
+        self.assertLess(activation.index("TryGetClickablePoint("),activation.index("$target.SetFocus()"))
+        self.assertLess(activation.index("$target.SetFocus()"),activation.rindex("TryGetClickablePoint("))
+        self.assertNotIn("EnterFixtureModel",activation)
         dispatch = activation.index("::ClickFixtureButton(")
         for guard in ("if (!$target.TryGetClickablePoint([ref]$point)) { exit 60 }", "AutomationElement]::FromPoint",
                       "Automation]::Compare($hit,$target)", "if (!$matched) { exit 61 }",
+                      "Automation]::Compare($focused,$target)",
                       "$target.Current.Name -cne $preview", "$edit.Current.Value -cne $expectedModel"):
             self.assertLess(activation.rindex(guard),dispatch)
 
