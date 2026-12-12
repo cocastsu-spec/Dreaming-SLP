@@ -10,7 +10,7 @@ from dreaming_slp.runbox import Runbox
 from dreaming_slp.store import Principal,Store
 from scripts.probe_orca_worktree_changes import create_repo,_git,_task
 from scripts import probe_orca_folder_retention as proof
-from scripts.probe_orca_folder_retention import ARTIFACT, ARTIFACTS, CONTENT, FILE, HANDLES, PASS, exercise
+from scripts.probe_orca_folder_retention import ARTIFACT, ARTIFACTS, CONTENT, FILE, HANDLES, PASS, RESTORED, exercise
 
 class InstalledRetentionTests(unittest.TestCase):
     def test_native_accessibility_requires_same_identity_and_exact_success_marker(self):
@@ -34,8 +34,8 @@ class InstalledRetentionTests(unittest.TestCase):
 
 
     def test_real_git_and_owner_stop_preserve_pending_artifacts(self):
-        for alter in (False,True):
-            with self.subTest(alter=alter), TemporaryDirectory() as temp:
+        for fault in (None,"original-artifact","restored-runtime-data"):
+            with self.subTest(fault=fault), TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 repo = create_repo(root,os.environ)
                 box = Runbox(repo,root/"allocations")
@@ -64,10 +64,29 @@ class InstalledRetentionTests(unittest.TestCase):
                         dispatch(store,actor,{"schemaVersion":1,"stream":"run/"+run,"operation":"OwnerStopRun",
                             "body":{"version":3,"generation":1,"storeInstance":instance,"key":"stop-1","payload":{}}},
                             runbox_host=box)
-                    if stage == "released" and alter:
+                    if stage == "released" and fault == "original-artifact":
                         (box.root/HANDLES[1]/"data"/ARTIFACT).write_bytes(b"synthetic replacement content")
 
-                result = exercise(store,box,runs,os.environ,ui=ui)
-                self.assertEqual(result,"RETENTION_ARTIFACT_CHANGED" if alter else PASS)
+                restore = box.restore
+                def replay(*args):
+                    path = restore(*args)
+                    if fault == "restored-runtime-data":
+                        (path.parent/"data"/ARTIFACT).write_bytes(b"unexpected synthetic runtime data")
+                    return path
+
+                with patch.object(box,"restore",side_effect=replay):
+                    result = exercise(store,box,runs,os.environ,ui=ui)
+                expected = {"original-artifact":"RETENTION_ARTIFACT_CHANGED",
+                            "restored-runtime-data":"RECOVERY_FRESH_CHECKOUT_UNCONFIRMED"}
+                self.assertEqual(result,expected.get(fault,PASS))
+                restored = box.root/RESTORED
+                if fault == "original-artifact":
+                    self.assertFalse(restored.exists())
+                elif fault is None:
+                    self.assertEqual((restored/"work"/FILE).read_bytes(),CONTENT)
+                    self.assertEqual(list((restored/"data").iterdir()),[])
+                    with store.read_snapshot() as db:
+                        self.assertIsNone(db.execute("SELECT 1 FROM kernel_worktree_refs WHERE worktree=?",
+                                                     (RESTORED,)).fetchone())
                 self.assertEqual(calls,[("bbb","select"),("bbb","clean"),("aaa","select"),("aaa","dirty"),
                     ("aaa","stop"),("aaa","dirty"),("bbb","select"),("bbb","released"),("aaa","select"),("aaa","dirty")])

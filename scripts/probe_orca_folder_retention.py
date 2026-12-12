@@ -10,6 +10,7 @@ from dreaming_slp.bridge import dispatch
 from dreaming_slp.file_identity import checked_sqlite_files
 from dreaming_slp.runbox import Runbox, RunboxError
 from dreaming_slp.store import Principal, Rejected, Store
+from dreaming_slp.worktree_changes import capture_task_snapshot
 from .check_panel_task_proof import UUID
 from .probe_orca_desktop_panel import _panel_result
 from .probe_orca_dev_worker import KEY, _ok, _rpc
@@ -18,7 +19,8 @@ from .probe_orca_folder_task import runs_at
 from .probe_orca_owned_window import restore_fixture_window
 from .probe_orca_worktree_changes import TASK, _git
 
-PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_SCOPED_WORKTREE_RETENTION"
+PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_SCOPED_WORKTREE_RETENTION_AND_RECOVERY"
+RESTORED = "retention-restored"
 HANDLES = ("retention-a","retention-b")
 FILE = "tệp giữ lại RETENTIONONLY.md"
 CONTENT = b"synthetic retained work\n"
@@ -27,6 +29,43 @@ ARTIFACTS = (b"synthetic pending artifact A",b"synthetic pending artifact B")
 DIRTY = {"status":"retained","reason":"worktree_files_present"}
 CLEAN = {"status":"present","reason":"no_checkout_changes_observed"}
 RELEASED = {"status":"released","reason":"data_preserved_by_policy"}
+
+
+def prove_checkout_recovery(store, box, run, neighbor, *, previous, stopped, env):
+    """Private host-side replay from the exact stopped Run, not a GUI export."""
+    location = box.root/RESTORED
+    if location.exists() or location.is_symlink():
+        return "RECOVERY_DESTINATION_NOT_FRESH"
+
+    def capture(actor, selected):
+        selection = {k:selected[k] for k in ("sequence","generation","storeInstance")}
+        return capture_task_snapshot(store,actor,run,TASK,box,selection={**selection,"attempt":1})
+
+    owner = Principal("human",frozenset({"WorktreeSnapshot@run/"+run}))
+    foreign = Principal("human",frozenset({"WorktreeSnapshot@run/"+neighbor}))
+    for actor, selected, reason in ((foreign,stopped,"SCOPE_DENIED"),(owner,previous,"STALE_WORKTREE_READ")):
+        try:
+            capture(actor,selected)
+        except Rejected as error:
+            if str(error) != reason:
+                return "RECOVERY_NEGATIVE_SCOPE_UNCONFIRMED"
+        else:
+            return "RECOVERY_NEGATIVE_SCOPE_UNCONFIRMED"
+
+    manifest = capture(owner,stopped)
+    entries = manifest.get("entries",())
+    if (sum(item.get("path") == FILE and item.get("sha256") == sha256(CONTENT).hexdigest()
+            for item in entries) != 1 or any(item.get("path")==ARTIFACT for item in entries)):
+        return "RECOVERY_SOURCE_SCOPE_UNCONFIRMED"
+    target = box.restore(RESTORED,manifest)
+    if (target != location/"work" or target.resolve(strict=True)!=target or
+            _git(target,env,"rev-parse","HEAD").decode("ascii").strip() != manifest["base"] or
+            box.snapshot(RESTORED) != manifest or list((location/"data").iterdir())):
+        return "RECOVERY_FRESH_CHECKOUT_UNCONFIRMED"
+    with store.read_snapshot() as db:
+        if db.execute("SELECT 1 FROM kernel_worktree_refs WHERE worktree=?",(RESTORED,)).fetchone():
+            return "RECOVERY_UNEXPECTED_TASK_BINDING"
+    return None
 
 
 def exercise(store, box, runs, env, *, ui):
@@ -118,7 +157,14 @@ def exercise(store, box, runs, env, *, ui):
     if (snapshot(a)!=stopped or snapshot(b)!=sb or pending.read_bytes()!=CONTENT
             or status(left)!=a_status or registered()!=after or not verify(b,sb,RELEASED)):
         return "RETENTION_FINAL_STATE_UNCONFIRMED"
-    return PASS if artifact_hashes_match() else "RETENTION_ARTIFACT_CHANGED"
+    if not artifact_hashes_match():
+        return "RETENTION_ARTIFACT_CHANGED"
+    if issue := prove_checkout_recovery(store,box,a,b,previous=sa,stopped=stopped,env=env):
+        return issue
+    if (snapshot(a)!=stopped or snapshot(b)!=sb or pending.read_bytes()!=CONTENT or
+            status(left)!=a_status or not artifact_hashes_match()):
+        return "RECOVERY_ORIGINAL_CHANGED"
+    return PASS
 
 
 def observe_accessibility(env, pid, handle, run, neighbor, stage, *, identity):
