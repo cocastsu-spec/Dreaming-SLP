@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dreaming_slp.cockpit import CockpitCandidate
 
@@ -129,6 +129,34 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                                                          prepare=None, capture=None, ui=ui), expected)
                 self.assertEqual(calls, [("NO_RUN", "NO_RUN", proof.QUOTA_POLICY, 0)])
                 self.assertEqual(proof.runs_at(profile), [])
+
+    def test_scripted_quota_requires_two_exact_rendered_model_rows(self):
+        from scripts import probe_orca_desktop_panel as desktop, probe_orca_panel_task as capture_task
+        supported = "Model: supported - fixture - model"
+        unsupported = "Model: unsupported-fixture-model"
+        cases = (
+            ("",supported,unsupported,None),
+            ("",supported,"Acknowledged model: unsupported-fixture-model",
+                "SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
+            ("",supported,supported+"\n"+unsupported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
+            ("",supported,supported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
+            (supported,supported,unsupported,"SCRIPTED_QUOTA_BASELINE_PIXELS_UNCONFIRMED"),
+        )
+        for initial, first, second, expected in cases:
+            with self.subTest(expected=expected), TemporaryDirectory() as tmp, \
+                    patch.object(desktop,"_panel_result",return_value=True), \
+                    patch.object(capture_task,"shot_issue",return_value=None):
+                capture = Mock()
+                pixels = Mock(side_effect=[(None,initial),(None,first),(None,second)])
+                result = proof.observe_scripted_quota(Path(tmp),{},prepare=lambda:True,capture=capture,pixels=pixels)
+                self.assertEqual(result,expected)
+                self.assertIsNone(capture.call_args_list[0].args[1])
+                active = [call.args[1] for call in capture.call_args_list[1:]]
+                if initial:
+                    self.assertEqual(active,[])
+                else:
+                    self.assertEqual(active,[[{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
+                        {"press":{"text":"Xem tài khoản đủ điều kiện"}}] for model,_ in proof.CASES])
 
     def test_quota_models_have_separate_bounds_and_require_both_exact_receipts(self):
         from types import SimpleNamespace

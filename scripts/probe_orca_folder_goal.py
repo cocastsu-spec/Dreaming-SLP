@@ -1,6 +1,7 @@
 """Check installed Orca Goal Status against a disposable two-Run fixture."""
 from hashlib import sha256
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -368,7 +369,55 @@ def inspect_installed_goal(temp, env, handoff, *, ui, include_model=False):
         return "INSTALLED_GOAL_FIXTURE_FAILED"
 
 
-def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
+QUOTA_SCRIPTED_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_SCRIPTED_QUOTA_RESULT_RENDERED"
+_QUOTA_MODEL_RESULT = re.compile(r"^MODEL\s*:\s*((?:UN)?SUPPORTED)\s*-\s*FIXTURE\s*-\s*MODEL$",re.ASCII)
+
+
+def quota_pixel_rows(text):
+    if type(text) is not str or len(text) > 1024 or not text.isascii():
+        return None
+    lines = text.upper().splitlines()
+    if len(lines) > 16:
+        return None
+    return [match.group(1) for line in lines if (match:=_QUOTA_MODEL_RESULT.fullmatch(line.strip()))]
+
+
+def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
+    """Check exact rendered responses; never report the scripted input as native."""
+    from .probe_orca_desktop_panel import _panel_result
+    from .probe_orca_folder_file_view import _pixels
+    from .probe_orca_panel_task import shot_issue
+
+    if pixels is None:
+        pixels = lambda image, variables: _pixels(image,variables,mode="Quota")
+    # Negative calibration on the same installed app. A pre-existing result
+    # would invalidate the scripted fixture, not become evidence for it.
+    baseline = temp/"private-quota-scripted-baseline.png"
+    if prepare() is not True or not _panel_result(capture(baseline,None),baseline):
+        return "SCRIPTED_QUOTA_BASELINE_UNCONFIRMED"
+    issue, text = pixels(baseline,env)
+    if issue or quota_pixel_rows(text) != []:
+        return "SCRIPTED_QUOTA_BASELINE_PIXELS_UNCONFIRMED"
+    for index, (model,_) in enumerate(CASES):
+        image = temp/f"private-quota-scripted-{index}.png"
+        actions = [{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
+                   {"press":{"text":"Xem tài khoản đủ điều kiện"}}]
+        if prepare() is not True:
+            return "SCRIPTED_QUOTA_WINDOW_UNCONFIRMED"
+        issue = shot_issue(capture(image,actions),image,len(actions))
+        if issue:
+            return "SCRIPTED_QUOTA_"+issue
+        issue, text = pixels(image,env)
+        if issue:
+            return "SCRIPTED_QUOTA_"+issue
+        expected = model.split("-",1)[0].upper()
+        if quota_pixel_rows(text) != [expected]:
+            return ("SCRIPTED_QUOTA_SUPPORTED_MODEL_UNCONFIRMED" if index == 0
+                    else "SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED")
+    return None
+
+
+def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui=None, scripted=False):
     """Test the installed profile-level quota panel without creating a Run."""
     phase = "PROFILE"
     try:
@@ -399,7 +448,8 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
         if len(baseline) != 1 or baseline[0][:3] != ("human", ALIAS, QUOTA_AT):
             return "QUOTA_BASELINE_UNCONFIRMED"
         phase = "WINDOW_READBACK"
-        issue = ui("NO_RUN", "NO_RUN", QUOTA_POLICY, 0)
+        issue = (observe_scripted_quota(temp,env,prepare=prepare,capture=capture) if scripted else
+                 ui("NO_RUN","NO_RUN",QUOTA_POLICY,0))
         # A failed observer cannot turn into a pass. Independently check
         # that the cache-only path did not modify any fixture state anyway.
         phase = "STATE_READBACK"
@@ -407,6 +457,8 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
         if (runs_at(profile) or plugin_data(profile, "storage.json") != prior or
                 _quota_state(current) != baseline or policy.read_bytes() != payload):
             return "QUOTA_FIXTURE_CHANGED"
+        if scripted:
+            return issue or QUOTA_SCRIPTED_PASS
         return QUOTA_POLICY + "_" + issue if issue else QUOTA_PASS
     except (OSError, Rejected, UnsafeSQLiteFiles, sqlite3.Error, TypeError, ValueError, subprocess.SubprocessError):
         return "INSTALLED_QUOTA_" + phase + "_FAILED"

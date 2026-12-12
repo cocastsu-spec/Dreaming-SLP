@@ -83,14 +83,17 @@ def pixel_matches(text, target, *, committed=False):
     return pixel_result(text, target, committed=committed) is None
 
 
-def _pixels(image, env):
+def _pixels(image, env, *, mode="Files"):
     system = Path(env.get("SystemRoot", ""))
     exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = Path(__file__).resolve().with_name("probe_orca_file_pixels.ps1")
-    if not system.is_absolute() or not exe.is_file():
+    if mode not in ("Files","Quota") or not system.is_absolute() or not exe.is_file():
         return "PIXEL_READER_NOT_AVAILABLE", None
     try:
-        result = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image)],
+        args = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image)]
+        if mode == "Quota":
+            args.append("Quota")
+        result = subprocess.run(args,
                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=27, check=False)
     except subprocess.TimeoutExpired:
         return "OCR_PROCESS_TIMED_OUT", None

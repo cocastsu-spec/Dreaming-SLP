@@ -161,6 +161,25 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
         self.assertEqual(report["provider"],"NOT_RUN")
 
+    def test_scripted_quota_cannot_be_reported_as_native_or_workstation(self):
+        with patch("sys.argv",["fixture","--server-x64-folder-quota-scripted","setup.exe"]), \
+                patch.object(proof.sys,"platform","win32"), \
+                patch.object(proof.sys,"getwindowsversion",return_value=SimpleNamespace(),create=True), \
+                patch.object(proof,"machine_pair",return_value=(0,0x8664)), \
+                patch.object(proof,"admitted_server",return_value=True), \
+                patch.dict(proof.os.environ,{"RUNNER_TEMP":"fixture","GITHUB_SHA":"a"*40}), \
+                patch.object(proof,"probe",return_value=(proof.SERVER_QUOTA_SCRIPTED_PASS,True)) as inspect, \
+                redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(proof.main(),0)
+        self.assertTrue(inspect.call_args.kwargs["server_x64"])
+        self.assertTrue(inspect.call_args.kwargs["quota_scripted"])
+        self.assertFalse(inspect.call_args.kwargs["quota_model"])
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["scriptedQuotaModel"],"TWO_EXACT_RESULT_ROWS_NO_CACHE_OR_ACCOUNT_CHANGE")
+        self.assertEqual(report["cachedQuotaModel"],"NOT_RUN")
+        self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
+        self.assertEqual(report["humanPhysicalInput"],"NOT_RUN")
+
     def test_installer_does_not_remove_fixture_while_owned_exit_is_unconfirmed(self):
         with TemporaryDirectory() as folder:
             temp = Path(folder).resolve()

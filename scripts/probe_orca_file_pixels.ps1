@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$Image)
+param([Parameter(Mandatory = $true)][string]$Image, [ValidateSet("Files","Quota")][string]$Mode="Files")
 $ErrorActionPreference = 'Stop'
 # Stock Windows PowerShell bridges IAsyncOperation without installing an OCR package.
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -56,7 +56,12 @@ try {
     # Output only synthetic tokens and count-label lines, never a full transcription.
     foreach ($row in $rows) {
       $text = (($row.Words | Sort-Object -Property X | ForEach-Object { $_.Text }) -join ' ').ToUpperInvariant()
-      if ($text -match 'DREAMING|ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
+      if ($Mode -ceq 'Quota') {
+        # Emit only whole, exact fixture result rows, not model input echoes.
+        if ($text -cmatch '^MODEL\s*:\s*((?:UN)?SUPPORTED)\s*-\s*FIXTURE\s*-\s*MODEL$') {
+          [Console]::WriteLine('MODEL: ' + $Matches[1] + '-FIXTURE-MODEL')
+        }
+      } elseif ($text -match 'DREAMING|ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
         [Console]::WriteLine(($text -replace '[^A-Z0-9.: ]', ' '))
       }
     }

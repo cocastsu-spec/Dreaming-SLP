@@ -17,6 +17,7 @@ from .probe_orca_windows_worker import inspect_windows_worker
 from .probe_orca_folder_native_stop import PASS as SERVER_NATIVE_STOP_PASS
 from .probe_orca_folder_goal import PASS as SERVER_GOAL_PASS, QUOTA_PASS as SERVER_QUOTA_PASS, REVIEW_HISTORY_PASS as SERVER_REVIEW_HISTORY_PASS, RUN_JOURNAL_PASS as SERVER_RUN_JOURNAL_PASS, PEER_BOARD_PASS as SERVER_PEER_BOARD_PASS
 from .probe_orca_folder_mcp import PASS as SERVER_MCP_PASS
+from .probe_orca_folder_goal import QUOTA_SCRIPTED_PASS as SERVER_QUOTA_SCRIPTED_PASS
 from .probe_orca_folder_retention import PASS as SERVER_RETENTION_PASS
 from .probe_orca_memory_delete import PASS as SERVER_MEMORY_DELETE_PASS
 from .probe_orca_folder_bot_schedule import PASS as SERVER_BOT_PASS, MEMORY_PASS as SERVER_MEMORY_PASS
@@ -79,7 +80,7 @@ def installer_command(setup, destination):
 
 SERVER_DEPENDENCY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_BROWSER_DEPENDENCY_LABELS"
 
-def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False,
+def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, quota_scripted=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False,
                  two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS,
                  file_tree_success=FILE_TREE_PASS, file_view_success=FILE_VIEW_PASS,
                  run_journal_success=SERVER_RUN_JOURNAL_PASS, bot_memory_success=SERVER_MEMORY_PASS):
@@ -125,14 +126,16 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
                                      worker_success=REOPEN_READY if file_view or retention else BOUND,
                                      success=REOPEN_READY if file_view or retention else RUNBOX_PASS)
 
-    if quota_model:
+    if quota_model or quota_scripted:
         from .probe_orca_folder_goal import inspect_quota_only, observe_goal_ui
         from .probe_orca_folder_task import inspect_folder_task
         ui = partial(observe_goal_ui, cli, env, desktop_pid, identity=lambda: local_status(cli, env) == ready)
-        worker = partial(inspect_folder_task, candidate=candidate, prepare=prepare,
-                         after_python=partial(inspect_quota_only, ui=ui))
+        expected = SERVER_QUOTA_SCRIPTED_PASS if quota_scripted else SERVER_QUOTA_PASS
+        capture = partial(capture_live,cli,env,readable=True) if quota_scripted else None
+        worker = partial(inspect_folder_task,candidate=candidate,prepare=prepare,capture=capture,
+                         after_python=partial(inspect_quota_only,ui=ui,scripted=quota_scripted))
         return inspect_desktop_panel(cli, env, temp, worker_probe=worker,
-                                     worker_success=SERVER_QUOTA_PASS, success=SERVER_QUOTA_PASS)
+                                     worker_success=expected, success=expected)
 
     if rollback:
         from .probe_orca_folder_rollback import inspect_replacement
@@ -233,17 +236,17 @@ def file_view_lifecycle(candidate, *, runbox=False, file_tree_success=FILE_TREE_
 
 
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
-          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False):
+          server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, quota_scripted=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False):
     two_runs = two_runs or stop or goal or review_history or run_journal or peer_board or mcp_revoke or native_stop is not None
     prefix = SERVER_PREFIX if server_x64 else "WINDOWS_11_ARM64"
     setup_name, setup_sha, cli_sha, desktop_sha = (SERVER_PINS if server_x64 else (
         "orca-windows-setup-arm64.exe", SETUP_SHA, CLI_SHA, DESKTOP_SHA))
     if server_x64 and (task_form or folder_plugin or folder_task or runbox or (two_runs and file_view)):
         raise ValueError("Unsupported Windows Server probe mode")
-    if (goal or quota_model or bot_schedule or bot_memory or bot_memory_delete or retention or rollback or review_history or run_journal or browser_dependency or peer_board or mcp_revoke) and not server_x64:
+    if (goal or quota_model or quota_scripted or bot_schedule or bot_memory or bot_memory_delete or retention or rollback or review_history or run_journal or browser_dependency or peer_board or mcp_revoke) and not server_x64:
         raise ValueError("Unsupported goal probe host")
     if browser_dependency and any((task_form, folder_plugin, folder_task, two_runs, stop, runbox,
-                                   file_view, quota_model, bot_schedule, rollback, bot_memory, bot_memory_delete, retention)):
+                                   file_view, quota_model, quota_scripted, bot_schedule, rollback, bot_memory, bot_memory_delete, retention)):
         raise ValueError("Browser dependency requires a dedicated profile")
     setup_root = runner_temp / "orca-install-input"
     if native_stop is not None and (not server_x64 or native_stop!=setup_root/"codex-fixture.exe"
@@ -303,16 +306,16 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
             if bot_memory_delete:
                 from .probe_orca_memory_delete import configure_offline
                 reopen["before_reopen"] = partial(configure_offline,handoff=handoff)
-        if quota_model:
-            worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),quota_model=True)
+        if quota_model or quota_scripted:
+            worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),quota_model=quota_model,quota_scripted=quota_scripted)
         if rollback:
             worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),rollback=True)
-        if folder_plugin or (server_x64 and not two_runs and not file_view and not retention and not bot_schedule and not bot_memory and not bot_memory_delete and not rollback and not quota_model and not browser_dependency):
+        if folder_plugin or (server_x64 and not two_runs and not file_view and not retention and not bot_schedule and not bot_memory and not bot_memory_delete and not rollback and not quota_model and not quota_scripted and not browser_dependency):
             from .probe_orca_folder_install import PASS as FOLDER_WORKER_PASS, inspect_folder_install
             worker = partial(inspect_desktop_panel,worker_probe=inspect_folder_install,
                              worker_success=FOLDER_WORKER_PASS,success=SERVER_PASS if server_x64 else FOLDER_PASS)
         outcome = inspect_runtime(cli, runtime_root, env, group_flag=subprocess.CREATE_NEW_PROCESS_GROUP,
-                                  worker=worker, desktop=desktop, bind_desktop_identity=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or bot_memory or bot_memory_delete or retention or rollback or quota_model or browser_dependency, **reopen)
+                                  worker=worker, desktop=desktop, bind_desktop_identity=task_form or folder_task or two_runs or runbox or file_view or bot_schedule or bot_memory or bot_memory_delete or retention or rollback or quota_model or quota_scripted or browser_dependency, **reopen)
         if server_x64 and two_runs and outcome == FOLDER_TWO_TASK_PASS:
             outcome = SERVER_TWO_TASK_PASS
         if server_x64 and stop and outcome == FOLDER_TWO_STOP_PASS:
@@ -320,7 +323,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         if server_x64 and file_view:
             outcome = SERVER_FILES.get(outcome, outcome)
         if outcome in (PASS, TASK_PASS, FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS,
-                       FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, SERVER_MEMORY_PASS, SERVER_MEMORY_DELETE_PASS, SERVER_RETENTION_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, SERVER_RUN_JOURNAL_PASS, SERVER_DEPENDENCY_PASS, SERVER_PEER_BOARD_PASS, SERVER_MCP_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
+                       FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, RUNBOX_PASS, FILE_VIEW_PASS, FILE_TREE_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_QUOTA_SCRIPTED_PASS, SERVER_BOT_PASS, SERVER_MEMORY_PASS, SERVER_MEMORY_DELETE_PASS, SERVER_RETENTION_PASS, SERVER_ROLLBACK_PASS, SERVER_REVIEW_HISTORY_PASS, SERVER_RUN_JOURNAL_PASS, SERVER_DEPENDENCY_PASS, SERVER_PEER_BOARD_PASS, SERVER_MCP_PASS, *SERVER_FILES.values()) and not _cleanup(temporary):
             return prefix + "_OBSERVED_CLEANUP_BLOCKED", installed
         return outcome, installed
     except OwnedProcessNotStopped:
@@ -361,9 +364,11 @@ def main():
     mode.add_argument("--server-x64-folder-bot-memory", action="store_true")
     mode.add_argument("--server-x64-folder-bot-memory-delete", action="store_true")
     mode.add_argument("--server-x64-task-retention", action="store_true")
+    mode.add_argument("--server-x64-folder-quota-scripted", action="store_true")
     args = parser.parse_args()
     native_stop = args.server_x64_native_peer_stop
     quota_model = args.server_x64_folder_quota_model
+    quota_scripted = args.server_x64_folder_quota_scripted
     goal = args.server_x64_folder_goal
     bot_schedule = args.server_x64_folder_bot_schedule
     bot_memory = args.server_x64_folder_bot_memory
@@ -374,7 +379,7 @@ def main():
     browser_dependency = args.server_x64_folder_browser_dependency
     peer_board = args.server_x64_folder_peer_board
     mcp_revoke = args.server_x64_folder_mcp_revoke
-    server = mcp_revoke or peer_board or browser_dependency or run_journal or review_history or rollback or bot_schedule or bot_memory or bot_memory_delete or goal or quota_model or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_two_run_stop or args.server_x64_folder_file_view
+    server = mcp_revoke or peer_board or browser_dependency or run_journal or review_history or rollback or bot_schedule or bot_memory or bot_memory_delete or goal or quota_model or quota_scripted or native_stop is not None or args.server_x64 or args.server_x64_two_run_task or args.server_x64_folder_two_run_stop or args.server_x64_folder_file_view
     retention = args.server_x64_task_retention
     server = server or retention
     stop = args.folder_two_run_stop or args.server_x64_folder_two_run_stop
@@ -389,7 +394,7 @@ def main():
         else:
             outcome, installed = probe(args.setup, Path(os.environ["RUNNER_TEMP"]), os.environ, task_form=args.task_form,
                                        folder_plugin=args.folder_plugin, folder_task=args.folder_task, server_x64=server,
-                                       two_runs=two_runs, stop=stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history, run_journal=run_journal, bot_memory=bot_memory, bot_memory_delete=bot_memory_delete, retention=retention, browser_dependency=browser_dependency, peer_board=peer_board, mcp_revoke=mcp_revoke)
+                                       two_runs=two_runs, stop=stop, runbox=args.folder_runbox, file_view=file_view, native_stop=native_stop, goal=goal, quota_model=quota_model, quota_scripted=quota_scripted, bot_schedule=bot_schedule,rollback=rollback,review_history=review_history, run_journal=run_journal, bot_memory=bot_memory, bot_memory_delete=bot_memory_delete, retention=retention, browser_dependency=browser_dependency, peer_board=peer_board, mcp_revoke=mcp_revoke)
     except (OSError, ValueError, KeyError, AttributeError):
         outcome = prefix + "_PREFLIGHT_FAILED"
     candidate = os.environ.get("GITHUB_SHA", "")
@@ -403,6 +408,8 @@ def main():
         success = installed and outcome==SERVER_MEMORY_PASS
     if bot_memory_delete:
         success = installed and outcome==SERVER_MEMORY_DELETE_PASS
+    if quota_scripted:
+        success = installed and outcome==SERVER_QUOTA_SCRIPTED_PASS
     if retention:
         success = installed and outcome==SERVER_RETENTION_PASS
     if mcp_revoke:
@@ -429,6 +436,7 @@ def main():
                       else "LIVE_PANEL_OS_ACCESSIBILITY_BOT_MEMORY_DELETE" if bot_memory_delete
                       else "LIVE_PANEL_OS_ACCESSIBILITY_BOT_MEMORY" if bot_memory
                       else "LIVE_PANEL_OS_ACCESSIBILITY_BOT_HISTORY" if bot_schedule
+                      else "LIVE_PANEL_SCRIPTED_QUOTA_RESULT_PIXELS" if quota_scripted
                       else "LIVE_PANEL_OS_ACCESSIBILITY_QUOTA_POLICY" if quota_model
                       else "LIVE_PANEL_OS_ACCESSIBILITY_SCOPED_MCP_REVOKE" if mcp_revoke
                       else "LIVE_PANEL_OS_ACCESSIBILITY_TWENTY_PEER_BOARD" if peer_board
@@ -448,6 +456,7 @@ def main():
         "reducedMotionPreference": "UIA_TOGGLE_PERSISTED_AFTER_WORKER_RESTART" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaAge": "UIA_AGED_ORIGINAL_OBSERVATION_NO_LEASE" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "cachedQuotaModel": "CI_UIA_TWO_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE" if outcome==SERVER_QUOTA_PASS else "NOT_RUN",
+        "scriptedQuotaModel": "TWO_EXACT_RESULT_ROWS_NO_CACHE_OR_ACCOUNT_CHANGE" if quota_scripted and success else "NOT_RUN",
         "desktopReopen": "EXACT_PROFILE_REOPENED" if files_observed or outcome in (FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_MEMORY_PASS, SERVER_MEMORY_DELETE_PASS, SERVER_RETENTION_PASS, SERVER_REVIEW_HISTORY_PASS, SERVER_RUN_JOURNAL_PASS, SERVER_DEPENDENCY_PASS, SERVER_PEER_BOARD_PASS, SERVER_MCP_PASS) and success else "NOT_RUN",
         "runRouting": "TWO_RUN_NEIGHBOR_UNCHANGED" if outcome in (FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS) else "NOT_RUN",
         "runStop": "CANCEL_NO_CHANGE_CONFIRM_NO_NATIVE_LAUNCH" if outcome in (FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS) else "NOT_RUN",
@@ -478,7 +487,7 @@ def main():
         "goalProgress": "FOUR_EXACT_SEQUENCED_FIXTURE_STATES" if outcome==SERVER_GOAL_PASS else "NOT_RUN",
         "peerStop": "EXACT_TARGET_INTERRUPTED_SIBLING_COMPLETED" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
         "peerStopAdapter": "TRUSTED_LOOPBACK_FIXTURE_ONLY" if outcome == SERVER_NATIVE_STOP_PASS else "NOT_RUN",
-        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_TWO_STOP_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_BOT_PASS, SERVER_MEMORY_PASS, SERVER_MEMORY_DELETE_PASS, SERVER_RETENTION_PASS, SERVER_ROLLBACK_PASS, SERVER_DEPENDENCY_PASS, SERVER_PEER_BOARD_PASS, SERVER_MCP_PASS) else "NOT_RUN",
+        "provider": "NOT_RUN", "installedX64": "WINDOWS_SERVER_ONLY" if (server and files_observed) or outcome in (SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_TWO_STOP_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_SCRIPTED_PASS, SERVER_BOT_PASS, SERVER_MEMORY_PASS, SERVER_MEMORY_DELETE_PASS, SERVER_RETENTION_PASS, SERVER_ROLLBACK_PASS, SERVER_DEPENDENCY_PASS, SERVER_PEER_BOARD_PASS, SERVER_MCP_PASS) else "NOT_RUN",
         "windows11X64Workstation": "NOT_RUN", "windowsAcceptance": "NOT_RUN",
     }))
     return 0 if success else 2
