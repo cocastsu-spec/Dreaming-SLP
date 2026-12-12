@@ -612,7 +612,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
         if ([QuotaFixtureFocus]::GetForegroundWindow() -ne $handle -or $target.Current.Name -cne $preview) { exit 29 }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }
         $point = [Windows.Point]::new(0,0)
-        if (!$target.TryGetClickablePoint([ref]$point)) { exit 53 }
+        if (!$target.TryGetClickablePoint([ref]$point)) { exit 60 }
         $x = [int]$point.X; $y = [int]$point.Y
         $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
         $matched = $false
@@ -620,7 +620,7 @@ if ($Status -ceq 'QUOTA_MODEL_POLICY') {
             if ([Windows.Automation.Automation]::Compare($hit,$target)) { $matched = $true; break }
             $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
         }
-        if (!$matched) { exit 53 }
+        if (!$matched) { exit 61 }
         Assert-Selection
         if (!$target.Current.IsEnabled -or $target.Current.IsOffscreen -or $target.Current.Name -cne $preview) { exit 29 }
         if ($edit.Current.Value -cne $expectedModel) { exit 42 }

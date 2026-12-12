@@ -104,8 +104,11 @@ class InstalledGoalFixtureTests(unittest.TestCase):
 
 
     def test_quota_only_seeds_disposable_profile_without_routing_any_run(self):
-        for changed, expected in ((False, proof.QUOTA_PASS), (True, "QUOTA_FIXTURE_CHANGED")):
-            with self.subTest(changed=changed), TemporaryDirectory() as tmp:
+        guard = "UIA_QUOTA_POLICY_CLICKABLE_POINT_UNAVAILABLE"
+        for changed, issue, expected in (
+                (False,None,proof.QUOTA_PASS), (True,None,"QUOTA_FIXTURE_CHANGED"),
+                (False,guard,proof.QUOTA_POLICY+"_"+guard), (True,guard,"QUOTA_FIXTURE_CHANGED")):
+            with self.subTest(changed=changed,issue=issue), TemporaryDirectory() as tmp:
                 temp = Path(tmp).resolve()
                 profile = temp / "primary" / "profile"
                 data = profile / "dreaming-slp-runtime-v1"
@@ -120,7 +123,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                                      ["supported-fixture-model"])
                     if changed:
                         (data / "quota-policy.json").write_bytes(b"[]")
-                    return None
+                    return issue
 
                 self.assertEqual(proof.inspect_quota_only(None, {"ORCA_USER_DATA_PATH": str(profile)}, temp,
                                                          prepare=None, capture=None, ui=ui), expected)
@@ -277,6 +280,8 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                      (47, b"", "UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED"),
                      (52, b"", "UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED"),
                      (53, b"", "UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"),
+                     (60, b"", "UIA_QUOTA_POLICY_CLICKABLE_POINT_UNAVAILABLE"),
+                     (61, b"", "UIA_QUOTA_POLICY_HIT_ANCESTRY_UNCONFIRMED"),
                      (0, b"", "UIA_UNCONFIRMED"),
                      (0, b"QUOTA_POLICY_UIA_MATCHED", None))
             with patch.object(proof, "_rpc", return_value=(0, {"ok": True, "result": panel})), \
@@ -405,8 +410,8 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         self.assertEqual(activation.count("::ClickFixtureButton("),1)
         self.assertNotIn(".Invoke()",activation)
         dispatch = activation.index("::ClickFixtureButton(")
-        for guard in ("$target.TryGetClickablePoint", "AutomationElement]::FromPoint",
-                      "Automation]::Compare($hit,$target)", "if (!$matched) { exit 53 }",
+        for guard in ("if (!$target.TryGetClickablePoint([ref]$point)) { exit 60 }", "AutomationElement]::FromPoint",
+                      "Automation]::Compare($hit,$target)", "if (!$matched) { exit 61 }",
                       "$target.Current.Name -cne $preview", "$edit.Current.Value -cne $expectedModel"):
             self.assertLess(activation.rindex(guard),dispatch)
 

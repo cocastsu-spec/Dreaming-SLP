@@ -400,14 +400,14 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui):
             return "QUOTA_BASELINE_UNCONFIRMED"
         phase = "WINDOW_READBACK"
         issue = ui("NO_RUN", "NO_RUN", QUOTA_POLICY, 0)
-        if issue:
-            return QUOTA_POLICY + "_" + issue
+        # A failed observer cannot turn into a pass. Independently check
+        # that the cache-only path did not modify any fixture state anyway.
         phase = "STATE_READBACK"
         current = Store(store.path, initialize=False, expected_instance=instance)
         if (runs_at(profile) or plugin_data(profile, "storage.json") != prior or
                 _quota_state(current) != baseline or policy.read_bytes() != payload):
             return "QUOTA_FIXTURE_CHANGED"
-        return QUOTA_PASS
+        return QUOTA_POLICY + "_" + issue if issue else QUOTA_PASS
     except (OSError, Rejected, UnsafeSQLiteFiles, sqlite3.Error, TypeError, ValueError, subprocess.SubprocessError):
         return "INSTALLED_QUOTA_" + phase + "_FAILED"
 
@@ -606,4 +606,6 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             56:"UIA_MCP_GRANT_LABEL_UNCONFIRMED",57:"UIA_MCP_CONFIRMATION_UNCONFIRMED",
             58:"UIA_MCP_CANCEL_UNCONFIRMED",59:"UIA_MCP_REVOKE_READBACK_UNCONFIRMED",
             52:"UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED",
-            53:"UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            53:"UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED",
+            60:"UIA_QUOTA_POLICY_CLICKABLE_POINT_UNAVAILABLE",
+            61:"UIA_QUOTA_POLICY_HIT_ANCESTRY_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -94,6 +94,25 @@ and the 20-Peer case stopped during setup while its neighboring Run creation
 was pending. This does not show an incorrect Peer board. The result does not
 change Windows 11 x64 workstation acceptance.
 
+## December 12: independent Linux installed checks
+
+On `5c558d677fc0327c5c08e763e5cf36e1431479c4`, the [pinned Linux Electron
+job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48936626120/job/150511379209)
+produced separate passing receipts for normal Runbox binding, the two-Run
+File Changes accessibility tree, and Journal paging. A prior unrelated
+Runbox failure had prevented the last two Linux checks from running.
+The revised workflow collects all independent receipts and still fails
+if an individual installed case fails. Accessibility tree observations
+do not imply physical mouse input or visible-pixel verification.
+
+Artifact 16600264559, ZIP SHA-256
+`18b93c26d4236d31c1d26024e1413d0d8b0981032c12811e8599056553035b1d`.
+[Windows staging parity](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48936626188)
+at the same SHA passed 934 Python and 127 Node checks with no Python skips
+on both path configurations: artifact 16600707218, ZIP SHA-256
+`db4b9c89ba48e88e5a2c094eafc44b02c7257e6e6b3925554a7fd032933e5eef`.
+There was no installed Windows job at this SHA.
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
