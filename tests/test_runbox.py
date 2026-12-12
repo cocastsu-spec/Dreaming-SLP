@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from errno import ENOSPC
 import json
 import os
 from pathlib import Path
@@ -105,6 +106,40 @@ except RunboxError as exc:
         self.assertEqual(box.release_worktree("first")["status"],"released")
         self.assertTrue((first.parent/"data").is_dir())
         self.assertTrue(box.allocate("second",self.commit).is_dir())
+
+    def test_no_space_before_git_checkout_releases_reservation_for_exact_retry(self):
+        box = Runbox(self.repo, self.box.root, max_active=2)
+        neighbor = box.allocate("neighbor", self.commit)
+        (neighbor / "seed").write_text("neighbor dirty", encoding="utf-8")
+        (self.repo / "seed").write_text("source dirty", encoding="utf-8")
+        before = self.git("worktree", "list", "--porcelain")
+        failed_location = box.root / "retry"
+        mkdir = Path.mkdir
+
+        def fail_runtime_temp(path, *args, **kwargs):
+            if path == failed_location / "tmp":
+                self.assertTrue((failed_location / "data").is_dir())
+                raise OSError(ENOSPC, "fixture runtime temp")
+            return mkdir(path, *args, **kwargs)
+
+        # Fail before Git can create or register the new checkout.
+        with patch.object(Path, "mkdir", new=fail_runtime_temp):
+            with self.assertRaises(OSError) as failure:
+                box.allocate("retry", self.commit)
+        self.assertEqual(failure.exception.errno, ENOSPC)
+        self.assertFalse(failed_location.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertEqual(list(box.root.iterdir()), [neighbor.parent])
+
+        work = box.allocate("retry", self.commit)
+        self.assertEqual(box.allocate("retry", self.commit), work)
+        self.assertEqual(box._registered_paths(), {box.repo, neighbor, work})
+        command = ["-c", "from pathlib import Path; print(Path('seed').read_text())"]
+        for key, expected in (("retry", "base"), ("neighbor", "neighbor dirty")):
+            with self.subTest(key=key):
+                result = box.run_python(key, command)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, expected))
+        self.assertEqual((self.repo / "seed").read_text(encoding="utf-8"), "source dirty")
 
     def test_uncertain_inventory_does_not_free_a_capacity_slot(self):
         box = Runbox(self.repo,self.box.root,max_active=1)
