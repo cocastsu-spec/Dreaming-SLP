@@ -50,7 +50,7 @@ class MemoryDeleteFixtureTests(unittest.TestCase):
                              "MEMORY_DELETE_OPEN_SYNTHETIC_BLOCK")
             self.assertFalse((data/"bot-memory-read-sources.json").exists())
 
-    def test_stale_confirmation_cannot_delete_then_current_confirmation_can(self):
+    def test_current_confirmation_deletes_before_reindex_and_older_checkpoint_restore(self):
         with TemporaryDirectory() as temp:
             bot = "test-bot"
             scope = "bot/"+bot
@@ -83,6 +83,8 @@ class MemoryDeleteFixtureTests(unittest.TestCase):
                     self.assertEqual(remove(rid,fresh["delete_confirmation"])["status"],"DELETED")
                 return None
 
-            self.assertEqual(fixture.exercise(store,bot,ui=ui),fixture.PASS)
+            recovery = Path(temp)/"recovery"
+            self.assertEqual(fixture.exercise(store,bot,recovery_root=recovery,ui=ui),fixture.PASS)
+            self.assertTrue((recovery/"Khôi phục thử.sqlite").is_file())
             self.assertEqual(stages,list(fixture.STAGES))
-            self.assertEqual(fixture.exercise(store,bot,ui=ui),"MEMORY_DELETE_FIXTURE_NOT_FRESH")
+            self.assertEqual(fixture.exercise(store,bot,recovery_root=recovery,ui=ui),"MEMORY_DELETE_FIXTURE_NOT_FRESH")

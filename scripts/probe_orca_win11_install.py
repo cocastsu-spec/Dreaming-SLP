@@ -441,6 +441,7 @@ def main():
         "pluginApproval": "MISSING_AND_STALE_DENIED" if files_observed or outcome in (FOLDER_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, FOLDER_TWO_STOP_PASS, SERVER_TWO_STOP_PASS, SERVER_PASS, SERVER_TWO_TASK_PASS, SERVER_NATIVE_STOP_PASS, SERVER_GOAL_PASS, SERVER_QUOTA_PASS, SERVER_BOT_PASS, RUNBOX_PASS) else "NOT_RUN",
         "botMemory": "SCOPED_SEARCH_OPEN_AND_REVOKED_WITHOUT_RESTART" if outcome==SERVER_MEMORY_PASS else "NOT_RUN",
         "botMemoryDelete": "STALE_CONFIRMATION_REJECTED_FRESH_TARGET_TOMBSTONED_NEIGHBOR_RETAINED" if bot_memory_delete and success else "NOT_RUN",
+        "botMemoryDeleteRecovery": "OLDER_CHECKPOINT_RESTORED_WITH_EXACT_TOMBSTONE_AFTER_REINDEX" if bot_memory_delete and success else "NOT_RUN",
         "botSchedule": "EXACT_PANEL_PREVIEW_SAVE_AND_ONE_WAKE" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botScheduleSavedReadback": "EXACT_POLICY_AND_UTC_TICK" if outcome==SERVER_BOT_PASS else "NOT_RUN",
         "botSchedulePause": "CLAIM_FENCED_OLD_RUN_STILL_OPEN" if outcome==SERVER_BOT_PASS else "NOT_RUN",

@@ -136,6 +136,8 @@ class InstalledWindowsProbeTests(unittest.TestCase):
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["botMemoryDelete"],
                 "STALE_CONFIRMATION_REJECTED_FRESH_TARGET_TOMBSTONED_NEIGHBOR_RETAINED" if success else "NOT_RUN")
+            self.assertEqual(report["botMemoryDeleteRecovery"],
+                "OLDER_CHECKPOINT_RESTORED_WITH_EXACT_TOMBSTONE_AFTER_REINDEX" if success else "NOT_RUN")
             self.assertEqual(report["windows11X64Workstation"],"NOT_RUN")
             self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
 

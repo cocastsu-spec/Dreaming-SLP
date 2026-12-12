@@ -33,6 +33,27 @@ fixtures did not authenticate a provider or use a Windows 11 x64 workstation.
 They do not change the mandatory installed product acceptance count.
 
 
+## December 12: scoped deletion in installed Orca
+
+On `ad844bcd6ae08ca93cffa848952213d4ac4492cd`, the
+[Windows Server x64 installed deletion case](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48924039373/job/150470021371)
+held a deletion confirmation open while the source revision changed. The old
+confirmation changed neither synthetic note. A fresh confirmation deleted
+only the selected note, the neighbor remained readable, and an independent
+SQLite read verified exactly one tombstone for the deleted note. The job used
+a disposable normally installed Orca profile, not a live provider or a Windows
+11 x64 workstation. It did not attempt to restore a checkpoint.
+
+| Exact result | Artifact | ZIP SHA-256 |
+|---|---:|---|
+| Installed scoped deletion | 16594995298 | `0523f09395a3466a21ceddf7e63b51d0e4b289ba98472264f4bbbc4e8b63f4be` |
+| Windows staging parity: 927 Python + 127 Node, no Python skips | 16595371041 | `26c1930cecf188bf7586f8d28585884a98866a6f5731b47c24deb4d1c086bdb2` |
+| Installed quota observer: exact click target unconfirmed | 16595595611 | `874b5c569c8ebaec15c86cd7b5a627be66825ba9bfe08d29f7b505dabec8188e` |
+
+The installed workflow passed 23 of 24 jobs. Quota stopped at the
+identity check before a click; this result does not show a quota calculation
+or provider failure.
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.

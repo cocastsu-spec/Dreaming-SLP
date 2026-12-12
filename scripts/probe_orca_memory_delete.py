@@ -6,6 +6,7 @@ import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
 
+from dreaming_slp.checkpoints import Checkpoints
 from dreaming_slp.file_identity import checked_sqlite_files
 from dreaming_slp.memory import Memory
 from dreaming_slp.store import Principal, Rejected, Store
@@ -79,7 +80,7 @@ def inspect_installed(temp, env, handoff, *, ui):
         with policy.open("xb") as file:
             file.write(payload)
         try:
-            outcome = exercise(store,bot,ui=ui)
+            outcome = exercise(store,bot,recovery_root=temp/"memory-delete-recovery",ui=ui)
         finally:
             policy.unlink()
         if plugin_data(profile,"storage.json") != storage or plugin_data(profile,"settings.json") != settings:
@@ -89,7 +90,7 @@ def inspect_installed(temp, env, handoff, *, ui):
         return "MEMORY_DELETE_PROFILE_FAILED"
 
 
-def exercise(store, bot, *, ui):
+def exercise(store, bot, *, recovery_root, ui):
     scope = "bot/" + bot
     actor = Principal("human", frozenset({f"memory.{cap}@{scope}" for cap in ("manage","read","write")} |
                       {f"memory.source.{cap}@source/{sid}" for cap in ("manage","read") for sid in (SOURCE,NEIGHBOR)}))
@@ -124,6 +125,13 @@ def exercise(store, bot, *, ui):
     if (items() != {target,neighbor} or items(TARGET_QUERY) != {target}
             or first["content"] != TARGET_BODY or retained["content"] != NEIGHBOR_BODY):
         return "MEMORY_DELETE_FIXTURE_UNCONFIRMED"
+    recovery_root.mkdir()
+    backup = Principal("fixture-recovery",frozenset({"checkpoint.capture@system",
+        "checkpoint.restore@system","memory.backup@system"}))
+    checkpoints = Checkpoints(store,recovery_root/"checkpoints")
+    captured = checkpoints.capture(backup,"before-delete")
+    if captured.get("checkpoint") != "before-delete":
+        return "MEMORY_DELETE_OLDER_CHECKPOINT_UNCONFIRMED"
     problem=ui(bot,STAGES[0])
     if problem:
         return "MEMORY_DELETE_OPEN_"+problem
@@ -155,6 +163,27 @@ def exercise(store, bot, *, ui):
             return "MEMORY_DELETE_ABSENCE_UNCONFIRMED"
     else:
         return "MEMORY_DELETE_RECORD_STILL_PRESENT"
-    backup = Principal("fixture-reader",frozenset({"memory.backup@system"}))
-    tombstones=memory.tombstones(backup)
-    return PASS if len(tombstones)==1 and tombstones[0]["record_id"]==target else "MEMORY_DELETE_TOMBSTONE_UNCONFIRMED"
+    tombstones = memory.tombstones(backup)
+    if len(tombstones) != 1 or tombstones[0]["record_id"] != target:
+        return "MEMORY_DELETE_TOMBSTONE_UNCONFIRMED"
+    memory.reindex(backup)
+    if items() != {neighbor} or memory.tombstones(backup) != tombstones:
+        return "MEMORY_DELETE_REINDEX_FENCE_UNCONFIRMED"
+    # Restore before the deletion to a new UTF-8 path. Read the restored store,
+    # not just the restore receipt, and leave the live store unchanged.
+    live_bytes = store.path.read_bytes()
+    destination = recovery_root/"Khôi phục thử.sqlite"
+    recovery = checkpoints.restore(backup,"before-delete",destination=destination)
+    if recovery.get("status") != "restored" or store.path.read_bytes() != live_bytes:
+        return "MEMORY_DELETE_RESTORE_UNCONFIRMED"
+    restored = Memory(Store(destination,initialize=False),initialize=False)
+    restored_ids = {row["record_id"] for row in restored.search(actor,query=QUERY,scopes=[scope])["items"]}
+    if restored_ids != {neighbor} or restored.tombstones(backup) != tombstones:
+        return "MEMORY_DELETE_RESTORE_FENCE_UNCONFIRMED"
+    if restored.fetch(actor,record_id=neighbor,scopes=[scope])["content"] != NEIGHBOR_BODY:
+        return "MEMORY_DELETE_RESTORE_NEIGHBOR_UNCONFIRMED"
+    try:
+        restored.fetch(actor,record_id=target,scopes=[scope])
+    except Rejected as exc:
+        return PASS if str(exc) == "NOT_FOUND" else "MEMORY_DELETE_RESTORE_ABSENCE_UNCONFIRMED"
+    return "MEMORY_DELETE_RESTORED_RECORD_PRESENT"
