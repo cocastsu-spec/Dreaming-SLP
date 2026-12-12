@@ -473,16 +473,17 @@ def inspect_quota_only(cli, env, temp, *, prepare, capture, ui=None, scripted=Fa
         baseline = _quota_state(store)
         if len(baseline) != 1 or baseline[0][:3] != ("human", ALIAS, QUOTA_AT):
             return "QUOTA_BASELINE_UNCONFIRMED"
-        if scripted:
-            # The installed Python setup may already have activated the worker.
-            # It snapshots policy availability before registering panel handlers.
-            # Restart only this installed worker after seeding, before any input.
-            phase = "WORKER_RESTART"
-            restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
-            worker = restarted.get("plugin") or {}
-            if ((restarted.get("pluginKey"),worker.get("pluginKey"),worker.get("isDev"),worker.get("hasWorker"))
-                    != (KEY,KEY,False,True)):
-                return "SCRIPTED_QUOTA_INSTALLED_WORKER_RESTART_UNCONFIRMED"
+        # Both observers share the same installed worker. Its activation
+        # fixes the policy path before it registers the panel handlers, and
+        # the Python setup activated it before this fixture seeded the file.
+        # Restart only the verified disposable plugin before any input.
+        phase = "WORKER_RESTART"
+        restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
+        worker = restarted.get("plugin") or {}
+        if ((restarted.get("pluginKey"),worker.get("pluginKey"),worker.get("isDev"),worker.get("hasWorker"))
+                != (KEY,KEY,False,True)):
+            return ("SCRIPTED_QUOTA_INSTALLED_WORKER_RESTART_UNCONFIRMED" if scripted
+                    else "QUOTA_INSTALLED_WORKER_RESTART_UNCONFIRMED")
         phase = "WINDOW_READBACK"
         issue = (observe_scripted_quota(temp,env,prepare=prepare,capture=capture) if scripted else
                  ui("NO_RUN","NO_RUN",QUOTA_POLICY,0))
