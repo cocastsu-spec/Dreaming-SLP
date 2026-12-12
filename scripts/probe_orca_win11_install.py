@@ -451,6 +451,7 @@ def main():
         "worktreeRetention": "STOPPED_DIRTY_RUN_RETAINED_CLEAN_NEIGHBOR_RELEASED" if retention and success else "NOT_RUN",
         "worktreeRetainedArtifacts": "BOTH_PRIVATE_FIXTURE_ARTIFACT_DIGESTS_UNCHANGED_NO_EXPORT" if retention and success else "NOT_RUN",
         "worktreeSnapshotRecovery": "STOPPED_RUN_CHECKOUT_RESTORED_TO_FRESH_UNBOUND_ALLOCATION" if retention and success else "NOT_RUN",
+        "worktreeRecoveryChanges": "TRACKED_EDIT_AND_DELETION_PLUS_UNTRACKED_FILE" if retention and success else "NOT_RUN",
         "taskHandoff": "SCOPED_FORM_TO_LEAD_INBOX" if outcome in (TASK_PASS, FOLDER_TASK_PASS, FOLDER_TWO_TASK_PASS, SERVER_TWO_TASK_PASS) else "NOT_RUN",
         "humanPhysicalInput": "NOT_RUN", "leadWindowJump": "NOT_RUN",
         "leadFocusDefault": "ONE_CLICK_HOST_UNCONFIGURED" if outcome==SERVER_GOAL_PASS else "NOT_RUN",

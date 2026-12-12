@@ -17,18 +17,39 @@ from .probe_orca_dev_worker import KEY, _ok, _rpc
 from .probe_orca_folder_file_view import selected
 from .probe_orca_folder_task import runs_at
 from .probe_orca_owned_window import restore_fixture_window
-from .probe_orca_worktree_changes import TASK, _git
+from .probe_orca_worktree_changes import SHARED, TASK, _commit, _git
 
 PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_SCOPED_WORKTREE_RETENTION_AND_RECOVERY"
 RESTORED = "retention-restored"
 HANDLES = ("retention-a","retention-b")
 FILE = "tệp giữ lại RETENTIONONLY.md"
 CONTENT = b"synthetic retained work\n"
+RETIRED = "tệp đã xóa trong bản thử.md"
+MODIFIED = b"synthetic tracked revision\n"
 ARTIFACT = "chưa xuất.bin"
 ARTIFACTS = (b"synthetic pending artifact A",b"synthetic pending artifact B")
 DIRTY = {"status":"retained","reason":"worktree_files_present"}
 CLEAN = {"status":"present","reason":"no_checkout_changes_observed"}
 RELEASED = {"status":"released","reason":"data_preserved_by_policy"}
+
+
+def seed_recovery_base(repo, env):
+    with (repo/RETIRED).open("xb") as handle:
+        handle.write(b"synthetic tracked base for deletion\n")
+    _commit(repo,env)
+
+
+def seed_dirty_checkout(path):
+    (path/SHARED).write_bytes(MODIFIED)
+    (path/RETIRED).unlink()
+    with (path/FILE).open("xb") as handle:
+        handle.write(CONTENT)
+
+
+def recovery_changes_match(path):
+    retired = path/RETIRED
+    return (not retired.exists() and not retired.is_symlink()
+            and (path/SHARED).read_bytes()==MODIFIED and (path/FILE).read_bytes()==CONTENT)
 
 
 def prove_checkout_recovery(store, box, run, neighbor, *, previous, stopped, env):
@@ -54,13 +75,17 @@ def prove_checkout_recovery(store, box, run, neighbor, *, previous, stopped, env
 
     manifest = capture(owner,stopped)
     entries = manifest.get("entries",())
-    if (sum(item.get("path") == FILE and item.get("sha256") == sha256(CONTENT).hexdigest()
-            for item in entries) != 1 or any(item.get("path")==ARTIFACT for item in entries)):
+    indexed = {item["path"]:item for item in entries}
+    if (len(entries)!=3 or set(indexed)!={FILE,SHARED,RETIRED}
+            or indexed[FILE].get("sha256")!=sha256(CONTENT).hexdigest()
+            or indexed[SHARED].get("sha256")!=sha256(MODIFIED).hexdigest()
+            or indexed[RETIRED]!={"path":RETIRED,"deleted":True}):
         return "RECOVERY_SOURCE_SCOPE_UNCONFIRMED"
     target = box.restore(RESTORED,manifest)
     if (target != location/"work" or target.resolve(strict=True)!=target or
             _git(target,env,"rev-parse","HEAD").decode("ascii").strip() != manifest["base"] or
-            box.snapshot(RESTORED) != manifest or list((location/"data").iterdir())):
+            box.snapshot(RESTORED) != manifest or not recovery_changes_match(target)
+            or list((location/"data").iterdir())):
         return "RECOVERY_FRESH_CHECKOUT_UNCONFIRMED"
     with store.read_snapshot() as db:
         if db.execute("SELECT 1 FROM kernel_worktree_refs WHERE worktree=?",(RESTORED,)).fetchone():
@@ -86,7 +111,7 @@ def exercise(store, box, runs, env, *, ui):
 
     if not artifact_hashes_match():
         return "RETENTION_ARTIFACT_BASELINE_UNCONFIRMED"
-    if a==b or pending.resolve(strict=True)!=pending or pending.read_bytes()!=CONTENT:
+    if a==b or pending.resolve(strict=True)!=pending or not recovery_changes_match(left):
         return "RETENTION_FIXTURE_UNCONFIRMED"
 
     def call(run, operation, grant, body):
@@ -120,7 +145,8 @@ def exercise(store, box, runs, env, *, ui):
                 or set(state["tasks"])!={TASK} or state["tasks"][TASK]["worktree"]!=ref):
             return "RETENTION_BASELINE_ASSIGNMENT_UNCONFIRMED"
     before,a_status = registered(),status(left)
-    if not a_status or status(right) or not verify(a,sa,DIRTY) or not verify(b,sb,CLEAN):
+    base = _git(box.repo,env,"rev-parse","HEAD")
+    if status(box.repo) or not a_status or status(right) or not verify(a,sa,DIRTY) or not verify(b,sb,CLEAN):
         return "RETENTION_GIT_BASELINE_UNCONFIRMED"
     for run, stage in ((b,"select"),(b,"clean"),(a,"select"),(a,"dirty")):
         if issue := observe(run,stage):
@@ -154,15 +180,16 @@ def exercise(store, box, runs, env, *, ui):
     for run, stage in ((b,"released"),(a,"select"),(a,"dirty")):
         if issue := observe(run,stage):
             return issue
-    if (snapshot(a)!=stopped or snapshot(b)!=sb or pending.read_bytes()!=CONTENT
+    if (snapshot(a)!=stopped or snapshot(b)!=sb or not recovery_changes_match(left)
             or status(left)!=a_status or registered()!=after or not verify(b,sb,RELEASED)):
         return "RETENTION_FINAL_STATE_UNCONFIRMED"
     if not artifact_hashes_match():
         return "RETENTION_ARTIFACT_CHANGED"
     if issue := prove_checkout_recovery(store,box,a,b,previous=sa,stopped=stopped,env=env):
         return issue
-    if (snapshot(a)!=stopped or snapshot(b)!=sb or pending.read_bytes()!=CONTENT or
-            status(left)!=a_status or not artifact_hashes_match()):
+    if (snapshot(a)!=stopped or snapshot(b)!=sb or not recovery_changes_match(left) or
+            status(left)!=a_status or status(box.repo) or _git(box.repo,env,"rev-parse","HEAD")!=base or
+            not artifact_hashes_match()):
         return "RECOVERY_ORIGINAL_CHANGED"
     return PASS
 
