@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from dreaming_slp.kernel import Kernel
+from dreaming_slp.store import Principal, Store
 from scripts import probe_orca_folder_task as probe
 
 RUN = "b3871bed-c512-4bcd-ac4f-054711ea7f95"
@@ -264,6 +266,7 @@ class InstalledTaskProbeTests(unittest.TestCase):
     def test_pending_create_gets_only_readback_and_still_needs_exact_saved_run(self):
         baseline = {"storeInstance": "a" * 32, "state": {"objective": probe.OBJECTIVE}}
         cases = ((False, False, "FOLDER_TASK_CREATE_REQUESTS_PENDING"),
+                 (False, True, probe.REOPEN_READY),
                  (True, False, "FOLDER_TASK_REOPEN_PREF_UNCONFIRMED"),
                  (True, True, probe.REOPEN_READY))
         for quiet, saved, expected in cases:
@@ -279,6 +282,7 @@ class InstalledTaskProbeTests(unittest.TestCase):
                     patch.object(probe, "shot_issue", side_effect=[None, "REQUESTS_PENDING"]), \
                     patch.object(probe, "runs_at", side_effect=[[], [], [RUN]]) as runs, \
                     patch.object(probe, "_owner_snapshot", return_value=baseline), \
+                    patch.object(probe, "wait_for_saved_create", return_value=(RUN,baseline) if saved else None) as durable, \
                     patch.object(probe.time, "sleep"), \
                     patch.object(probe, "selection_readback", side_effect=(
                         ["RUN_CREATE_NOT_ACKED", "RUN_PREFERENCE_MATCHED"] if saved
@@ -289,6 +293,55 @@ class InstalledTaskProbeTests(unittest.TestCase):
                 self.assertEqual(capture.call_count, 5)
                 self.assertEqual(capture.call_args_list[-2].args[1][-1], {"press": {"text": "Tạo mục tiêu"}})
                 self.assertIsNone(capture.call_args_list[-1].args[1])
-                self.assertEqual(runs.call_count, 3 if quiet else 2)
+                self.assertEqual(runs.call_count, 3 if quiet or saved else 2)
                 self.assertEqual(bool(handoff), saved)
                 self.assertEqual(readback.call_count, 2 if saved else 8 if quiet else 0)
+                self.assertEqual(durable.call_count,0 if quiet else 1)
+                active_captures = [call for call in capture.call_args_list
+                                   if call.args[1] and {"press":{"text":"Tạo mục tiêu"}} in call.args[1]]
+                self.assertEqual(len(active_captures),1)
+
+
+    def test_late_create_readback_uses_exact_durable_neighbor_and_acked_selection(self):
+        other = "a0f8cdef-9bee-4688-9a9e-944c770e6e31"
+        with TemporaryDirectory() as folder:
+            profile = Path(folder).resolve()
+            data = profile/"dreaming-slp-runtime-v1"
+            data.mkdir()
+            store = Store(data/"dreaming-slp.sqlite")
+            kernel = Kernel(store)
+            for run, objective in ((other,probe.NEIGHBOR_OBJECTIVE),(RUN,probe.OBJECTIVE)):
+                actor = Principal("human",frozenset({"CreateRun@run/"+run}))
+                kernel.command(actor,run,"CreateRun",{"version":0,"generation":1,"key":"create",
+                    "payload":{"lead":"lead-"+run,"supervisor":"super-"+run,"objective":objective}})
+            reader = Principal("human",frozenset({"read@run/"+RUN}))
+            def snapshot(run):
+                return store.snapshot(reader,"run/"+run,include_instance=True,owner_only=True)
+
+            baseline = snapshot(RUN)
+            storage = profile/"plugins-data"/probe.KEY/"storage.json"
+            storage.parent.mkdir(parents=True)
+            pending = {
+                "portable.runs.v1":[other,RUN],
+                "portable.last-open-run.v1":{"run":RUN,"storeInstance":baseline["storeInstance"]},
+                "portable.run-create.v1":{"run":RUN},
+            }
+            def save(payload):
+                storage.write_text(json.dumps(payload),encoding="utf-8")
+
+            save(pending)
+            with patch.object(probe.time,"sleep"):
+                self.assertIsNone(probe.wait_for_saved_create(profile,(other,),probe.OBJECTIVE,
+                                  lambda _:self.fail("pending Create must not read a snapshot")))
+            acknowledged = dict(pending)
+            del acknowledged["portable.run-create.v1"]
+            with patch.object(probe.time,"sleep",side_effect=lambda _:save(acknowledged)) as wait:
+                result = probe.wait_for_saved_create(profile,(other,),probe.OBJECTIVE,snapshot)
+            wait.assert_called_once()
+            self.assertEqual(result,(RUN,baseline))
+            self.assertIsNone(probe.wait_for_saved_create(profile,(),probe.OBJECTIVE,snapshot))
+            self.assertIsNone(probe.wait_for_saved_create(profile,(other,),"wrong objective",snapshot))
+            def replace_during_read(run):
+                save({**acknowledged,"portable.last-open-run.v1":{"run":other,"storeInstance":baseline["storeInstance"]}})
+                return snapshot(run)
+            self.assertIsNone(probe.wait_for_saved_create(profile,(other,),probe.OBJECTIVE,replace_during_read))

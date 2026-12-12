@@ -2,6 +2,7 @@
 from contextlib import closing
 from functools import partial
 import json
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -90,6 +91,38 @@ def _await_selection(profile, run, instance, *, neighbor=None):
     return verdict
 
 
+def wait_for_saved_create(profile, known, objective, owner_snapshot):
+    """Observe a qualified UI Create that was still pending; never replay it."""
+    attempts = 12
+    for number in range(attempts):
+        durable = runs_at(profile,cap=3)
+        if len(durable) > len(known)+1 or not set(known).issubset(durable):
+            return None
+        if len(durable) == len(known)+1:
+            run, = set(durable)-set(known)
+            data = plugin_data(profile,"storage.json")
+            view = data.get("portable.last-open-run.v1") if data else None
+            if isinstance(view,dict) and view.get("run")==run and UUID.fullmatch(run):
+                instance = view.get("storeInstance")
+                if isinstance(instance,str) and re.fullmatch(r"[a-f0-9]{32}",instance):
+                    scope = selection_readback(profile,run,instance,neighbor=known[0] if known else None)
+                    if scope == "RUN_PREFERENCE_MATCHED":
+                        snap = owner_snapshot(run)
+                        state = snap.get("state",{})
+                        if (snap.get("stream") != "run/"+run or snap.get("storeInstance") != instance
+                                or snap.get("sequence") != 1 or snap.get("generation") != 1
+                                or state.get("createdBy") != "human" or state.get("objective") != objective
+                                or state.get("tasks") != {} or state.get("taskRequests") != {}
+                                or state.get("stopped") is not False or state.get("completed") is not False):
+                            return None
+                        if selection_readback(profile,run,instance,neighbor=known[0] if known else None) == scope:
+                            return run,snap
+                        return None
+        if number+1<attempts:
+            time.sleep(.15)
+    return None
+
+
 def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, handoff=None, two_runs=False, after_python=None):
     outcome = inspect_folder_install(cli, env, temp)
     if outcome != INSTALL_PASS:
@@ -134,17 +167,21 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
         phase = "CREATE"
         data = profile / "dreaming-slp-runtime-v1"
 
-        def create(name, objective):
+        def create(name, objective, known=()):
             issue = shot(name, [
                 {"type": {"label": "Mục tiêu Run"}, "text": objective},
                 {"press": {"text": "Tạo mục tiêu"}},
             ])
             if issue != "REQUESTS_PENDING":
                 return issue
-            # The capture sampled the panel before the creation finished.
-            # Observe it again without actions, then require the exact saved
-            # Run, acknowledgement and selection below. Never press Create twice.
-            return "REQUESTS_PENDING" if shot(name + "-settled") else None
+            # The exact press was observed, but pending work may outlive the
+            # first action-free capture. Only the exact durable acknowledgement
+            # can substitute for a quiet capture. Never press Create twice.
+            if shot(name + "-settled") is None:
+                return None
+            saved = wait_for_saved_create(profile,known,objective,
+                lambda run:_owner_snapshot(directory,data,env,run,python=python))
+            return None if saved is not None else "REQUESTS_PENDING"
 
         neighbor, neighbor_baseline = None, None
         if two_runs:
@@ -167,7 +204,7 @@ def inspect_folder_task(cli, env, temp, *, candidate, prepare, capture=None, han
             if prepare() is not True:
                 return "FOLDER_TASK_NEIGHBOR_WINDOW_UNCONFIRMED"
 
-        issue = create("folder-run", OBJECTIVE)
+        issue = create("folder-run", OBJECTIVE, (neighbor,) if neighbor else ())
         if issue:
             return "FOLDER_TASK_CREATE_" + issue
         runs = runs_at(profile, cap=3) if two_runs else runs_at(profile)

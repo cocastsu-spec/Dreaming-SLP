@@ -77,6 +77,23 @@ workstation acceptance or an authenticated provider.
 | Windows 11 ARM64: File Changes retry | 16595534294 | `8e0f59ed3556d5263265b8a43a0c508d6852c5d3b6d49bad127356a9dc80a1e3` |
 | Windows staging parity: 927 Python + 127 Node, no Python skips | 16595854336 | `dcc533ccf9d474ec141c4fa81f5babe9a1be04f51eecec40a9dae235b43e4fee` |
 
+## December 12: worktree retention after stopping one Run
+
+On `131959091f8d840983135b273434112985adeeac`, the [installed Windows Server
+worktree case](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48931242423/job/150493764385)
+confirmed the dirty checkout stayed after stopping Run A. It released only
+the clean checkout of Run B. Both unexported fixture artifacts retained their
+digests, and the panel showed only the selected Run's reason. The two Tasks
+shared an identifier but their Git registrations and Kernel state stayed
+separate. No provider was launched or artifact exported.
+
+Artifact 16597654073, ZIP SHA-256
+`9c48e8166d91d184e6d0d5860221a17ae39a99b6220ff2f3a81c16961dfc1a64`.
+The exact installed matrix passed 23/25: quota's click target was unconfirmed,
+and the 20-Peer case stopped during setup while its neighboring Run creation
+was pending. This does not show an incorrect Peer board. The result does not
+change Windows 11 x64 workstation acceptance.
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.
