@@ -35,6 +35,36 @@ class InstalledRetentionTests(unittest.TestCase):
                 self.assertEqual(native.call_args.args[0][-5:],["456","123",a,b,"dirty"])
 
 
+    def test_select_timeout_reports_only_exact_closed_phase_and_never_replays(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            executable = base/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            env = {"SystemRoot":str(base)}
+            a,b = ("a"*8+"-0000-4000-8000-"+"0"*12,"b"*8+"-0000-4000-8000-"+"0"*12)
+            for stage, output, expected in (
+                    ("select",b"RETENTION_SELECT_SELECTION_READING\r\nRETENTION_SELECT_SWITCH_ATTEMPTED\nprivate output",
+                     "UIA_TIMEOUT_SWITCH_ATTEMPTED"),
+                    ("select",b"RETENTION_SELECT_SWITCH_VERIFYING private", "UIA_TIMEOUT"),
+                    ("dirty",b"RETENTION_SELECT_ROOT_ATTACHING", "UIA_TIMEOUT")):
+                error = proof.subprocess.TimeoutExpired("fixture",30,stderr=output)
+                with self.subTest(stage=stage,expected=expected), patch.object(
+                        proof.subprocess,"run",side_effect=error) as native:
+                    self.assertEqual(proof.observe_accessibility(env,123,456,a,b,stage,identity=lambda: True),expected)
+                    native.assert_called_once()
+
+    def test_select_batches_tree_reads_and_marks_the_single_dispatch(self):
+        source = Path(proof.__file__).with_name("probe_orca_retention_accessibility.ps1").read_text()
+        query = source.split("function Read-Selection",1)[1].split("function Is-Selected",1)[0]
+        self.assertEqual(query.count("$root.FindAll("),1)
+        self.assertIn(".Cached.Name",query)
+        select = source.rsplit("if ($Stage -ceq 'select') {",1)[1].split("} elseif ($Stage -ceq 'stop')",1)[0]
+        self.assertEqual(select.count("$invoke.Invoke()"),1)
+        self.assertNotIn("Find-Exact",select)
+        self.assertLess(select.index("SWITCH_ATTEMPTED"),select.index("$invoke.Invoke()"))
+        self.assertLess(select.index("$invoke.Invoke()"),select.index("SWITCH_VERIFYING"))
+
     def test_real_git_and_owner_stop_preserve_pending_artifacts(self):
         for fault in (None,"original-artifact","restored-runtime-data","restored-deleted-file"):
             with self.subTest(fault=fault), TemporaryDirectory() as temp:

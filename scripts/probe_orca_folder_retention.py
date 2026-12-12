@@ -207,7 +207,15 @@ def observe_accessibility(env, pid, handle, run, neighbor, stage, *, identity):
             Path(__file__).with_name("probe_orca_retention_accessibility.ps1").resolve(),
             str(handle),str(pid),run,neighbor,stage],env=env,stdin=subprocess.DEVNULL,
             capture_output=True,timeout=30,check=False)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        if stage=="select":
+            prefix = b"RETENTION_SELECT_"
+            phases = {prefix+x for x in (b"ASSEMBLY_LOADING",b"ROOT_ATTACHING",b"SELECTION_READING",
+                      b"TARGET_READING",b"SWITCH_ATTEMPTED",b"SWITCH_VERIFYING",b"RESTORED_VERIFYING")}
+            stderr = error.stderr if isinstance(error.stderr,bytes) else b""
+            for line in reversed(stderr[-4096:].splitlines()):
+                if line in phases:
+                    return "UIA_TIMEOUT_"+line[len(prefix):].decode("ascii")
         return "UIA_TIMEOUT"
     if not identity():
         return "UIA_DESKTOP_CHANGED"

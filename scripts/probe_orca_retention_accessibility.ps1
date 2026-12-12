@@ -3,7 +3,12 @@ $ErrorActionPreference = 'Stop'
 $uuid = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Run -cnotmatch $uuid -or $Neighbor -cnotmatch $uuid -or
     $Run -ceq $Neighbor -or $Stage -cnotin @('select','dirty','clean','stop','released')) { exit 3 }
+function Write-Phase($phase) {
+    if ($Stage -ceq 'select') { [Console]::Error.WriteLine('RETENTION_SELECT_' + $phase) }
+}
+Write-Phase 'ASSEMBLY_LOADING'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Write-Phase 'ROOT_ATTACHING'
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($WindowHandle))
 function Decode($b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
 function Assert-Window {
@@ -51,15 +56,37 @@ function Draft-Count($expected) {
     }
     return $count
 }
-function Is-Selected {
-    return (@(Find-Exact ($Run + $selected) $button).Count -eq 1 -and
-            @(Find-Exact ($Neighbor + $selected) $button).Count -eq 0)
+function Names-OfType($names,$kind) {
+    $conditions = foreach ($name in $names) {
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
+    }
+    return [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$kind),
+        [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$conditions))
+}
+$selectionQuery = Names-OfType @(($Run+$selected),($Neighbor+$selected),$Run) $button
+$reasonQuery = Names-OfType $reasons $label
+$selectionCache = [Windows.Automation.CacheRequest]::new()
+$selectionCache.Add([Windows.Automation.AutomationElement]::NameProperty)
+$selectionCache.Add([Windows.Automation.AutomationElement]::IsEnabledProperty)
+function Read-Selection {
+    Assert-Window
+    $active = $selectionCache.Activate()
+    try { $rows = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$selectionQuery) }
+    finally { $active.Dispose() }
+    return @{
+        Selected = @($rows | Where-Object { $_.Cached.Name -ceq ($Run+$selected) })
+        Neighbor = @($rows | Where-Object { $_.Cached.Name -ceq ($Neighbor+$selected) })
+        Target = @($rows | Where-Object { $_.Cached.Name -ceq $Run })
+    }
+}
+function Is-Selected($snapshot) {
+    if ($null -eq $snapshot) { $snapshot = Read-Selection }
+    return ($snapshot.Selected.Count -eq 1 -and $snapshot.Neighbor.Count -eq 0)
 }
 function No-Retention {
-    foreach ($reason in $reasons) {
-        if (@(Find-Exact $reason $label).Count -ne 0) { return $false }
-    }
-    return $true
+    Assert-Window
+    return ($root.FindAll([Windows.Automation.TreeScope]::Descendants,$reasonQuery).Count -eq 0)
 }
 function Press-Exact($text, $selectionRequired) {
     $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -92,27 +119,34 @@ function Wait-For($condition, $failure) {
 if ($Stage -ceq 'select') {
     # A reopened panel can select the persisted Run while its controls mount.
     # Wait for one exact selected Run before deciding whether to switch.
+    Write-Phase 'SELECTION_READING'
     Wait-For {
-        (Is-Selected) -or (@(Find-Exact ($Neighbor + $selected) $button).Count -eq 1 -and
-                           @(Find-Exact ($Run + $selected) $button).Count -eq 0)
+        $state = Read-Selection
+        (Is-Selected $state) -or ($state.Neighbor.Count -eq 1 -and $state.Selected.Count -eq 0)
     } 9
     if (!(Is-Selected)) {
-        # Only switch from the observed neighbor, never from an empty or
-        # unresolved view. Do not replay a selection after an Invoke.
-        $neighbors = @(Find-Exact ($Neighbor + $selected) $button)
-        $targets = @(Find-Exact $Run $button)
-        if ($neighbors.Count -ne 1 -or $targets.Count -ne 1) { exit 10 }
+        # Fetch an exact current target from one same-window snapshot.
+        # No repeat Invoke if its effect has not been observed.
+        Write-Phase 'TARGET_READING'
         Wait-For {
-            @(Find-Exact ($Neighbor + $selected) $button).Count -eq 1 -and $targets[0].Current.IsEnabled
+            $state = Read-Selection
+            $state.Neighbor.Count -eq 1 -and $state.Selected.Count -eq 0 -and
+                $state.Target.Count -eq 1 -and $state.Target[0].Cached.IsEnabled
         } 10
-        $targets = @(Find-Exact $Run $button)
-        if (@(Find-Exact ($Neighbor + $selected) $button).Count -ne 1 -or (Is-Selected) -or
-            $targets.Count -ne 1 -or !$targets[0].Current.IsEnabled) { exit 10 }
+        $state = Read-Selection
+        if ($state.Neighbor.Count -ne 1 -or $state.Selected.Count -ne 0 -or
+            $state.Target.Count -ne 1 -or !$state.Target[0].Cached.IsEnabled) { exit 10 }
+        $target = $state.Target[0]
         $invoke = $null
-        if (!$targets[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 10 }
+        if (!$target.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 10 }
         Assert-Window
-        if ($targets[0].Current.Name -cne $Run -or @(Find-Exact ($Neighbor + $selected) $button).Count -ne 1) { exit 10 }
+        if ($target.Current.Name -cne $Run -or !$target.Current.IsEnabled -or
+            $state.Neighbor[0].Current.Name -cne ($Neighbor+$selected)) { exit 10 }
+        Write-Phase 'SWITCH_ATTEMPTED'
         $invoke.Invoke()
+        Write-Phase 'SWITCH_VERIFYING'
+    } else {
+        Write-Phase 'RESTORED_VERIFYING'
     }
     Wait-For { (Is-Selected) -and (No-Retention) } 4
 } elseif ($Stage -ceq 'stop') {
