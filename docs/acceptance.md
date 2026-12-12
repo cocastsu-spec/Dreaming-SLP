@@ -303,7 +303,8 @@ fixture Peers. It measures a committed task event, a read of the resulting
 event page, and a new Python bridge process returning the exact Run snapshot.
 The displayed p95 uses nearest rank; runs with fewer than 20 samples omit it.
 Compare measurements on the same host and configuration, not across unmatched
-CI runners.
+CI runners. The portable workflow attaches one exact-commit receipt per
+hosted OS on the deployment branch. It does not enforce a timing threshold.
 
 This is a local baseline, not a speed threshold or acceptance pass. It does
 not open Orca, render the 20 Peer rows, call a provider, or measure real Stop,

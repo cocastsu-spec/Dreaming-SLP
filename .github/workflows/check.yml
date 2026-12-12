@@ -165,6 +165,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Measure the real local Kernel and cold bridge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dots/cross-platform' && (matrix.stage == 'none' || matrix.stage == 'default')
+        shell: bash
+        env:
+          EXPECTED_HOST_OS: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -B -E -s -X utf8 -m scripts.benchmark_local_kernel |
+            python -B -E -s -X utf8 -c '
+          import json, os, re, sys
+          sha = os.environ["GITHUB_SHA"]
+          receipt = json.load(sys.stdin)
+          host = {"Linux": "linux", "Windows": "win32"}[os.environ["EXPECTED_HOST_OS"]]
+          if (not re.fullmatch(r"[a-f0-9]{40}", sha)
+                  or receipt["classification"] != "LOCAL_KERNEL_BENCHMARK_ONLY"
+                  or receipt["conditions"]["environment"] != host
+                  or receipt["assignedPeers"] != 20
+                  or any(receipt[key] != "NOT_RUN" for key in ("ui", "provider", "performanceAcceptance"))
+                  or any(sample["samples"] != 21 or sample["p95"] is None
+                         for sample in receipt["measurements"].values())):
+              sys.exit("Invalid local benchmark receipt")
+          print(json.dumps({**receipt, "candidate": sha}, sort_keys=True))
+          ' > "$RUNNER_TEMP/slp-local-kernel-benchmark.json"
+      - name: Store exact local Kernel measurements
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dots/cross-platform' && (matrix.stage == 'none' || matrix.stage == 'default')
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-local-kernel-benchmark-${{ runner.os }}
+          path: ${{ runner.temp }}/slp-local-kernel-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Export sanitized fixture observations
         if: matrix.stage == 'export'
         shell: bash
