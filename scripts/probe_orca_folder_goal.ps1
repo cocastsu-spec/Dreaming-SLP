@@ -101,7 +101,7 @@ if (($QuotaHelper -cne '' -and ($QuotaModel -ceq '' -or $QuotaHelperSha -cnotmat
     ($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and !$dependencyOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL','PEER_BOARD','BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL','PEER_BOARD','MCP_REVOKE_CANCEL','MCP_REVOKE_CONFIRM','BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')) { exit 3 }
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -230,6 +230,80 @@ if ($dependencyOnly) {
         Start-Sleep -Milliseconds 250
     }
     exit 43
+}
+if ($Status -cin @('MCP_REVOKE_CANCEL','MCP_REVOKE_CONFIRM')) {
+    if ($Sequence -ne 3) { exit 55 }
+    $readMcp = Decode 'WGVtIHF1eeG7gW4gTUNQIMSRw6MgbMawdQ=='
+    $allowTarget = Decode 'Zml4dHVyZS1wcmltYXJ5L3JlYWQ6IMSQw6MgY+G6pXAgcXV54buBbiBn4buNaSDCtyBwaGnDqm4gYuG6o24gcXV54buBbiAx'
+    $allowNeighbor = Decode 'Zml4dHVyZS1uZWlnaGJvci9yZWFkOiDEkMOjIGPhuqVwIHF1eeG7gW4gZ+G7jWkgwrcgcGhpw6puIGLhuqNuIHF1eeG7gW4gMQ=='
+    $revokedTarget = Decode 'Zml4dHVyZS1wcmltYXJ5L3JlYWQ6IMSQw6MgdGh1IGjhu5NpIMK3IHBoacOqbiBi4bqjbiBxdXnhu4FuIDI='
+    $draft = Decode 'VGh1IGjhu5NpIGZpeHR1cmUtcHJpbWFyeS9yZWFkIGNobyBmaXh0dXJlLW1jcC1wZWVyIHRyb25nIGPhuqMgUnVuIG7DoHksIGtow7RuZyBjaOG7iSBUYXNrIMSRYW5nIHhlbS4='
+    $done = Decode 'xJDDoyB0aHUgaOG7k2kgcXV54buBbiBNQ1AgdsOgIGNo4bq3biAxIHnDqnUgY+G6p3UgY8OybiB0cm9uZyBow6BuZyDEkeG7o2kuIEtow7RuZyB4w6FjIG5o4bqtbiBk4burbmcgecOqdSBj4bqndSDEkcOjIGfhu61pLg=='
+    $revokeButton = Decode 'VGh1IGjhu5NpIHF1eeG7gW4='
+    $confirmButton = Decode 'WMOhYyBuaOG6rW4gdGh1IGjhu5Np'
+    $cancelButton = Decode 'SOG7p3k='
+
+    function Read-GrantText($element) {
+        Assert-Selection
+        $cache = $textCache.Activate()
+        try { $nodes = $element.FindAll([Windows.Automation.TreeScope]::Descendants,$labels) }
+        finally { $cache.Dispose() }
+        if ($nodes.Count -gt 512) { exit 55 }
+        foreach ($node in $nodes) { $node.Cached.Name }
+    }
+
+    function Wait-McpLabel([string]$expected, [bool]$present) {
+        for ($i=0; $i -lt 16; $i++) {
+            Assert-Selection
+            $count = Text-Count $expected @(Read-GoalText)
+            if (($present -and $count -eq 1) -or (!$present -and $count -eq 0)) { return }
+            Start-Sleep -Milliseconds 250
+        }
+        exit 55
+    }
+
+    Press-Exact (Decode 'VOG6o2kgbOG6oWk=')
+    Press-Exact $readMcp
+    Wait-McpLabel $allowTarget $true
+    Wait-McpLabel $allowNeighbor $true
+    $buttons = @(Find-Exact $revokeButton $button)
+    if ($buttons.Count -ne 2) { exit 55 }
+    $scoped = @()
+    foreach ($control in $buttons) {
+        $node = $control
+        for ($i=0; $i -lt 4; $i++) {
+            $node = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
+            if ($null -eq $node) { break }
+            $row = @(Read-GrantText $node)
+            if ((Text-Count $allowTarget $row) -eq 1 -and (Text-Count $allowNeighbor $row) -eq 0) {
+                $scoped += $control
+                break
+            }
+        }
+    }
+    Assert-Selection
+    if ($scoped.Count -ne 1 -or !$scoped[0].Current.IsEnabled) { exit 55 }
+    $invoke = $null
+    if (!$scoped[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 55 }
+    $invoke.Invoke()
+    Wait-McpLabel $draft $true
+    if ($Status -ceq 'MCP_REVOKE_CANCEL') {
+        Press-Exact $cancelButton
+        Wait-McpLabel $draft $false
+        Wait-McpLabel $allowTarget $true
+        Wait-McpLabel $allowNeighbor $true
+    } else {
+        Assert-Selection
+        if ((Text-Count $draft @(Read-GoalText)) -ne 1) { exit 55 }
+        Press-Exact $confirmButton
+        Wait-McpLabel $done $true
+        Press-Exact $readMcp
+        Wait-McpLabel $revokedTarget $true
+        Wait-McpLabel $allowNeighbor $true
+        Wait-McpLabel $allowTarget $false
+    }
+    [Console]::WriteLine("${Status}_UIA_MATCHED")
+    exit 0
 }
 if ($Status -ceq 'PEER_BOARD') {
     if ($Sequence -ne 41) { exit 54 }

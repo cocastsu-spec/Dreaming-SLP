@@ -27,6 +27,7 @@ RUN_JOURNAL_HEAD = 51
 PEER_BOARD = "PEER_BOARD"
 PEER_BOARD_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_TWENTY_PEER_BOARD"
 PEER_BOARD_HEAD = 41
+MCP_REVOKE_UI = ("MCP_REVOKE_CANCEL", "MCP_REVOKE_CONFIRM")
 BROWSER_DEPENDENCY_UI = ("BROWSER_DEPENDENCY_BLOCKED", "BROWSER_DEPENDENCY_READY")
 REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
@@ -441,8 +442,8 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
     dependency_only = (status in BROWSER_DEPENDENCY_UI and isinstance(run, str) and UUID.fullmatch(run)
                        is not None and (neighbor, sequence) == ("NO_NEIGHBOR", 1))
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL,PEER_BOARD,*BROWSER_DEPENDENCY_UI) or
-            type(sequence) is not int or (not quota_only and not dependency_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or (status==PEER_BOARD and sequence!=PEER_BOARD_HEAD) or run==neighbor or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL,PEER_BOARD,*BROWSER_DEPENDENCY_UI,*MCP_REVOKE_UI) or
+            type(sequence) is not int or (not quota_only and not dependency_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or (status==PEER_BOARD and sequence!=PEER_BOARD_HEAD) or (status in MCP_REVOKE_UI and sequence!=3) or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
     if status in BROWSER_DEPENDENCY_UI and not dependency_only:
@@ -504,12 +505,12 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                 b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else
                 b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else
                 b"PEER_BOARD_UIA_MATCHED" if status==PEER_BOARD else
-                (status + "_UIA_MATCHED").encode("ascii") if status in BROWSER_DEPENDENCY_UI else b"GOAL_UIA_MATCHED")
+                (status + "_UIA_MATCHED").encode("ascii") if status in (*BROWSER_DEPENDENCY_UI,*MCP_REVOKE_UI) else b"GOAL_UIA_MATCHED")
     # Each model gets one whole-process bound, including startup and readback.
     # Do not let setup consume the 16-second result allowance or replay input.
     # A → B → A can consume eight independently bounded 8s journal reads,
     # plus startup and selection. Keep one watchdog instead of retrying input.
-    observer_bound = 100 if status in (RUN_JOURNAL, PEER_BOARD) else 50
+    observer_bound = 100 if status in (RUN_JOURNAL, PEER_BOARD, *MCP_REVOKE_UI) else 50
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
@@ -578,6 +579,6 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED",
             48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED",
             49:"UIA_QUOTA_POLICY_FIXTURE_INPUT_UNCONFIRMED", 50:"UIA_QUOTA_POLICY_RESULT_MODEL_UNCONFIRMED", 51:"UIA_FORM_WAIT_UNCONFIRMED",
-            54:"UIA_PEER_BOARD_ROWS_UNCONFIRMED",
+            54:"UIA_PEER_BOARD_ROWS_UNCONFIRMED",55:"UIA_EXACT_MCP_SCOPE_UNCONFIRMED",
             52:"UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED",
             53:"UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
