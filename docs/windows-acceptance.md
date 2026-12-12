@@ -684,6 +684,12 @@ steps. This output cannot pass M02-T01.
 Before the native GUI journey, run `python -m scripts.native_preflight` from
 the actual test worker's user session. Require
 `windows11X64Host: native_x64_workstation` for the Windows 11 x64 matrix.
+For GUI work, also require `windows11X64GuiPreflight: candidate`: the visible
+station, the calling thread's input desktop and a disposable named-pipe
+round-trip must all be observed. The [Win32 input desktop flag](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw)
+is read-only. If it is unconfirmed, do not send UI input or switch desktops.
+This is a preflight at one moment, not evidence that Orca rendered anything or
+that the session will remain available.
 The host probe distinguishes Windows Server from workstation builds, Windows
 10 from Windows 11, and native x64 Python from emulation. If it returns
 `unknown`, the host requirement is unverified. A matching host label alone

@@ -176,6 +176,35 @@ def _windows_display(loader=None):
         return "unknown"
 
 
+def _windows_thread_desktop_input(loader=None):
+    """Read UOI_IO on this thread's borrowed desktop; send no input."""
+    try:
+        if loader is None:
+            loader = ctypes.WinDLL
+        user32, kernel32 = loader("user32"), loader("kernel32")
+        current = kernel32.GetCurrentThreadId
+        current.argtypes = []
+        current.restype = ctypes.c_uint32
+        desktop = user32.GetThreadDesktop
+        desktop.argtypes = [ctypes.c_uint32]
+        desktop.restype = wintypes.HANDLE
+        read = user32.GetUserObjectInformationW
+        read.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                         ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        read.restype = ctypes.c_int32
+        handle = desktop(current())  # Borrowed; never close or switch it.
+        receives_input, needed = ctypes.c_int32(), ctypes.c_uint32()
+        if not handle or not read(handle, 6, ctypes.byref(receives_input),
+                                  ctypes.sizeof(receives_input), ctypes.byref(needed)):
+            return "unconfirmed"
+        if needed.value != ctypes.sizeof(receives_input):
+            return "unconfirmed"
+        return "receiving_input" if receives_input.value else "not_receiving_input"
+    except (OSError, AttributeError):
+        return "unconfirmed"
+
+
+
 def _orca_pin(path, expected):
     if expected is None:
         return "not_pinned"
@@ -219,13 +248,21 @@ def inspect(*, orca=None, orca_sha256=None, codex=None, paseo=None, cockpit=None
     sockets["windowsNamedPipe"] = _probe_windows_pipe(native_platform)
     display = (_windows_display() if native_platform == "windows" else
                "possible" if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else "missing")
+    host = _windows_11_x64_host(native_platform)
+    input_desktop = (_windows_thread_desktop_input() if native_platform == "windows" and display == "possible"
+                     else "unconfirmed" if native_platform == "windows" else "not_applicable")
+    gui_candidate = (host == "native_x64_workstation" and display == "possible"
+                     and input_desktop == "receiving_input" and sockets["windowsNamedPipe"]["status"] == "available")
     out = {
         "os": native_platform,
         "python": list(sys.version_info[:3]),
         "executables": {name: "present" if path else "missing" for name,path in cli.items()},
         "transport": sockets,
         "display": display,
-        "windows11X64Host": _windows_11_x64_host(native_platform),
+        "windows11X64Host": host,
+        "windowsThreadDesktopInput": input_desktop,
+        "windows11X64GuiPreflight": ("candidate" if gui_candidate else "blocked") if native_platform == "windows"
+                                     else "not_applicable",
         "orca_manifest": "not_run",
         "orca_identity": "not_checked",
         "release": "not_verified",

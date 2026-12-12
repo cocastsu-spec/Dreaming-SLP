@@ -55,6 +55,31 @@ jobs:
           node-version: '22'
       - if: matrix.stage == 'none'
         run: python -m scripts.run_node_suite
+      - name: Verify that a Windows Server runner is not a workstation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dots/cross-platform' && matrix.stage == 'default'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $raw = & python -B -E -s -X utf8 -m scripts.native_preflight
+          if ($LASTEXITCODE -ne 0) { throw 'Native preflight failed.' }
+          $receipt = ($raw -join "`n") | ConvertFrom-Json
+          if ($receipt.os -cne 'windows' -or $receipt.windows11X64Host -cne 'not_workstation' -or
+              $receipt.windows11X64GuiPreflight -cne 'blocked' -or $receipt.release -cne 'not_verified' -or
+              $receipt.windowsThreadDesktopInput -cnotin @('receiving_input','not_receiving_input','unconfirmed')) {
+            throw 'Windows workstation guard was not verified.'
+          }
+          $receipt | Add-Member -NotePropertyName candidate -NotePropertyValue $env:GITHUB_SHA
+          $receipt | ConvertTo-Json -Depth 6 -Compress |
+            Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'slp-native-preflight-server.json') -Encoding utf8
+      - name: Store Windows native preflight evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dots/cross-platform' && matrix.stage == 'default'
+        uses: actions/upload-artifact@v4
+        with:
+          name: slp-native-preflight-server
+          path: ${{ runner.temp }}/slp-native-preflight-server.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify Windows staging from clean source
         if: matrix.stage == 'default'
         shell: pwsh

@@ -143,3 +143,45 @@ class NativePreflightTests(TestCase):
                 self.assertEqual(report["display"],"missing")
                 self.assertEqual(report["release"],"not_verified")
                 self.assertNotIn("sensitive outcome",str(report))
+
+    def test_input_desktop_reads_only_the_borrowed_thread_handle(self):
+        from scripts.native_preflight import _windows_thread_desktop_input
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        kernel32.GetCurrentThreadId.return_value = 42
+        user32.GetThreadDesktop.return_value = 91
+        load = {"user32":user32, "kernel32":kernel32}.get
+
+        def respond(handle, index, output, size, needed):
+            self.assertEqual((handle,index,size),(91,6,4))
+            ctypes.cast(output,ctypes.POINTER(ctypes.c_int32))[0] = 1
+            ctypes.cast(needed,ctypes.POINTER(ctypes.c_uint32))[0] = 4
+            return 1
+
+        user32.GetUserObjectInformationW.side_effect = respond
+        self.assertEqual(_windows_thread_desktop_input(load), "receiving_input")
+        user32.GetThreadDesktop.assert_called_once_with(42)
+        user32.CloseDesktop.assert_not_called()
+        user32.SetThreadDesktop.assert_not_called()
+        user32.SendInput.assert_not_called()
+
+        user32.GetUserObjectInformationW.side_effect = lambda *_: 1
+        self.assertEqual(_windows_thread_desktop_input(load), "unconfirmed")
+        user32.GetUserObjectInformationW.side_effect = OSError("private desktop detail")
+        self.assertEqual(_windows_thread_desktop_input(load), "unconfirmed")
+
+    def test_gui_preflight_candidate_requires_input_and_native_workstation(self):
+        values = (("native_x64_workstation","receiving_input","available","candidate"),
+                  ("native_x64_workstation","not_receiving_input","available","blocked"),
+                  ("not_workstation","receiving_input","available","blocked"),
+                  ("native_x64_workstation","receiving_input","blocked","blocked"))
+        for host, desktop, pipe, expected in values:
+            with (self.subTest(host=host, desktop=desktop, pipe=pipe),
+                mock.patch("scripts.native_preflight.platform.system",return_value="Windows"),
+                mock.patch("scripts.native_preflight._windows_display",return_value="possible"),
+                mock.patch("scripts.native_preflight._windows_11_x64_host",return_value=host),
+                mock.patch("scripts.native_preflight._windows_thread_desktop_input",return_value=desktop),
+                mock.patch("scripts.native_preflight._probe_windows_pipe",return_value={"status":pipe}),
+            ):
+                result = inspect(lookup=lambda _: None)
+            self.assertEqual(result["windows11X64GuiPreflight"],expected)
+            self.assertEqual(result["release"],"not_verified")
