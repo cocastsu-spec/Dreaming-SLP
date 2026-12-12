@@ -60,6 +60,24 @@ try {
         # Emit only whole, exact fixture result rows, not model input echoes.
         if ($text -cmatch '^MODEL\s*:\s*((?:UN)?SUPPORTED)\s*-\s*FIXTURE\s*-\s*MODEL$') {
           [Console]::WriteLine('MODEL: ' + $Matches[1] + '-FIXTURE-MODEL')
+        } else {
+          # These fixed public UI labels are diagnostics, not successful results.
+          $folded = ((($text.Normalize([Text.NormalizationForm]::FormD) -replace '\p{Mn}', '') -replace '\u0110','D') -replace '\s+',' ').Trim()
+          if ($folded -cmatch '^GIAO DIEN DA NHAN YEU CAU XEM TRUOC CHO MODEL\s*:\s*((?:UN)?SUPPORTED)\s*-\s*FIXTURE\s*-\s*MODEL$') {
+            [Console]::WriteLine('ACK: ' + $Matches[1] + '-FIXTURE-MODEL')
+          } elseif ($folded -cmatch '^HOST CHUA CAU HINH CHINH SACH TAI KHOAN\.?$') {
+            [Console]::WriteLine('BLOCK: POLICY_UNCONFIGURED')
+          } elseif ($folded -cmatch '^KHONG DOC DUOC CHINH SACH RIENG CUA HOST\.?$') {
+            [Console]::WriteLine('BLOCK: QUOTA_POLICY_UNAVAILABLE')
+          } elseif ($folded -cmatch '^KHONG DOC DUOC QUOTA DA LUU\.?$') {
+            [Console]::WriteLine('BLOCK: QUOTA_STORE_UNAVAILABLE')
+          } elseif ($folded -cmatch '^CHINH SACH DA LUU KHONG HOP LE\.?$') {
+            [Console]::WriteLine('BLOCK: VALIDATION')
+          } elseif ($folded -cmatch '^CHUA DOC DUOC CHINH SACH\.?$') {
+            [Console]::WriteLine('BLOCK: PREVIEW_UNAVAILABLE')
+          } elseif ($folded -cmatch '^CHUA NHAN DUOC KET QUA KIEM TRA MODEL\.? HAY THU DOC LAI\.?$') {
+            [Console]::WriteLine('BLOCK: PREVIEW_REQUEST_UNCONFIRMED')
+          }
         }
       } elseif ($text -match 'DREAMING|ALPHAMEMO|BRAVOTASK|ALPHAFILE|BRAVOFILE|SHAREDFILE|FILE\s+CHANGES|COMMIT\W') {
         [Console]::WriteLine(($text -replace '[^A-Z0-9.: ]', ' '))

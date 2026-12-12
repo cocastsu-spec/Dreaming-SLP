@@ -165,11 +165,18 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         unsupported = "Model: unsupported-fixture-model"
         cases = (
             ("",supported,unsupported,None),
+            ("",supported+"\nACK: SUPPORTED-FIXTURE-MODEL",unsupported,None),
+            ("","ACK: SUPPORTED-FIXTURE-MODEL",unsupported,"SCRIPTED_QUOTA_SUPPORTED_MODEL_ACK_WITHOUT_RESULT"),
+            ("","BLOCK: POLICY_UNCONFIGURED",unsupported,"SCRIPTED_QUOTA_SUPPORTED_MODEL_POLICY_UNCONFIGURED"),
+            ("",supported+"\nBLOCK: PREVIEW_UNAVAILABLE",unsupported,
+                "SCRIPTED_QUOTA_SUPPORTED_MODEL_CONFLICTING_RESULT"),
             ("",supported,"Acknowledged model: unsupported-fixture-model",
                 "SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
             ("",supported,supported+"\n"+unsupported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
             ("",supported,supported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
             (supported,supported,unsupported,"SCRIPTED_QUOTA_BASELINE_RESULT_ALREADY_VISIBLE"),
+            ("ACK: SUPPORTED-FIXTURE-MODEL",supported,unsupported,
+                "SCRIPTED_QUOTA_BASELINE_DIAGNOSTIC_ALREADY_VISIBLE"),
         )
         for initial, first, second, expected in cases:
             with self.subTest(expected=expected), TemporaryDirectory() as tmp, \
@@ -184,8 +191,9 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 if initial:
                     self.assertEqual(active,[])
                 else:
+                    pairs = proof.CASES[:1] if expected and "_SUPPORTED_" in expected else proof.CASES
                     self.assertEqual(active,[[{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
-                        {"press":{"text":"Xem tài khoản đủ điều kiện"}}] for model,_ in proof.CASES])
+                        {"press":{"text":"Xem tài khoản đủ điều kiện"}}] for model,_ in pairs])
 
     def test_scripted_quota_reports_exact_baseline_failure_without_input(self):
         from scripts import probe_orca_desktop_panel as desktop

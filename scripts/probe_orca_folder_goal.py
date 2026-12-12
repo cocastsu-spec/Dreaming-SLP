@@ -382,6 +382,20 @@ def quota_pixel_rows(text):
     return [match.group(1) for line in lines if (match:=_QUOTA_MODEL_RESULT.fullmatch(line.strip()))]
 
 
+def quota_pixel_diagnostics(text, expected):
+    markers = set(text.upper().splitlines())
+    blocks = markers & {"BLOCK: " + status for status in (
+        "POLICY_UNCONFIGURED", "QUOTA_POLICY_UNAVAILABLE", "QUOTA_STORE_UNAVAILABLE",
+        "VALIDATION", "PREVIEW_UNAVAILABLE", "PREVIEW_REQUEST_UNCONFIRMED")}
+    if len(blocks) > 1:
+        return "CONFLICTING_BLOCKS"
+    if blocks:
+        return next(iter(blocks)).removeprefix("BLOCK: ")
+    if "ACK: " + expected + "-FIXTURE-MODEL" in markers:
+        return "ACK_WITHOUT_RESULT"
+    return "UNCONFIRMED"
+
+
 def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
     """Check exact rendered responses; never report the scripted input as native."""
     from .probe_orca_desktop_panel import _panel_result
@@ -406,6 +420,8 @@ def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
         return "SCRIPTED_QUOTA_BASELINE_PIXEL_RECEIPT_INVALID"
     if rows:
         return "SCRIPTED_QUOTA_BASELINE_RESULT_ALREADY_VISIBLE"
+    if any(line.startswith(("ACK: ", "BLOCK: ")) for line in text.splitlines()):
+        return "SCRIPTED_QUOTA_BASELINE_DIAGNOSTIC_ALREADY_VISIBLE"
     for index, (model,_) in enumerate(CASES):
         image = temp/f"private-quota-scripted-{index}.png"
         actions = [{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
@@ -419,9 +435,13 @@ def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
         if issue:
             return "SCRIPTED_QUOTA_"+issue
         expected = model.split("-",1)[0].upper()
-        if quota_pixel_rows(text) != [expected]:
-            return ("SCRIPTED_QUOTA_SUPPORTED_MODEL_UNCONFIRMED" if index == 0
-                    else "SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED")
+        rows = quota_pixel_rows(text)
+        if rows is None:
+            return "SCRIPTED_QUOTA_PIXEL_RECEIPT_INVALID"
+        reason = quota_pixel_diagnostics(text,expected) if not rows else (
+            "CONFLICTING_RESULT" if any(line.startswith("BLOCK: ") for line in text.splitlines()) else None)
+        if rows != [expected] or reason:
+            return f"SCRIPTED_QUOTA_{expected}_MODEL_{reason or 'UNCONFIRMED'}"
     return None
 
 
