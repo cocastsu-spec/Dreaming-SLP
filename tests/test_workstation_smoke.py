@@ -276,6 +276,65 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second["retention_success"],smoke.RECOVERY_PASS)
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_smoke_suite_runs_only_exact_scoped_cases_and_continues_independently(self):
+        calls = []
+
+        def one(**inputs):
+            self.assertTrue(inputs["authorized_lab"])
+            self.assertEqual(inputs["expected_candidate"],self.candidate)
+            case = inputs["case"]
+            calls.append((case,inputs.get("preflight_only",False)))
+            if inputs.get("preflight_only"):
+                return {"candidate":self.candidate,"classification":smoke.PREFLIGHT_READY}
+            expected,failure = smoke.CASES[case]
+            if case=="two-run-task":
+                return {"candidate":self.candidate,"classification":failure}
+            outcome,gui = next(iter(expected.items()))
+            return {"candidate":self.candidate,"classification":outcome,"nativeGui":gui,
+                    "orcaInstaller":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"}
+
+        with mock.patch.object(smoke,"run",side_effect=one):
+            report = smoke.run_suite(install=self.install,scratch=self.scratch,
+                                     expected_candidate=self.candidate,authorized_lab=True)
+        self.assertEqual(calls,[("checkout-recovery",True),*((case,False) for case in smoke.CASES)])
+        self.assertEqual(report["classification"],"WORKSTATION_SCOPE_SUITE_INCOMPLETE")
+        self.assertEqual(report["scopedPassed"],len(smoke.CASES)-1)
+        self.assertEqual(report["scopedRequired"],len(smoke.CASES))
+        self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
+        self.assertNotIn("blockedBy",report)
+
+    def test_smoke_suite_clean_result_still_cannot_certify_the_product(self):
+        inputs = dict(install=self.install,scratch=self.scratch,expected_candidate=self.candidate,authorized_lab=True)
+        preflight = {"candidate":self.candidate,"classification":smoke.PREFLIGHT_READY}
+        successes = []
+        for expected,_ in smoke.CASES.values():
+            outcome,gui = next(iter(expected.items()))
+            successes.append({"candidate":self.candidate,"classification":outcome,"nativeGui":gui,
+                              "orcaInstaller":"NOT_RUN","provider":"NOT_RUN","windowsAcceptance":"NOT_RUN"})
+        for tampered in (False,True):
+            with self.subTest(tampered=tampered), mock.patch.object(smoke,"run",side_effect=[
+                    preflight,{**successes[0],"provider":"PASS"} if tampered else successes[0],*successes[1:]]):
+                report = smoke.run_suite(**inputs)
+            self.assertEqual(report["classification"],"WORKSTATION_SCOPE_SUITE_INCOMPLETE" if tampered else smoke.SUITE_PASS)
+            self.assertEqual(report["scopedPassed"],len(successes)-int(tampered))
+            self.assertEqual((report["provider"],report["windowsAcceptance"]),("NOT_RUN","NOT_RUN"))
+
+    def test_smoke_suite_stops_after_uncertain_cleanup_and_rejects_hosted_receipts(self):
+        cases = list(smoke.CASES.items())
+        preflight = {"candidate":self.candidate,"classification":smoke.PREFLIGHT_READY}
+        bad = {"candidate":self.candidate,"classification":"WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_PLUGIN_PANEL_OBSERVED"}
+        unsafe = {"candidate":self.candidate,"classification":"OWNED_PROCESS_STOP_UNCONFIRMED"}
+        with mock.patch.object(smoke,"run",side_effect=[preflight,bad,unsafe]) as one:
+            report = smoke.run_suite(install=self.install,scratch=self.scratch,
+                                     expected_candidate=self.candidate,authorized_lab=True)
+        self.assertEqual(one.call_count,3)
+        self.assertEqual(report["classification"],"WORKSTATION_SCOPE_SUITE_BLOCKED")
+        self.assertEqual(report["blockedBy"],"OWNED_PROCESS_STOP_UNCONFIRMED")
+        self.assertEqual(report["scopedPassed"],0)
+        self.assertEqual(report["cases"][0]["classification"],cases[0][1][1])
+        self.assertTrue(all(item["classification"]=="NOT_RUN" for item in report["cases"][2:]))
+        self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
+
     def test_preflight_checks_both_pins_without_writing_or_launching(self):
         temp = self.mock("TemporaryDirectory")
         receipt = self.invoke(case="run-journal",preflight_only=True)

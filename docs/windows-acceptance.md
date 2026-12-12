@@ -744,6 +744,14 @@ runtime artifact. A `WINDOWS_11_X64_SCOPED_CHECKOUT_RECOVERY_OBSERVED`
 receipt does not bind a Task, start or resume a provider, or by itself
 satisfy M05-T04 or the full mandatory acceptance matrix.
 
+Use `--case smoke-suite` to run all supported scoped cases as one command
+on the approved lab. It first checks the checkout-recovery prerequisites.
+Each case uses a new disposable profile for the same pinned candidate.
+An unconfirmed result does not block independent cases, but a lost host
+prerequisite, changed candidate, or uncertain process cleanup stops
+further launches. The report counts scoped cases, not the 89 product
+criteria; even a clean suite leaves `windowsAcceptance=NOT_RUN`.
+
 On the approved isolated lab only, append `--preflight-only` to check the
 host, visible station, clean candidate, paths and both Orca executable
 hashes without creating a profile or launching Orca. A successful receipt

@@ -62,7 +62,7 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
         return receipt("WORKSTATION_UNCONFIRMED")
     if _windows_display() != "possible":
         return receipt("VISIBLE_STATION_UNCONFIRMED")
-    if not re.fullmatch(r"[a-f0-9]{40}", expected_candidate):
+    if type(expected_candidate) is not str or not re.fullmatch(r"[a-f0-9]{40}",expected_candidate):
         return receipt("CANDIDATE_UNCONFIRMED")
     try:
         if _pinned_ledger(checkout)[0] != expected_candidate:
@@ -135,21 +135,81 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
     return receipt(outcome)
 
 
+SUITE_PASS = "WINDOWS_11_X64_SCOPED_FIXTURE_SUITE_OBSERVED"
+SUITE_BLOCKERS = frozenset({
+    "LAB_NOT_AUTHORIZED", "WORKSTATION_UNCONFIRMED", "VISIBLE_STATION_UNCONFIRMED",
+    "INPUT_DESKTOP_UNCONFIRMED", "PRIVATE_NAMED_PIPE_UNCONFIRMED", "CANDIDATE_UNCONFIRMED",
+    "CANDIDATE_CHANGED", "PATH_UNCONFIRMED", "ORCA_IDENTITY_UNCONFIRMED",
+    "PATH_OR_ORCA_UNCONFIRMED", "SCRATCH_UNAVAILABLE", "OWNED_PROCESS_STOP_UNCONFIRMED",
+    "SCRATCH_CLEANUP_UNCONFIRMED",
+})
+
+
+def run_suite(*, install, scratch, expected_candidate, authorized_lab, preflight_only=False):
+    """Run supported smoke cases in separate owned profiles, never the product matrix."""
+    inputs = {"install":install, "scratch":scratch, "expected_candidate":expected_candidate,
+              "authorized_lab":authorized_lab}
+    baseline = run(**inputs,case="checkout-recovery",preflight_only=True)
+    if preflight_only:
+        return baseline
+    candidate = baseline.get("candidate")
+    if (type(expected_candidate) is not str or candidate!=expected_candidate or
+            not re.fullmatch(r"[a-f0-9]{40}",expected_candidate)):
+        candidate = None
+    report = {"classification":"WORKSTATION_SCOPE_SUITE_BLOCKED","candidate":candidate,
+              "preflight":baseline["classification"],"cases":[],"scopedPassed":0,
+              "scopedRequired":len(CASES),"orcaInstaller":"NOT_RUN","provider":"NOT_RUN",
+              "windowsAcceptance":"NOT_RUN"}
+    if candidate is None or baseline["classification"]!=PREFLIGHT_READY:
+        return report
+    blocker = None
+    for case,(expected,uncertain) in CASES.items():
+        if blocker:
+            report["cases"].append({"case":case,"classification":"NOT_RUN"})
+            continue
+        result = run(**inputs,case=case)
+        outcome = result.get("classification")
+        if outcome in SUITE_BLOCKERS:
+            blocker = outcome
+        elif result.get("candidate")!=candidate:
+            outcome = blocker = "CANDIDATE_CHANGED"
+        elif outcome in expected:
+            if (result.get("nativeGui") == expected[outcome] and
+                    all(result.get(key)=="NOT_RUN" for key in ("orcaInstaller","provider","windowsAcceptance"))):
+                report["scopedPassed"] += 1
+            else:
+                outcome = uncertain
+        else:
+            outcome = uncertain
+        report["cases"].append({"case":case,"classification":outcome})
+    report["classification"] = ("WORKSTATION_SCOPE_SUITE_BLOCKED" if blocker else SUITE_PASS
+                                if report["scopedPassed"]==len(CASES) else "WORKSTATION_SCOPE_SUITE_INCOMPLETE")
+    if blocker:
+        report["blockedBy"] = blocker
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", required=True, type=Path, help="canonical root of the existing pinned Orca installation")
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
-    parser.add_argument("--case", choices=tuple(CASES), default="panel",
-                        help="run one isolated panel, Task, Stop, File Changes, checkout recovery, Run Journal, or Bot Memory fixture")
+    parser.add_argument("--case", choices=(*CASES,"smoke-suite"), default="panel",
+                        help="run an individual fixture or all supported smoke cases in separate profiles")
     parser.add_argument("--preflight-only", action="store_true",
                         help="check pinned lab prerequisites without creating a profile or launching Orca")
     parser.add_argument("--authorized-lab", action="store_true",
                         help="affirm that this is a separately approved disposable lab, not a production profile")
     args = parser.parse_args()
-    result = run(**vars(args))
+    if args.case=="smoke-suite":
+        options = vars(args).copy()
+        options.pop("case")
+        result = run_suite(**options)
+        expected = (PREFLIGHT_READY,) if args.preflight_only else (SUITE_PASS,)
+    else:
+        result = run(**vars(args))
+        expected = (PREFLIGHT_READY,) if args.preflight_only else CASES[args.case][0]
     print(json.dumps(result, sort_keys=True))
-    expected = (PREFLIGHT_READY,) if args.preflight_only else CASES[args.case][0]
     return 0 if result["classification"] in expected else 1
 
 
