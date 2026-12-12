@@ -293,3 +293,18 @@ neighboring Run and other 19 rows are unchanged. The separate activity
 reducer fixture checks duplicate, gap and stale observation handling.
 Neither fixture measures input-to-ACK latency or proves a native provider
 heartbeat, physical keyboard input, live Stop, or installed E09 acceptance.
+
+### Local Kernel performance baseline (M14)
+
+Run `python -B -m scripts.benchmark_local_kernel` from this checkout. Its JSON
+reports the host platform, architecture, Python version, CPU count and elapsed
+times from 21 sequential samples in a fresh temporary store with 20 assigned
+fixture Peers. It measures a committed task event, a read of the resulting
+event page, and a new Python bridge process returning the exact Run snapshot.
+The displayed p95 uses nearest rank; runs with fewer than 20 samples omit it.
+Compare measurements on the same host and configuration, not across unmatched
+CI runners.
+
+This is a local baseline, not a speed threshold or acceptance pass. It does
+not open Orca, render the 20 Peer rows, call a provider, or measure real Stop,
+wake or crash-resume latency.
