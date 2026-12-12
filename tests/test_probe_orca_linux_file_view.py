@@ -11,6 +11,25 @@ NEIGHBOR = "abcdef01-2345-4678-aaaa-654321abcdef"
 
 
 class LinuxFileViewAccessibilityTests(unittest.TestCase):
+    def test_open_control_requires_exact_visible_run_and_separates_readiness_failures(self):
+        selected = (RUN+fixture.ACTIVE_RUN,True,True)
+        neighbor = (NEIGHBOR,True,True)
+        ready = (fixture.VIEW_BUTTON,True,True)
+        prefix = [selected,neighbor]
+
+        def read(nodes):
+            return fixture.read_control(nodes,fixture.VIEW_BUTTON,RUN,NEIGHBOR,
+                                        get_name=lambda n:n[0],is_button=lambda n:n[1],enabled=lambda n:n[2])
+
+        self.assertEqual(read([*prefix,ready]),(None,ready))
+        self.assertEqual(read([ready]),("AT_SPI_RUN_SELECTION_PENDING",None))
+        self.assertEqual(read([selected,neighbor,ready,ready]),("AT_SPI_CONTROL_AMBIGUOUS",None))
+        self.assertEqual(read([selected,(NEIGHBOR+fixture.ACTIVE_RUN,True,True),ready]),
+                         ("AT_SPI_CONTROL_FOREIGN_SELECTION",None))
+        self.assertEqual(read(prefix),("AT_SPI_CONTROL_ABSENT",None))
+        self.assertEqual(read([*prefix,(fixture.VIEW_BUTTON,False,True)]),("AT_SPI_CONTROL_WRONG_ROLE",None))
+        self.assertEqual(read([*prefix,(fixture.VIEW_BUTTON,True,False)]),("AT_SPI_CONTROL_DISABLED",None))
+
     def test_exact_labels_require_scope_files_and_counts_without_neighbor(self):
         nodes = ["File Changes", f"Run {RUN} · Task same-task · Lần giao 1",
                  "Đã commit: 0 · Chưa commit: 2", "tệp chung SHAREDFILE.md", "dấu riêng ALPHAFILE.md"]

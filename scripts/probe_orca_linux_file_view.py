@@ -12,6 +12,7 @@ from .probe_orca_x11_window import restore_fixture_window
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 VIEW_BUTTON = "Xem file thay đổi"
+ACTIVE_RUN = " (đang xem)"
 PEER_BUTTON = "Kiểm tra Peer đang chạy"
 PEER_TIME_PREFIX = "Kiểm tra lúc "
 PEER_RUNTIME_SUFFIX = " (giờ máy): Runtime báo "
@@ -91,6 +92,26 @@ def observe_labels(read_names, classify, *, transient, attempts, pause=time.slee
     return result
 
 
+def read_control(nodes, button, run, neighbor, *, get_name, is_button, enabled):
+    """Recognize the currently selected Run before authorizing a read action."""
+    labelled = [(" ".join(normalize("NFC",get_name(node) or "").split()),node) for node in nodes]
+    buttons = [(name,node) for name,node in labelled if is_button(node)]
+    if any(name==neighbor+ACTIVE_RUN for name,_ in buttons):
+        return "AT_SPI_CONTROL_FOREIGN_SELECTION",None
+    if (sum(name==run+ACTIVE_RUN for name,_ in buttons)!=1 or
+            sum(name==neighbor for name,_ in buttons)!=1):
+        return "AT_SPI_RUN_SELECTION_PENDING",None
+    exact = [node for name,node in buttons if name==button]
+    if len(exact) > 1:
+        return "AT_SPI_CONTROL_AMBIGUOUS",None
+    if not exact:
+        return ("AT_SPI_CONTROL_WRONG_ROLE" if any(name==button for name,_ in labelled)
+                else "AT_SPI_CONTROL_ABSENT"),None
+    if not enabled(exact[0]):
+        return "AT_SPI_CONTROL_DISABLED",None
+    return None,exact[0]
+
+
 def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=False):
     import gi
     gi.require_version("Atspi", "2.0")
@@ -119,15 +140,19 @@ def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=Fals
         button = PEER_BUTTON if peer_fallback else VIEW_BUTTON
         for _ in range(12):
             nodes = live_tree()
-            controls = [node for node in nodes if node.get_name() == button
-                        and node.get_role() == Atspi.Role.PUSH_BUTTON
-                        and node.get_state_set().contains(Atspi.StateType.ENABLED)]
-            if len(controls) == 1:
+            if not nodes:
+                state = "AT_SPI_APP_UNCONFIRMED"
+                time.sleep(.3)
+                continue
+            state, control = read_control(nodes,button,run,neighbor,get_name=lambda x:x.get_name(),
+                is_button=lambda x:x.get_role()==Atspi.Role.PUSH_BUTTON,
+                enabled=lambda x:x.get_state_set().contains(Atspi.StateType.ENABLED))
+            if control is not None:
                 if peer_fallback:
                     prior = check_peer_fallback([node.get_name() or "" for node in nodes],run,neighbor,before=True)
                     if prior:
                         return prior
-                action = controls[0].get_action_iface()
+                action = control.get_action_iface()
                 if action is None or app() is None:
                     return "AT_SPI_ACTION_UNCONFIRMED"
                 count = action.get_n_actions()
@@ -137,10 +162,8 @@ def read_tree(pid, run, neighbor, own, foreign, committed, *, peer_fallback=Fals
                 if len(actions) != 1 or not action.do_action(actions[0]):
                     return "AT_SPI_ACTION_UNCONFIRMED"
                 break
-            if controls:
-                return "AT_SPI_CONTROL_AMBIGUOUS"
-            if app() is not None:
-                state = "AT_SPI_CONTROL_UNCONFIRMED"
+            if state in {"AT_SPI_CONTROL_AMBIGUOUS","AT_SPI_CONTROL_FOREIGN_SELECTION"}:
+                return state
             time.sleep(.3)
         else:
             return state
@@ -192,7 +215,9 @@ def observer(cli, env, pid, *, identity, peer_fallback=False):
         if result == ("AT_SPI_PEER_FALLBACK_MATCHED" if peer_fallback else "AT_SPI_TREE_MATCHED"):
             return None if peer_fallback else TREE_ONLY
         return result if result in {
-            "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS",
+            "AT_SPI_APP_UNCONFIRMED", "AT_SPI_CONTROL_AMBIGUOUS", "AT_SPI_CONTROL_FOREIGN_SELECTION",
+            "AT_SPI_RUN_SELECTION_PENDING", "AT_SPI_CONTROL_WRONG_ROLE", "AT_SPI_CONTROL_ABSENT",
+            "AT_SPI_CONTROL_DISABLED",
             "AT_SPI_ACTION_UNCONFIRMED", "AT_SPI_FOREIGN_OR_ERROR", "AT_SPI_SCOPE_LABELS_UNCONFIRMED",
             "AT_SPI_ROWS_UNCONFIRMED", "AT_SPI_OBSERVATION_FAILED", "AT_SPI_NOT_AVAILABLE",
             "AT_SPI_RESULT_TREE_UNAVAILABLE", "AT_SPI_ACTION_OR_CONTROL_UNAVAILABLE", "AT_SPI_TREE_BOUNDS",
