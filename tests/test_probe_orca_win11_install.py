@@ -118,6 +118,27 @@ class InstalledWindowsProbeTests(unittest.TestCase):
         self.assertIs(first.keywords["handoff"], second.keywords["handoff"])
         self.assertTrue(runtime.call_args.kwargs["bind_desktop_identity"])
 
+    def test_memory_delete_does_not_claim_workstation_acceptance(self):
+        outcomes = [(proof.SERVER_MEMORY_DELETE_PASS,True),("MEMORY_DELETE_OPEN_UIA_UNCONFIRMED",False)]
+        for outcome, success in outcomes:
+            with self.subTest(outcome=outcome), \
+                    patch("sys.argv",["fixture","--server-x64-folder-bot-memory-delete","setup.exe"]), \
+                    patch.object(proof.sys,"platform","win32"), \
+                    patch.object(proof.sys,"getwindowsversion",return_value=SimpleNamespace(),create=True), \
+                    patch.object(proof,"machine_pair",return_value=(0,0x8664)), \
+                    patch.object(proof,"admitted_server",return_value=True), \
+                    patch.dict(proof.os.environ,{"RUNNER_TEMP":"fixture","GITHUB_SHA":"a"*40}), \
+                    patch.object(proof,"probe",return_value=(outcome,True)) as inspect, \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(proof.main(),0 if success else 2)
+            self.assertTrue(inspect.call_args.kwargs["bot_memory_delete"])
+            self.assertTrue(inspect.call_args.kwargs["server_x64"])
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["botMemoryDelete"],
+                "STALE_CONFIRMATION_REJECTED_FRESH_TARGET_TOMBSTONED_NEIGHBOR_RETAINED" if success else "NOT_RUN")
+            self.assertEqual(report["windows11X64Workstation"],"NOT_RUN")
+            self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
+
     def test_installer_does_not_remove_fixture_while_owned_exit_is_unconfirmed(self):
         with TemporaryDirectory() as folder:
             temp = Path(folder).resolve()

@@ -23,6 +23,7 @@ PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_SCHEDULE"
 MEMORY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_FOLDER_BOT_MEMORY_READS"
 MEMORY_QUERY = "slp-ci-memory"
 MEMORY_STAGES = ("memory-positive", "memory-revoked")
+DELETE_STAGES = ("memory-delete-open", "memory-delete-stale", "memory-delete-fresh")
 TRIGGER = "slp-ci-schedule-only"
 NAMES = ("Synthetic scheduled Bot A","Synthetic adjacent Bot B")
 DEFAULT_BUDGET = 1
@@ -312,7 +313,9 @@ def _timeout_phase(stderr, prefix, phases):
 
 
 def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=None):
-    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed",*MEMORY_STAGES):
+    if stage in DELETE_STAGES and run != "none":
+        return "UIA_SCOPE_UNCONFIRMED"
+    if type(pid) is not int or pid<1 or not UUID.fullmatch(bot) or not run or stage not in ("configure","scheduled","neighbor","pause","resume","resumed",*MEMORY_STAGES,*DELETE_STAGES):
         return "UIA_SCOPE_UNCONFIRMED"
     pairs = [f'{row["local"]} · UTC: {row["utc"]}' for row in ticks]
     if (stage=="configure" and len(pairs)!=3) or (stage!="configure" and pairs):
@@ -331,9 +334,10 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
     powershell = root/"System32/WindowsPowerShell/v1.0/powershell.exe"
     if not root.is_absolute() or not powershell.is_file() or not identity():
         return "UIA_UNAVAILABLE"
-    panel = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
-    if (panel.get("pluginKey"),panel.get("kind"),panel.get("panelId"))!=(KEY,"panel","slp-control"):
-        return "PANEL_OPEN_UNCONFIRMED"
+    if stage not in DELETE_STAGES[1:]:
+        panel = _ok(_rpc(cli,env,"plugin","open",KEY,"--panel","slp-control"))
+        if (panel.get("pluginKey"),panel.get("kind"),panel.get("panelId"))!=(KEY,"panel","slp-control"):
+            return "PANEL_OPEN_UNCONFIRMED"
     hwnd = restore_fixture_window(pid)
     if not hwnd or not identity():
         return "UIA_WINDOW_UNCONFIRMED"
@@ -352,6 +356,7 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
     if not identity():
         return "UIA_WINDOW_UNCONFIRMED"
     marker = (b"BOT_UIA_SAVED_POLICY_UTC_MATCHED" if stage == "configure" else
+              b"BOT_MEMORY_DELETE_UIA_MATCHED" if stage in DELETE_STAGES else
               b"BOT_MEMORY_UIA_MATCHED" if stage in MEMORY_STAGES else b"BOT_UIA_MATCHED")
     if reply.returncode==0 and reply.stdout.strip()==marker:
         return None
@@ -363,4 +368,5 @@ def observe_bot_ui(cli,env,pid,bot,run,stage,*,identity,ticks=(),fenced_tick=Non
             21:"UIA_MEMORY_KEYWORD_UNCONFIRMED",22:"UIA_MEMORY_BOT_SELECTION_UNCONFIRMED",
             23:"UIA_MEMORY_SEARCH_CONTROL_UNCONFIRMED",24:"UIA_MEMORY_QUERY_UNCONFIRMED",
             25:"UIA_SAVED_POLICY_OR_UTC_UNCONFIRMED",26:"UIA_MEMORY_BOT_CONTROL_UNCONFIRMED",
-            27:"UIA_MEMORY_BOT_INVOKE_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")
+            27:"UIA_MEMORY_BOT_INVOKE_UNCONFIRMED",28:"UIA_MEMORY_DELETE_DRAFT_UNCONFIRMED",
+            29:"UIA_MEMORY_DELETE_RESULT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

@@ -1,8 +1,9 @@
 param([long]$WindowHandle, [int]$OwnerId, [string]$Bot, [string]$Run, [string]$Stage,
       [string]$First, [string]$Second, [string]$Third)
 $ErrorActionPreference = 'Stop'
+$deleteStages = @('memory-delete-open','memory-delete-stale','memory-delete-fresh')
 if ($WindowHandle -le 0 -or $OwnerId -le 0 -or $Bot -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
-    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin @('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked')) { exit 3 }
+    $Run -cnotmatch '^[A-Za-z0-9_-]{1,80}$' -or $Stage -cnotin (@('configure','scheduled','neighbor','pause','resume','resumed','memory-positive','memory-revoked') + $deleteStages)) { exit 3 }
 if ($Stage -ceq 'configure') { [Console]::Error.WriteLine('SLP_BOT_CONFIGURE_PHASE LOAD_UIA') }
 if ($Stage -cin @('memory-positive','memory-revoked')) { [Console]::Error.WriteLine('SLP_BOT_MEMORY_PHASE LOAD_UIA') }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -71,6 +72,84 @@ function Find-ReadyButton($name, $failure) {
         Start-Sleep -Milliseconds 250
     }
     exit $failure
+}
+if ($Stage -cin $deleteStages) {
+    if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }
+    $target = 'SLP CI delete fixture target'
+    $neighbor = 'SLP CI delete fixture keep'
+    $query = 'SLP CI delete fixture'
+    $search = Decode 'VMOsbSB0cm9uZyBi4buZIG5o4bub'
+    $open = Decode 'TeG7nyB2w6Aga2nhu4NtIGzhuqFpIHF1eeG7gW4='
+    $keyword = Decode 'VOG7qyBraMOzYQ=='
+    $edit = [Windows.Automation.ControlType]::Edit
+    $draft = Decode 'WMOzYSBnaGkgY2jDuiBuw6B5IGto4buPaSBi4buZIG5o4bubIEJvdC4gU2F1IGtoaSB4w6FjIG5o4bqtbiwgdMOsbSBraeG6v20gc+G6vSBraMO0bmcgY8OybiB0cuG6oyBs4bqhaSBnaGkgY2jDuiBuw6B5Lg=='
+    $delete = Decode 'WMOzYSBnaGkgY2jDuiBuw6B54oCm'
+    $confirm = Decode 'WMOhYyBuaOG6rW4geMOzYQ=='
+    $success = Decode 'xJDDoyB4w7NhIGdoaSBjaMO6IGto4buPaSBi4buZIG5o4bubIEJvdC4='
+    $rejected = Decode 'WcOqdSBj4bqndSBjaMawYSB4w6FjIG5o4bqtbi4gVOG6o2kgbOG6oWkgdHLGsOG7m2Mga2hpIHRoYW8gdMOhYyBs4bqhaS4='
+    $one = Decode 'S+G6v3QgcXXhuqM6IDE='
+    function Wait-ExactText($text,$failure) {
+        $budget = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($text -cne $expectedProfile -and (Text-Count $expectedProfile) -ne 1) { exit 22 }
+            if ((Text-Count $text) -eq 1) { return }
+            Start-Sleep -Milliseconds 200
+        } while ($budget.Elapsed.TotalSeconds -lt 5)
+        exit $failure
+    }
+    function Search-Memory($valueExpected) {
+        $fields = @(Find-Exact $keyword $edit)
+        if ($fields.Count -ne 1 -or !$fields[0].Current.IsEnabled) { exit 21 }
+        $pattern = $null
+        if (!$fields[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -or
+            $pattern.Current.IsReadOnly) { exit 21 }
+        if ($pattern.Current.Value -cne $valueExpected) { $pattern.SetValue($valueExpected) }
+        $submit = Find-ReadyButton $search 23
+        if ($pattern.Current.Value -cne $valueExpected) { exit 24 }
+        Invoke-Button $submit 23
+        Wait-ExactText $one 17
+    }
+    if ($Stage -ceq 'memory-delete-open') {
+        $budget = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $selected = Text-Count $expectedProfile
+            if ($selected -eq 1) { break }
+            if ($selected -gt 1) { exit 22 }
+            $botButtons = @(Find-Exact $Bot $button)
+            if ($botButtons.Count -gt 1) { exit 26 }
+            if ($botButtons.Count -eq 1 -and $botButtons[0].Current.IsEnabled) {
+                Invoke-Button $botButtons[0] 27
+                Wait-ExactText $expectedProfile 22
+                break
+            }
+            Start-Sleep -Milliseconds 200
+        } while ($budget.Elapsed.TotalSeconds -lt 5)
+    }
+    if ((Text-Count $expectedProfile) -ne 1) { exit 22 }
+    if ($Stage -cne 'memory-delete-stale') {
+        Search-Memory $target
+        Wait-ExactText $target 17
+        if ((Text-Count $neighbor) -ne 0) { exit 18 }
+        Invoke-Button (Find-ReadyButton $open 19) 19
+        Wait-ExactText $target 19
+        Invoke-Button (Find-ReadyButton $delete 28) 28
+    }
+    Wait-ExactText $draft 28
+    if ((Text-Count $target) -ne 1 -or (Text-Count $neighbor) -ne 0) { exit 18 }
+    if ($Stage -cne 'memory-delete-open') {
+        $done = if ($Stage -ceq 'memory-delete-stale') { $rejected } else { $success }
+        if ((Text-Count $done) -ne 0) { exit 29 }
+        Invoke-Button (Find-ReadyButton $confirm 28) 28
+        Wait-ExactText $done 29
+        if ((Text-Count $draft) -ne 0 -or (Text-Count $target) -ne 0) { exit 29 }
+        if ($Stage -ceq 'memory-delete-fresh') {
+            Search-Memory $query
+            Wait-ExactText $neighbor 17
+            if ((Text-Count $target) -ne 0) { exit 18 }
+        }
+    }
+    [Console]::WriteLine('BOT_MEMORY_DELETE_UIA_MATCHED')
+    exit 0
 }
 if ($Stage -cin @('memory-positive','memory-revoked')) {
     if ($Run -cne 'none' -or $First -or $Second -or $Third) { exit 3 }

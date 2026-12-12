@@ -121,7 +121,7 @@ class InstalledBotScheduleFixtureTest(unittest.TestCase):
 
     def test_memory_search_uses_one_native_path_with_exact_query_readback(self):
         source = Path(proof.__file__).with_suffix(".ps1").read_text()
-        start = source.index("if ($Stage -cin @('memory-positive','memory-revoked'))")
+        start = source.index("if ($Stage -cin @('memory-positive','memory-revoked')) {\n")
         snippet = source[start:source.index("if ($Stage -ceq 'pause')",start)]
         self.assertEqual(snippet.count("Invoke-Button $candidateButtons[0] 27"),1)
         self.assertEqual(snippet.count("$value.SetValue($query)"),1)

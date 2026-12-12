@@ -43,11 +43,13 @@ def reobserve_primary(read):
 
 
 def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bind_desktop_identity=False,
-                    reopen_worker=None, reopen_after=None, additional_reopens=()):
+                    reopen_worker=None, reopen_after=None, additional_reopens=(), before_reopen=None):
     if bind_desktop_identity and (desktop is None or worker is None):
         raise ValueError("An owned desktop and worker are required")
     if reopen_worker is not None and (not bind_desktop_identity or not reopen_after):
         raise ValueError("Reopen requires a pinned desktop and first-phase result")
+    if before_reopen is not None and reopen_worker is None:
+        raise ValueError("Offline preparation requires an owned reopen")
     if additional_reopens and (reopen_worker is None or len(additional_reopens) > 2):
         raise ValueError("Additional reopen phases require an exact owned profile")
     env = profile_env(temp/"primary",parent)
@@ -143,6 +145,16 @@ def inspect_runtime(cli,temp,parent,*, group_flag, worker=None, desktop=None, bi
                 return "WINDOWS_REOPEN_NOT_ISOLATED"
         except subprocess.TimeoutExpired:
             return "WINDOWS_REOPEN_BASELINE_TIMEOUT"
+        if i == 1 and before_reopen is not None:
+            # The previous owned process has exited and this exact profile is offline.
+            # Do not reopen on failed preparation or a changed profile identity.
+            if before_reopen(temp, dict(env)) is not True:
+                return "WINDOWS_REOPEN_PREPARATION_UNCONFIRMED"
+            try:
+                if local_status(cli,env) != ("RUNTIME_UNREACHABLE",None):
+                    return "WINDOWS_REOPEN_NOT_ISOLATED"
+            except subprocess.TimeoutExpired:
+                return "WINDOWS_REOPEN_BASELINE_TIMEOUT"
         outcome = owned_session(callback, f"private-reopen-{i}.log", old_pid=phase_pid[-1])
     return outcome
 

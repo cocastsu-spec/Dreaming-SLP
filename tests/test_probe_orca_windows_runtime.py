@@ -112,6 +112,41 @@ class WindowsPortableRuntimeProbeTests(unittest.TestCase):
                     observe.assert_not_called()
                     start.assert_called_once()
 
+    def test_offline_preparation_is_fenced_before_reopen(self):
+        no = ("RUNTIME_UNREACHABLE", None)
+        yes = ("RUNTIME_REACHABLE", ("first", 321))
+        new = ("RUNTIME_REACHABLE", ("second", 654))
+        for before, prepared, after, expected in (
+            (yes, True, no, "WINDOWS_REOPEN_NOT_ISOLATED"),
+            (no, False, no, "WINDOWS_REOPEN_PREPARATION_UNCONFIRMED"),
+            (no, True, yes, "WINDOWS_REOPEN_NOT_ISOLATED"),
+            (no, True, no, "OBSERVED"),
+        ):
+            with self.subTest(before=before, prepared=prepared, after=after), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                helper = root/"Windows"/"System32"/"taskkill.exe"
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                first, second = (Mock(pid=pid, poll=Mock(return_value=None)) for pid in (321,654))
+                observer = Mock(return_value="OBSERVED")
+
+                def configure(temp, env):
+                    first.wait.assert_called_once_with(timeout=8)
+                    self.assertEqual(temp,root)
+                    self.assertEqual(env["ORCA_USER_DATA_PATH"],str(root/"primary"/"profile"))
+                    return prepared
+
+                hook = Mock(side_effect=configure)
+                with patch.object(probe,"local_status",side_effect=[no,yes,no,yes,yes,before,after,new,no,new,new]), \
+                     patch.object(probe.subprocess,"Popen",side_effect=[first,second]), \
+                     patch.object(probe.subprocess,"run"):
+                    outcome = probe.inspect_runtime("cli",root,{"SystemRoot":str(helper.parent.parent)},
+                        group_flag=512,worker=Mock(return_value="SEEDED"),desktop="Orca",
+                        bind_desktop_identity=True,reopen_worker=observer,reopen_after="SEEDED",before_reopen=hook)
+                self.assertEqual(outcome,expected)
+                self.assertEqual(hook.call_count,int(before==no))
+                self.assertEqual(observer.call_count,int(outcome=="OBSERVED"))
+
     def test_bounded_reopens_stop_after_unexpected_phase(self):
         no = ("RUNTIME_UNREACHABLE", None)
         with TemporaryDirectory() as folder:
