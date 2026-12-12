@@ -33,6 +33,52 @@ fixtures did not authenticate a provider or use a Windows 11 x64 workstation.
 They do not change the mandatory installed product acceptance count.
 
 
+## December 12: separate quota observations
+
+On `afa57acc7100ff615a0a2bbf6f5a7746f374dc13`, the
+[portable](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48946756047)
+and [pinned Linux](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48946756029)
+workflows passed. The [Windows installer workflow](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48946756121)
+passed 24 of 26 jobs. The two red jobs were independent:
+
+- The native Windows Server observer could not get a verified clickable point
+  for the exact button, so it did not send a click.
+- The scripted observer checked the installed profile, completed its baseline
+  OCR and received the Orca action and settled-capture receipts. It did not
+  confirm a rendered model result. Those receipts do not establish that the
+  provider failed, that the worker received the request, or that a person
+  pressed the button.
+
+| Exact result | Artifact | ZIP SHA-256 |
+|---|---:|---|
+| Windows path parity: 939 Python + 127 Node, no Python skips | 16604739562 | `8bb3c10b2471ce3f1b3e8b79450e4404fa15e3d56de5141eaa508d926442d782` |
+| Windows Server native quota: clickable point unavailable | 16605790731 | `4b6697793d75c09a7e603d9274727991c6a706e089e6dcab38e5e7333af78185` |
+| Windows Server scripted quota: supported model result unconfirmed | 16605746008 | `7f15ed7ae4dce9c1287123bbfcddc1ed45810dbfd18bf9254f1538ae046c0458` |
+
+The December 11 pass above used the accessible control's Invoke action, not a
+physical click. It remains useful evidence for that one commit. It does not
+satisfy either December 12 quota job, prove provider authentication or count
+as Windows 11 x64 workstation acceptance. The mandatory ledger is unchanged.
+
+## December 12: private checkout recovery after stopping a Run
+
+On `4c5a980bf77eb54ca983e7a50e96e8538243fd3d`, the
+[installed Windows Server x64 retention job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48947726864/job/150547413560)
+also restored the stopped Run's exact Git base and unfinished fixture files
+into a fresh, unbound worktree. It rejected the neighbor's grant and the old,
+pre-Stop selection. Neither original Run was changed by the recovery, both
+private runtime artifacts kept their digests, and the new allocation held no
+copied runtime data. This was a private checkout recovery, not a Task
+reassignment, provider resume, or artifact export.
+
+Artifact 16605298021, ZIP SHA-256
+`da6e1e0c939727343d23260186a59af80967604bb2c8d020aa6955ccedee9925`.
+The installed workflow passed 23 of 26 jobs. Both quota observations remained
+unconfirmed. The separate ARM64 Runbox setup test stopped before saving
+because the Save control was disabled (artifact 16604854407, ZIP SHA-256
+`dc5dfa48c6f466b44f305840927788339bf9e310a631d4f09a83dc013aa6fc54`).
+Neither result changes Windows 11 x64 workstation acceptance.
+
 ## December 12: scoped deletion in installed Orca
 
 On `ad844bcd6ae08ca93cffa848952213d4ac4492cd`, the
