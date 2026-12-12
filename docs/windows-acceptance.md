@@ -734,6 +734,16 @@ neither Run; Confirm must stop only the selected Run. The
 `WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED` receipt does not acknowledge a
 native provider Stop, since neither Run starts a provider.
 
+Use `--case checkout-recovery` to exercise Run retention and checkout replay
+on that separately authorized lab. This case additionally checks the
+calling thread's input desktop and a disposable named-pipe round trip.
+After an owned profile reopen and scoped Stop, it restores a tracked edit,
+a tracked deletion and an untracked file to a fresh unbound worktree.
+Replay must not change the stopped Run, its neighbor or either private
+runtime artifact. A `WINDOWS_11_X64_SCOPED_CHECKOUT_RECOVERY_OBSERVED`
+receipt does not bind a Task, start or resume a provider, or by itself
+satisfy M05-T04 or the full mandatory acceptance matrix.
+
 On the approved isolated lab only, append `--preflight-only` to check the
 host, visible station, clean candidate, paths and both Orca executable
 hashes without creating a profile or launching Orca. A successful receipt

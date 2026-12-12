@@ -83,7 +83,8 @@ SERVER_DEPENDENCY_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_BROWSER_DEPENDENCY_L
 def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=False, handoff=None, reopened=False, two_runs=False, stop=False, runbox=False, file_view=False, file_phase="b", native_stop=None, goal=False, quota_model=False, quota_scripted=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False,
                  two_run_task_success=FOLDER_TWO_TASK_PASS, two_run_stop_success=FOLDER_TWO_STOP_PASS,
                  file_tree_success=FILE_TREE_PASS, file_view_success=FILE_VIEW_PASS,
-                 run_journal_success=SERVER_RUN_JOURNAL_PASS, bot_memory_success=SERVER_MEMORY_PASS):
+                 run_journal_success=SERVER_RUN_JOURNAL_PASS, bot_memory_success=SERVER_MEMORY_PASS,
+                 retention_success=SERVER_RETENTION_PASS):
     from .probe_orca_owned_window import minimize_fixture_window
     from .probe_orca_panel_task import PASS as TASK_FORM_PASS, capture_live, inspect_task_form
 
@@ -103,9 +104,10 @@ def task_desktop(cli, env, temp, *, desktop_identity, candidate, folder_task=Fal
         if retention:
             if reopened:
                 from .probe_orca_folder_retention import inspect_installed
-                return inspect_installed(cli,env,temp,pid=desktop_pid,handoff=handoff,prepare=prepare,
-                                         capture=partial(capture_live,cli,env),
-                                         identity=lambda:local_status(cli,env)==ready)
+                outcome = inspect_installed(cli,env,temp,pid=desktop_pid,handoff=handoff,prepare=prepare,
+                                            capture=partial(capture_live,cli,env),
+                                            identity=lambda:local_status(cli,env)==ready)
+                return retention_success if outcome==SERVER_RETENTION_PASS else outcome
             from .probe_orca_folder_file_view import REOPEN_READY, seed_file_view
             binding = partial(binding,after_binding=partial(seed_file_view,handoff=handoff,retention_fixture=True))
         elif file_view:
@@ -235,6 +237,13 @@ def file_view_lifecycle(candidate, *, runbox=False, file_tree_success=FILE_TREE_
     }
 
 
+def retention_lifecycle(candidate, *, retention_success=SERVER_RETENTION_PASS):
+    from .probe_orca_folder_file_view import REOPEN_READY
+    worker = partial(task_desktop,candidate=candidate,retention=True,handoff={},
+                     retention_success=retention_success)
+    return worker, {"reopen_worker":partial(worker,reopened=True),"reopen_after":REOPEN_READY}
+
+
 def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, folder_task=False,
           server_x64=False, two_runs=False, stop=False, runbox=False, file_view=False, native_stop=None, goal=False, quota_model=False, quota_scripted=False, bot_schedule=False, rollback=False, review_history=False, run_journal=False, bot_memory=False, bot_memory_delete=False, retention=False, browser_dependency=False, peer_board=False, mcp_revoke=False):
     two_runs = two_runs or stop or goal or review_history or run_journal or peer_board or mcp_revoke or native_stop is not None
@@ -286,9 +295,7 @@ def probe(setup, runner_temp, env, *, task_form=False, folder_plugin=False, fold
         if file_view:
             worker, reopen = file_view_lifecycle(env.get("GITHUB_SHA"), runbox=runbox)
         elif retention:
-            from .probe_orca_folder_file_view import REOPEN_READY
-            worker = partial(task_desktop,candidate=env.get("GITHUB_SHA"),retention=True,handoff={})
-            reopen = {"reopen_worker":partial(worker,reopened=True),"reopen_after":REOPEN_READY}
+            worker, reopen = retention_lifecycle(env.get("GITHUB_SHA"))
         elif runbox:
             worker = partial(task_desktop, candidate=env.get("GITHUB_SHA"), runbox=True, handoff={})
         if task_form:

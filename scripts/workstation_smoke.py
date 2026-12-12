@@ -10,11 +10,12 @@ import sys
 from tempfile import TemporaryDirectory
 
 from .export_acceptance import InvalidEvidence, _pinned_ledger
-from .native_preflight import _windows_11_x64_host, _windows_display
+from .native_preflight import (_probe_windows_pipe, _windows_11_x64_host, _windows_display,
+                               _windows_thread_desktop_input)
 from .probe_orca_desktop_panel import inspect_desktop_panel
 from .probe_orca_folder_install import PASS as FOLDER_PASS, inspect_folder_install
 from .probe_orca_folder_task import REOPEN_READY
-from .probe_orca_win11_install import file_view_lifecycle, task_desktop
+from .probe_orca_win11_install import file_view_lifecycle, retention_lifecycle, task_desktop
 from .probe_orca_windows_runtime import (CLI_SHA, DESKTOP_SHA, OwnedProcessNotStopped,
                                          _cleanup, digest, inspect_runtime)
 
@@ -26,11 +27,14 @@ FILE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
 MEMORY_PASS = "WINDOWS_11_X64_SCOPED_BOT_MEMORY_READS_OBSERVED"
 JOURNAL_PASS = "WINDOWS_11_X64_SCOPED_PAGED_RUN_JOURNAL_OBSERVED"
 FILE_VISIBLE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED"
+RECOVERY_PASS = "WINDOWS_11_X64_SCOPED_CHECKOUT_RECOVERY_OBSERVED"
 CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRMED"),
          "two-run-task": ({TASK_PASS: "SCOPED_TWO_RUN_TASK_HANDOFF"}, "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
          "two-run-stop": ({STOP_PASS: "SCOPED_TWO_RUN_STOP"}, "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
          "bot-memory": ({MEMORY_PASS: "SCOPED_BOT_MEMORY_READ_AND_REVOCATION"}, "BOT_MEMORY_SMOKE_UNCONFIRMED"),
          "run-journal": ({JOURNAL_PASS: "SCOPED_PAGED_RUN_JOURNAL"}, "RUN_JOURNAL_SMOKE_UNCONFIRMED"),
+         "checkout-recovery": ({RECOVERY_PASS: "SCOPED_CHECKOUT_RECOVERY_AFTER_STOP"},
+                               "CHECKOUT_RECOVERY_SMOKE_UNCONFIRMED"),
          "two-run-file-changes": ({FILE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_TREE_NOT_VIEWPORT",
                                   FILE_VISIBLE_PASS: "SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBILITY"},
                                  "FILE_CHANGES_SMOKE_UNCONFIRMED")}
@@ -42,9 +46,13 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
     expected, outcome = CASES.get(case, ({},None)) if isinstance(case, str) else ({},None)
 
     def receipt(outcome):
-        return {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
-                "nativeGui": "NOT_RUN" if preflight_only else expected.get(outcome, "NOT_VERIFIED"),
-                "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
+        report = {"classification": outcome, "candidate": candidate, "orcaInstaller": "NOT_RUN",
+                  "nativeGui": "NOT_RUN" if preflight_only else expected.get(outcome, "NOT_VERIFIED"),
+                  "provider": "NOT_RUN", "windowsAcceptance": "NOT_RUN"}
+        if case=="checkout-recovery":
+            report["worktreeRecoveryChanges"] = ("TRACKED_EDIT_AND_DELETION_PLUS_UNTRACKED_FILE"
+                                                  if outcome==RECOVERY_PASS else "NOT_RUN")
+        return report
 
     if not authorized_lab:
         return receipt("LAB_NOT_AUTHORIZED")
@@ -75,6 +83,11 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
             return receipt("ORCA_IDENTITY_UNCONFIRMED")
     except (OSError, RuntimeError):
         return receipt("PATH_OR_ORCA_UNCONFIRMED")
+    if case=="checkout-recovery":
+        if _windows_thread_desktop_input()!="receiving_input":
+            return receipt("INPUT_DESKTOP_UNCONFIRMED")
+        if _probe_windows_pipe("windows").get("status")!="available":
+            return receipt("PRIVATE_NAMED_PIPE_UNCONFIRMED")
     if preflight_only:
         # Reading both pins and the exact candidate is not evidence that the
         # app runs or that its profile can be created or observed.
@@ -88,6 +101,9 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
         if case == "two-run-file-changes":
             worker, reopen = file_view_lifecycle(candidate, file_tree_success=FILE_PASS,
                                                  file_view_success=FILE_VISIBLE_PASS)
+            reopen["bind_desktop_identity"] = True
+        elif case == "checkout-recovery":
+            worker, reopen = retention_lifecycle(candidate,retention_success=RECOVERY_PASS)
             reopen["bind_desktop_identity"] = True
         elif case == "bot-memory":
             from .probe_orca_folder_bot_schedule import READY
@@ -125,7 +141,7 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path, help="existing disposable lab scratch root")
     parser.add_argument("--candidate", required=True, dest="expected_candidate", help="full Git SHA of the clean checkout")
     parser.add_argument("--case", choices=tuple(CASES), default="panel",
-                        help="run one isolated panel, Task, Stop, File Changes, Run Journal, or Bot Memory fixture")
+                        help="run one isolated panel, Task, Stop, File Changes, checkout recovery, Run Journal, or Bot Memory fixture")
     parser.add_argument("--preflight-only", action="store_true",
                         help="check pinned lab prerequisites without creating a profile or launching Orca")
     parser.add_argument("--authorized-lab", action="store_true",

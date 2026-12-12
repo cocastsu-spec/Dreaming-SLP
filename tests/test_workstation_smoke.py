@@ -235,6 +235,47 @@ class WorkstationSmokeTests(TestCase):
         self.assertNotIn(os.fspath(self.root),str(receipt))
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_checkout_recovery_requires_own_input_desktop_and_private_pipe_before_launch(self):
+        desk = self.mock("_windows_thread_desktop_input",return_value="not_receiving_input")
+        pipe = self.mock("_probe_windows_pipe",return_value={"status":"blocked"})
+        self.assertEqual(self.invoke(case="checkout-recovery",authorized_lab=False)["classification"],
+                         "LAB_NOT_AUTHORIZED")
+        desk.assert_not_called()
+        self.assertEqual(self.invoke(case="checkout-recovery")["classification"],"INPUT_DESKTOP_UNCONFIRMED")
+        pipe.assert_not_called()
+        desk.return_value = "receiving_input"
+        self.assertEqual(self.invoke(case="checkout-recovery")["classification"],"PRIVATE_NAMED_PIPE_UNCONFIRMED")
+        pipe.assert_called_once_with("windows")
+        self.runtime.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_checkout_recovery_requires_exact_lab_outcome_after_owned_reopen(self):
+        from scripts.probe_orca_folder_file_view import REOPEN_READY
+        from scripts.probe_orca_win11_install import SERVER_RETENTION_PASS
+        self.mock("_windows_thread_desktop_input",return_value="receiving_input")
+        self.mock("_probe_windows_pipe",return_value={"status":"available"})
+        for outside in (SERVER_RETENTION_PASS,smoke.STOP_PASS,"RETENTION_SELECT_UIA_TIMEOUT"):
+            self.runtime.return_value = outside
+            receipt = self.invoke(case="checkout-recovery")
+            self.assertEqual((receipt["classification"],receipt["worktreeRecoveryChanges"]),
+                             ("CHECKOUT_RECOVERY_SMOKE_UNCONFIRMED","NOT_RUN"))
+        self.runtime.return_value = smoke.RECOVERY_PASS
+        receipt = self.invoke(case="checkout-recovery")
+        self.assertEqual(receipt["classification"],smoke.RECOVERY_PASS)
+        self.assertEqual(receipt["nativeGui"],"SCOPED_CHECKOUT_RECOVERY_AFTER_STOP")
+        self.assertEqual(receipt["worktreeRecoveryChanges"],"TRACKED_EDIT_AND_DELETION_PLUS_UNTRACKED_FILE")
+        self.assertEqual((receipt["orcaInstaller"],receipt["provider"],receipt["windowsAcceptance"]),
+                         ("NOT_RUN","NOT_RUN","NOT_RUN"))
+        options = self.runtime.call_args.kwargs
+        first,second = options["worker"].keywords,options["reopen_worker"].keywords
+        self.assertTrue(options["bind_desktop_identity"])
+        self.assertEqual(options["reopen_after"],REOPEN_READY)
+        self.assertIs(first["handoff"],second["handoff"])
+        self.assertEqual(first["candidate"],self.candidate)
+        self.assertTrue(first["retention"] and second["reopened"])
+        self.assertEqual(second["retention_success"],smoke.RECOVERY_PASS)
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_preflight_checks_both_pins_without_writing_or_launching(self):
         temp = self.mock("TemporaryDirectory")
         receipt = self.invoke(case="run-journal",preflight_only=True)
