@@ -276,6 +276,32 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second["retention_success"],smoke.RECOVERY_PASS)
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_unconfirmed_profile_isolation_retains_scratch_and_stops_suite(self):
+        cleanup = self.mock("_cleanup", side_effect=AssertionError("uncertain profile must not be removed"))
+        self.mock("_windows_thread_desktop_input", return_value="receiving_input")
+        self.mock("_probe_windows_pipe", return_value={"status":"available"})
+        self.runtime.return_value = "WINDOWS_REOPEN_NOT_ISOLATED"
+        args = dict(install=self.install,scratch=self.scratch,expected_candidate=self.candidate,authorized_lab=True)
+        report = smoke.run_suite(**args)
+        self.runtime.assert_called_once()
+        cleanup.assert_not_called()
+        self.assertEqual(report["preflight"],smoke.PREFLIGHT_READY)
+        self.assertEqual(report["scopedPassed"],0)
+        self.assertEqual(report["cases"][0]["classification"],"WINDOWS_REOPEN_NOT_ISOLATED")
+        self.assertTrue(all(case["classification"]=="NOT_RUN" for case in report["cases"][1:]))
+        self.assertEqual(len(list(self.scratch.iterdir())),1)
+        self.assertEqual(report["windowsAcceptance"],"NOT_RUN")
+        self.assertNotIn(os.fspath(self.root),str(report))
+
+    def test_offline_configuration_failure_can_clean_owned_scratch(self):
+        self.mock("_windows_thread_desktop_input", return_value="receiving_input")
+        self.mock("_probe_windows_pipe", return_value={"status":"available"})
+        self.runtime.return_value = "WINDOWS_REOPEN_PREPARATION_UNCONFIRMED"
+        result = self.invoke(case="bot-memory-delete")
+        self.assertEqual(result["classification"],"BOT_MEMORY_DELETE_SMOKE_UNCONFIRMED")
+        self.assertEqual(result["botMemoryDelete"],"NOT_RUN")
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_memory_delete_requires_disposable_desktop_and_exact_receipt(self):
         from scripts.probe_orca_folder_bot_schedule import READY
         from scripts.probe_orca_memory_delete import PASS as SERVER_DELETE_PASS, configure_offline

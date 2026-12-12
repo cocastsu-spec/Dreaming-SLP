@@ -757,8 +757,11 @@ on the approved lab. It first checks the checkout-recovery prerequisites.
 Each case uses a new disposable profile for the same pinned candidate.
 An unconfirmed result does not block independent cases, but a lost host
 prerequisite, changed candidate, or uncertain process cleanup stops
-further launches. The report counts scoped cases, not the 89 product
-criteria; even a clean suite leaves `windowsAcceptance=NOT_RUN`.
+further launches. When profile isolation cannot be confirmed, the test
+also leaves the scratch directory in place. Inspect it only after
+confirming the test profile is offline; do not publish the raw logs.
+The report counts scoped cases, not the 89 product criteria; even a clean
+suite leaves `windowsAcceptance=NOT_RUN`.
 
 On the approved isolated lab only, append `--preflight-only` to check the
 host, visible station, clean candidate, paths and both Orca executable

@@ -46,6 +46,16 @@ CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRME
                                  "FILE_CHANGES_SMOKE_UNCONFIRMED")}
 
 
+# Do not remove a profile if another listener may still own it, or
+# continue the suite on a host whose isolation could not be verified.
+_PROFILE_ISOLATION_BLOCKERS = frozenset({
+    "PROFILE_BASELINE_UNCONFIRMED", "WINDOWS_BASELINE_STATUS_TIMEOUT",
+    "OTHER_PROFILE_NOT_ISOLATED", "WINDOWS_REOPEN_NOT_ISOLATED",
+    "WINDOWS_REOPEN_BASELINE_TIMEOUT",
+})
+_PRESERVE_SCRATCH = _PROFILE_ISOLATION_BLOCKERS | {"OWNED_PROCESS_STOP_UNCONFIRMED"}
+
+
 def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", preflight_only=False):
     checkout = Path(__file__).resolve().parents[1]
     candidate = None
@@ -147,14 +157,16 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
                              worker_success=FOLDER_PASS, success=PASS)
         observed = inspect_runtime(cli, Path(temp.name), os.environ, worker=worker, desktop=desktop,
                                    group_flag=subprocess.CREATE_NEW_PROCESS_GROUP, **reopen)
-        if observed in expected:
+        if observed in _PROFILE_ISOLATION_BLOCKERS:
+            outcome = observed
+        elif observed in expected:
             outcome = observed if _pinned_ledger(checkout)[0] == candidate else "CANDIDATE_CHANGED"
     except OwnedProcessNotStopped:
         outcome = "OWNED_PROCESS_STOP_UNCONFIRMED"
     except (OSError, ValueError, InvalidEvidence, subprocess.SubprocessError):
         pass
     finally:
-        if outcome != "OWNED_PROCESS_STOP_UNCONFIRMED" and not _cleanup(temp):
+        if outcome not in _PRESERVE_SCRATCH and not _cleanup(temp):
             outcome = "SCRATCH_CLEANUP_UNCONFIRMED"
     return receipt(outcome)
 
@@ -166,7 +178,7 @@ SUITE_BLOCKERS = frozenset({
     "CANDIDATE_CHANGED", "PATH_UNCONFIRMED", "ORCA_IDENTITY_UNCONFIRMED",
     "PATH_OR_ORCA_UNCONFIRMED", "SCRATCH_UNAVAILABLE", "OWNED_PROCESS_STOP_UNCONFIRMED",
     "SCRATCH_CLEANUP_UNCONFIRMED",
-})
+}) | _PROFILE_ISOLATION_BLOCKERS
 
 
 def run_suite(*, install, scratch, expected_candidate, authorized_lab, preflight_only=False):
