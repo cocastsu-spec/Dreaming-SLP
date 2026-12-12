@@ -1,5 +1,36 @@
 # Orca integration evidence
 
+## December 12: browser component and portable negative controls
+
+The [signed Chrome component run](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48892751412)
+on `a88bf9b00dce06b6c6a7b1ac573754ae4435a38b` used the staged runtime on
+Windows Server x64. In an isolated loopback fixture, two profiles started
+empty, kept distinct cookies and local storage across new tabs and reopen,
+and refused a competing process for an in-use profile. An unapproved form
+never reached the fixture server; an approved form sent once and its receipt
+remained scoped to the correct scheduled Bot. The run did not install Orca
+or use a real account. The Python runtime, browser probe and browser CI
+inputs are unchanged between this candidate and `1afdb8f`, but the Orca
+panel, manifest and worker changed. Do not treat the component run as
+installed browser acceptance on either revision.
+
+The [portable run](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48965970585)
+on `1afdb8ff9700b7ac92c6241af0d472dca79a0aa7` matched 83 synthetic
+observations on Linux and Windows, across 78 distinct acceptance rows.
+That includes one browser trust-boundary negative control and one
+late account-move acknowledgment after Stop. These are partial observations,
+not accepted rows. Both default and space/Unicode Windows staging passed
+955 Python and 127 Node checks with zero Python skips.
+
+| Candidate | Evidence | Artifact ID | ZIP SHA-256 |
+|---|---|---:|---|
+| a88bf9b | Signed Chrome with isolated profiles and loopback fixture | 16578501932 | `920d9511e6770803e5505d4bd2825d77e5aedff22ae35572654d2fdf77ac62d2` |
+| 1afdb8f | Linux/Windows synthetic fixture comparison | 16613432933 | `fe9b8defe75bb95ba40457e9de412200f73eee58972a0a0c1587e728d2a64fa5` |
+| 1afdb8f | Windows staging path parity | 16613472479 | `1fa7479e8b1c7c6c3fde2fcd1ce86abaca34979a7035377cdf54048293cc30c2` |
+
+No mandatory installed Windows 11 x64 Desktop row is closed.
+
+
 ## December 12: exact memory deletion and Runbox evidence
 
 On `a2391cf64f0cb4872b72cbba4ee84d2b75ac0bc6`, the [Windows installer
