@@ -14,22 +14,22 @@ $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.GetGenericArguments().Length -eq 1 -and $_.GetParameters().Length -eq 1 -and
   $_.GetParameters()[0].ParameterType.Name -ceq 'IAsyncOperation`1'
 } | Select-Object -First 1
-function Wait-Result($Operation, $ResultType) {
+function Wait-Result($Operation, $ResultType, [int]$TimeoutCode) {
   $task = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
-  if (!$task.Wait(5000)) { throw 'OCR operation timed out' }
+  if (!$task.Wait(5000)) { exit $TimeoutCode }
   $task.Result
 }
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage(
   [Windows.Globalization.Language]::new('en-US'))
 if ($null -eq $engine) { exit 3 }
-$file = Wait-Result ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Image)) ([Windows.Storage.StorageFile])
-$stream = Wait-Result ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$file = Wait-Result ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Image)) ([Windows.Storage.StorageFile]) 10
+$stream = Wait-Result ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]) 11
 try {
-  $decoder = Wait-Result ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $decoder = Wait-Result ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]) 12
   if ([Math]::Max($decoder.PixelWidth,$decoder.PixelHeight) -gt [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) { exit 4 }
-  $bitmap = Wait-Result ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $bitmap = Wait-Result ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)) ([Windows.Graphics.Imaging.SoftwareBitmap]) 13
   try {
-    $result = Wait-Result ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    $result = Wait-Result ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]) 14
     # WinRT logical lines can split two count labels on the same visual row.
     # Sort by the word rectangles before emitting the bounded fixture readback.
     $words = @(

@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,26 @@ def fixture(i, committed=False):
 
 
 class InstalledFileViewPixelTests(unittest.TestCase):
+    def test_pixel_reader_preserves_separate_operation_and_process_deadlines(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            exe = root/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            env = {"SystemRoot":str(root)}
+            image = root/"fixture.png"
+            for code, reason in ((10,"FILE_OPEN"), (11,"STREAM_OPEN"), (12,"DECODER"),
+                                 (13,"BITMAP"), (14,"RECOGNITION")):
+                with self.subTest(code=code), patch.object(probe.subprocess,"run",return_value=SimpleNamespace(
+                        returncode=code, stdout=b"private child details")) as launch:
+                    self.assertEqual(probe._pixels(image,env,mode="Quota"),("OCR_"+reason+"_TIMED_OUT",None))
+                    launch.assert_called_once()
+                    self.assertEqual(launch.call_args.args[0][-1],"Quota")
+                    self.assertEqual(launch.call_args.kwargs["timeout"],45)
+            with patch.object(probe.subprocess,"run",side_effect=subprocess.TimeoutExpired("fixture",45)) as launch:
+                self.assertEqual(probe._pixels(image,env),("OCR_PROCESS_TIMED_OUT",None))
+                launch.assert_called_once()
+
     def test_requires_positive_scope_shared_row_count_and_own_row(self):
         for i in range(2):
             with self.subTest(i=i):

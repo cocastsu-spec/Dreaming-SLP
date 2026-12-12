@@ -399,7 +399,7 @@ def quota_pixel_diagnostics(text, expected):
 def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
     """Check exact rendered responses; never report the scripted input as native."""
     from .probe_orca_desktop_panel import _panel_result
-    from .probe_orca_folder_file_view import _pixels
+    from .probe_orca_folder_file_view import OCR_FAILURES, _pixels
     from .probe_orca_panel_task import shot_issue
 
     if pixels is None:
@@ -412,9 +412,7 @@ def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
     issue, text = pixels(baseline,env)
     if issue:
         # Preserve only the reader's fixed failure classes, not its output.
-        known = ("PIXEL_READER_NOT_AVAILABLE", "OCR_PROCESS_TIMED_OUT", "OCR_PROCESS_START_FAILED",
-                 "OCR_LANGUAGE_UNAVAILABLE", "OCR_IMAGE_TOO_LARGE", "OCR_OUTPUT_UNVERIFIED", "OCR_FAILED")
-        return "SCRIPTED_QUOTA_BASELINE_" + (issue if issue in known else "OCR_FAILED")
+        return "SCRIPTED_QUOTA_BASELINE_" + (issue if issue in OCR_FAILURES else "OCR_FAILED")
     rows = quota_pixel_rows(text)
     if rows is None:
         return "SCRIPTED_QUOTA_BASELINE_PIXEL_RECEIPT_INVALID"

@@ -83,6 +83,16 @@ def pixel_matches(text, target, *, committed=False):
     return pixel_result(text, target, committed=committed) is None
 
 
+_OCR_EXIT_REASONS = {
+    3:"OCR_LANGUAGE_UNAVAILABLE", 4:"OCR_IMAGE_TOO_LARGE", 5:"OCR_OUTPUT_UNVERIFIED",
+    10:"OCR_FILE_OPEN_TIMED_OUT", 11:"OCR_STREAM_OPEN_TIMED_OUT", 12:"OCR_DECODER_TIMED_OUT",
+    13:"OCR_BITMAP_TIMED_OUT", 14:"OCR_RECOGNITION_TIMED_OUT",
+}
+OCR_FAILURES = frozenset(_OCR_EXIT_REASONS.values()) | {
+    "PIXEL_READER_NOT_AVAILABLE", "OCR_PROCESS_TIMED_OUT", "OCR_PROCESS_START_FAILED", "OCR_FAILED",
+}
+
+
 def _pixels(image, env, *, mode="Files"):
     system = Path(env.get("SystemRoot", ""))
     exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -93,14 +103,16 @@ def _pixels(image, env, *, mode="Files"):
         args = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, str(image)]
         if mode == "Quota":
             args.append("Quota")
+        # Five WinRT waits can take five seconds each. Reserve a separate
+        # startup/teardown margin on shared runners, still with one process.
         result = subprocess.run(args,
-                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=27, check=False)
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
     except subprocess.TimeoutExpired:
         return "OCR_PROCESS_TIMED_OUT", None
     except OSError:
         return "OCR_PROCESS_START_FAILED", None
     if result.returncode != 0:
-        return {3:"OCR_LANGUAGE_UNAVAILABLE",4:"OCR_IMAGE_TOO_LARGE",5:"OCR_OUTPUT_UNVERIFIED"}.get(result.returncode, "OCR_FAILED"), None
+        return _OCR_EXIT_REASONS.get(result.returncode, "OCR_FAILED"), None
     if len(result.stdout) > 16000 or not result.stdout.isascii():
         return "OCR_OUTPUT_UNVERIFIED", None
     return None, result.stdout.decode("ascii")

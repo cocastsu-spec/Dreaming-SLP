@@ -200,6 +200,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
         for readback, expected in (
                 (("OCR_IMAGE_TOO_LARGE", None), "OCR_IMAGE_TOO_LARGE"),
                 (("OCR_PROCESS_TIMED_OUT", None), "OCR_PROCESS_TIMED_OUT"),
+                (("OCR_DECODER_TIMED_OUT", None), "OCR_DECODER_TIMED_OUT"),
                 (("unexpected reader detail", None), "OCR_FAILED"),
                 ((None, "\u2603"), "PIXEL_RECEIPT_INVALID")):
             with self.subTest(expected=expected), TemporaryDirectory() as tmp, patch.object(
