@@ -25,6 +25,7 @@ TASK_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_TASK_OBSERVED"
 STOP_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_STOP_OBSERVED"
 FILE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_TREE_OBSERVED"
 MEMORY_PASS = "WINDOWS_11_X64_SCOPED_BOT_MEMORY_READS_OBSERVED"
+MEMORY_DELETE_PASS = "WINDOWS_11_X64_SCOPED_BOT_MEMORY_DELETE_OBSERVED"
 JOURNAL_PASS = "WINDOWS_11_X64_SCOPED_PAGED_RUN_JOURNAL_OBSERVED"
 FILE_VISIBLE_PASS = "WINDOWS_11_X64_SCOPED_TWO_RUN_FILE_CHANGES_ACCESSIBLE_OBSERVED"
 RECOVERY_PASS = "WINDOWS_11_X64_SCOPED_CHECKOUT_RECOVERY_OBSERVED"
@@ -33,6 +34,8 @@ CASES = {"panel": ({PASS: "SCOPED_PANEL_SMOKE"}, "FOLDER_PLUGIN_SMOKE_UNCONFIRME
          "two-run-task": ({TASK_PASS: "SCOPED_TWO_RUN_TASK_HANDOFF"}, "TWO_RUN_TASK_SMOKE_UNCONFIRMED"),
          "two-run-stop": ({STOP_PASS: "SCOPED_TWO_RUN_STOP"}, "TWO_RUN_STOP_SMOKE_UNCONFIRMED"),
          "bot-memory": ({MEMORY_PASS: "SCOPED_BOT_MEMORY_READ_AND_REVOCATION"}, "BOT_MEMORY_SMOKE_UNCONFIRMED"),
+         "bot-memory-delete": ({MEMORY_DELETE_PASS: "SCOPED_BOT_MEMORY_DELETE_AND_RECOVERY"},
+                               "BOT_MEMORY_DELETE_SMOKE_UNCONFIRMED"),
          "run-journal": ({JOURNAL_PASS: "SCOPED_PAGED_RUN_JOURNAL"}, "RUN_JOURNAL_SMOKE_UNCONFIRMED"),
          "checkout-recovery": ({RECOVERY_PASS: "SCOPED_CHECKOUT_RECOVERY_AFTER_STOP"},
                                "CHECKOUT_RECOVERY_SMOKE_UNCONFIRMED"),
@@ -58,6 +61,11 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
         if case=="quota-model":
             report["cachedQuotaModel"] = ("TWO_EXACT_CACHE_ONLY_RESULTS_NO_ACCOUNT_CHANGE"
                                            if outcome==QUOTA_PASS else "NOT_RUN")
+        if case=="bot-memory-delete":
+            report["botMemoryDelete"] = ("STALE_CONFIRMATION_REJECTED_FRESH_TARGET_TOMBSTONED_NEIGHBOR_RETAINED"
+                                         if outcome==MEMORY_DELETE_PASS else "NOT_RUN")
+            report["botMemoryDeleteRecovery"] = ("OLDER_CHECKPOINT_RESTORED_WITH_EXACT_TOMBSTONE_AFTER_REINDEX"
+                                                 if outcome==MEMORY_DELETE_PASS else "NOT_RUN")
         return report
 
     if not authorized_lab:
@@ -89,7 +97,7 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
             return receipt("ORCA_IDENTITY_UNCONFIRMED")
     except (OSError, RuntimeError):
         return receipt("PATH_OR_ORCA_UNCONFIRMED")
-    if case in {"checkout-recovery","quota-model"}:
+    if case in {"checkout-recovery","quota-model","bot-memory-delete"}:
         if _windows_thread_desktop_input()!="receiving_input":
             return receipt("INPUT_DESKTOP_UNCONFIRMED")
         if _probe_windows_pipe("windows").get("status")!="available":
@@ -115,12 +123,18 @@ def run(*, install, scratch, expected_candidate, authorized_lab, case="panel", p
             worker = partial(task_desktop,candidate=candidate,quota_model=True,
                              quota_model_success=QUOTA_PASS)
             reopen = {"bind_desktop_identity": True}
-        elif case == "bot-memory":
+        elif case in {"bot-memory","bot-memory-delete"}:
             from .probe_orca_folder_bot_schedule import READY
-            worker = partial(task_desktop, candidate=candidate, handoff={}, bot_memory=True,
-                             bot_memory_success=MEMORY_PASS)
+            handoff = {}
+            deleting = case == "bot-memory-delete"
+            worker = partial(task_desktop, candidate=candidate, handoff=handoff, bot_memory=not deleting,
+                             bot_memory_delete=deleting, bot_memory_success=MEMORY_PASS,
+                             bot_memory_delete_success=MEMORY_DELETE_PASS)
             reopen = {"bind_desktop_identity": True, "reopen_after": READY,
                       "reopen_worker": partial(worker, reopened=True)}
+            if deleting:
+                from .probe_orca_memory_delete import configure_offline
+                reopen["before_reopen"] = partial(configure_offline,handoff=handoff)
         elif case != "panel":
             worker = partial(task_desktop, candidate=candidate, folder_task=True, handoff={}, two_runs=True,
                              stop=case=="two-run-stop", run_journal=case=="run-journal",

@@ -781,6 +781,14 @@ memory is read, revoke its fixture access and verify it disappears
 without restarting the app. The receipt is distinct from Windows
 Server CI and proves neither a real account nor a full acceptance row.
 
+Use `--case bot-memory-delete` only in the same approved isolated lab, with
+an input desktop and private named pipe. It reopens an owned profile seeded
+with synthetic notes, verifies that a stale confirmation cannot delete,
+then checks that a fresh confirmation tombstones only the target. The
+neighbor must survive reindexing and restoration of an older checkpoint into
+a separate fixture database. The case neither touches existing profiles nor
+counts toward the mandatory acceptance matrix by itself.
+
 Use `--case two-run-file-changes` for the local File Changes fixture. It uses
 a new synthetic Git repository and two isolated worktrees, reopens the owned
 profile at each selection, and checks the exact scoped rows through Windows

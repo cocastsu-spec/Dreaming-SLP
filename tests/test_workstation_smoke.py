@@ -276,6 +276,47 @@ class WorkstationSmokeTests(TestCase):
         self.assertEqual(second["retention_success"],smoke.RECOVERY_PASS)
         self.assertEqual(list(self.scratch.iterdir()),[])
 
+    def test_memory_delete_requires_disposable_desktop_and_exact_receipt(self):
+        from scripts.probe_orca_folder_bot_schedule import READY
+        from scripts.probe_orca_memory_delete import PASS as SERVER_DELETE_PASS, configure_offline
+
+        display = self.mock("_windows_thread_desktop_input", return_value="unconfirmed")
+        pipe = self.mock("_probe_windows_pipe", return_value={"status":"unavailable"})
+        case = "bot-memory-delete"
+        self.assertEqual(self.invoke(case=case)["classification"],"INPUT_DESKTOP_UNCONFIRMED")
+        pipe.assert_not_called()
+        display.return_value = "receiving_input"
+        self.assertEqual(self.invoke(case=case)["classification"],"PRIVATE_NAMED_PIPE_UNCONFIRMED")
+        self.runtime.assert_not_called()
+        pipe.return_value = {"status":"available"}
+        preflight = self.invoke(case=case,preflight_only=True)
+        self.assertEqual(preflight["classification"],smoke.PREFLIGHT_READY)
+        self.assertEqual(preflight["botMemoryDelete"],"NOT_RUN")
+        self.runtime.assert_not_called()
+
+        self.runtime.return_value = SERVER_DELETE_PASS
+        failed = self.invoke(case=case)
+        self.assertEqual(failed["classification"],"BOT_MEMORY_DELETE_SMOKE_UNCONFIRMED")
+        self.assertEqual(failed["botMemoryDeleteRecovery"],"NOT_RUN")
+        self.runtime.return_value = smoke.MEMORY_DELETE_PASS
+        result = self.invoke(case=case)
+        kw = self.runtime.call_args.kwargs
+        first, second, configure = (kw[k] for k in ("worker","reopen_worker","before_reopen"))
+        self.assertTrue(kw["bind_desktop_identity"])
+        self.assertEqual(kw["reopen_after"],READY)
+        self.assertTrue(first.keywords["bot_memory_delete"])
+        self.assertFalse(first.keywords["bot_memory"])
+        self.assertTrue(second.keywords["reopened"])
+        self.assertIs(configure.func,configure_offline)
+        self.assertIs(first.keywords["handoff"],second.keywords["handoff"])
+        self.assertIs(first.keywords["handoff"],configure.keywords["handoff"])
+        self.assertEqual(second.keywords["bot_memory_delete_success"],smoke.MEMORY_DELETE_PASS)
+        self.assertEqual(result["classification"],smoke.MEMORY_DELETE_PASS)
+        self.assertEqual(result["botMemoryDeleteRecovery"],"OLDER_CHECKPOINT_RESTORED_WITH_EXACT_TOMBSTONE_AFTER_REINDEX")
+        self.assertEqual(result["windowsAcceptance"],"NOT_RUN")
+        self.assertEqual(result["provider"],"NOT_RUN")
+        self.assertEqual(list(self.scratch.iterdir()),[])
+
     def test_quota_model_requires_exact_workstation_and_never_reports_provider_activity(self):
         from scripts.probe_orca_win11_install import SERVER_QUOTA_PASS,SERVER_QUOTA_SCRIPTED_PASS
         desk = self.mock("_windows_thread_desktop_input",return_value="unconfirmed")
