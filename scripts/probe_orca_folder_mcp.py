@@ -67,7 +67,13 @@ def exercise(store, run, other, ui):
         return "MCP_CANCEL_CHANGED_GRANT_OR_CALL"
     issue = ui(run, other, CONFIRM, 3)
     if issue is not None:
-        return CONFIRM+"_"+issue
+        # An accessibility error can follow the Confirm. Read both possible
+        # durable outcomes once and never reissue the action or claim a UI pass.
+        if matching(True):
+            return "MCP_REVOKE_DURABLE_CHANGE_UI_UNCONFIRMED_"+issue
+        if matching(False):
+            return "MCP_REVOKE_NO_CHANGE_OBSERVED_"+issue
+        return "MCP_REVOKE_SCOPE_UNKNOWN_"+issue
     return PASS if matching(True) else "MCP_REVOKE_SCOPE_UNCONFIRMED"
 
 

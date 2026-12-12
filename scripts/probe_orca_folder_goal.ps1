@@ -253,13 +253,17 @@ if ($Status -cin @('MCP_REVOKE_CANCEL','MCP_REVOKE_CONFIRM')) {
         exit $failure
     }
 
+    [Console]::Error.WriteLine('MCP_UIA_PHASE REFRESH')
     Press-Exact (Decode 'VOG6o2kgbOG6oWk=')
+    [Console]::Error.WriteLine('MCP_UIA_PHASE OPEN_GRANTS')
     Press-Exact $readMcp
     Wait-McpLabel $allowTarget $true 56
     Wait-McpLabel $allowNeighbor $true 56
+    [Console]::Error.WriteLine('MCP_UIA_PHASE OPEN_DRAFT')
     Press-Exact $revokeButton
     Wait-McpLabel $draft $true 57
     if ($Status -ceq 'MCP_REVOKE_CANCEL') {
+        [Console]::Error.WriteLine('MCP_UIA_PHASE CANCEL')
         Press-Exact $cancelButton
         Wait-McpLabel $draft $false 58
         Wait-McpLabel $allowTarget $true 56
@@ -267,8 +271,10 @@ if ($Status -cin @('MCP_REVOKE_CANCEL','MCP_REVOKE_CONFIRM')) {
     } else {
         Assert-Selection
         if ((Text-Count $draft @(Read-GoalText)) -ne 1) { exit 55 }
+        [Console]::Error.WriteLine('MCP_UIA_PHASE CONFIRM')
         Press-Exact $confirmButton
         Wait-McpLabel $done $true 59
+        [Console]::Error.WriteLine('MCP_UIA_PHASE POST_CONFIRM_READ')
         Press-Exact $readMcp
         Wait-McpLabel $revokedTarget $true 59
         Wait-McpLabel $allowNeighbor $true 56

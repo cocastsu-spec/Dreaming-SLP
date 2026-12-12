@@ -438,6 +438,24 @@ def _journal_phase(stderr):
                  if line in phases), None)
 
 
+_MCP_UIA_PREFIX = b"MCP_UIA_PHASE "
+_MCP_COMMON_PHASES = (b"REFRESH", b"OPEN_GRANTS", b"OPEN_DRAFT")
+
+
+def _mcp_phase(stderr, status):
+    if type(stderr) is not bytes or len(stderr) > 4096 or status not in MCP_REVOKE_UI:
+        return None
+    expected = _MCP_COMMON_PHASES + ((b"CANCEL",) if status == "MCP_REVOKE_CANCEL"
+                                     else (b"CONFIRM", b"POST_CONFIRM_READ"))
+    # A timed-out process may cut off the last line. Reject unknown, repeated
+    # and out-of-order complete markers and never forward arbitrary output.
+    trace = tuple(line.rstrip(b"\r")[len(_MCP_UIA_PREFIX):]
+                  for line in stderr.split(b"\n")[:-1] if line.startswith(_MCP_UIA_PREFIX))
+    if trace and trace == expected[:len(trace)]:
+        return trace[-1].decode("ascii")
+    return None
+
+
 def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity):
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
     dependency_only = (status in BROWSER_DEPENDENCY_UI and isinstance(run, str) and UUID.fullmatch(run)
@@ -523,7 +541,8 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             if not identity():
                 return "WINDOW_IDENTITY_UNCONFIRMED"
             phase = (_quota_phase(exc.stderr) if status == QUOTA_POLICY else
-                     _journal_phase(exc.stderr) if status == RUN_JOURNAL else None)
+                     _journal_phase(exc.stderr) if status == RUN_JOURNAL else
+                     _mcp_phase(exc.stderr,status) if status in MCP_REVOKE_UI else None)
             return "UIA_TIMEOUT" + ("_" + phase if phase else ("_" + model if model else ""))
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
@@ -553,6 +572,10 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                         for token in ("PENDING_SEEN", "PENDING_NOT_SEEN")}))
         if ready is not None:
             return "UIA_QUOTA_POLICY_" + ready + "_RESULT_UNCONFIRMED"
+    if status in MCP_REVOKE_UI and reply.returncode == 5:
+        phase = _mcp_phase(reply.stderr,status)
+        if phase:
+            return "UIA_MCP_"+phase+"_BUTTON_UNCONFIRMED"
     return {3:"UIA_WINDOW_UNCONFIRMED",4:"UIA_RUN_UNCONFIRMED",5:"UIA_BUTTON_UNCONFIRMED",
             6:"UIA_RESULT_TEXT_UNCONFIRMED",7:"UIA_STALE_RESULT",8:"UIA_TEXT_LIMIT",9:"UIA_GOAL_LABEL_UNCONFIRMED",
             10:"UIA_GATE_LABEL_UNCONFIRMED",11:"UIA_COUNTER_LABEL_UNCONFIRMED",12:"UIA_LEAD_DEFAULT_GUARD_UNCONFIRMED",13:"UIA_MOTION_UNCONFIRMED",14:"UIA_QUOTA_UNCONFIRMED",15:"UIA_QUOTA_POLICY_INPUT_UNAVAILABLE",16:"UIA_QUOTA_POLICY_FOCUS_UNCONFIRMED",
