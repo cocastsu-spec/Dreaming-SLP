@@ -133,6 +133,8 @@ function Confirm-Manifest([string]$Root) {
         codexProbeExecutable = @{title='Codex executable for local diagnostics'; maxLength=4096}
         codexProbeVersion = @{title='Exact Codex version for local diagnostics'; maxLength=96}
         codexProbeSha256 = @{title='Required Codex executable SHA-256 for local diagnostics'; maxLength=64}
+        botMemoryManage = @{title='Exact Bot ID allowed to manage memory (optional)'; maxLength=36}
+        botMemoryCorrectionSource = @{title='Authorized source ID for memory corrections (optional)'; maxLength=80}
     }
     if ($settings.Count -ne $expectedSettings.Count) { throw 'Unexpected runtime setting count.' }
     for ($i = 0; $i -lt $settings.Count; $i++) {

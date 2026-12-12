@@ -1475,10 +1475,10 @@ async function profileRuntime(orca) {
     catch (error) { if (error.code !== 'EEXIST') return {}; }
     if (relative(root, await realpath(profile)) || relative(data, await realpath(data)) ||
         !(await lstat(data)).isDirectory()) return {};
-    const [runbox,codex,quota]=await Promise.all([
-      profileRunbox(orca,root,data), profileCodexProbe(orca),profileQuotaPreview(data),
+    const [runbox,codex,quota,memory]=await Promise.all([
+      profileRunbox(orca,root,data), profileCodexProbe(orca),profileQuotaPreview(data),profileBotMemorySettings(orca),
     ]);
-    return Object.freeze({python, source, data,...runbox,...codex,...quota,
+    return Object.freeze({python, source, data,...runbox,...codex,...quota,...memory,
       memoryReadPolicyFile:resolve(data,'bot-memory-read-sources.json'),
       skillReadPolicyFile:resolve(data,'run-skill-inspection.json')});
   } catch { return {}; }
@@ -1524,6 +1524,17 @@ async function profileCodexProbe(orca) {
     // These fields are used only by the isolated probe/model catalog. They
     // are not dispatch authority or evidence of a provider account.
     return {codex:binary,expectedCodexVersion:expected,expectedCodexSha:sha};
+  } catch { return {}; }
+}
+
+export async function profileBotMemorySettings(orca) {
+  // Worker startup only: a panel request never supplies its own grant or source.
+  try {
+    const bot = await orca.settings.get('botMemoryManage');
+    if (typeof bot !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(bot)) return {};
+    const correction = await orca.settings.get('botMemoryCorrectionSource');
+    return {botMemoryManage:bot, ...(typeof correction === 'string' && ID.test(correction)
+      ? {botMemoryCorrectionSource:correction} : {})};
   } catch { return {}; }
 }
 

@@ -177,6 +177,8 @@ def _manifest(raw):
         {"key":"codexProbeExecutable", "title":"Codex executable for local diagnostics", "type":"string", "default":"", "maxLength":4096},
         {"key":"codexProbeVersion", "title":"Exact Codex version for local diagnostics", "type":"string", "default":"", "maxLength":96},
         {"key":"codexProbeSha256", "title":"Required Codex executable SHA-256 for local diagnostics", "type":"string", "default":"", "maxLength":64},
+        {"key":"botMemoryManage", "title":"Exact Bot ID allowed to manage memory (optional)", "type":"string", "default":"", "maxLength":36},
+        {"key":"botMemoryCorrectionSource", "title":"Authorized source ID for memory corrections (optional)", "type":"string", "default":"", "maxLength":80},
     ]}:
         _fail("MANIFEST_PANEL_MISMATCH")
     if manifest["capabilities"] != [{"kind": "workspace:read"}, {"kind": "storage:own"}, {"kind": "settings:own"}]:

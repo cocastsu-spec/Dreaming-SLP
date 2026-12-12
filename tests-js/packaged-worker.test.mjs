@@ -92,10 +92,11 @@ test('native activation uses only the configured Python and the active profile, 
   let configuredPython='';
   let configuredRepo='';
   let codexProbeExecutable='', codexProbeVersion='', codexProbeSha256='';
+  let botMemoryManage='', botMemoryCorrectionSource='';
   const host={
     panels:{handle:(name,handler)=>{routes.set(name,handler); return {dispose:()=>routes.delete(name)};}},
     settings:{get:key=>{readKeys.push(key); return ({runtimePython:configuredPython,runboxRepository:configuredRepo,
-      codexProbeExecutable,codexProbeVersion,codexProbeSha256})[key];}},
+      codexProbeExecutable,codexProbeVersion,codexProbeSha256,botMemoryManage,botMemoryCorrectionSource})[key];}},
     storage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value)},
   };
   const call=(name,input={})=>routes.get('dreaming.'+name)(input,ctx);
@@ -138,7 +139,7 @@ registry.prepare(admin, {"id":"slp-browser","api":1,"version":"1.0.0","schema":1
   await assert.rejects(call('browserControlOverview',{...context,plugin:'other'}),/SCOPE_DENIED/);
   assert.deepEqual(await readdir(data),['dreaming-slp.sqlite']);
   assert.deepEqual(await readdir(neighbor),[]);
-  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion','codexProbeSha256']);
+  assert.deepEqual(readKeys,['runtimePython','runtimePython','runboxRepository','codexProbeExecutable','codexProbeVersion','codexProbeSha256','botMemoryManage']);
   assert.equal((await call('codexModelOptions')).status,'NOT_CONFIGURED');
   const {storeInstance}=await call('snapshot',{run});
   const input={run,storeInstance,tier:'worktree'};
@@ -297,6 +298,7 @@ registry.prepare(admin, {"id":"slp-browser","api":1,"version":"1.0.0","schema":1
     assert.equal(diag.profiles[0].capabilities.transport.state,'degraded');
     deactivate();
   }
+  const memoryBot='11111111-1111-4111-8111-111111111111';
   const memoryPolicy=join(data,'bot-memory-read-sources.json');
   execFileSync(python,['-B','-E','-s','-X','utf8','-c',[
     'from pathlib import Path',
@@ -305,28 +307,28 @@ registry.prepare(admin, {"id":"slp-browser","api":1,"version":"1.0.0","schema":1
     'from dreaming_slp.store import Principal, Store',
     'import sys',
     'store=Store(Path(sys.argv[1])/"dreaming-slp.sqlite")',
-    'scope="bot/B"',
+    'bot=sys.argv[2]; scope="bot/"+bot',
     'actor=Principal("human",frozenset({"bot.manage@"+scope, "memory.manage@"+scope, "memory.write@"+scope, "memory.read@"+scope} | {"memory.source."+verb+"@source/"+source for verb in ("read", "manage") for source in ("chosen", "other")}))',
-    'Bots(store).create(actor,"B","Disposable memory fixture")',
+    'Bots(store).create(actor,bot,"Disposable memory fixture")',
     'memory=Memory(store)',
     'for source in ("chosen","other"):',
-    '    memory.source(actor,source_id=source,scope=scope,reference="fixture",digest="e"*64)',
+    '    memory.source(actor,source_id=source,scope=scope,reference="fixture",digest="e"*64,trust="verified")',
     '    memory.ingest(actor,scope=scope,kind="semantic",subject="nhật ký",source_id=source,content="nhật ký "+source)',
-  ].join('\n'),data],{cwd:join(stage.plugin,'runtime'),timeout:10000});
-  storage.set('portable.bots.v1',['B']);
+  ].join('\n'),data,memoryBot],{cwd:join(stage.plugin,'runtime'),timeout:10000});
+  storage.set('portable.bots.v1',[memoryBot]);
   await activate(host);
-  const memoryScope={bot:'B',storeInstance:(await call('botHistory',{bot:'B'})).storeInstance};
+  const memoryScope={bot:memoryBot,storeInstance:(await call('botHistory',{bot:memoryBot})).storeInstance};
   const query={...memoryScope,query:'nhật ký'};
   await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
-  const grant=JSON.stringify([['B',['chosen']]]);
+  const grant=JSON.stringify([[memoryBot,['chosen']]]);
   const externalMemoryPolicy=join(neighbor,'memory-policy-fixture.json');
   await writeFile(externalMemoryPolicy,grant);
   await link(externalMemoryPolicy,memoryPolicy);
   await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
   await rm(memoryPolicy);
   await rm(externalMemoryPolicy);
-  for (const denied of ['{"B":["chosen"]}', JSON.stringify([['B',['chosen']],['B',['other']]]),
-                        JSON.stringify([['B',['*']]]),JSON.stringify([['C',['chosen']]]),'x'.repeat(8193)]) {
+  for (const denied of ['{"B":["chosen"]}', JSON.stringify([[memoryBot,['chosen']],[memoryBot,['other']]]),
+                        JSON.stringify([[memoryBot,['*']]]),JSON.stringify([['C',['chosen']]]),'x'.repeat(8193)]) {
     await writeFile(memoryPolicy,denied);
     await assert.rejects(call('botMemorySearch',query),/MEMORY_HOST_UNCONFIGURED/);
   }
@@ -341,10 +343,39 @@ registry.prepare(admin, {"id":"slp-browser","api":1,"version":"1.0.0","schema":1
   assert.equal(opened.correction_confirmation,undefined);
   const compared=await call('botMemoryCompare',target);
   assert.equal(compared.alternative_count,0);
-  await assert.rejects(call('botMemoryDelete',{bot:'B',recordId:target.recordId,confirmation:'a'.repeat(64)}),/SCOPE_DENIED/);
+  await assert.rejects(call('botMemoryDelete',{bot:memoryBot,recordId:target.recordId,confirmation:'a'.repeat(64)}),/SCOPE_DENIED/);
   // Revocation is checked against the private file again, without a worker restart.
   await rm(memoryPolicy);
   await assert.rejects(call('botMemoryOpen',target),/MEMORY_HOST_UNCONFIGURED/);
+  deactivate();
+  // The real packaged worker is read-only until the trusted settings opt in.
+  await writeFile(memoryPolicy,JSON.stringify([[memoryBot,['chosen','other']]]));
+  botMemoryManage='*';
+  await activate(host);
+  assert.equal((await call('botMemoryOpen',target)).delete_confirmation,undefined);
+  deactivate();
+  botMemoryManage=memoryBot;
+  botMemoryCorrectionSource='unlisted-source';
+  await activate(host);
+  const managed=await call('botMemoryOpen',target);
+  assert.match(managed.delete_confirmation,/^[a-f0-9]{64}$/);
+  assert.equal(managed.correction_confirmation,undefined);
+  deactivate();
+  botMemoryCorrectionSource='other';
+  await activate(host);
+  assert.match((await call('botMemoryOpen',target)).correction_confirmation,/^[a-f0-9]{64}$/);
+  const deletion={bot:memoryBot,recordId:target.recordId,confirmation:managed.delete_confirmation};
+  await assert.rejects(call('botMemoryDelete',{...deletion,bot:'another'}),/SCOPE_DENIED/);
+  await writeFile(memoryPolicy,JSON.stringify([[memoryBot,['other']]]));
+  await assert.rejects(call('botMemoryDelete',deletion),/NOT_FOUND/);
+  await writeFile(memoryPolicy,JSON.stringify([[memoryBot,['chosen','other']]]));
+  const reopened=await call('botMemoryOpen',target);
+  assert.equal(reopened.content,'nhật ký chosen');
+  assert.deepEqual(await call('botMemoryDelete',{...deletion,confirmation:reopened.delete_confirmation}),
+    {recordId:target.recordId,status:'DELETED'});
+  await assert.rejects(call('botMemoryOpen',target),/NOT_FOUND/);
+  assert.deepEqual((await call('botMemorySearch',query)).items.map(note=>note.snippet),['nhật ký other']);
+  await rm(memoryPolicy);
   deactivate();
   await symlink(neighbor,join(fixture,'dreaming-slp-runtime-v1'),process.platform==='win32'?'junction':'dir');
   process.env.ORCA_USER_DATA_PATH=fixture;
