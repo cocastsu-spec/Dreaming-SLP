@@ -24,6 +24,9 @@ REVIEW_HISTORY = "REVIEW_HISTORY"
 RUN_JOURNAL = "RUN_JOURNAL"
 RUN_JOURNAL_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_PAGED_RUN_JOURNAL"
 RUN_JOURNAL_HEAD = 51
+PEER_BOARD = "PEER_BOARD"
+PEER_BOARD_PASS = "WINDOWS_SERVER_2025_X64_INSTALLED_TWENTY_PEER_BOARD"
+PEER_BOARD_HEAD = 41
 BROWSER_DEPENDENCY_UI = ("BROWSER_DEPENDENCY_BLOCKED", "BROWSER_DEPENDENCY_READY")
 REVIEW_COMMITS = ("c"*40, "d"*40)
 TASK = "goal-fixture-task"
@@ -222,6 +225,48 @@ def inspect_installed_run_journal(temp, env, handoff, *, ui):
     return _inspect_history_scope(temp,env,handoff,ui,exercise_run_journal,RUN_JOURNAL,RUN_JOURNAL_PASS)
 
 
+def exercise_peer_board(store, run, neighbor, ui):
+    owner = Principal("human", frozenset("read@run/"+key for key in (run, neighbor)))
+    kernel = Kernel(store)
+
+    def read(key):
+        return store.snapshot(owner, "run/"+key, owner_only=True, include_instance=True)
+
+    before, other = read(run), read(neighbor)
+    if (before["sequence"], other["sequence"], before["generation"], other["generation"]) != (1, 1, 1, 1):
+        return "PEER_BOARD_BASELINE_UNCONFIRMED"
+    if any(row["state"]["tasks"] or row["state"]["stopped"] for row in (before, other)):
+        return "PEER_BOARD_BASELINE_UNCONFIRMED"
+    lead = before["state"]["lead"]
+
+    def apply(kind, payload, version):
+        principal = Principal(lead, frozenset({kind+"@run/"+run}))
+        return kernel.command(principal, run, kind, {"version": version, "generation": 1,
+            "key": f"peer-board-{version}", "payload": payload})
+
+    for i in range(20):
+        task = f"m14-task-{i:02}"
+        apply("AddTask", {"taskId": task, "criteria": ["fixture"],
+                          "contract": {"goal": "fixture", "scope": "local", "output": "read"}}, 2*i+1)
+        apply("Assign", {"taskId": task, "peer": f"m14-peer-{i:02}", "reviewer": "fixture-reviewer",
+                         "worktree": f"m14-worktree-{i:02}"}, 2*i+2)
+    baseline = read(run)
+    if baseline["sequence"] != PEER_BOARD_HEAD or read(neighbor) != other:
+        return "PEER_BOARD_SEED_UNCONFIRMED"
+    expected = {f"m14-task-{i:02}": (f"m14-peer-{i:02}", "ASSIGNED", 1) for i in range(20)}
+    if {name: (row["peer"], row["status"], row["attempt"])
+            for name, row in baseline["state"]["tasks"].items()} != expected:
+        return "PEER_BOARD_FIXTURE_ROWS_UNCONFIRMED"
+    issue = ui(run, neighbor, PEER_BOARD, PEER_BOARD_HEAD)
+    if read(run) != baseline or read(neighbor) != other:
+        return "PEER_BOARD_READ_MUTATED_RUN"
+    return PEER_BOARD_PASS if issue is None else PEER_BOARD+"_"+issue
+
+
+def inspect_installed_peer_board(temp, env, handoff, *, ui):
+    return _inspect_history_scope(temp, env, handoff, ui, exercise_peer_board, PEER_BOARD, PEER_BOARD_PASS)
+
+
 def _inspect_history_scope(temp, env, handoff, ui, exercise, scope, passed):
     try:
         profile = temp/"primary"/"profile"
@@ -396,8 +441,8 @@ def observe_goal_ui(cli, env, pid, run, neighbor, status, sequence, *, identity)
     quota_only = status == QUOTA_POLICY and (run, neighbor, sequence) == ("NO_RUN", "NO_RUN", 0)
     dependency_only = (status in BROWSER_DEPENDENCY_UI and isinstance(run, str) and UUID.fullmatch(run)
                        is not None and (neighbor, sequence) == ("NO_NEIGHBOR", 1))
-    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL,*BROWSER_DEPENDENCY_UI) or
-            type(sequence) is not int or (not quota_only and not dependency_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or run==neighbor or
+    if (type(pid) is not int or pid<1 or status not in (*STATUSES,JUMP,*MOTION,QUOTA,QUOTA_POLICY,REVIEW_HISTORY,RUN_JOURNAL,PEER_BOARD,*BROWSER_DEPENDENCY_UI) or
+            type(sequence) is not int or (not quota_only and not dependency_only and (not 1<=sequence<=100 or (status==RUN_JOURNAL and sequence!=RUN_JOURNAL_HEAD) or (status==PEER_BOARD and sequence!=PEER_BOARD_HEAD) or run==neighbor or
             any(not isinstance(key,str) or not UUID.fullmatch(key) for key in (run,neighbor))))):
         return "UIA_SCOPE_UNCONFIRMED"
     if status in BROWSER_DEPENDENCY_UI and not dependency_only:
@@ -458,12 +503,13 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
                 b"QUOTA_POLICY_UIA_MATCHED" if status==QUOTA_POLICY else
                 b"REVIEW_HISTORY_UIA_MATCHED" if status==REVIEW_HISTORY else
                 b"RUN_JOURNAL_UIA_MATCHED" if status==RUN_JOURNAL else
+                b"PEER_BOARD_UIA_MATCHED" if status==PEER_BOARD else
                 (status + "_UIA_MATCHED").encode("ascii") if status in BROWSER_DEPENDENCY_UI else b"GOAL_UIA_MATCHED")
     # Each model gets one whole-process bound, including startup and readback.
     # Do not let setup consume the 16-second result allowance or replay input.
     # A → B → A can consume eight independently bounded 8s journal reads,
     # plus startup and selection. Keep one watchdog instead of retrying input.
-    observer_bound = 100 if status == RUN_JOURNAL else 50
+    observer_bound = 100 if status in (RUN_JOURNAL, PEER_BOARD) else 50
     for model in (("SUPPORTED", "UNSUPPORTED") if quota_only else (None,)):
         if not identity():
             return "WINDOW_IDENTITY_UNCONFIRMED"
@@ -532,5 +578,6 @@ def _observe_goal_window(cli, env, pid, run, neighbor, status, sequence, identit
             47:"UIA_QUOTA_POLICY_REQUEST_UNCONFIRMED",
             48:"UIA_QUOTA_POLICY_PRIOR_RESULT_UNCONFIRMED",
             49:"UIA_QUOTA_POLICY_FIXTURE_INPUT_UNCONFIRMED", 50:"UIA_QUOTA_POLICY_RESULT_MODEL_UNCONFIRMED", 51:"UIA_FORM_WAIT_UNCONFIRMED",
+            54:"UIA_PEER_BOARD_ROWS_UNCONFIRMED",
             52:"UIA_QUOTA_POLICY_POINTER_DISPATCH_UNCONFIRMED",
             53:"UIA_QUOTA_POLICY_EXACT_HIT_UNCONFIRMED"}.get(reply.returncode,"UIA_UNCONFIRMED")

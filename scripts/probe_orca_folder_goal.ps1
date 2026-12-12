@@ -101,7 +101,7 @@ if (($QuotaHelper -cne '' -and ($QuotaModel -ceq '' -or $QuotaHelperSha -cnotmat
     ($QuotaModel -cne '' -and (!$quotaOnly -or $QuotaModel -cnotin @('SUPPORTED','UNSUPPORTED'))) -or
     $WindowHandle -le 0 -or $OwnerId -le 0 -or (!$quotaOnly -and !$dependencyOnly -and ($Run -cnotmatch $uuid -or
     $Neighbor -cnotmatch $uuid -or $Run -ceq $Neighbor -or $Sequence -lt 1 -or $Sequence -gt 100)) -or
-    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL','BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')) { exit 3 }
+    $Status -cnotin @('NEEDS_VERIFICATION','VERIFICATION_FAILED','READY_FOR_LEAD','WAITING_TOOL_WRITE','COMPLETED','LEAD_FOCUS_DEFAULT_DENIED','MOTION_TOGGLE','MOTION_REFRESH','QUOTA_CACHED_AGE','QUOTA_MODEL_POLICY','REVIEW_HISTORY','RUN_JOURNAL','PEER_BOARD','BROWSER_DEPENDENCY_BLOCKED','BROWSER_DEPENDENCY_READY')) { exit 3 }
 if ($QuotaModel -cne '') { [Console]::Error.WriteLine("QUOTA_POLICY_${QuotaModel}_PROCESS_STARTED") }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $handle = [IntPtr]::new($WindowHandle)
@@ -230,6 +230,39 @@ if ($dependencyOnly) {
         Start-Sleep -Milliseconds 250
     }
     exit 43
+}
+if ($Status -ceq 'PEER_BOARD') {
+    if ($Sequence -ne 41) { exit 54 }
+    $firstRun = $Run
+    $otherRun = $Neighbor
+    $rowMarker = Decode 'QVNTSUdORUQgwrcgVU5WRVJJRklFRA=='
+    $empty = Decode 'S2jDtG5nIGPDsyBQZWVyIHRyb25nIGLhu5kgbOG7jWMgbsOgeS4='
+    $known = @(0..19 | ForEach-Object {
+        $index = $_.ToString('00')
+        "m14-peer-${index}:m14-task-${index}: $rowMarker"
+    })
+
+    function Read-ExactPeerRows([bool]$expectRows) {
+        for ($attempt=0; $attempt -lt 20; $attempt++) {
+            Assert-Selection
+            $texts = @(Read-GoalText)
+            $matches = @($known | Where-Object { (Text-Count $_ $texts) -eq 1 }).Count
+            if ($expectRows -and $matches -eq 20 -and (Text-Count $empty $texts) -eq 0) { return }
+            if (!$expectRows -and (Text-Count $empty $texts) -eq 1 -and
+                @($known | Where-Object { (Text-Count $_ $texts) -gt 0 }).Count -eq 0) { return }
+            Start-Sleep -Milliseconds 250
+        }
+        exit 54
+    }
+
+    Press-Exact (Decode 'VOG6o2kgbOG6oWk=')
+    Read-ExactPeerRows $true
+    Switch-ObservedRun $otherRun $firstRun
+    Read-ExactPeerRows $false
+    Switch-ObservedRun $firstRun $otherRun
+    Read-ExactPeerRows $true
+    [Console]::WriteLine('PEER_BOARD_UIA_MATCHED')
+    exit 0
 }
 if ($Status -ceq 'RUN_JOURNAL') {
     if ($Sequence -ne 51) { exit 35 }
