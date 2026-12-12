@@ -169,7 +169,7 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 "SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
             ("",supported,supported+"\n"+unsupported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
             ("",supported,supported,"SCRIPTED_QUOTA_UNSUPPORTED_MODEL_UNCONFIRMED"),
-            (supported,supported,unsupported,"SCRIPTED_QUOTA_BASELINE_PIXELS_UNCONFIRMED"),
+            (supported,supported,unsupported,"SCRIPTED_QUOTA_BASELINE_RESULT_ALREADY_VISIBLE"),
         )
         for initial, first, second, expected in cases:
             with self.subTest(expected=expected), TemporaryDirectory() as tmp, \
@@ -186,6 +186,24 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 else:
                     self.assertEqual(active,[[{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
                         {"press":{"text":"Xem tài khoản đủ điều kiện"}}] for model,_ in proof.CASES])
+
+    def test_scripted_quota_reports_exact_baseline_failure_without_input(self):
+        from scripts import probe_orca_desktop_panel as desktop
+        for readback, expected in (
+                (("OCR_IMAGE_TOO_LARGE", None), "OCR_IMAGE_TOO_LARGE"),
+                (("OCR_PROCESS_TIMED_OUT", None), "OCR_PROCESS_TIMED_OUT"),
+                (("unexpected reader detail", None), "OCR_FAILED"),
+                ((None, "\u2603"), "PIXEL_RECEIPT_INVALID")):
+            with self.subTest(expected=expected), TemporaryDirectory() as tmp, patch.object(
+                    desktop, "_panel_result", return_value=True):
+                pixels = Mock(return_value=readback)
+                capture = Mock()
+                result = proof.observe_scripted_quota(Path(tmp), {}, prepare=lambda: True,
+                                                      capture=capture, pixels=pixels)
+                self.assertEqual(result, "SCRIPTED_QUOTA_BASELINE_" + expected)
+                self.assertEqual(capture.call_count, 1)
+                self.assertIsNone(capture.call_args.args[1])
+                pixels.assert_called_once()
 
     def test_quota_models_have_separate_bounds_and_require_both_exact_receipts(self):
         from types import SimpleNamespace

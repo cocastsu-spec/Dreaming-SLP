@@ -396,8 +396,16 @@ def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
     if prepare() is not True or not _panel_result(capture(baseline,None),baseline):
         return "SCRIPTED_QUOTA_BASELINE_UNCONFIRMED"
     issue, text = pixels(baseline,env)
-    if issue or quota_pixel_rows(text) != []:
-        return "SCRIPTED_QUOTA_BASELINE_PIXELS_UNCONFIRMED"
+    if issue:
+        # Preserve only the reader's fixed failure classes, not its output.
+        known = ("PIXEL_READER_NOT_AVAILABLE", "OCR_PROCESS_TIMED_OUT", "OCR_PROCESS_START_FAILED",
+                 "OCR_LANGUAGE_UNAVAILABLE", "OCR_IMAGE_TOO_LARGE", "OCR_OUTPUT_UNVERIFIED", "OCR_FAILED")
+        return "SCRIPTED_QUOTA_BASELINE_" + (issue if issue in known else "OCR_FAILED")
+    rows = quota_pixel_rows(text)
+    if rows is None:
+        return "SCRIPTED_QUOTA_BASELINE_PIXEL_RECEIPT_INVALID"
+    if rows:
+        return "SCRIPTED_QUOTA_BASELINE_RESULT_ALREADY_VISIBLE"
     for index, (model,_) in enumerate(CASES):
         image = temp/f"private-quota-scripted-{index}.png"
         actions = [{"type":{"label":"Model cần kiểm tra"},"text":model,"replace":True},
