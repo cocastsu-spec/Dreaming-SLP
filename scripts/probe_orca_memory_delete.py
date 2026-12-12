@@ -90,6 +90,21 @@ def inspect_installed(temp, env, handoff, *, ui):
         return "MEMORY_DELETE_PROFILE_FAILED"
 
 
+def _observe_failed_confirmation(store, scope, target, neighbor):
+    """A read-only point-in-time fixture observation, not a UI pass."""
+    with store.read_snapshot() as db:
+        rows = db.execute("""SELECT record_id,content FROM memory_records
+            WHERE scope=? AND record_id IN (?,?)""", (scope,target,neighbor))
+        content = dict(rows)
+        tombstones = {row[0] for row in db.execute("""SELECT record_id FROM memory_tombstones
+            WHERE scope=? AND record_id IN (?,?)""", (scope,target,neighbor))}
+    if content == {target:"",neighbor:NEIGHBOR_BODY} and tombstones == {target}:
+        return "TARGET_TOMBSTONED"
+    if content == {target:TARGET_BODY,neighbor:NEIGHBOR_BODY} and not tombstones:
+        return "BOTH_RECORDS_PRESENT"
+    return "RECORD_STATE_UNCONFIRMED"
+
+
 def exercise(store, bot, *, recovery_root, ui):
     scope = "bot/" + bot
     actor = Principal("human", frozenset({f"memory.{cap}@{scope}" for cap in ("manage","read","write")} |
@@ -153,7 +168,7 @@ def exercise(store, bot, *, recovery_root, ui):
 
     problem=ui(bot,STAGES[2])
     if problem:
-        return "MEMORY_DELETE_FRESH_"+problem
+        return "MEMORY_DELETE_FRESH_"+problem+"_"+_observe_failed_confirmation(store,scope,target,neighbor)
     if items() != {neighbor} or items(TARGET_QUERY) or read(neighbor) != retained:
         return "MEMORY_DELETE_NEIGHBOR_OR_SEARCH_UNCONFIRMED"
     try:

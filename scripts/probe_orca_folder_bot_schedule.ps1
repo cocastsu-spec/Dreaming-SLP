@@ -97,7 +97,7 @@ if ($Stage -cin $deleteStages) {
         } while ($budget.Elapsed.TotalSeconds -lt 5)
         exit $failure
     }
-    function Search-Memory($valueExpected) {
+    function Search-Memory($valueExpected,$resultFailure) {
         $fields = @(Find-Exact $keyword $edit)
         if ($fields.Count -ne 1 -or !$fields[0].Current.IsEnabled) { exit 21 }
         $pattern = $null
@@ -107,7 +107,7 @@ if ($Stage -cin $deleteStages) {
         $submit = Find-ReadyButton $search 23
         if ($pattern.Current.Value -cne $valueExpected) { exit 24 }
         Invoke-Button $submit 23
-        Wait-ExactText $one 17
+        Wait-ExactText $one $resultFailure
     }
     if ($Stage -ceq 'memory-delete-open') {
         $budget = [Diagnostics.Stopwatch]::StartNew()
@@ -127,8 +127,8 @@ if ($Stage -cin $deleteStages) {
     }
     if ((Text-Count $expectedProfile) -ne 1) { exit 22 }
     if ($Stage -cne 'memory-delete-stale') {
-        Search-Memory $target
-        Wait-ExactText $target 17
+        Search-Memory $target 30
+        Wait-ExactText $target 31
         if ((Text-Count $neighbor) -ne 0) { exit 18 }
         Invoke-Button (Find-ReadyButton $open 19) 19
         Wait-ExactText $target 19
@@ -143,8 +143,8 @@ if ($Stage -cin $deleteStages) {
         Wait-ExactText $done 29
         if ((Text-Count $draft) -ne 0 -or (Text-Count $target) -ne 0) { exit 29 }
         if ($Stage -ceq 'memory-delete-fresh') {
-            Search-Memory $query
-            Wait-ExactText $neighbor 17
+            Search-Memory $query 32
+            Wait-ExactText $neighbor 33
             if ((Text-Count $target) -ne 0) { exit 18 }
         }
     }

@@ -51,6 +51,14 @@ class MemoryDeleteFixtureTests(unittest.TestCase):
             self.assertFalse((data/"bot-memory-read-sources.json").exists())
 
     def test_current_confirmation_deletes_before_reindex_and_older_checkpoint_restore(self):
+        self._exercise_confirmation()
+
+    def test_failed_visual_readback_records_persisted_state_without_retry_or_restore(self):
+        for after_delete in (False, True):
+            with self.subTest(after_delete=after_delete):
+                self._exercise_confirmation(fail_visual=True,after_delete=after_delete)
+
+    def _exercise_confirmation(self, *, fail_visual=False, after_delete=True):
         with TemporaryDirectory() as temp:
             bot = "test-bot"
             scope = "bot/"+bot
@@ -80,11 +88,20 @@ class MemoryDeleteFixtureTests(unittest.TestCase):
                         remove(rid,saved["delete_confirmation"])
                 else:
                     fresh=memory.fetch(owner,record_id=rid,scopes=[scope],confirm_delete=True)
-                    self.assertEqual(remove(rid,fresh["delete_confirmation"])["status"],"DELETED")
+                    if after_delete:
+                        self.assertEqual(remove(rid,fresh["delete_confirmation"])["status"],"DELETED")
+                    if fail_visual:
+                        return ("UIA_MEMORY_DELETE_RETAINED_LABEL_UNCONFIRMED" if after_delete
+                                else "UIA_MEMORY_DELETE_TARGET_LABEL_UNCONFIRMED")
                 return None
 
             recovery = Path(temp)/"recovery"
-            self.assertEqual(fixture.exercise(store,bot,recovery_root=recovery,ui=ui),fixture.PASS)
-            self.assertTrue((recovery/"Khôi phục thử.sqlite").is_file())
+            expected = fixture.PASS
+            if fail_visual:
+                expected = ("MEMORY_DELETE_FRESH_UIA_MEMORY_DELETE_RETAINED_LABEL_UNCONFIRMED_TARGET_TOMBSTONED"
+                            if after_delete else
+                            "MEMORY_DELETE_FRESH_UIA_MEMORY_DELETE_TARGET_LABEL_UNCONFIRMED_BOTH_RECORDS_PRESENT")
+            self.assertEqual(fixture.exercise(store,bot,recovery_root=recovery,ui=ui),expected)
+            self.assertEqual((recovery/"Khôi phục thử.sqlite").is_file(),not fail_visual)
             self.assertEqual(stages,list(fixture.STAGES))
             self.assertEqual(fixture.exercise(store,bot,recovery_root=recovery,ui=ui),"MEMORY_DELETE_FIXTURE_NOT_FRESH")
