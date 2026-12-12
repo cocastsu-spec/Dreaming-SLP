@@ -130,6 +130,35 @@ class InstalledGoalFixtureTests(unittest.TestCase):
                 self.assertEqual(calls, [("NO_RUN", "NO_RUN", proof.QUOTA_POLICY, 0)])
                 self.assertEqual(proof.runs_at(profile), [])
 
+    def test_scripted_quota_restarts_installed_worker_after_seeding_before_capture(self):
+        valid = {"pluginKey": proof.KEY, "isDev": False, "hasWorker": True}
+        for code, plugin in ((0, valid), (1, valid), (0, {**valid, "isDev": True})):
+            with self.subTest(code=code, plugin=plugin), TemporaryDirectory() as tmp:
+                temp = Path(tmp).resolve()
+                profile = temp / "primary" / "profile"
+                profile.mkdir(parents=True)
+                env = {"ORCA_USER_DATA_PATH": str(profile)}
+                data = profile / "dreaming-slp-runtime-v1"
+
+                def restart(*args):
+                    self.assertEqual(args, ("orca", env, "plugin", "restart", proof.KEY))
+                    self.assertTrue((data / "quota-policy.json").is_file())
+                    state = proof._quota_state(proof.Store(data / "dreaming-slp.sqlite", initialize=False))
+                    self.assertEqual(state[0][:3], ("human", proof.ALIAS, proof.QUOTA_AT))
+                    observer.assert_not_called()
+                    return code, {"ok": True, "result": {"pluginKey": proof.KEY, "plugin": plugin}}
+
+                with patch.object(proof, "_rpc", side_effect=restart) as rpc, patch.object(
+                        proof, "observe_scripted_quota", return_value=None) as observer:
+                    result = proof.inspect_quota_only("orca", env, temp, prepare=None, capture=None, scripted=True)
+                rpc.assert_called_once()
+                if code == 0 and plugin == valid:
+                    self.assertEqual(result, proof.QUOTA_SCRIPTED_PASS)
+                    observer.assert_called_once_with(temp, env, prepare=None, capture=None)
+                else:
+                    self.assertEqual(result, "SCRIPTED_QUOTA_INSTALLED_WORKER_RESTART_UNCONFIRMED")
+                    observer.assert_not_called()
+
     def test_scripted_quota_requires_two_exact_rendered_model_rows(self):
         from scripts import probe_orca_desktop_panel as desktop, probe_orca_panel_task as capture_task
         supported = "Model: supported - fixture - model"

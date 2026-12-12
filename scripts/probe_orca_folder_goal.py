@@ -417,7 +417,7 @@ def observe_scripted_quota(temp, env, *, prepare, capture, pixels=None):
     return None
 
 
-def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui=None, scripted=False):
+def inspect_quota_only(cli, env, temp, *, prepare, capture, ui=None, scripted=False):
     """Test the installed profile-level quota panel without creating a Run."""
     phase = "PROFILE"
     try:
@@ -429,8 +429,8 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui=None, scripted=F
         prior = plugin_data(profile, "storage.json")
         phase = "CACHE_SETUP"
         data = profile / "dreaming-slp-runtime-v1"
-        # Activation is lazy on a fresh install. Seed the exact disposable
-        # directory before the worker first needs this cache.
+        # Keep the synthetic policy and cache inside the disposable profile.
+        # An installed worker may already have activated during setup.
         data.mkdir(mode=0o700, exist_ok=True)
         db_path = checked_sqlite_files(data / "dreaming-slp.sqlite", allow_missing=True)
         store = Store(db_path)
@@ -447,6 +447,16 @@ def inspect_quota_only(_cli, env, temp, *, prepare, capture, ui=None, scripted=F
         baseline = _quota_state(store)
         if len(baseline) != 1 or baseline[0][:3] != ("human", ALIAS, QUOTA_AT):
             return "QUOTA_BASELINE_UNCONFIRMED"
+        if scripted:
+            # The installed Python setup may already have activated the worker.
+            # It snapshots policy availability before registering panel handlers.
+            # Restart only this installed worker after seeding, before any input.
+            phase = "WORKER_RESTART"
+            restarted = _ok(_rpc(cli,env,"plugin","restart",KEY))
+            worker = restarted.get("plugin") or {}
+            if ((restarted.get("pluginKey"),worker.get("pluginKey"),worker.get("isDev"),worker.get("hasWorker"))
+                    != (KEY,KEY,False,True)):
+                return "SCRIPTED_QUOTA_INSTALLED_WORKER_RESTART_UNCONFIRMED"
         phase = "WINDOW_READBACK"
         issue = (observe_scripted_quota(temp,env,prepare=prepare,capture=capture) if scripted else
                  ui("NO_RUN","NO_RUN",QUOTA_POLICY,0))
