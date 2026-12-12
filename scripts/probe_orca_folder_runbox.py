@@ -22,6 +22,19 @@ def canonical_dir(path):
             and not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
+def pending_before_save(reply, image):
+    """Only the exact driver rejection proves no save handler ran."""
+    info = reply[1].get("result")
+    if not isinstance(info,dict) or info.get("path")!=str(image) or info.get("restored") is not True:
+        return False
+    if "scenario" in info or info.get("replay",False) is not False or info.get("errors") != []:
+        return False
+    pending = info.get("pendingRequests")
+    return (type(pending) is int and pending > 0 and info.get("actions") == [
+        {"ok":True},{"ok":True},{"ok":False,"error":"press: the Button is disabled"},
+    ])
+
+
 def inspect_runbox_setup(cli, env, temp, *, prepare, capture, after_binding=None):
     phase = "PROFILE"
     try:
@@ -58,7 +71,23 @@ def inspect_runbox_setup(cli, env, temp, *, prepare, capture, after_binding=None
             {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
             {"press": {"text": "Dùng kho Git này"}},
         ]
-        issue = shot_issue(capture(image, actions), image, len(actions))
+        reply = capture(image, actions)
+        issue = shot_issue(reply, image, len(actions))
+        if issue == "ACTION_3_CONTROL_DISABLED" and pending_before_save(reply,image):
+            # Only Refresh and the local draft edit ran. After the pending
+            # reads settle, recheck that no save changed the fresh fixture
+            # before making the first actual save attempt. Never repeat it.
+            ready = temp/"private-runbox-before-save-readback.png"
+            if not _panel_result(capture(ready,None),ready):
+                return "RUNBOX_SETUP_SAVE_READINESS_UNCONFIRMED"
+            if (plugin_data(profile,"settings.json") != settings or runs_at(profile)
+                    or os.path.lexists(bound) or _git(repo,env,"rev-parse","HEAD") != base
+                    or _git(repo,env,"status","--porcelain")):
+                return "RUNBOX_SETUP_SAVE_BASELINE_CHANGED"
+            if prepare() is not True:
+                return "RUNBOX_SETUP_SAVE_READINESS_WINDOW_UNCONFIRMED"
+            image = temp/"private-runbox-save-after-readiness.png"
+            issue = shot_issue(capture(image,actions),image,len(actions))
         if issue == "REQUESTS_PENDING":
             readback_image = temp / "private-runbox-save-readback.png"
             if not _panel_result(capture(readback_image, None), readback_image):

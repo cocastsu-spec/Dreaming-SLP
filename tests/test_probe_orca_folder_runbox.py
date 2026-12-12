@@ -11,10 +11,26 @@ from scripts import probe_orca_folder_runbox as probe
 
 
 class InstalledRunboxProbeTests(unittest.TestCase):
+    def test_readiness_requires_exact_live_rejected_save_with_unfinished_reads(self):
+        image = Path("fixture.png")
+        baseline = {"path":str(image),"restored":True,"errors":[],"pendingRequests":1,
+                    "actions":[{"ok":True},{"ok":True},{"ok":False,"error":"press: the Button is disabled"}]}
+        self.assertTrue(probe.pending_before_save((1,{"result":baseline}),image))
+        for update in ({"path":"different.png"},{"restored":False},{"errors":["private"]},
+                       {"pendingRequests":True},{"pendingRequests":0},{"replay":True},
+                       {"actions":baseline["actions"][:2]},
+                       {"actions":[{"ok":True},{"ok":True},{"ok":True}]}):
+            with self.subTest(update=update):
+                self.assertFalse(probe.pending_before_save((1,{"result":{**baseline,**update}}),image))
+
     def test_runbox_controls_verify_persisted_path_and_binding_without_git_mutation(self):
         for mode, expected, saves, restarts in (
             ("success", probe.PASS, 1, 1),
             ("pending", probe.PASS, 1, 1),
+            ("disabled pending",probe.PASS,2,1),
+            ("disabled no pending","RUNBOX_SETUP_SAVE_ACTION_3_CONTROL_DISABLED",1,0),
+            ("disabled changed","RUNBOX_SETUP_SAVE_BASELINE_CHANGED",1,0),
+            ("disabled stays","RUNBOX_SETUP_SAVE_ACTION_3_CONTROL_DISABLED",2,0),
             ("already configured", "RUNBOX_SETUP_SETTINGS_UNCONFIRMED", 0, 0),
             ("wrong saved path", "RUNBOX_SETUP_SETTINGS_READBACK_MISMATCH", 1, 0),
             ("wrong binding", "RUNBOX_SETUP_BINDING_ABSENT_AFTER_REFRESH", 1, 1),
@@ -46,8 +62,15 @@ class InstalledRunboxProbeTests(unittest.TestCase):
                             {"type": {"label": "Đường dẫn kho Git cho Runbox"}, "text": str(repo)},
                             {"press": {"text": "Dùng kho Git này"}},
                         ])
+                        if mode.startswith("disabled") and (image.name=="private-runbox-save.png" or mode=="disabled stays"):
+                            return 1, {"result":{"path":str(image),"restored":True,"errors":[],
+                                "pendingRequests":0 if mode=="disabled no pending" else 1,
+                                "actions":[{"ok":True},{"ok":True},
+                                           {"ok":False,"error":"press: the Button is disabled"}]}}
                         saved = str(repo) if mode != "wrong saved path" else str(temp)
                         settings.write_text(json.dumps({**baseline, "runboxRepository": saved}), encoding="utf-8")
+                    elif image.name=="private-runbox-before-save-readback.png" and mode=="disabled changed":
+                        settings.write_text(json.dumps({**baseline,"runboxRepository":"foreign"}),encoding="utf-8")
                     return None
 
                 def restart(*args):
@@ -57,6 +80,8 @@ class InstalledRunboxProbeTests(unittest.TestCase):
                             "plugin": {"pluginKey": probe.KEY, "isDev": False, "hasWorker": True}}}
 
                 def verdict(reply, image, count):
+                    if reply and reply[0]==1:
+                        return "ACTION_3_CONTROL_DISABLED"
                     if mode == "restart refresh failed" and count == 1:
                         return "ACTION_1_CONTROL_NOT_FOUND"
                     return "REQUESTS_PENDING" if mode == "pending" else None
@@ -69,5 +94,11 @@ class InstalledRunboxProbeTests(unittest.TestCase):
                 self.assertEqual(observed, expected)
                 self.assertEqual(sum(bool(call.args[1]) and len(call.args[1]) == 3 for call in shoot.call_args_list), saves)
                 self.assertEqual(rpc.call_count, restarts)
+                if mode.startswith("disabled"):
+                    attempts = [item.args[0].name for item in shoot.call_args_list]
+                    self.assertEqual(attempts.count("private-runbox-before-save-readback.png"),
+                                     0 if mode=="disabled no pending" else 1)
+                    self.assertEqual(attempts.count("private-runbox-save-after-readiness.png"),
+                                     1 if mode in {"disabled pending","disabled stays"} else 0)
                 if saves:
                     self.assertEqual(probe._git(repo, env, "status", "--porcelain"), b"")
