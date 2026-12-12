@@ -67,6 +67,10 @@ RUNBOX_DOMAIN = (
 EXACT_FIXTURES = (
     ('P04', 'DOMAIN', 'test_plugins.py', 'test_plugins.PluginTests.test_disable_retains_user_artifact_and_blocks_host_namespace_declarations'),
     ('M11-T05', 'DOMAIN', 'test_skills.py', 'test_skills.SkillTests.test_M11_T05_two_runtime_bindings_have_same_bytes_no_execution'),
+    # Synthetic driver, no native window or credentials: page content grants
+    # no control, unsupported capture stays blocked, and driver errors are redacted.
+    ('M08-T05', 'NEGATIVE_CONTROL', 'test_playwright_adapter.py',
+     'test_playwright_adapter.PlaywrightAdapterTests.test_untrusted_page_text_does_not_authorize_control_or_expose_driver_details'),
     # Real process exit and a synthetic receiver: detect an unsafe second send,
     # without substituting this check for installed recovery acceptance.
     ('E07', 'NEGATIVE_CONTROL', 'test_browser_form_permits.py',
