@@ -54,6 +54,29 @@ The installed workflow passed 23 of 24 jobs. Quota stopped at the
 identity check before a click; this result does not show a quota calculation
 or provider failure.
 
+## December 12: restored Bot memory and ARM64 File Changes
+
+On `249d2b2361c569957919011af10e377e7782c286`, the
+[installed Windows Server Bot deletion job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48925616289/job/150475257182)
+also reindexed after deletion and restored an older checkpoint to a fresh
+Unicode-named SQLite file. The selected note remained absent, the neighboring
+note remained readable, and the exact tombstone survived. The live SQLite
+file did not change during restore.
+
+The first ARM64 File Changes job stopped before interaction because it
+could not confirm the desktop identity. One
+[retry on the same candidate](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48925616289/job/150480222727)
+verified the two-Run file list through the installed Windows 11 ARM64
+accessibility surface. The workflow's second attempt passed 23/24 jobs.
+Quota remained unverified; neither result substitutes for Windows 11 x64
+workstation acceptance or an authenticated provider.
+
+| Exact result | Artifact | ZIP SHA-256 |
+|---|---:|---|
+| Windows Server: Bot deletion, reindex, and restore | 16595492733 | `cdb06cabb0db77fbaa18981b5c5f65fc8ccc1f18ae9fd8e372fc6c971f06d316` |
+| Windows 11 ARM64: File Changes retry | 16595534294 | `8e0f59ed3556d5263265b8a43a0c508d6852c5d3b6d49bad127356a9dc80a1e3` |
+| Windows staging parity: 927 Python + 127 Node, no Python skips | 16595854336 | `dcc533ccf9d474ec141c4fa81f5babe9a1be04f51eecec40a9dae235b43e4fee` |
+
 ## Latest verified CI evidence
 
 These are exact, scoped checks on disposable CI machines, not a release sign-off. The Windows 11 workstation is ARM64, and the x64 Windows machine in CI is Server 2025. Neither is the user's PC or a Windows 11 x64 workstation.

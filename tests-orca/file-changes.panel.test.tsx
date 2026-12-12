@@ -1335,3 +1335,70 @@ test('MCP buttons name the exact server and Cancel never revokes its same-named 
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('Retention distinguishes stopped dirty Run from clean sibling with the same Task ID', async () => {
+  const storeInstance = 'a'.repeat(32)
+  const ids = ['run-a','run-b']
+  const observed = []
+  let stopped = false
+  let released = false
+  const meta = run => ({
+    run, storeInstance, sequence:run==='run-a' && stopped ? 4 : 3, generation:run==='run-a' && stopped ? 2 : 1, taskId:'same-task', attempt:1,
+  })
+  const host = mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'}, 'dreaming.runs':ids, 'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'}, 'dreaming.bots':[], 'dreaming.reducedMotion':{enabled:true},
+    'dreaming.pendingCreate':null, 'dreaming.pendingBotCreate':null, 'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':({run})=>({
+      stream:'run/'+run, storeInstance, sequence:meta(run).sequence, generation:meta(run).generation,
+      state:{
+        objective:run, lead:'lead-'+run, supervisor:'supervisor-'+run,
+        stopped:run==='run-a' && stopped, completed:false, taskRequests:{},
+        tasks:{'same-task':{status:'ASSIGNED',attempt:1,dependencies:[],peer:'peer-'+run}},
+      },
+    }),
+    'dreaming.rememberOpenRun':request=>request,
+    'dreaming.stop':request=>{
+      assert.equal(request.run,'run-a')
+      assert.equal(request.storeInstance,storeInstance)
+      assert.equal(stopped,false)
+      stopped=true
+      return {status:'STOPPED',proof:'NO_NATIVE_LAUNCH'}
+    },
+    'dreaming.worktreeRetention':request=>{
+      assert.deepEqual(request,meta(request.run))
+      observed.push([request.run,request.sequence,request.generation])
+      if (request.run==='run-a') return {...request,status:'retained',reason:'worktree_files_present'}
+      return released ? {...request,status:'released',reason:'data_preserved_by_policy'} :
+        {...request,status:'present',reason:'no_checkout_changes_observed'}
+    },
+  }})
+  const view = await mount(panel,{host})
+  const text = text => view.find({type:'Text',text})
+  const labels = ['Giữ worktree: còn file thay đổi, file mới hoặc file bị Git ignore.',
+    'Chưa thấy thay đổi trong worktree. Đây không phải quyền dọn.',
+    'Worktree đã được tháo theo biên nhận; chính sách giữ thư mục dữ liệu.']
+  const read = async expected => {
+    await view.press({text:'Kiểm tra lý do giữ worktree'})
+    for (const [i,label] of labels.entries()) assert.equal(Boolean(text(label)),i===expected)
+    assert.ok(text('Chỉ đọc lần này. Chưa xác nhận xuất artifact hoặc dừng tiến trình.'))
+  }
+  try {
+    await view.press({text:'run-a'})
+    await read(0)
+    await view.press({text:'Dừng toàn bộ Run'})
+    await view.press({text:'Xác nhận dừng toàn bộ Run'})
+    assert.equal(text(labels[0]),null)
+    await read(0)
+    await view.press({text:'run-b'})
+    assert.equal(text(labels[0]),null)
+    await read(1)
+    released=true
+    await read(2)
+    await view.press({text:'run-a'})
+    assert.equal(text(labels[2]),null)
+    await read(0)
+    assert.deepEqual(observed,[['run-a',3,1],['run-a',4,2],['run-b',3,1],['run-b',3,1],['run-a',4,2]])
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

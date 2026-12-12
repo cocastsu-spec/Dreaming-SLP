@@ -391,6 +391,60 @@ with socket.socket() as listener:
             with self.assertRaisesRegex(Rejected,"STALE_WORKTREE_READ"):
                 request("A")
 
+    def test_retention_after_stop_does_not_adopt_sibling_task_or_release(self):
+        store = Store(self.repo.parent/"retention.sqlite")
+        kernel = Kernel(store)
+        owners = {"A":"alice","B":"bob"}
+
+        def command(run, subject, name, version, **payload):
+            actor = Principal(subject,frozenset({f"{name}@run/{run}"}))
+            return kernel.command(actor,run,name,
+                                  {"version":version,"generation":1,"key":name,"payload":payload})
+
+        paths = {}
+        for run, owner in owners.items():
+            paths[run] = self.box.allocate(run.lower(),self.commit)
+            command(run,owner,"CreateRun",0,lead="lead-"+run,supervisor="super-"+run,objective="fixture")
+            command(run,"lead-"+run,"AddTask",1,taskId="same",criteria=["isolated"],dependencies=[],
+                    contract={"goal":"fixture","scope":"local","output":"retention"})
+            command(run,"lead-"+run,"Assign",2,taskId="same",peer="peer-"+run,
+                    reviewer="review-"+run,worktree=run.lower())
+        private = paths["A"]/"tệp giữ lại.txt"
+        private.write_bytes(b"retained")
+        worktrees = self.git("worktree","list","--porcelain")
+        with store.read_snapshot() as db:
+            instance = store.instance(db)
+
+        def request(run, sequence, subject=None, *, generation=1):
+            viewer = Principal(subject or owners[run],frozenset({f"WorktreeRetention@run/{run}"}))
+            body = {"taskId":"same","sequence":sequence,"generation":generation,"attempt":1,"storeInstance":instance}
+            return dispatch(store,viewer,{"schemaVersion":1,"stream":"run/"+run,
+                            "operation":"WorktreeRetention","body":body},runbox_host=self.box)
+
+        def assert_receipt(run, sequence, status, reason, *, generation=1):
+            self.assertEqual(request(run,sequence,generation=generation),{"run":run,"taskId":"same","sequence":sequence,
+                "generation":generation,"attempt":1,"storeInstance":instance,"status":status,"reason":reason})
+
+        assert_receipt("A",3,"retained","worktree_files_present")
+        assert_receipt("B",3,"present","no_checkout_changes_observed")
+        command("A","alice","StopRun",3)
+        with self.assertRaisesRegex(Rejected,"^STALE_WORKTREE_READ$"):
+            request("A",3)
+        with self.assertRaisesRegex(Rejected,"^STALE_WORKTREE_READ$"):
+            request("A",4)
+        with self.assertRaisesRegex(Rejected,"^SCOPE_DENIED$"):
+            request("B",3,subject="alice")
+        assert_receipt("A",4,"retained","worktree_files_present",generation=2)
+        assert_receipt("B",3,"present","no_checkout_changes_observed")
+        self.assertEqual(self.git("worktree","list","--porcelain"),worktrees)
+        self.assertEqual(private.read_bytes(),b"retained")
+        self.assertEqual(self.box.release_worktree("b")["status"],"released")
+        assert_receipt("B",3,"released","data_preserved_by_policy")
+        assert_receipt("A",4,"retained","worktree_files_present",generation=2)
+        self.assertFalse(paths["B"].exists())
+        self.assertNotIn(paths["B"].as_posix(),self.git("worktree","list","--porcelain").replace("\\","/"))
+        self.assertEqual(private.read_bytes(),b"retained")
+
     def test_retention_is_read_only_and_distinguishes_dirty_pending_and_released(self):
         work = self.box.allocate("retention",self.commit)
         location = work.parent
