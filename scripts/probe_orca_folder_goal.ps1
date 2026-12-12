@@ -239,68 +239,40 @@ if ($Status -cin @('MCP_REVOKE_CANCEL','MCP_REVOKE_CONFIRM')) {
     $revokedTarget = Decode 'Zml4dHVyZS1wcmltYXJ5L3JlYWQ6IMSQw6MgdGh1IGjhu5NpIMK3IHBoacOqbiBi4bqjbiBxdXnhu4FuIDI='
     $draft = Decode 'VGh1IGjhu5NpIGZpeHR1cmUtcHJpbWFyeS9yZWFkIGNobyBmaXh0dXJlLW1jcC1wZWVyIHRyb25nIGPhuqMgUnVuIG7DoHksIGtow7RuZyBjaOG7iSBUYXNrIMSRYW5nIHhlbS4='
     $done = Decode 'xJDDoyB0aHUgaOG7k2kgcXV54buBbiBNQ1AgdsOgIGNo4bq3biAxIHnDqnUgY+G6p3UgY8OybiB0cm9uZyBow6BuZyDEkeG7o2kuIEtow7RuZyB4w6FjIG5o4bqtbiBk4burbmcgecOqdSBj4bqndSDEkcOjIGfhu61pLg=='
-    $revokeButton = Decode 'VGh1IGjhu5NpIHF1eeG7gW4='
+    $revokeButton = Decode 'VGh1IGjhu5NpIHF1eeG7gW4gZml4dHVyZS1wcmltYXJ5L3JlYWQ='
     $confirmButton = Decode 'WMOhYyBuaOG6rW4gdGh1IGjhu5Np'
     $cancelButton = Decode 'SOG7p3k='
 
-    function Read-GrantText($element) {
-        Assert-Selection
-        $cache = $textCache.Activate()
-        try { $nodes = $element.FindAll([Windows.Automation.TreeScope]::Descendants,$labels) }
-        finally { $cache.Dispose() }
-        if ($nodes.Count -gt 512) { exit 55 }
-        foreach ($node in $nodes) { $node.Cached.Name }
-    }
-
-    function Wait-McpLabel([string]$expected, [bool]$present) {
+    function Wait-McpLabel([string]$expected, [bool]$present, [int]$failure) {
         for ($i=0; $i -lt 16; $i++) {
             Assert-Selection
             $count = Text-Count $expected @(Read-GoalText)
             if (($present -and $count -eq 1) -or (!$present -and $count -eq 0)) { return }
             Start-Sleep -Milliseconds 250
         }
-        exit 55
+        exit $failure
     }
 
     Press-Exact (Decode 'VOG6o2kgbOG6oWk=')
     Press-Exact $readMcp
-    Wait-McpLabel $allowTarget $true
-    Wait-McpLabel $allowNeighbor $true
-    $buttons = @(Find-Exact $revokeButton $button)
-    if ($buttons.Count -ne 2) { exit 55 }
-    $scoped = @()
-    foreach ($control in $buttons) {
-        $node = $control
-        for ($i=0; $i -lt 4; $i++) {
-            $node = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
-            if ($null -eq $node) { break }
-            $row = @(Read-GrantText $node)
-            if ((Text-Count $allowTarget $row) -eq 1 -and (Text-Count $allowNeighbor $row) -eq 0) {
-                $scoped += $control
-                break
-            }
-        }
-    }
-    Assert-Selection
-    if ($scoped.Count -ne 1 -or !$scoped[0].Current.IsEnabled) { exit 55 }
-    $invoke = $null
-    if (!$scoped[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { exit 55 }
-    $invoke.Invoke()
-    Wait-McpLabel $draft $true
+    Wait-McpLabel $allowTarget $true 56
+    Wait-McpLabel $allowNeighbor $true 56
+    Press-Exact $revokeButton
+    Wait-McpLabel $draft $true 57
     if ($Status -ceq 'MCP_REVOKE_CANCEL') {
         Press-Exact $cancelButton
-        Wait-McpLabel $draft $false
-        Wait-McpLabel $allowTarget $true
-        Wait-McpLabel $allowNeighbor $true
+        Wait-McpLabel $draft $false 58
+        Wait-McpLabel $allowTarget $true 56
+        Wait-McpLabel $allowNeighbor $true 56
     } else {
         Assert-Selection
         if ((Text-Count $draft @(Read-GoalText)) -ne 1) { exit 55 }
         Press-Exact $confirmButton
-        Wait-McpLabel $done $true
+        Wait-McpLabel $done $true 59
         Press-Exact $readMcp
-        Wait-McpLabel $revokedTarget $true
-        Wait-McpLabel $allowNeighbor $true
-        Wait-McpLabel $allowTarget $false
+        Wait-McpLabel $revokedTarget $true 59
+        Wait-McpLabel $allowNeighbor $true 56
+        Wait-McpLabel $allowTarget $false 59
     }
     [Console]::WriteLine("${Status}_UIA_MATCHED")
     exit 0

@@ -1300,3 +1300,38 @@ test('Supervisor handoff history keeps exact event labels on the selected Run', 
     assert.deepEqual(view.errors,[])
   } finally { await view.unmount() }
 })
+
+test('MCP buttons name the exact server and Cancel never revokes its same-named neighbor', async () => {
+  const run=ids[0], calls=[]
+  const button=server=>'Thu hồi quyền '+server+'/read'
+  const host=mockHost({requests:{
+    'dreaming.health':{backend:'protocol-ready'},'dreaming.runs':ids,'dreaming.lastOpenRun':null,
+    'dreaming.activityFilter':{mode:'all'},'dreaming.bots':[],'dreaming.pendingCreate':null,
+    'dreaming.pendingBotCreate':null,'dreaming.pendingTaskRequest':null,
+    'dreaming.snapshot':snapshot,'dreaming.rememberOpenRun':request=>request,
+    'dreaming.mcpPeerTools':()=>({...scope(run),peer:'peer-'+run,more:false,tools:
+      ['fixture-primary','fixture-neighbor'].map(server=>({server,name:'read',status:'INVOKE_GRANTED',revision:1}))}),
+    'dreaming.mcpRevokePeerTool':request=>{
+      calls.push(request)
+      return {...request,status:'REVOKED',revision:2,queuedDenied:1}
+    },
+  }})
+  const view=await mount(panel,{host})
+  const draft=server=>'Thu hồi '+server+'/read cho peer-'+run+' trong cả Run này, không chỉ Task đang xem.'
+  const find=text=>view.find({type:'Text',text})
+  try {
+    await view.press({text:run})
+    await view.press({text:'Xem quyền MCP đã lưu'})
+    await view.press({text:button('fixture-neighbor')})
+    assert.ok(find(draft('fixture-neighbor')))
+    await view.press({text:'Hủy'})
+    assert.equal(find(draft('fixture-neighbor')),null)
+    assert.deepEqual(calls,[])
+    await view.press({text:button('fixture-primary')})
+    assert.ok(find(draft('fixture-primary')))
+    await view.press({text:'Xác nhận thu hồi'})
+    assert.deepEqual(calls,[{...scope(run),peer:'peer-'+run,server:'fixture-primary',name:'read',revision:1}])
+    assert.ok(find('Đã thu hồi quyền MCP và chặn 1 yêu cầu còn trong hàng đợi. Không xác nhận dừng yêu cầu đã gửi.'))
+    assert.deepEqual(view.errors,[])
+  } finally { await view.unmount() }
+})

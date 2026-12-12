@@ -1108,17 +1108,17 @@ function renderPeerTools(run: string, taskId: string) {
   const canRevoke = selection?.status === 'OPEN' && selection.storeInstance === report.storeInstance && task &&
     ['ASSIGNED','IN_PROGRESS','REVIEWING','REVISION_REQUIRED'].includes(task.status)
   return <Stack gap="sm">
-    <Text>Quyền MCP đã lưu cho {report.peer} lúc đọc. Chưa xác minh runtime.</Text>
+    <Text>{`Quyền MCP đã lưu cho ${report.peer} lúc đọc. Chưa xác minh runtime.`}</Text>
     {!report.tools.length ? <Text>Chưa có bản ghi cấp quyền.</Text> : null}
     {report.tools.map(tool => <Row key={tool.server + '/' + tool.name} gap="sm">
-      <Text>{tool.server}/{tool.name}: {toolStates[tool.status] ?? 'Chưa rõ'} · phiên bản quyền {tool.revision}</Text>
+      <Text>{`${tool.server}/${tool.name}: ${toolStates[tool.status] ?? 'Chưa rõ'} · phiên bản quyền ${tool.revision}`}</Text>
       {canRevoke && tool.status !== 'REVOKED' ? <Button disabled={read(busy)} onPress={() => {
         if (!read(busy) && read(peerTools) === report)
           set(revokeToolDraft,{view:report,server:tool.server,name:tool.name,revision:tool.revision})
-      }}>Thu hồi quyền</Button> : null}
+      }}>{`Thu hồi quyền ${tool.server}/${tool.name}`}</Button> : null}
     </Row>)}
     {canRevoke && confirmation?.view === report ? <Stack gap="sm">
-      <Text>Thu hồi {confirmation.server}/{confirmation.name} cho {report.peer} trong cả Run này, không chỉ Task đang xem.</Text>
+      <Text>{`Thu hồi ${confirmation.server}/${confirmation.name} cho ${report.peer} trong cả Run này, không chỉ Task đang xem.`}</Text>
       <Row gap="sm">
         <Button disabled={read(busy)} onPress={() => void act(async () => {
           if (read(revokeToolDraft) !== confirmation || read(peerTools) !== report ||
