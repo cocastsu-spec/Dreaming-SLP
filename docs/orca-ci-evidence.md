@@ -1,5 +1,38 @@
 # Orca integration evidence
 
+## December 12: exact memory deletion and Runbox evidence
+
+On `a2391cf64f0cb4872b72cbba4ee84d2b75ac0bc6`, the [Windows installer
+matrix](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48957265040)
+passed 24 of 26 jobs. The [installed Windows Server memory job](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48957265040/job/150578069594)
+rejected stale confirmation, tombstoned only the freshly confirmed synthetic
+note, and retained its neighbor. Reindexing and restoring an older checkpoint
+kept the deletion. The two quota observers did not prove the required UI
+results: the native observer did not click without a verified point, and
+the scripted observer did not see the exact supported-model result.
+The quota observations are not evidence of a failed provider request.
+
+On `9ec5fdffbd8d90d8f310d9a7a89b36b5e124b590`, the [portable run](https://github.com/cocastsu-spec/Dreaming-SLP/actions/runs/48958774167)
+passed 951 Python and 127 Node checks with zero skipped Python tests and
+identical Windows packages on default and space/Unicode paths. The Runbox
+fixture injected storage exhaustion before Git worktree creation. Retrying
+the same key yielded exactly one usable checkout without changing the
+source or neighboring dirty checkout. The separate platform comparison
+reported 81 matching synthetic observations, not 81 accepted product rows.
+
+| Candidate | Evidence | Artifact ID | ZIP SHA-256 |
+|---|---|---:|---|
+| a2391cf | Installed Server memory deletion and recovery | 16609398230 | `d671c9281e03e52d692f071281e7752aa4346a9a94c1f999326811f8b4308b8c` |
+| a2391cf | Native quota observer: no verified clickable point | 16609591690 | `7d736d97696c717561c0a80ca0255a04cef61ad35041df7d271994a6c0032b6c` |
+| a2391cf | Scripted quota observer: result unconfirmed | 16609422763 | `5025559250836027c47410c24de818714f2be4fafae5b800a03594bd6e593581` |
+| 9ec5fdf | Windows staging path parity | 16610283744 | `3a94ac06e8ee2aadfca8df735ac1a0a81839ba3a84d6b0e53dd62305aecc9013` |
+| 9ec5fdf | Linux/Windows synthetic fixture comparison | 16610313769 | `905f58293f71f249d675b045607828d6d1a1cff1fb5b3f71a5e19c6eceecde14` |
+
+These checks apply only to the named candidate and environment. They neither
+authenticate a native provider nor certify an installed Windows 11 x64
+Desktop; the mandatory installed acceptance count remains 0 of 89.
+
+
 
 ## December 11: installed CI results are not interchangeable
 
